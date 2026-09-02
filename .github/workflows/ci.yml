@@ -26,7 +26,7 @@ jobs:
     name: 포매팅
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 툴체인 설치 (rust-toolchain.toml 기준)
         run: rustup show active-toolchain || rustup toolchain install
       - run: cargo fmt --all --check
@@ -40,7 +40,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 툴체인 설치 (rust-toolchain.toml 기준)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -61,7 +61,7 @@ jobs:
     name: core wasm32 빌드 (플랫폼 독립 검증)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 툴체인 설치 (rust-toolchain.toml 기준)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
