@@ -172,6 +172,7 @@ Phase 5  정식 출시        — v1.0
 | 프로젝트 로드맵 | Phase별 상세 일정, 리스크 관리 |
 | [roadmap_01.md](./roadmap_01.md) | Phase 0 기반 검증 6주 실행 계획 — W1~W3 완료 |
 | [camera-matrix.md](./camera-matrix.md) | **실측 카메라 호환성 매트릭스** — 5개 브랜드 6개 바디 검증 결과와 제약 |
+| [roadmap_02.md](./roadmap_02.md) | Phase 1 현상 엔진 10주 계획 (초안 — Phase 0 Go 판정 후 확정) |
 | [docs/adr/](../adr/) | 기술 결정 기록 (ADR-0001~0003 완료) |
 | [docs/legal/third-party-notices.md](../legal/third-party-notices.md) | 서드파티 고지 초안 — CDDL 3.1 이행 및 저작자 표시 |
 

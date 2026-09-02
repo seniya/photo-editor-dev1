@@ -162,10 +162,10 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
   - #1 플랫폼 확정 / #2 개발 OS / #5 RAW 디코더 최종 채택 → **Phase 0에서 확정**
   - #3 팀·예산 / #4 수익 모델 / #6 제품명 → Phase 0 범위 밖, 별도 트랙으로 명시
 - [ ] **Go / No-Go 결정 ADR** 작성 (D5)
-- [ ] Phase 1 상세 로드맵(`roadmap_02.md`) 초안 작성
+- [x] Phase 1 상세 로드맵 초안 작성 → [roadmap_02.md](./roadmap_02.md) (Go 판정 후 확정 예정)
 - [ ] `docs/state/` 에 현재 상태 스냅샷 저장
 
-**산출물**: ADR-0006(Phase 1 Go/No-Go), roadmap_02.md 초안, state 스냅샷
+**산출물**: ADR-0006(Phase 1 Go/No-Go), ~~roadmap_02.md 초안~~ **완료**, state 스냅샷
 
 ---
 
