@@ -1,0 +1,19 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# 테스트용 RAW 파일은 저작권·용량 문제로 저장소에 커밋하지 않는다.
+# (roadmap_01 W3 / R7 참조)
+/assets/test-raw/*
+!/assets/test-raw/.gitkeep
+!/assets/test-raw/README.md
+!/assets/test-raw/manifest.toml
+
+# 벤치마크 산출물
+/benchmarks/out/
+
+# OS / 에디터
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,14 @@
+[package]
+name = "photo-gpu"
+description = "wgpu 기반 현상 파이프라인과 WGSL 셰이더"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+photo-core.workspace = true
+
+# wgpu는 W4에서 추가한다. 개발 머신의 GPU 드라이버가 복구되기 전에는(roadmap_01 R8)
+# 실제 동작을 확인할 수 없어, 의존성만 넣어두면 검증되지 않은 코드가 쌓인다.

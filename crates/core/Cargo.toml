@@ -1,0 +1,12 @@
+[package]
+name = "photo-core"
+description = "플랫폼 독립 코어 — 편집 명세, 중립 데이터 모델, 순수 계산 로직"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# 중요: 이 크레이트는 wasm32-unknown-unknown으로 빌드되어야 한다 (ADR-0001 D4-1).
+# OS API에 의존하는 의존성(std::fs 래퍼, GPU, FFI 등)을 추가하지 말 것.
+[dependencies]

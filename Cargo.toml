@@ -1,0 +1,35 @@
+# 워크스페이스 루트 — 개별 크레이트는 crates/ 와 apps/ 아래에 둔다.
+# 구조 결정 근거: docs/adr/ADR-0002-저장소-및-크레이트-구조.md
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/raw",
+    "crates/gpu",
+    "apps/spike",
+]
+
+# 모든 크레이트가 공유하는 메타데이터. 개별 Cargo.toml에서 `.workspace = true`로 상속한다.
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "UNLICENSED"
+publish = false
+
+# 내부 크레이트 간 의존성을 한 곳에서 관리한다.
+[workspace.dependencies]
+photo-core = { path = "crates/core" }
+photo-raw = { path = "crates/raw" }
+photo-gpu = { path = "crates/gpu" }
+
+# 릴리스 빌드는 성능 게이트(<16ms) 측정 대상이므로 최적화를 최대로 둔다.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# 벤치마크 측정 시 스택 트레이스를 얻기 위해 디버그 심볼을 유지하는 프로파일.
+[profile.bench-debug]
+inherits = "release"
+debug = true

@@ -2,7 +2,7 @@
 
 > 작성일: 2026-09-02 · 최종 갱신: 2026-09-02 · 상위 문서: [project.md](./project.md) · 상태: **W1 진행 중**
 > 대상 기간: 6주 (W1~W6) · 목적: **본 개발 착수 여부를 판단할 근거를 만든다**
-> 진행 상황: W1 진행 중 — ADR-0001 완료, **GPU 드라이버 복구 대기(블로커)**
+> 진행 상황: W1 진행 중 — ADR-0001·ADR-0002 완료, 스캐폴딩·CI 구성 완료, **GPU 드라이버 복구 대기(블로커)**
 
 ---
 
@@ -57,22 +57,23 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 - [x] 1차 개발 OS 확정 (project.md 미결정 #2) → **[ADR-0001](../adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md)** 완료
 - [x] 기준 벤치마크 머신 사양 문서화 → `BENCH-A` (ADR-0001 §2 D3)
 - [ ] **[블로커] NVIDIA 드라이버 복구** — SecureBoot MOK 키 미등록으로 GPU 사용 불가. 절차: ADR-0001 부록 A (오너 직접 수행)
-- [ ] Rust 툴체인 설치 (현재 미설치) 및 `rust-toolchain.toml` 버전 고정
-- [ ] 저장소 구조 확정
+- [x] Rust 툴체인 설치 (rustup, 1.98.0 stable) 및 `rust-toolchain.toml` 버전 고정
+- [x] 저장소 구조 확정 → **[ADR-0002](../adr/ADR-0002-저장소-및-크레이트-구조.md)** 완료
   ```
-  /crates/core        (플랫폼 독립 Rust 코어, wasm32 빌드 가능 유지)
-  /crates/raw         (RawDecoder trait + LibRaw 백엔드)
-  /crates/gpu         (wgpu 파이프라인, WGSL 셰이더)
-  /apps/spike         (Phase 0 전용 데모 앱 — 버릴 코드)
-  /docs               (project.md / roadmap / adr / state)
-  /assets/test-raw    (테스트 RAW 코퍼스, LFS 또는 외부 경로)
+  /crates/core        photo-core — 플랫폼 독립 코어 (wasm32 빌드 CI 강제)
+  /crates/raw         photo-raw  — RawDecoder 추상화 + 백엔드 (W2에 LibRaw 추가)
+  /crates/gpu         photo-gpu  — wgpu 파이프라인 (W4에 wgpu 추가)
+  /apps/spike         spike      — Phase 0 데모, 폐기 전제
+  /docs               plan / adr / state
+  /assets/test-raw    테스트 RAW 코퍼스 (파일 자체는 미커밋)
   ```
-- [ ] CI 구성: `fmt` + `clippy -D warnings` + `test`
-- [ ] **CI 매트릭스에 `windows-latest` 포함** — 출시 타겟이 Windows이므로 빌드 실패를 커밋 시점에 발견 (ADR-0001 D4-3)
-- [ ] `crates/core` wasm32 빌드 가능성 CI 검증 (플랫폼 독립 강제, ADR-0001 D4-1)
+- [x] CI 구성: `fmt` + `clippy -D warnings` + `test` + 릴리스 빌드
+- [x] **CI 매트릭스에 `windows-latest` 포함** (ADR-0001 D4-3) — 푸시 후 실제 통과 확인 필요
+- [x] `crates/core` wasm32 빌드 가능성 CI 검증 (플랫폼 독립 강제, ADR-0001 D4-1)
+- [ ] 첫 CI 실행에서 Windows 잡 통과 확인 (로컬 사전 검증 불가)
 - [ ] Tauri v2 빈 창 + wgpu 서피스에 단색 렌더링 성공
 
-**산출물**: 실행되는 빈 앱, 녹색 CI(Linux+Windows), ~~ADR-0001(개발 OS)~~ **완료**, ADR-0002(저장소 구조)
+**산출물**: 실행되는 빈 앱, 녹색 CI(Linux+Windows), ~~ADR-0001(개발 OS)~~ **완료**, ~~ADR-0002(저장소 구조)~~ **완료**
 
 ---
 
@@ -169,8 +170,8 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 
 | ID | 주제 | 시점 |
 |---|---|---|
-| ADR-0001 | 1차 개발 OS 및 기준 벤치마크 머신 | W1 |
-| ADR-0002 | 저장소/크레이트 구조 | W1 |
+| ~~ADR-0001~~ | ~~1차 개발 OS 및 기준 벤치마크 머신~~ | W1 — **완료** |
+| ~~ADR-0002~~ | ~~저장소/크레이트 구조~~ | W1 — **완료** |
 | ADR-0003 | LibRaw 라이선스 선택(CDDL) 및 배포 조건 | W2 |
 | ADR-0004 | RawDecoder 추상화 및 dcraw_process 미사용 원칙 | W2 |
 | ADR-0005 | 색 관리 기준 (scene-referred, 작업 색공간, 32bit float) | W4 |
@@ -212,7 +213,7 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 
 1. ~~1차 개발 OS 결정 → ADR-0001~~ ✅ **완료** (2026-09-02)
 2. **NVIDIA 드라이버 복구** (ADR-0001 부록 A) — 오너 직접 수행. GPU 관련 모든 작업의 선행 조건
-3. Rust 툴체인 설치 + 저장소 스캐폴딩 + CI 녹색화 (Linux/Windows 매트릭스) — GPU 불필요, 즉시 병행
+3. ~~Rust 툴체인 설치 + 저장소 스캐폴딩 + CI 녹색화~~ ✅ **완료** (2026-09-02, ADR-0002) — Windows 잡 통과만 확인 대기
 4. **LibRaw 라이선스 원문 검토** — 실패 시 이후 전부 무의미하므로 병렬 최우선. GPU 불필요
 5. RAW 테스트 코퍼스 수집 시작 (리드타임이 길어 W1부터 착수). GPU 불필요
 6. Tauri 창에 wgpu 단색 렌더링 (스택 실현 가능성 1차 확인) — **2번 완료 후**

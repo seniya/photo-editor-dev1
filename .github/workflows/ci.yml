@@ -1,0 +1,71 @@
+# CI — 로컬과 동일한 툴체인(rust-toolchain.toml)으로 검증한다.
+#
+# Linux에서 개발하고 Windows로 출시하는 구조이므로(ADR-0001), Windows 빌드 실패를
+# 프로젝트 후반이 아니라 커밋 시점에 발견하는 것이 이 워크플로의 핵심 목적이다.
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+# 같은 브랜치에 새 커밋이 오면 진행 중인 실행을 취소해 러너 시간을 아낀다.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # 경고를 오류로 승격. clippy와 별개로 rustc 경고도 막는다.
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # 포매팅은 OS와 무관하므로 한 번만 검사한다.
+  fmt:
+    name: 포매팅
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 툴체인 설치 (rust-toolchain.toml 기준)
+        run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo fmt --all --check
+
+  # 출시 타겟(Windows)과 개발 환경(Linux)을 모두 검증한다. ADR-0001 D4-3.
+  test:
+    name: 빌드·테스트 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: 툴체인 설치 (rust-toolchain.toml 기준)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: 테스트
+        run: cargo test --workspace --all-targets
+      - name: 릴리스 빌드
+        run: cargo build --workspace --release
+
+  # photo-core의 플랫폼 독립성을 강제한다. ADR-0001 D4-1.
+  #
+  # core가 OS API에 의존하기 시작하면 이 잡이 먼저 깨진다. 실행이 목적이 아니라
+  # "컴파일이 되는가"가 목적이므로 wasm 런타임은 설치하지 않는다.
+  core-platform-independence:
+    name: core wasm32 빌드 (플랫폼 독립 검증)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 툴체인 설치 (rust-toolchain.toml 기준)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32
+      - name: photo-core를 wasm32로 빌드
+        run: cargo build -p photo-core --target wasm32-unknown-unknown

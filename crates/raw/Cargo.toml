@@ -1,0 +1,14 @@
+[package]
+name = "photo-raw"
+description = "RAW 디코딩 계층 — RawDecoder 추상화와 백엔드 구현"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+photo-core.workspace = true
+
+# LibRaw FFI 바인딩은 W2에서 추가한다. 라이선스 검토(ADR-0003)가 끝나기 전에는
+# 의존성으로 넣지 않는다 — 검토 결과에 따라 디코더가 교체될 수 있다.

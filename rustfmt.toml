@@ -1,0 +1,3 @@
+# 포매팅 규칙 — CI에서 `cargo fmt --check`로 강제한다.
+edition = "2024"
+max_width = 100

@@ -1,0 +1,13 @@
+[package]
+name = "spike"
+description = "Phase 0 전용 검증 데모 앱 — 폐기 전제 코드"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+photo-core.workspace = true
+photo-gpu.workspace = true
+photo-raw.workspace = true
