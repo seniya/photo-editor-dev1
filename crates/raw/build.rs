@@ -155,3 +155,9 @@ fn libraw_link_deps(lib_dir: &std::path::Path) -> Vec<String> {
     }
     deps
 }
+
+#[cfg(not(feature = "libraw"))]
+fn main() {
+    // 피처가 꺼져 있으면 심을 컴파일하지 않는다. LibRaw 없이도 크레이트가 빌드되어야
+    // 하며(ADR-0004 D5), 트레이트 정의만으로도 상위 계층 개발이 가능하다.
+}
