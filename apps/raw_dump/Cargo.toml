@@ -9,4 +9,11 @@ publish.workspace = true
 
 [dependencies]
 photo-core.workspace = true
-photo-raw = { workspace = true, features = ["libraw"] }
+photo-raw.workspace = true
+
+[features]
+default = []
+# LibRaw 백엔드를 켠다. 이 도구는 백엔드 없이는 할 일이 없지만, 피처를 강제하면
+# 워크스페이스 전체 빌드(`cargo build --workspace`)가 LibRaw 설치를 요구하게 되어
+# ADR-0004 D5의 전제가 깨진다. 그래서 여기서도 선택형으로 둔다.
+libraw = ["photo-raw/libraw"]

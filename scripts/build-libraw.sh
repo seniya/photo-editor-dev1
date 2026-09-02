@@ -138,8 +138,19 @@ int main() {
 }
 CPPEOF
 
+# 링크 플래그는 LibRaw가 설치한 pkg-config 파일에서 가져온다. libjpeg 유무에 따라
+# 필요한 라이브러리가 달라지므로 손으로 나열하면 환경이 바뀔 때마다 깨진다.
+LINK_FLAGS="$(PKG_CONFIG_PATH="${PREFIX}/lib/pkgconfig" \
+    pkg-config --static --libs libraw 2>/dev/null || true)"
+if [[ -z "${LINK_FLAGS}" ]]; then
+    # pkg-config가 없거나 실패하면 최소 조합으로 되돌아간다.
+    LINK_FLAGS="-L${PREFIX}/lib -lraw -lz -lm"
+    echo "참고: pkg-config를 쓰지 못해 기본 링크 플래그를 사용합니다"
+fi
+
+# shellcheck disable=SC2086  # LINK_FLAGS는 여러 인자로 분리되어야 한다
 g++ -O2 -I "${PREFIX}/include" "${VERIFY_SRC}" -o "${WORK_DIR}/verify_caps" \
-    "${PREFIX}/lib/libraw.a" -lz -lm \
+    -L"${PREFIX}/lib" ${LINK_FLAGS} -lstdc++ -lm \
     || die "검증기 컴파일 실패"
 
 "${WORK_DIR}/verify_caps" || die "빌드 구성 검증 실패 — ADR-0003 D5 위반"

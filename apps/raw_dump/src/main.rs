@@ -13,11 +13,31 @@
 //! raw_dump <RAW 파일> [...]
 //! ```
 
-use std::path::Path;
+#![cfg_attr(not(feature = "libraw"), allow(unused))]
+
 use std::process::ExitCode;
 
+#[cfg(feature = "libraw")]
+use std::path::Path;
+
+#[cfg(feature = "libraw")]
 use photo_core::raw_frame::{CfaPattern, RawFrame};
+#[cfg(feature = "libraw")]
 use photo_raw::{BuildInfo, LibRawFile, RawDecoder};
+
+/// LibRaw 백엔드 없이 빌드된 경우의 진입점.
+///
+/// 이 도구는 백엔드가 있어야 의미가 있지만, 피처를 강제하면 워크스페이스 전체 빌드가
+/// LibRaw 설치를 요구하게 된다(ADR-0004 D5). 그래서 빌드는 되게 하고 실행 시 안내한다.
+#[cfg(not(feature = "libraw"))]
+fn main() -> ExitCode {
+    eprintln!("이 빌드에는 LibRaw 백엔드가 포함되어 있지 않습니다.");
+    eprintln!();
+    eprintln!("다음 순서로 다시 빌드하세요:");
+    eprintln!("  1) ./scripts/build-libraw.sh");
+    eprintln!("  2) cargo run -p raw_dump --features libraw --release -- <RAW 파일>");
+    ExitCode::FAILURE
+}
 
 /// 히스토그램 구간 수. 16비트 센서값을 이만큼으로 나눈다.
 const HISTOGRAM_BINS: usize = 16;
@@ -26,6 +46,7 @@ const HISTOGRAM_BINS: usize = 16;
 const BAR_WIDTH: usize = 40;
 
 /// CFA 패턴을 사람이 읽을 수 있는 문자열로 만든다.
+#[cfg(feature = "libraw")]
 fn describe_cfa(cfa: &CfaPattern) -> String {
     /// 색 하나를 한 글자로 줄인다.
     fn ch(c: photo_core::raw_frame::CfaColor) -> char {
@@ -56,6 +77,7 @@ fn describe_cfa(cfa: &CfaPattern) -> String {
 ///
 /// 유효 영역만 집계한다. 마진에 포함된 광학 블랙 영역은 실제 이미지가 아니어서,
 /// 함께 세면 히스토그램의 최저 구간이 부풀어 보인다.
+#[cfg(feature = "libraw")]
 fn histogram(frame: &RawFrame) -> [u64; HISTOGRAM_BINS] {
     let mut bins = [0u64; HISTOGRAM_BINS];
     let area = frame.metadata.active_area;
@@ -82,6 +104,7 @@ fn histogram(frame: &RawFrame) -> [u64; HISTOGRAM_BINS] {
 }
 
 /// 히스토그램을 막대 그래프로 출력한다.
+#[cfg(feature = "libraw")]
 fn print_histogram(bins: &[u64; HISTOGRAM_BINS]) {
     let max = bins.iter().copied().max().unwrap_or(0);
     if max == 0 {
@@ -105,6 +128,7 @@ fn print_histogram(bins: &[u64; HISTOGRAM_BINS]) {
 }
 
 /// 파일 한 장을 분석해 출력한다. 성공 여부를 반환한다.
+#[cfg(feature = "libraw")]
 fn dump_one(path: &Path) -> bool {
     println!("\n{}", "=".repeat(72));
     println!("파일: {}", path.display());
@@ -300,6 +324,7 @@ fn dump_one(path: &Path) -> bool {
 }
 
 /// 인자로 받은 RAW 파일들을 차례로 분석한다.
+#[cfg(feature = "libraw")]
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
