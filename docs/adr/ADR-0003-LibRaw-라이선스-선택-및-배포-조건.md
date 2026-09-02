@@ -88,8 +88,9 @@ LibRaw는 선택 컴포넌트를 켜면 **다른 라이선스가 유입된다.**
 
 | 컴포넌트 | 라이선스 | 결정 | 이유 |
 |---|---|---|---|
-| **RawSpeed** (`CFLAGS_RAWSPEED`) | **LGPL-2.1** | ❌ **비활성** | LGPL이 유입되면 CDDL 선택의 이점이 사라진다. `README.RawSpeed.txt`는 지원 버전이 "really outdated"이며 최신 버전은 "not stable enough for production"이라고도 적고 있어, 기능상 이점도 크지 않다 |
-| **demosaic packs** | GPL-2 / GPL-3 | ❌ **비활성** | 독점 배포와 양립 불가. 다만 실질적 위험은 낮다 — `README.demosaic-packs`에 따르면 0.19 이후 **폐기(abandoned)** 되어 기본 배포에 포함되지 않는다 |
+| **RawSpeed v1** (`CFLAGS_RAWSPEED`) | **LGPL-2.1** | ❌ **비활성** | LGPL이 유입되면 CDDL 선택의 이점이 사라진다. `README.RawSpeed.txt`는 지원 버전이 "really outdated"이며 최신 버전은 "not stable enough for production"이라고도 적고 있어, 기능상 이점도 크지 않다 |
+| **RawSpeed v3** (`LIBRAW_CAPS_RAWSPEED3`) | **LGPL-2.1** | ❌ **비활성** | 실측 중 발견한 항목. 0.22.2에는 `LIBRAW_CAPS_RAWSPEED3`와 `LIBRAW_CAPS_RAWSPEED_BITS`가 추가되어 있다. 실체는 `darktable-org/rawspeed`(LGPL-2.1)이므로 v1과 동일하게 배제한다. Huffman 압축 파일(CR2, NEF)에서 수십 % 빠르다는 이점이 있으나, `RawSpeed3/README.md`는 소스가 "constantly changing"이고 유지관리자가 서드파티 패치를 "extremely reluctant to accept" 한다고 밝혀 의존 위험이 크다 |
+| **demosaic packs** | GPL-2 / GPL-3 | ❌ **비활성** | 독점 배포와 양립 불가. 다만 실질적 위험은 없다고 확인됐다 — `README.demosaic-packs`에 따르면 0.19 이후 **폐기(abandoned)** 되었고, 실측 결과 0.22.2에는 `LIBRAW_CAPS_DEMOSAICSGPL2/3` **상수 자체가 존재하지 않는다** |
 | **Adobe DNG SDK** (`USE_DNGSDK`) | Adobe 자체 라이선스 | ⏸ **보류** | 8bit DNG·JpegXL 압축·Enhanced DNG 등 희귀 변종에만 필요. LibRaw 자체로 "most common DNG formats"를 처리한다. 필요성이 확인되면 별도 ADR로 라이선스를 검토한다 |
 | **GPR SDK** (`USE_GPRSDK`) | GoPro / Adobe 혼합 | ❌ **비활성** | GoPro GPR 파일은 제품 범위 밖이며, `USE_DNGSDK`를 선행 요구해 위험을 중첩시킨다 |
 | **OpenMP** (`--enable-openmp`, 기본 켜짐) | libgomp: GPLv3 + Runtime Exception | ❌ **비활성** | 주로 후처리(`dcraw_process`) 병렬화에 쓰이며, 우리는 후처리를 사용하지 않으므로 이득이 없다. Runtime Exception으로 배포는 가능하나 컴파일러별 조건을 따져야 하는 복잡도를 애초에 만들지 않는다 |
@@ -215,8 +216,8 @@ LibRaw가 제시하는 다른 선택지다. 정적 링크 시 LGPL-2.1 §6이 �
 |---|---|---|
 | 1 | `docs/legal/third-party-notices.md` 작성 | **완료** (본 ADR과 함께) |
 | 2 | LibRaw 0.22.2 소스 tarball 보관 및 공개 호스팅 위치 확정 | 첫 배포 전 |
-| 3 | 빌드 스크립트에 D5의 configure 옵션 고정 (`--disable-openmp --disable-lcms --disable-examples`) | W2 |
-| 4 | CI에서 `LibRaw::capabilities()`를 확인해 RawSpeed/DNGSDK/GPRSDK 미포함을 기계적으로 검증 | W2 |
+| 3 | 빌드 스크립트에 D5의 configure 옵션 고정 | **완료** — `scripts/build-libraw.sh` |
+| 4 | `LibRaw::capabilities()`로 RawSpeed/DNGSDK/GPRSDK 미포함을 기계적으로 검증 | **완료** — 빌드 스크립트에 내장, 위반 시 빌드 실패. CI 편입은 W2 잔여 |
 | 5 | `photo-raw`에 LibRaw FFI 바인딩 추가 (아래 §7 참조) | W2 |
 | 6 | 앱 내 라이선스 고지 화면 구현 | Phase 3~4 |
 | 7 | 상용 배포 전 변호사 검토 | Phase 4 이전 |
@@ -224,7 +225,62 @@ LibRaw가 제시하는 다른 선택지다. 정적 링크 시 LGPL-2.1 §6이 �
 
 ---
 
-## 7. 부록 — Rust 바인딩 후보 조사
+## 7. 실측 검증 결과 (2026-09-02, BENCH-A)
+
+라이선스 판단이 이론에 그치지 않도록, D5의 구성으로 실제 빌드하고 결과를 확인했다.
+
+### 7.1 빌드
+
+릴리스 tarball에는 `configure`가 이미 생성되어 있어 autotools가 필요 없었다. 정적 라이브러리 빌드에 성공했다.
+
+```
+소스   : https://www.libraw.org/data/LibRaw-0.22.2.tar.gz
+SHA256 : de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa
+구성   : --disable-openmp --disable-lcms --disable-examples --enable-static --disable-shared
+산출물 : libraw.a (10.9 MB)
+```
+
+이 체크섬은 CDDL 3.1의 소스 제공 의무 이행 시 배포한 바이너리와 소스의 동일성을 증명하는 값이므로 `scripts/build-libraw.sh`에 상수로 고정했다.
+
+### 7.2 `LibRaw::capabilities()` 실측
+
+```
+LibRaw 0.22.2-Release / capabilities=0x00000040 / cameras=1258
+
+  RAWSPEED       off   ← LGPL-2.1 유입 없음
+  RAWSPEED3      off   ← LGPL-2.1 유입 없음
+  RAWSPEED_BITS  off
+  DNGSDK         off   ← Adobe 라이선스 유입 없음
+  GPRSDK         off
+  X3FTOOLS       off
+  ZLIB           ON    ← zlib License (허용)
+  JPEG           off   ← libjpeg 미설치 상태
+```
+
+`capabilities`가 `0x40`(ZLIB 비트만)이라는 것은 **라이선스 위험 컴포넌트가 하나도 링크되지 않았음**을 바이너리 스스로 증명한 것이다. 문서나 기억이 아니라 산출물이 근거다.
+
+지원 카메라 1258종은 이 구성만으로도 `project.md`가 요구하는 커버리지의 출발점이 된다는 뜻이다. 실제 디코딩 성공 여부는 W3 카메라 매트릭스에서 검증한다.
+
+### 7.3 확인된 제약: libjpeg 부재
+
+현재 `JPEG=off`다. 개발 머신에 `libjpeg-dev`가 없어 configure가 `libjpeg not found` 경고를 냈다. 이로 인해 **손실 압축 DNG를 디코딩할 수 없다.**
+
+라이선스 문제는 아니다(IJG/BSD는 허용적). 그러나 W3 카메라 매트릭스의 필수 케이스에 "압축 DNG"가 포함되어 있어, W3 착수 전에 `libjpeg-dev`를 설치하고 재빌드해야 한다. 빌드 스크립트가 이 상태를 경고로 출력하도록 해 두었다.
+
+### 7.4 빌드 스크립트
+
+`scripts/build-libraw.sh`가 위 과정을 재현 가능하게 고정한다. 이 스크립트의 목적은 편의가 아니라 **준수**다.
+
+1. 버전과 SHA256을 상수로 고정하고 다운로드 후 체크섬을 검증한다
+2. D5의 configure 옵션을 적용한다 (RawSpeed/DNGSDK/GPRSDK 플래그는 아예 지정하지 않는다)
+3. 빌드 후 `LibRaw::capabilities()`를 읽어 금지 컴포넌트가 켜져 있으면 **빌드를 실패시킨다**
+4. CDDL 3.1 이행에 필요한 소스 경로와 체크섬을 출력한다
+
+3번이 R10(빌드 구성 실수로 인한 라이선스 오염)에 대한 실질적 대응이다. 사람이 기억해야 하는 규칙을 기계가 검사하는 규칙으로 바꿨다.
+
+---
+
+## 8. 부록 — Rust 바인딩 후보 조사
 
 W2의 다음 작업(FFI 바인딩)을 위해 crates.io를 조사한 결과다. **바인딩 크레이트의 라이선스는 LibRaw 자체의 라이선스와 별개**이므로 둘 다 확인해야 한다.
 

@@ -2,6 +2,10 @@
 /target/
 **/*.rs.bk
 
+# LibRaw 빌드 산출물 — scripts/build-libraw.sh 로 재생성한다.
+# 소스 tarball은 CDDL 3.1 이행을 위해 별도로 보존하되 저장소에 커밋하지 않는다.
+/vendor/
+
 # 테스트용 RAW 파일은 저작권·용량 문제로 저장소에 커밋하지 않는다.
 # (roadmap_01 W3 / R7 참조)
 /assets/test-raw/*

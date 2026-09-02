@@ -85,8 +85,11 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
   - 의무는 LibRaw 소스 호스팅·고지 5개 항목으로 한정. 아키텍처 변경 불필요
   - 선택 컴포넌트(RawSpeed=LGPL, demosaic packs=GPL, DNG SDK, GPR SDK, OpenMP, LCMS) 전부 비활성 결정
   - 산출물: [docs/legal/third-party-notices.md](../legal/third-party-notices.md)
-- [ ] 빌드 스크립트에 configure 옵션 고정 (`--disable-openmp --disable-lcms --disable-examples`)
-- [ ] CI에서 `LibRaw::capabilities()` 확인 — RawSpeed/DNGSDK/GPRSDK 미포함 기계적 검증
+- [x] 빌드 스크립트에 configure 옵션 고정 → `scripts/build-libraw.sh`
+- [x] `LibRaw::capabilities()` 검증을 빌드 스크립트에 내장 — 금지 컴포넌트 활성 시 빌드 실패
+- [x] LibRaw 0.22.2 정적 빌드 성공 — `capabilities=0x40`(ZLIB만), 지원 카메라 1258종
+- [ ] `libjpeg-dev` 설치 후 재빌드 — 현재 `JPEG=off`로 **손실 압축 DNG 디코딩 불가** (W3 필수 케이스에 영향)
+- [ ] 빌드 스크립트를 CI에 편입
 - [ ] LibRaw FFI 바인딩 최소 구현 — **`bindgen` 직접 생성 방향 권고** (ADR-0003 §7: 기존 크레이트는 LibRaw 0.20~0.21 기준으로 뒤처짐, 빌드 구성 통제 필요, `dcraw_process` 미노출 강제 필요)
 - [ ] `RawDecoder` trait 정의 — 디코더 교체 가능성을 인터페이스로 고정
   ```rust
@@ -190,7 +193,7 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 |---|---|---|---|
 | ~~R1~~ | ~~LibRaw CDDL 조건이 상용 배포에 부적합으로 판명~~ | ~~치명~~ → **해소** | ADR-0003으로 검증 완료 — CDDL-1.0은 파일 단위 카피레프트여서 정적 링크 + 독점 배포 가능. 잔여 과제는 소스 호스팅·고지 이행과 배포 전 변호사 검토 |
 | R2 | CR3 / Nikon HE 등 최신 포맷 미지원 | 높음 | W3에서 조기 발견. 브랜드별 지원 범위를 제품 약속에서 조정 |
-| R10 | 빌드 구성 실수로 라이선스 오염 (RawSpeed=LGPL, demosaic packs=GPL 활성화) | 중간 | 사람의 주의력에 맡기지 않는다. CI에서 `LibRaw::capabilities()`로 기계적 검증 (ADR-0003 후속 #4) |
+| R10 | 빌드 구성 실수로 라이선스 오염 (RawSpeed v1/v3=LGPL, DNGSDK/GPRSDK 활성화) | 중간 → **통제됨** | `scripts/build-libraw.sh`가 빌드 후 `LibRaw::capabilities()`를 읽어 금지 컴포넌트 활성 시 빌드를 실패시킨다. 잔여 과제는 이 스크립트의 CI 편입 |
 | R3 | wgpu 백엔드별 동작·성능 편차 (Metal vs D3D12 vs Vulkan) | **높음↑** | 개발은 Linux/Vulkan, 출시는 Windows/D3D12로 불일치(ADR-0001). W1부터 CI에 Windows 포함, W5에 실기 D3D12 측정 필수화. Metal은 Phase 0 범위 외 공백으로 명시 |
 | R4 | 60MP × 32bit float 메모리 폭증 | 중간 | 타일링을 W5로 앞당김. 필요 시 16bit float 검토 |
 | R5 | Tauri WebView ↔ GPU 서피스 합성 병목 | 중간 | W1에서 조기 확인. 실패 시 네이티브 창 직접 렌더링으로 전환 |
