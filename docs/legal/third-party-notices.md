@@ -1,0 +1,122 @@
+# 서드파티 고지 (Third-Party Notices) — 초안
+
+> 상태: **초안** · 최종 갱신: 2026-09-02 · 근거: [ADR-0003](../adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)
+>
+> 이 문서는 배포물에 포함될 고지문의 원본이다. 앱 내 라이선스 화면과 배포 패키지의
+> 고지 파일은 이 내용을 반영해야 한다. 의존성이 추가·변경될 때마다 갱신한다.
+>
+> ⚠️ 아직 제품에 LibRaw를 실제로 링크하지 않았다(W2 예정). 지금은 준수해야 할 항목을
+> 미리 확정해 두는 문서이며, 배포 시점에 실제 빌드 구성과 일치하는지 재확인해야 한다.
+
+---
+
+## 1. LibRaw
+
+**사용 버전**: 0.22.2
+**저작권**: Copyright (C) 2008-2025 LibRaw LLC (https://www.libraw.org, info@libraw.org)
+**수령 라이선스**: **COMMON DEVELOPMENT AND DISTRIBUTION LICENSE (CDDL) Version 1.0**
+
+LibRaw는 LGPL-2.1과 CDDL-1.0 중 하나를 선택해 사용할 수 있으며, 본 제품은 **CDDL-1.0을
+선택하여** 수령·사용한다.
+
+### 소스 코드 입수 안내 (CDDL 3.1 이행)
+
+CDDL-1.0 제3.1조에 따라, 본 제품에 포함된 LibRaw의 소스 코드를 CDDL-1.0 조건으로
+입수할 수 있다.
+
+- 소스 입수 URL: `(배포 전 확정 — ADR-0003 후속 조치 #2)`
+- 제공되는 것: 본 제품 빌드에 사용한 정확한 버전의 LibRaw 소스 전체 및 CDDL-1.0 사본
+- 수정 사항: `(LibRaw 파일을 수정한 경우 패치 목록을 여기에 기재. 수정하지 않는 것이 원칙 — ADR-0003 D4)`
+
+### 본 제품의 LibRaw 사용 범위
+
+LibRaw는 RAW 파일에서 다음을 추출하는 용도로만 사용한다.
+
+- 메타데이터 (카메라 모델, CFA 패턴, EXIF, 프리뷰 목록)
+- 임베디드 썸네일 JPEG
+- 센서 원시 데이터 및 캘리브레이션 정보 (black/white level, 화이트밸런스 계수, 컬러 매트릭스)
+
+데모자이킹·톤매핑 등 현상 처리는 본 제품의 자체 GPU 파이프라인이 수행하며, LibRaw의
+후처리 기능(`dcraw_process()`)은 사용하지 않는다.
+
+### 빌드 구성
+
+라이선스 정합성을 위해 아래 선택 컴포넌트를 **비활성**으로 빌드한다 (ADR-0003 D5).
+
+| 컴포넌트 | 상태 | 비활성 이유 |
+|---|---|---|
+| RawSpeed | 비활성 | LGPL-2.1 유입 방지 |
+| demosaic packs (GPL2/GPL3) | 비활성 | GPL 유입 방지 (0.19 이후 업스트림에서 폐기됨) |
+| Adobe DNG SDK | 비활성 | 별도 라이선스 검토 필요 |
+| GoPro GPR SDK | 비활성 | 제품 범위 밖, DNG SDK 선행 요구 |
+| OpenMP | 비활성 | 후처리 미사용으로 불필요 |
+| LCMS | 비활성 | 색 관리는 자체 파이프라인이 담당 |
+
+활성 의존성: zlib, libjpeg (또는 libjpeg-turbo) — 압축 DNG 디코딩에 필요.
+
+---
+
+## 2. LibRaw에 포함된 서드파티 코드
+
+LibRaw 배포물 자체가 아래 코드를 포함한다. 본 제품이 해당 기능을 호출하지 않더라도
+바이너리에 포함되어 배포되므로 저작자 표시 의무가 발생한다.
+
+### 2.1 dcraw
+
+LibRaw uses code from dcraw.c — Dave Coffin's raw photo decoder.
+dcraw.c is copyright 1997-2018 by Dave Coffin, dcoffin a cybercom o net.
+
+LibRaw는 dcraw.c의 RESTRICTED 코드를 사용하지 않는다.
+
+### 2.2 DCB demosaic / FBDD denoise
+
+Copyright (C) 2010, Jacek Gozdz (cuniek@kft.umcs.lublin.pl)
+Licensed under a BSD-like 3-clause license.
+
+### 2.3 X3F library (Foveon 파일 언팩)
+
+Copyright (c) 2010, Roland Karlsson (roland@proxel.se)
+All rights reserved.
+Licensed under a BSD-style license.
+
+### 2.4 Adobe DNG SDK 1.4 (일부 코드)
+
+Copyright (c) 2005 Adobe Systems Incorporated
+Licensed under the MIT license.
+
+---
+
+## 3. 압축 라이브러리
+
+### 3.1 zlib
+
+zlib License. 압축 DNG의 deflate 해제에 사용.
+`(배포 시 실제 사용 버전과 저작권 문구를 원문에서 확인해 기재)`
+
+### 3.2 libjpeg / libjpeg-turbo
+
+IJG License (libjpeg-turbo는 추가로 BSD-3-Clause). 손실 압축 DNG 디코딩에 사용.
+`(배포 시 실제 사용 버전과 저작권 문구를 원문에서 확인해 기재)`
+
+---
+
+## 4. Rust 크레이트
+
+`(W2 이후 확정. `cargo about` 또는 `cargo deny` 등으로 의존성 라이선스를 수집해 기재한다.
+현재 워크스페이스는 외부 크레이트 의존성이 없다.)`
+
+---
+
+## 5. 배포 전 체크리스트
+
+배포 패키지를 만들기 전 아래를 확인한다.
+
+- [ ] 본 문서의 내용이 실제 빌드 구성과 일치하는가
+- [ ] LibRaw 소스 입수 URL이 실제로 접근 가능한가 (CDDL 3.1)
+- [ ] 해당 릴리스에 사용한 LibRaw 소스 tarball을 보존했는가
+- [ ] 소스 배포물에 `LICENSE.CDDL` 사본이 포함되어 있는가
+- [ ] LibRaw 파일을 수정했다면 패치가 소스 배포에 포함되고 기여자 고지가 삽입되었는가 (CDDL 3.2, 3.3)
+- [ ] 앱 내 고지 화면에서 본 문서의 내용을 볼 수 있는가
+- [ ] `LibRaw::capabilities()` 확인 결과에 RawSpeed / DNGSDK / GPRSDK가 없는가
+- [ ] 새로 추가된 의존성 중 CDDL과 비호환(특히 GPL)인 것이 없는가
+- [ ] EULA 문구가 CDDL 3.4·3.5와 충돌하지 않는가 (변호사 검토 항목)

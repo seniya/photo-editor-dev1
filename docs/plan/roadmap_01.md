@@ -2,7 +2,7 @@
 
 > 작성일: 2026-09-02 · 최종 갱신: 2026-09-02 · 상위 문서: [project.md](./project.md) · 상태: **W1 진행 중**
 > 대상 기간: 6주 (W1~W6) · 목적: **본 개발 착수 여부를 판단할 근거를 만든다**
-> 진행 상황: W1 — ADR-0001·ADR-0002 완료, 스캐폴딩·CI(Linux+Windows) 녹색. 남은 항목은 **GPU 드라이버 복구 대기(블로커)**와 Tauri/wgpu 렌더링뿐
+> 진행 상황: W1 완료(GPU 의존 항목 제외) · W2 진행 중 — ADR-0001·0002·0003 완료, **R1(라이선스) 해소**. 남은 블로커는 **GPU 드라이버 복구**
 
 ---
 
@@ -80,9 +80,14 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 ### W2 — RAW 디코딩 & 라이선스 확정
 **목표: "RAW가 숫자로 들어온다"**
 
-- [ ] LibRaw 라이선스 원문(LGPL-2.1 / CDDL-1.0) 정독, 상용 배포 조건 정리 → **ADR (D4)**
-  - 확인 항목: CDDL 선택 절차, 소스 공개 범위, 정적/동적 링크 조건, 재배포 고지 의무
-- [ ] LibRaw FFI 바인딩 최소 구현 (직접 bindgen 또는 기존 크레이트 검증)
+- [x] LibRaw 라이선스 원문(LGPL-2.1 / CDDL-1.0) 정독, 상용 배포 조건 정리 → **[ADR-0003](../adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)** 완료 (**D4 달성**)
+  - 결론: **CDDL-1.0으로 정적 링크 + 독점 상용 배포 가능** → R1(치명) 해소
+  - 의무는 LibRaw 소스 호스팅·고지 5개 항목으로 한정. 아키텍처 변경 불필요
+  - 선택 컴포넌트(RawSpeed=LGPL, demosaic packs=GPL, DNG SDK, GPR SDK, OpenMP, LCMS) 전부 비활성 결정
+  - 산출물: [docs/legal/third-party-notices.md](../legal/third-party-notices.md)
+- [ ] 빌드 스크립트에 configure 옵션 고정 (`--disable-openmp --disable-lcms --disable-examples`)
+- [ ] CI에서 `LibRaw::capabilities()` 확인 — RawSpeed/DNGSDK/GPRSDK 미포함 기계적 검증
+- [ ] LibRaw FFI 바인딩 최소 구현 — **`bindgen` 직접 생성 방향 권고** (ADR-0003 §7: 기존 크레이트는 LibRaw 0.20~0.21 기준으로 뒤처짐, 빌드 구성 통제 필요, `dcraw_process` 미노출 강제 필요)
 - [ ] `RawDecoder` trait 정의 — 디코더 교체 가능성을 인터페이스로 고정
   ```rust
   /// RAW 파일에서 센서 원시 데이터와 캘리브레이션 정보를 추출한다.
@@ -172,7 +177,7 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 |---|---|---|
 | ~~ADR-0001~~ | ~~1차 개발 OS 및 기준 벤치마크 머신~~ | W1 — **완료** |
 | ~~ADR-0002~~ | ~~저장소/크레이트 구조~~ | W1 — **완료** |
-| ADR-0003 | LibRaw 라이선스 선택(CDDL) 및 배포 조건 | W2 |
+| ~~ADR-0003~~ | ~~LibRaw 라이선스 선택(CDDL) 및 배포 조건~~ | W2 — **완료** |
 | ADR-0004 | RawDecoder 추상화 및 dcraw_process 미사용 원칙 | W2 |
 | ADR-0005 | 색 관리 기준 (scene-referred, 작업 색공간, 32bit float) | W4 |
 | ADR-0006 | Phase 1 착수 Go/No-Go | W6 |
@@ -183,8 +188,9 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 
 | # | 리스크 | 영향 | 대응 |
 |---|---|---|---|
-| R1 | LibRaw CDDL 조건이 상용 배포에 부적합으로 판명 | 치명 | W2에 최우선 배치. 실패 시 rawler(LGPL 동적링크) 또는 자체 디코더 검토 |
+| ~~R1~~ | ~~LibRaw CDDL 조건이 상용 배포에 부적합으로 판명~~ | ~~치명~~ → **해소** | ADR-0003으로 검증 완료 — CDDL-1.0은 파일 단위 카피레프트여서 정적 링크 + 독점 배포 가능. 잔여 과제는 소스 호스팅·고지 이행과 배포 전 변호사 검토 |
 | R2 | CR3 / Nikon HE 등 최신 포맷 미지원 | 높음 | W3에서 조기 발견. 브랜드별 지원 범위를 제품 약속에서 조정 |
+| R10 | 빌드 구성 실수로 라이선스 오염 (RawSpeed=LGPL, demosaic packs=GPL 활성화) | 중간 | 사람의 주의력에 맡기지 않는다. CI에서 `LibRaw::capabilities()`로 기계적 검증 (ADR-0003 후속 #4) |
 | R3 | wgpu 백엔드별 동작·성능 편차 (Metal vs D3D12 vs Vulkan) | **높음↑** | 개발은 Linux/Vulkan, 출시는 Windows/D3D12로 불일치(ADR-0001). W1부터 CI에 Windows 포함, W5에 실기 D3D12 측정 필수화. Metal은 Phase 0 범위 외 공백으로 명시 |
 | R4 | 60MP × 32bit float 메모리 폭증 | 중간 | 타일링을 W5로 앞당김. 필요 시 16bit float 검토 |
 | R5 | Tauri WebView ↔ GPU 서피스 합성 병목 | 중간 | W1에서 조기 확인. 실패 시 네이티브 창 직접 렌더링으로 전환 |
@@ -214,6 +220,6 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 1. ~~1차 개발 OS 결정 → ADR-0001~~ ✅ **완료** (2026-09-02)
 2. **NVIDIA 드라이버 복구** (ADR-0001 부록 A) — 오너 직접 수행. GPU 관련 모든 작업의 선행 조건
 3. ~~Rust 툴체인 설치 + 저장소 스캐폴딩 + CI 녹색화~~ ✅ **완료** (2026-09-02, ADR-0002) — Windows 잡 통과만 확인 대기
-4. **LibRaw 라이선스 원문 검토** — 실패 시 이후 전부 무의미하므로 병렬 최우선. GPU 불필요
+4. ~~**LibRaw 라이선스 원문 검토**~~ ✅ **완료** (2026-09-02, ADR-0003) — CDDL-1.0 채택, R1 해소
 5. RAW 테스트 코퍼스 수집 시작 (리드타임이 길어 W1부터 착수). GPU 불필요
 6. Tauri 창에 wgpu 단색 렌더링 (스택 실현 가능성 1차 확인) — **2번 완료 후**
