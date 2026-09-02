@@ -10,5 +10,14 @@ publish.workspace = true
 [dependencies]
 photo-core.workspace = true
 
-# LibRaw FFI 바인딩은 W2에서 추가한다. 라이선스 검토(ADR-0003)가 끝나기 전에는
-# 의존성으로 넣지 않는다 — 검토 결과에 따라 디코더가 교체될 수 있다.
+[build-dependencies]
+# LibRaw 심(shim) 컴파일용. `libraw` 피처가 꺼져 있으면 빌드 스크립트가 아무 일도
+# 하지 않으므로 optional로 둔다.
+cc = { version = "1.2", optional = true }
+
+[features]
+default = []
+# LibRaw 백엔드를 활성화한다. 활성화하려면 먼저 `scripts/build-libraw.sh`로 LibRaw를
+# 빌드해야 한다. 기본값을 끈 이유는 CI와 신규 개발자의 `cargo build`가 외부 C++
+# 라이브러리 없이도 성공해야 하기 때문이다 (ADR-0004 D5).
+libraw = ["dep:cc"]

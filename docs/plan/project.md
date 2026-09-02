@@ -147,6 +147,7 @@ Phase 5  정식 출시        — v1.0
 - LibRaw는 순수 추출기로만 사용, dcraw_process 미사용
 - 1차 출시 타겟은 Windows, 1차 개발 OS는 Linux — 불일치를 CI 매트릭스와 W5 실기 측정으로 통제 (ADR-0001)
 - LibRaw를 **CDDL-1.0**으로 수령 — 정적 링크 + 독점 상용 배포 가능. 선택 컴포넌트(RawSpeed/demosaic packs/DNG SDK/GPR SDK/OpenMP/LCMS) 전부 비활성 (ADR-0003)
+- LibRaw는 **좁은 C ABI 심**을 통해서만 접근 — `dcraw_process()`가 심 헤더에 없어 호출 경로 자체가 존재하지 않는다 (ADR-0004)
 
 ### 미결정 (착수 전 확정 필요)
 | # | 항목 | 비고 |
@@ -155,7 +156,7 @@ Phase 5  정식 출시        — v1.0
 | ~~2~~ | ~~1차 개발 OS~~ | **확정** → Linux Mint 22.3 (Ubuntu 24.04 기반), 기준 머신 `BENCH-A` ([ADR-0001](../adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md)) |
 | 3 | 팀 구성 · 기간 · 예산 | 미확인 |
 | 4 | 수익 모델 | 영구 라이선스 권고, 확정 아님 |
-| 5 | RAW 디코더 최종 채택 | **라이선스 확정** → CDDL-1.0으로 상용 배포 가능 확인 ([ADR-0003](../adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)). 남은 조건은 W3 카메라 호환성 테스트 |
+| 5 | RAW 디코더 최종 채택 | **LibRaw 0.22.2 채택** — 라이선스(CDDL-1.0, ADR-0003)·호환성([camera-matrix.md](./camera-matrix.md)) 검증 완료. 단 **Nikon HE 미지원**이 확인되어 Phase 1에서 대응 방침 결정 필요 |
 | 6 | 제품명 / 브랜딩 | 미확인 |
 
 ---
@@ -169,7 +170,8 @@ Phase 5  정식 출시        — v1.0
 | RAW 디코더 조사 | LibRaw/rawler/RawSpeed 상세 비교 및 데이터 모델 |
 | 요구사항 정의서 (PRD) | 기능 요구사항, 페르소나, 미결정 사항 |
 | 프로젝트 로드맵 | Phase별 상세 일정, 리스크 관리 |
-| [roadmap_01.md](./roadmap_01.md) | **작성 완료** — Phase 0 기반 검증 6주 주차별 실행 계획 |
+| [roadmap_01.md](./roadmap_01.md) | Phase 0 기반 검증 6주 실행 계획 — W1~W3 완료 |
+| [camera-matrix.md](./camera-matrix.md) | **실측 카메라 호환성 매트릭스** — 5개 브랜드 6개 바디 검증 결과와 제약 |
 | [docs/adr/](../adr/) | 기술 결정 기록 (ADR-0001~0003 완료) |
 | [docs/legal/third-party-notices.md](../legal/third-party-notices.md) | 서드파티 고지 초안 — CDDL 3.1 이행 및 저작자 표시 |
 

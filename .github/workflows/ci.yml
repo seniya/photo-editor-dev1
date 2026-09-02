@@ -69,3 +69,41 @@ jobs:
           key: wasm32
       - name: photo-core를 wasm32로 빌드
         run: cargo build -p photo-core --target wasm32-unknown-unknown
+
+  # LibRaw 백엔드 경로를 검증한다.
+  #
+  # 기본 빌드는 `libraw` 피처가 꺼져 있어 백엔드 코드를 컴파일조차 하지 않는다
+  # (ADR-0004 D5). 그 경로의 회귀는 이 잡에서만 잡히므로 별도로 둔다.
+  #
+  # 빌드 스크립트가 LibRaw::capabilities()를 검사해 라이선스 금지 컴포넌트가
+  # 켜져 있으면 실패하므로, 이 잡은 라이선스 준수 검증도 겸한다 (ADR-0003 D5).
+  libraw-backend:
+    name: LibRaw 백엔드 (라이선스 준수 포함)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: 툴체인 설치 (rust-toolchain.toml 기준)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: libraw
+      - name: LibRaw 빌드 의존성 설치
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev libjpeg-dev
+      - name: LibRaw 캐시
+        id: libraw-cache
+        uses: actions/cache@v4
+        with:
+          path: vendor/libraw-install
+          # 스크립트가 바뀌면 버전이나 빌드 옵션이 바뀐 것이므로 캐시를 무효화한다.
+          key: libraw-${{ runner.os }}-${{ hashFiles('scripts/build-libraw.sh') }}
+      - name: LibRaw 빌드 (라이선스 검증 포함)
+        if: steps.libraw-cache.outputs.cache-hit != 'true'
+        run: ./scripts/build-libraw.sh
+      - name: clippy (libraw 피처)
+        run: cargo clippy -p photo-raw --features libraw --all-targets -- -D warnings
+      - name: 테스트 (libraw 피처)
+        # 코퍼스 RAW 파일은 저장소에 없으므로 해당 테스트는 스스로 건너뛴다.
+        # 여기서 검증하는 것은 백엔드가 빌드되고 링크되며 단위 테스트가 통과하는가다.
+        run: cargo test -p photo-raw --features libraw
+      - name: raw_dump 빌드
+        run: cargo build -p raw_dump --release

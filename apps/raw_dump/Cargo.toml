@@ -1,0 +1,12 @@
+[package]
+name = "raw_dump"
+description = "RAW 파일의 메타데이터와 히스토그램을 텍스트로 출력하는 진단 CLI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+photo-core.workspace = true
+photo-raw = { workspace = true, features = ["libraw"] }

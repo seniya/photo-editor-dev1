@@ -1,8 +1,8 @@
 # Roadmap 01 — Phase 0: 기반 검증 (Foundation Spike)
 
-> 작성일: 2026-09-02 · 최종 갱신: 2026-09-02 · 상위 문서: [project.md](./project.md) · 상태: **W1 진행 중**
+> 작성일: 2026-09-02 · 최종 갱신: 2026-09-03 · 상위 문서: [project.md](./project.md) · 상태: **W4 대기 (GPU 블로커)**
 > 대상 기간: 6주 (W1~W6) · 목적: **본 개발 착수 여부를 판단할 근거를 만든다**
-> 진행 상황: W1 완료(GPU 의존 항목 제외) · W2 진행 중 — ADR-0001·0002·0003 완료, **R1(라이선스) 해소**. 남은 블로커는 **GPU 드라이버 복구**
+> 진행 상황: **W1~W3 완료** (GPU 의존 항목과 libjpeg 항목 제외) — ADR-0001~0004 완료, R1·R7 해소, **R2 현실화(Nikon HE 미지원)**. 남은 블로커는 **GPU 드라이버 복구**
 
 ---
 
@@ -90,35 +90,30 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 - [x] LibRaw 0.22.2 정적 빌드 성공 — `capabilities=0x40`(ZLIB만), 지원 카메라 1258종
 - [ ] `libjpeg-dev` 설치 후 재빌드 — 현재 `JPEG=off`로 **손실 압축 DNG 디코딩 불가** (W3 필수 케이스에 영향)
 - [ ] 빌드 스크립트를 CI에 편입
-- [ ] LibRaw FFI 바인딩 최소 구현 — **`bindgen` 직접 생성 방향 권고** (ADR-0003 §7: 기존 크레이트는 LibRaw 0.20~0.21 기준으로 뒤처짐, 빌드 구성 통제 필요, `dcraw_process` 미노출 강제 필요)
-- [ ] `RawDecoder` trait 정의 — 디코더 교체 가능성을 인터페이스로 고정
-  ```rust
-  /// RAW 파일에서 센서 원시 데이터와 캘리브레이션 정보를 추출한다.
-  /// 데모자이킹·톤매핑은 이 계층의 책임이 아니다.
-  trait RawDecoder {
-      fn probe(path: &Path) -> Result<RawMetadata>;   // 카메라/CFA/EXIF
-      fn thumbnail(&self) -> Result<EmbeddedJpeg>;    // 그리드용 임베디드 JPEG
-      fn unpack(&self) -> Result<RawFrame>;           // 센서값 + black/white/WB/color matrix
-  }
-  ```
-- [ ] `RawFrame` 중립 데이터 모델 확정 (디코더 비종속)
-- [ ] **`dcraw_process()` 호출 금지**를 코드 레벨에서 강제 (래핑 시 미노출)
+- [x] LibRaw FFI 바인딩 최소 구현 → **좁은 C ABI 심(shim) 채택** ([ADR-0004](../adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md)). bindgen보다 나은 이유: `dcraw_process` 미노출을 구조로 강제, LibRaw 버전 변화를 한 파일에 가둠, libclang 의존성 제거
+- [x] `RawDecoder` trait 정의 + `LibRawFile` 백엔드 구현 (ADR-0004)
+- [x] `RawFrame` 중립 데이터 모델 **확정** — `RawMetadata`/`ActiveArea`/`CfaPattern`/`BlackLevel`/`ColorCalibration`/`ThumbnailFormat`. 실측 기반으로 필드 결정
+- [x] **`dcraw_process()` 호출 금지를 구조로 강제** — 심 헤더에 미선언이므로 Rust에서 호출 경로 자체가 없음
+- [x] `raw_dump` CLI 작성 및 코퍼스 6종 실행 검증
 
-**산출물**: `raw_dump` CLI (RAW → 메타데이터 + 히스토그램 텍스트 출력), ADR-0003(라이선스), ADR-0004(RawDecoder 추상화)
+**산출물**: `raw_dump` CLI, ~~ADR-0003(라이선스)~~ **완료**, ~~ADR-0004(RawDecoder 추상화)~~ **완료**
 
 ---
 
 ### W3 — 카메라 호환성 코퍼스
 **목표: "우리가 지원한다고 말할 수 있는 카메라 목록이 생긴다"**
 
-- [ ] 테스트 코퍼스 구성 — 최소 5개 브랜드 / 12개 이상 바디
-  - 필수 난이도 케이스: **Canon CR3**, **Nikon High Efficiency (HE/HE*)**, **Sony 최신 압축 ARW**, **Fujifilm X-Trans**, **압축 DNG**
-- [ ] 각 파일에 대해 자동 회귀 테스트 작성
-  - 디코딩 성공 / 해상도·CFA 패턴 일치 / black·white level 유효 / WB 계수 존재
-- [ ] 결과를 **지원 카메라 매트릭스** 표로 문서화 (성공 / 부분 / 실패 + 실패 원인)
-- [ ] 실패 케이스가 나오면 rawler·RawSpeed로 동일 파일 재시도해 비교 기록
+- [x] 테스트 코퍼스 구성 — **5개 브랜드 / 6개 바디** (목표 12개 바디에는 미달, Phase 1에서 확대)
+  - 출처: raw.pixls.us (전량 **CC0** — 재배포 조건 제약 없음, R7 해소)
+  - 확보: `./scripts/fetch-corpus.sh` · 체크섬: `assets/test-raw/manifest.toml`
+- [x] 각 파일에 대해 자동 회귀 테스트 작성 → `crates/raw/tests/corpus.rs` **8개 통과**
+  - 코퍼스가 없으면 스스로 건너뛴다 (CI에서 "빨간 것이 정상"인 상태를 만들지 않기 위함)
+- [x] 결과를 **지원 카메라 매트릭스**로 문서화 → [camera-matrix.md](./camera-matrix.md)
+- [x] Nikon HE 실패 원인 조사 — LibRaw가 압축을 디코딩하지 못함(태그 인식만). rawler에 실험적 지원 진행 중(dnglab #835)
+- [ ] `libjpeg-dev` 설치 후 재빌드 → **압축 DNG 케이스 검증** (현재 `JPEG=off`)
+- [ ] 바디 수를 12개 이상으로 확대
 
-**산출물**: `docs/plan/camera-matrix.md`, 자동 테스트 스위트
+**산출물**: ~~`docs/plan/camera-matrix.md`~~ **완료**, ~~자동 테스트 스위트~~ **완료**
 
 > ⚠️ RAW 샘플의 저작권·재배포 조건을 확인할 것. 저장소에 직접 커밋하지 말고 외부 경로 + 체크섬 관리 권장.
 
@@ -181,7 +176,7 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 | ~~ADR-0001~~ | ~~1차 개발 OS 및 기준 벤치마크 머신~~ | W1 — **완료** |
 | ~~ADR-0002~~ | ~~저장소/크레이트 구조~~ | W1 — **완료** |
 | ~~ADR-0003~~ | ~~LibRaw 라이선스 선택(CDDL) 및 배포 조건~~ | W2 — **완료** |
-| ADR-0004 | RawDecoder 추상화 및 dcraw_process 미사용 원칙 | W2 |
+| ~~ADR-0004~~ | ~~RawDecoder 추상화 및 dcraw_process 미사용 원칙~~ | W2 — **완료** |
 | ADR-0005 | 색 관리 기준 (scene-referred, 작업 색공간, 32bit float) | W4 |
 | ADR-0006 | Phase 1 착수 Go/No-Go | W6 |
 
@@ -192,13 +187,14 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 | # | 리스크 | 영향 | 대응 |
 |---|---|---|---|
 | ~~R1~~ | ~~LibRaw CDDL 조건이 상용 배포에 부적합으로 판명~~ | ~~치명~~ → **해소** | ADR-0003으로 검증 완료 — CDDL-1.0은 파일 단위 카피레프트여서 정적 링크 + 독점 배포 가능. 잔여 과제는 소스 호스팅·고지 이행과 배포 전 변호사 검토 |
-| R2 | CR3 / Nikon HE 등 최신 포맷 미지원 | 높음 | W3에서 조기 발견. 브랜드별 지원 범위를 제품 약속에서 조정 |
-| R10 | 빌드 구성 실수로 라이선스 오염 (RawSpeed v1/v3=LGPL, DNGSDK/GPRSDK 활성화) | 중간 → **통제됨** | `scripts/build-libraw.sh`가 빌드 후 `LibRaw::capabilities()`를 읽어 금지 컴포넌트 활성 시 빌드를 실패시킨다. 잔여 과제는 이 스크립트의 CI 편입 |
+| R2 | CR3 / Nikon HE 등 최신 포맷 미지원 | **높음 (현실화)** | **Nikon HE/HE* 디코딩 불가 확인** — LibRaw가 압축을 못 푼다(태그 인식만). CR3는 센서 디코딩은 되나 프리뷰가 H.265라 그리드 경로 별도 필요. 선택지와 대응은 [camera-matrix.md §3](./camera-matrix.md) |
+| R10 | 빌드 구성 실수로 라이선스 오염 (RawSpeed v1/v3=LGPL, DNGSDK/GPRSDK 활성화) | 중간 → **통제됨** | `scripts/build-libraw.sh`가 빌드 후 `LibRaw::capabilities()`를 검사해 위반 시 빌드 실패. 추가로 단위 테스트(`no_license_forbidden_components_are_linked`)와 CI 잡(`libraw-backend`)이 이중으로 검증 |
+| R11 | Nikon HE 미지원으로 Z8/Z9 사용자층 이탈 | **높음** | Phase 1 착수 시 대응 방침 결정. 선택지: 미지원 명시 / rawler 실험적 지원 채택(단 LGPL-2.1 재검토 필요) / TicoRAW 상용 라이선스 |
 | R3 | wgpu 백엔드별 동작·성능 편차 (Metal vs D3D12 vs Vulkan) | **높음↑** | 개발은 Linux/Vulkan, 출시는 Windows/D3D12로 불일치(ADR-0001). W1부터 CI에 Windows 포함, W5에 실기 D3D12 측정 필수화. Metal은 Phase 0 범위 외 공백으로 명시 |
 | R4 | 60MP × 32bit float 메모리 폭증 | 중간 | 타일링을 W5로 앞당김. 필요 시 16bit float 검토 |
 | R5 | Tauri WebView ↔ GPU 서피스 합성 병목 | 중간 | W1에서 조기 확인. 실패 시 네이티브 창 직접 렌더링으로 전환 |
 | R6 | 스파이크 코드가 그대로 제품 코드가 되어버림 | 중간 | `/apps/spike`는 폐기 전제로 격리. Phase 1은 재작성으로 시작 |
-| R7 | RAW 테스트 샘플 확보/저작권 문제 | 낮음 | 공개 샘플 사이트 + 팀 보유 파일 활용, 외부 경로 관리 |
+| ~~R7~~ | ~~RAW 테스트 샘플 확보/저작권 문제~~ | ~~낮음~~ → **해소** | raw.pixls.us의 CC0 샘플 사용. 파일은 미커밋, `manifest.toml`로 체크섬 관리 |
 | R8 | 개발 머신 GPU 드라이버 미작동 (SecureBoot MOK 미등록) | **치명(현재 발생 중)** | W1 선행 블로커로 지정. 복구 절차 ADR-0001 부록 A. 복구 전에는 성능 측정 일체 무효 |
 | R9 | `BENCH-A`의 VRAM 8GB로 60MP×32bit float 처리 시 메모리 부족 | 중간 | R4와 연동. 타일링 도입을 W5보다 앞당길 수 있음. 최저 사양 검증 관점에서는 이득 |
 
@@ -224,5 +220,5 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 2. **NVIDIA 드라이버 복구** (ADR-0001 부록 A) — 오너 직접 수행. GPU 관련 모든 작업의 선행 조건
 3. ~~Rust 툴체인 설치 + 저장소 스캐폴딩 + CI 녹색화~~ ✅ **완료** (2026-09-02, ADR-0002) — Windows 잡 통과만 확인 대기
 4. ~~**LibRaw 라이선스 원문 검토**~~ ✅ **완료** (2026-09-02, ADR-0003) — CDDL-1.0 채택, R1 해소
-5. RAW 테스트 코퍼스 수집 시작 (리드타임이 길어 W1부터 착수). GPU 불필요
-6. Tauri 창에 wgpu 단색 렌더링 (스택 실현 가능성 1차 확인) — **2번 완료 후**
+5. ~~RAW 테스트 코퍼스 수집~~ ✅ **완료** (CC0 샘플 6종, `scripts/fetch-corpus.sh`)
+6. Tauri 창에 wgpu 단색 렌더링 (스택 실현 가능성 1차 확인) — **2번(드라이버 복구) 완료 후**

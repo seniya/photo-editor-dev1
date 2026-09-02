@@ -1,0 +1,44 @@
+# 테스트 RAW 코퍼스 매니페스트
+#
+# 파일 자체는 저장소에 커밋하지 않는다(용량·저작권). 이 매니페스트가 어떤 파일을
+# 어디서 받아 무엇을 검증하는지 기록한다. `scripts/fetch-corpus.sh`가 이 목록을
+# 읽어 파일을 내려받고 체크섬을 확인한다.
+#
+# 출처: raw.pixls.us — 등록된 모든 샘플이 CC0(퍼블릭 도메인)로 배포되어 재배포·
+# 사용 조건에 제약이 없다. 이것이 이 사이트를 고른 이유다(roadmap_01 R7).
+
+[meta]
+source = "https://raw.pixls.us"
+license = "CC0-1.0"
+fetched = "2026-09-03"
+
+[[sample]]
+file = "Canon_EOS_R5m2_CRAW.CR3"
+sha256 = "b3c08a5c7a97299dfd58896a12b939e7b43ec78682761812524825e6e5d087be"
+bytes = 27527840
+
+[[sample]]
+file = "Nikon_Z8_high_efficiency.NEF"
+sha256 = "82df041542b8d328738443bb5ff3373b396e406ecc8cbe7dc3b35252790c53e7"
+bytes = 24384512
+
+[[sample]]
+file = "Nikon_Z8_lossless_14bit.NEF"
+sha256 = "c13a8675294456b9c979e6c1e556951654f35377b2870af2874bfb556f21ce40"
+bytes = 60842580
+
+[[sample]]
+file = "Sony_A1_lossless_compressed.ARW"
+sha256 = "4012536ee0f938d8c5c5e932bb7953a03134abbd9f3f4c664cb2526c1903d492"
+bytes = 81575280
+
+[[sample]]
+file = "Fujifilm_X-T50_xtrans.RAF"
+sha256 = "65c7c0972a040ff0cda02f9307cc4ca9e015c18abbeb7a6b564e3a57b62e8800"
+bytes = 87559168
+
+[[sample]]
+file = "Apple_iPhone12Pro.DNG"
+sha256 = "e91e77a4533ed7cce551d83330676ea5c47dd5e55fb38adda7819366afdbdfc2"
+bytes = 29195592
+
