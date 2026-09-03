@@ -176,9 +176,28 @@ cargo build -p develop --features libraw --release
 
 ### 🔴 이제 이것이 단독 최우선이다
 
-항목 1·3이 해소되면서 **Phase 1 Go 판정을 막고 있는 유일한 항목**이 되었다. Linux/Vulkan
-게이트는 통과했지만([phase0-benchmark.md](./plan/phase0-benchmark.md)) 그것은 개발 환경의
-숫자이고, 출시 환경의 숫자는 아직 없다.
+항목 1·3이 해소되면서 **Phase 1 Go 확정을 막고 있는 유일한 항목**이 되었다.
+[ADR-0006](./adr/ADR-0006-Phase-1-착수-판정.md)이 이것을 조건 **C1**으로 지정했다.
+
+Linux/Vulkan 게이트는 통과했지만([phase0-benchmark.md](./plan/phase0-benchmark.md)) 그것은
+개발 환경의 숫자이고, 출시 환경의 숫자는 아직 없다.
+
+**필요한 것은 성능 수치뿐이다.** D3D12에서 셰이더가 실행되고 같은 값을 내는 것은 이미
+CI가 매 커밋 검증한다(ADR-0006 §3.6). 남은 질문은 "하드웨어 D3D12에서 얼마나 빠른가"
+하나다.
+
+### 측정 방법
+
+```bash
+cargo build -p develop --features libraw --release
+.\target\release\develop.exe <RAW 파일> -o out.png --max-width 1600 --bench 50
+```
+
+출력의 `GPU` 줄과 `게이트 판정` 줄을 그대로 알려주면 된다. 어댑터가 소프트웨어면 코드가
+스스로 판정을 무효로 표시하므로, 잘못된 환경의 값이 판정에 섞이지 않는다.
+
+LibRaw 빌드가 부담이면 `--features libraw` 없이도 `photo-gpu` 테스트로 정확성은
+확인되지만, **성능 측정에는 RAW 디코딩이 필요하다.**
 
 ### 왜 필요한가
 
