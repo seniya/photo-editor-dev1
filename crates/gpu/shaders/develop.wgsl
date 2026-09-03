@@ -104,7 +104,21 @@ fn black_at(row: u32, col: u32, color: u32) -> f32 {
         let c = col % params.black_size.x;
         base = black_pattern[r * params.black_size.x + c];
     }
-    return base + params.black_per_channel[color];
+    // 벡터를 동적 인덱스로 읽지 않는다.
+    //
+    // Vulkan(SPIR-V)에서는 `params.black_per_channel[color]`가 통과하지만, D3D12의
+    // FXC 컴파일러는 벡터를 배열처럼 동적 접근하는 것을 거부한다("not natively
+    // addressable"). 출시 타겟이 Windows이므로(ADR-0001) 두 백엔드에서 모두
+    // 컴파일되는 형태로 써야 한다.
+    var offset = params.black_per_channel.x;
+    if color == COLOR_GREEN {
+        offset = params.black_per_channel.y;
+    } else if color == COLOR_BLUE {
+        offset = params.black_per_channel.z;
+    } else if color == COLOR_OTHER {
+        offset = params.black_per_channel.w;
+    }
+    return base + offset;
 }
 
 /// 센서 원시값을 읽어 블랙 차감과 정규화를 적용한다.
@@ -163,8 +177,18 @@ fn demosaic(row: u32, col: u32) -> vec3<f32> {
                 channel = COLOR_GREEN;
             }
 
-            sums[channel] = sums[channel] + value * weight;
-            weights[channel] = weights[channel] + weight;
+            // 누산을 마스크 곱으로 표현한다. `sums[channel] = ...` 형태는 D3D12의
+            // FXC 컴파일러가 거부한다 — 벡터 성분을 동적 인덱스로 **쓰는** 것은
+            // "not natively addressable" 오류가 되고, 루프 강제 언롤도 실패한다.
+            // Vulkan에서는 통과하므로 CI의 Windows 잡이 없었다면 실기 측정 시점에야
+            // 발견했을 문제다.
+            let mask = vec3<f32>(
+                select(0.0, 1.0, channel == COLOR_RED),
+                select(0.0, 1.0, channel == COLOR_GREEN),
+                select(0.0, 1.0, channel == COLOR_BLUE),
+            );
+            sums = sums + mask * (value * weight);
+            weights = weights + mask * weight;
         }
     }
 
