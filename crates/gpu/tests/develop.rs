@@ -231,6 +231,7 @@ fn exposure_doubles_linear_value() {
             &f,
             DevelopParams {
                 exposure_ev: 0.0,
+                contrast: 1.0,
                 scale: 1,
             },
             tile,
@@ -242,6 +243,7 @@ fn exposure_doubles_linear_value() {
             &f,
             DevelopParams {
                 exposure_ev: 1.0,
+                contrast: 1.0,
                 scale: 1,
             },
             tile,
@@ -481,6 +483,7 @@ fn scale_produces_decimated_output() {
             &f,
             DevelopParams {
                 exposure_ev: 0.0,
+                contrast: 1.0,
                 scale: 4,
             },
             Tile {
@@ -534,6 +537,7 @@ fn reused_targets_reflect_parameter_changes() {
 
     let params = DevelopParams {
         exposure_ev: 0.0,
+        contrast: 1.0,
         scale: 1,
     };
     let upload = pipeline.upload(ctx, &f, tile, 1).expect("센서 업로드");
@@ -554,6 +558,7 @@ fn reused_targets_reflect_parameter_changes() {
             &f.metadata,
             DevelopParams {
                 exposure_ev: 1.0,
+                contrast: 1.0,
                 ..params
             },
             &targets,
@@ -599,6 +604,7 @@ fn batched_tiles_match_individual_rendering() {
     ];
     let params = DevelopParams {
         exposure_ev: 0.3,
+        contrast: 1.0,
         scale: 1,
     };
 
@@ -625,4 +631,282 @@ fn batched_tiles_match_individual_rendering() {
             "타일 {i}의 일괄 렌더링 결과가 단일 렌더링과 달라졌다"
         );
     }
+}
+
+/// 0 이하의 대비는 항등(1.0)으로 보정되어야 한다.
+///
+/// 0이면 모든 입력이 한 점으로 접히고 음수는 계조가 뒤집힌다. 둘 다 사용자가 의도할
+/// 수 없는 결과이므로 셰이더에 넘기기 전에 막는다.
+///
+/// **이 테스트는 "기본값이 이전 파이프라인과 같다"를 뜻하지 않는다.** 색역 맞춤
+/// (`fit_to_gamut`)은 대비와 무관하게 항상 적용되므로, 하이라이트가 있는 이미지의
+/// 출력은 톤 곡선 도입 전과 다르다. 그것은 의도된 개선이다 —
+/// [`highlight_desaturates_instead_of_shifting_hue`] 참고.
+#[test]
+fn non_positive_contrast_is_coerced_to_identity() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 24;
+    let h = 24;
+    // 위치마다 다른 값. 균일한 데이터로는 곡선의 영향을 볼 수 없다.
+    let data: Vec<u16> = (0..w * h).map(|i| ((i * 7) % 1000) as u16).collect();
+    let f = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), 1000);
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    let identity = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                exposure_ev: 0.0,
+                contrast: 1.0,
+                scale: 1,
+            },
+            tile,
+        )
+        .expect("대비 1.0 현상");
+
+    for bad in [0.0f32, -1.0] {
+        let coerced = pipeline
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    exposure_ev: 0.0,
+                    contrast: bad,
+                    scale: 1,
+                },
+                tile,
+            )
+            .expect("현상");
+        assert_eq!(
+            identity, coerced,
+            "대비 {bad}은 항등(1.0)으로 보정되어야 한다"
+        );
+    }
+}
+
+/// 대비를 바꿔도 중성색은 중성으로 남아야 한다.
+///
+/// 톤 곡선을 휘도에만 걸고 채널 비율을 유지하므로, `r == g == b`인 입력은 같은 배수가
+/// 세 채널에 걸려 결과도 `r == g == b`가 된다. 이것이 색 측정의 E2a 판정이 톤 곡선과
+/// 무관하게 유지되는 근거이며, 채널별로 곡선을 걸었다면 깨진다.
+#[test]
+fn contrast_preserves_neutrality() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    // 여러 밝기의 균일 회색을 각각 현상한다. 항등 행렬과 중성 WB이므로 입력이
+    // 균일하면 출력도 중성이어야 한다.
+    for level in [80u16, 250, 500, 800, 990] {
+        let f = frame(
+            w,
+            h,
+            vec![level; (w * h) as usize],
+            BlackLevel::uniform(0, [0; 4]),
+            1000,
+        );
+        for contrast in [0.7f32, 1.0, 1.4, 2.0] {
+            let out = pipeline
+                .render_tile(
+                    ctx,
+                    &f,
+                    DevelopParams {
+                        exposure_ev: 0.0,
+                        contrast,
+                        scale: 1,
+                    },
+                    tile,
+                )
+                .expect("현상");
+            let center = ((8 * w + 8) * 4) as usize;
+            let (r, g, b) = (out[center], out[center + 1], out[center + 2]);
+            let spread = r.max(g).max(b) - r.min(g).min(b);
+            assert!(
+                spread <= 1,
+                "레벨 {level} 대비 {contrast}에서 중성이 깨졌다: {r},{g},{b}"
+            );
+        }
+    }
+}
+
+/// 대비를 올려도 명도 순서가 뒤집히지 않아야 한다.
+///
+/// 톤 곡선의 도함수가 항상 양수여서 엄격히 단조 증가한다는 성질을 실제 실행으로
+/// 확인한다. 뒤집히면 그레이 램프 판정(E2b)이 깨지고, 무엇보다 계조가 반전된 부분이
+/// 생긴다.
+#[test]
+fn contrast_preserves_tonal_order() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let levels = [50u16, 150, 300, 500, 700, 850, 999];
+
+    for contrast in [0.6f32, 1.0, 1.5, 2.5] {
+        let mut previous = -1i32;
+        for level in levels {
+            let f = frame(
+                w,
+                h,
+                vec![level; (w * h) as usize],
+                BlackLevel::uniform(0, [0; 4]),
+                1000,
+            );
+            let out = pipeline
+                .render_tile(
+                    ctx,
+                    &f,
+                    DevelopParams {
+                        exposure_ev: 0.0,
+                        contrast,
+                        scale: 1,
+                    },
+                    tile,
+                )
+                .expect("현상");
+            let center = ((8 * w + 8) * 4) as usize;
+            let value = i32::from(out[center + 1]);
+            assert!(
+                value > previous,
+                "대비 {contrast}에서 명도가 역전되었다: 레벨 {level} → {value} (이전 {previous})"
+            );
+            previous = value;
+        }
+    }
+}
+
+/// 대비와 무관하게 최대 입력은 흰색으로 가야 한다.
+///
+/// 곡선의 어깨 백색점을 "기울기 적용 후 입력 1.0이 도달하는 값"으로 잡았기 때문에
+/// 성립하는 성질이다. 이것이 깨지면 대비를 올릴 때마다 하이라이트가 타거나 회색으로
+/// 남는다.
+#[test]
+fn white_stays_white_across_contrast() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    // 화이트 레벨과 같은 값 = 선형 1.0.
+    let f = frame(
+        w,
+        h,
+        vec![1000u16; (w * h) as usize],
+        BlackLevel::uniform(0, [0; 4]),
+        1000,
+    );
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    for contrast in [0.6f32, 1.0, 1.5, 2.5] {
+        let out = pipeline
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    exposure_ev: 0.0,
+                    contrast,
+                    scale: 1,
+                },
+                tile,
+            )
+            .expect("현상");
+        let center = ((8 * w + 8) * 4) as usize;
+        assert_close(out[center + 1], 255, 1, &format!("대비 {contrast}의 흰색"));
+    }
+}
+
+/// 하이라이트가 포화될 때 **색상이 틀어지지 않고 흰색으로 수렴**해야 한다.
+///
+/// 이전에는 채널을 각각 1로 잘라냈다. 그러면 세 채널이 서로 다른 시점에 멈추므로
+/// 채널 비율이 깨져 하이라이트에 색이 낀다 — 밝은 하늘이 분홍빛이 되던 원인이다
+/// (ADR-0005 §4.5). 실측에서 Nikon Z 8의 하이라이트 픽셀 65.5%가 마젠타였다.
+///
+/// 지금은 목표 휘도의 회색 쪽으로 필요한 만큼만 섞으므로, 노출을 계속 올리면 색이
+/// **중성 흰색으로 수렴**한다. 그것을 값으로 고정한다.
+#[test]
+fn highlight_desaturates_instead_of_shifting_hue() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    // 빨강 화소만 밝고 나머지는 어두운 CFA 데이터. 데모자이킹 후 강하게 빨간 색이
+    // 되므로, 노출을 올리면 R이 먼저 범위를 넘는다.
+    let mut data = vec![120u16; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            // RGGB에서 (짝수 행, 짝수 열)이 빨강이다.
+            if y % 2 == 0 && x % 2 == 0 {
+                data[(y * w + x) as usize] = 980;
+            }
+        }
+    }
+    let f = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), 1000);
+    let center = ((8 * w + 8) * 4) as usize;
+
+    let mut previous_spread = u8::MAX;
+    for ev in [0.0f32, 1.0, 2.0, 3.0, 4.0] {
+        let out = pipeline
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    exposure_ev: ev,
+                    contrast: 1.0,
+                    scale: 1,
+                },
+                tile,
+            )
+            .expect("현상");
+        let (r, g, b) = (out[center], out[center + 1], out[center + 2]);
+        let spread = r.max(g).max(b) - r.min(g).min(b);
+
+        // 노출이 오를수록 채널 간 차이가 줄어야 한다 = 흰색으로 수렴한다.
+        assert!(
+            spread <= previous_spread,
+            "{ev}EV에서 채널 편차가 늘었다: {r},{g},{b} (편차 {spread}, 이전 {previous_spread})"
+        );
+        previous_spread = spread;
+    }
+
+    // 충분히 밝히면 거의 중성이어야 한다.
+    assert!(
+        previous_spread <= 8,
+        "고노출에서 중성 흰색으로 수렴해야 한다 (편차 {previous_spread})"
+    );
 }

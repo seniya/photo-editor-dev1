@@ -188,6 +188,7 @@ fn blit_matches_pipeline_output() {
     let f = frame(w, h, positional_data(w, h));
     let params = DevelopParams {
         exposure_ev: 0.0,
+        contrast: 1.0,
         scale: 1,
     };
 
@@ -286,6 +287,7 @@ fn blit_works_for_rgba_target() {
     };
     let params = DevelopParams {
         exposure_ev: 0.0,
+        contrast: 1.0,
         scale: 1,
     };
 

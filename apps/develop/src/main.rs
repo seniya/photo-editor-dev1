@@ -9,7 +9,8 @@
 //! ## 사용법
 //!
 //! ```text
-//! develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--max-width <픽셀>]
+//! develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]
+//!         [--max-width <픽셀>] [--bench <n>]
 //! ```
 
 #![cfg_attr(not(feature = "libraw"), allow(unused))]
@@ -60,6 +61,8 @@ struct Args {
     input: PathBuf,
     output: PathBuf,
     exposure_ev: f32,
+    /// 톤 곡선의 로그 공간 기울기. 1.0이면 곡선이 항등이다.
+    contrast: f32,
     /// 출력 폭 상한. 초과하면 GPU에서 정수 배수로 축소해 처리한다.
     max_width: Option<u32>,
     /// 지정하면 현상을 이 횟수만큼 반복해 지연 분포를 측정한다.
@@ -72,6 +75,7 @@ fn parse_args() -> Result<Args, String> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut exposure_ev = 0.0f32;
+    let mut contrast = 1.0f32;
     let mut max_width = None;
     let mut bench_iterations = None;
 
@@ -89,6 +93,16 @@ fn parse_args() -> Result<Args, String> {
                     .ok_or("--exposure 다음에 EV 값이 필요합니다")?
                     .parse()
                     .map_err(|_| "EV 값을 숫자로 해석할 수 없습니다".to_string())?;
+            }
+            "--contrast" => {
+                contrast = it
+                    .next()
+                    .ok_or("--contrast 다음에 기울기 값이 필요합니다")?
+                    .parse()
+                    .map_err(|_| "기울기를 숫자로 해석할 수 없습니다".to_string())?;
+                if contrast <= 0.0 {
+                    return Err("--contrast는 0보다 커야 합니다".to_string());
+                }
             }
             "--max-width" => {
                 max_width = Some(
@@ -126,6 +140,7 @@ fn parse_args() -> Result<Args, String> {
         input,
         output,
         exposure_ev,
+        contrast,
         max_width,
         bench_iterations,
     })
@@ -350,7 +365,7 @@ fn main() -> ExitCode {
         Err(msg) => {
             eprintln!("오류: {msg}\n");
             eprintln!(
-                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--max-width <픽셀>]"
+                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>] [--max-width <픽셀>] [--bench <n>]"
             );
             return ExitCode::FAILURE;
         }
@@ -429,10 +444,20 @@ fn main() -> ExitCode {
     };
     let params = DevelopParams {
         exposure_ev: args.exposure_ev,
+        contrast: args.contrast,
         scale,
     };
 
-    println!("\n현상       : 노출 {:+.2} EV", args.exposure_ev);
+    println!(
+        "\n현상       : 노출 {:+.2} EV / 대비 {:.2}{}",
+        args.exposure_ev,
+        args.contrast,
+        if (args.contrast - 1.0).abs() < 1e-6 {
+            " (항등 — 톤 곡선 없음)"
+        } else {
+            ""
+        }
+    );
     // 업로드와 상주 자원 생성은 한 번만 한다. 이후 PNG 저장과 계측이 같은 자원을
     // 재사용하므로, 45MP에서 87MB에 달하는 센서 업로드가 중복되지 않는다.
     let (plan, _uploads, targets) = match prepare(&ctx, &pipeline, &frame, params, true) {

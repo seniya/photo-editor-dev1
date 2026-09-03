@@ -47,6 +47,24 @@ const HALO: u32 = 2;
 pub struct DevelopParams {
     /// 노출 보정 (EV).
     pub exposure_ev: f32,
+    /// 톤 곡선의 로그 공간 기울기.
+    ///
+    /// 중간 회색(18% 반사율)을 축으로 대비를 조절한다. **1.0이면 곡선이 항등이 되어
+    /// 아무 일도 일어나지 않는다** — 색측정 기준선을 잡을 때의 상태가 그것이다.
+    ///
+    /// 기본값을 1.0으로 두는 이유는 그것이 **색채측정적으로 옳은 상태**이기 때문이다.
+    /// 18% 회색이 sRGB 중간 회색으로 정확히 가고, 그 이상의 곡선은 정확도가 아니라
+    /// 제품의 "룩"에 대한 선택이다. 기본 룩은 별도로 측정해 정한다
+    /// (roadmap_02 B1, docs/plan/color-accuracy.md).
+    ///
+    /// **주의**: 1.0이 톤 곡선을 항등으로 만들지만, 그것이 "출력이 이전과 같다"는 뜻은
+    /// 아니다. 범위를 넘는 색을 색상을 유지한 채 되돌리는 처리(셰이더의 `fit_to_gamut`)는
+    /// 이 값과 무관하게 항상 적용되며, 하이라이트가 있는 이미지의 출력을 바꾼다 —
+    /// 이전의 채널별 잘라내기가 하이라이트에 색을 끼게 만들던 것을 고친 것이다.
+    ///
+    /// 0 이하는 1.0으로 보정한다 — 0이면 모든 값이 한 점으로 접히고 음수는 계조가
+    /// 뒤집힌다.
+    pub contrast: f32,
     /// 출력 한 픽셀이 건너뛰는 센서 픽셀 수. 1이면 원본 해상도.
     ///
     /// 다중 해상도 파이프라인의 계층을 고르는 값이다. 화면 표시용 Preview는 보통
@@ -59,6 +77,7 @@ impl Default for DevelopParams {
     fn default() -> Self {
         Self {
             exposure_ev: 0.0,
+            contrast: 1.0,
             scale: 1,
         }
     }
@@ -68,6 +87,18 @@ impl DevelopParams {
     /// 유효한 축소 배율. 0이 들어와도 1로 보정한다.
     fn effective_scale(&self) -> u32 {
         self.scale.max(1)
+    }
+
+    /// 유효한 대비 기울기. 0 이하는 항등(1.0)으로 본다.
+    ///
+    /// 0이면 모든 입력이 한 점으로 접히고 음수는 계조가 뒤집힌다. 둘 다 사용자가
+    /// 의도할 수 없는 결과이므로 셰이더에 넘기기 전에 막는다.
+    fn effective_contrast(&self) -> f32 {
+        if self.contrast > 0.0 {
+            self.contrast
+        } else {
+            1.0
+        }
     }
 }
 
@@ -127,9 +158,13 @@ struct ShaderParams {
     source_size: [u32; 2],
 
     scale: u32,
+    contrast: f32,
     // WGSL 유니폼 구조체는 전체 크기가 16바이트의 배수여야 한다. Rust의
     // `#[repr(C)]`는 최대 정렬이 4라 그렇게 맞춰 주지 않으므로 직접 채운다.
-    _pad2: [u32; 3],
+    //
+    // `contrast`는 이 패딩에서 4바이트를 가져왔다. 전체 크기가 176바이트로 그대로여서
+    // 정렬 검사 테스트가 변경 없이 통과한다.
+    _pad2: [u32; 2],
 }
 
 /// 구조체를 바이트 슬라이스로 본다.
@@ -322,7 +357,8 @@ fn build_shader_params(
         source_origin: [target.source_origin.0, target.source_origin.1],
         source_size: [target.source_size.0, target.source_size.1],
         scale: params.effective_scale(),
-        _pad2: [0; 3],
+        contrast: params.effective_contrast(),
+        _pad2: [0; 2],
     }
 }
 
