@@ -1,0 +1,16 @@
+[package]
+name = "colorcheck"
+description = "현상 결과의 색 정확도를 컬러체커 차트로 측정하는 도구"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+photo-core.workspace = true
+# PNG 디코딩. MIT/Apache-2.0으로 CDDL 선택과 충돌하지 않는다 (ADR-0003).
+png = "0.18"
+# 차트 스펙과 기준값 파일 파싱. 둘 다 MIT/Apache-2.0.
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
