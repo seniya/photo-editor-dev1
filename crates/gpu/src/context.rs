@@ -6,6 +6,12 @@
 
 use std::fmt;
 
+/// 이 변수가 설정되면 GPU 어댑터 부재를 **건너뜀이 아니라 실패로** 처리한다.
+///
+/// [`GpuContext::for_tests`]가 읽는다. 드라이버를 설치한 CI 잡에서 설정해,
+/// 테스트가 조용히 건너뛴 채 초록색이 되는 것을 막는 용도다.
+pub const REQUIRE_GPU_ENV: &str = "PHOTO_REQUIRE_GPU";
+
 /// GPU 초기화 중 발생할 수 있는 오류.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GpuError {
@@ -190,6 +196,42 @@ impl GpuContext {
             self.max_buffer_size() / 1_048_576
         )
     }
+
+    /// 테스트에서 쓸 컨텍스트를 만든다. 어댑터가 없으면 `None`이다.
+    ///
+    /// ## 왜 이 함수가 라이브러리에 있는가
+    ///
+    /// "어댑터가 없으면 테스트를 건너뛴다"는 정책은 편리하지만 위험하다. **건너뛴
+    /// 테스트도 `ok`로 보고되므로, 셰이더가 한 번도 실행되지 않았는데 CI가 초록색인
+    /// 상태**를 만들 수 있다. 실제로 Windows 러너에서 D3D12 경로가 검증되고 있는지
+    /// CI 로그만으로는 확인할 수 없었다 — 통과와 건너뜀이 똑같이 보였기 때문이다.
+    ///
+    /// 그래서 `PHOTO_REQUIRE_GPU`가 설정된 환경에서는 어댑터 부재를 **실패로 바꾼다.**
+    /// 드라이버를 설치한 CI 잡에 이 변수를 주면, 그 잡의 초록색이 "건너뛰었다"가 아니라
+    /// "실행했고 통과했다"를 뜻하게 된다.
+    ///
+    /// 여러 테스트가 공유하므로 정책을 한곳에 두었다. 테스트마다 따로 판단하면 한 곳만
+    /// 빠뜨려도 같은 구멍이 다시 생긴다.
+    pub fn for_tests() -> Option<Self> {
+        match Self::new() {
+            Ok(ctx) => {
+                // `--nocapture`로 실행하면 CI 로그에 어떤 어댑터가 잡혔는지 남는다.
+                eprintln!("GPU 환경: {}", ctx.summary());
+                Some(ctx)
+            }
+            Err(GpuError::NoAdapter) => {
+                if std::env::var_os(REQUIRE_GPU_ENV).is_some() {
+                    panic!(
+                        "{REQUIRE_GPU_ENV}가 설정되었으나 GPU 어댑터를 찾을 수 없습니다. \
+                         드라이버가 설치된 환경에서만 이 변수를 설정하세요."
+                    );
+                }
+                eprintln!("건너뜀: GPU 어댑터가 없는 환경");
+                None
+            }
+            Err(e) => panic!("컨텍스트 생성 실패: {e}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -202,19 +244,13 @@ mod tests {
     /// "테스트가 빨간 것이 정상"인 상태가 만들어져 신호가 죽는다.
     #[test]
     fn context_reports_environment() {
-        let ctx = match GpuContext::new() {
-            Ok(c) => c,
-            Err(GpuError::NoAdapter) => {
-                eprintln!("건너뜀: GPU 어댑터가 없는 환경");
-                return;
-            }
-            Err(e) => panic!("컨텍스트 생성 실패: {e}"),
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
         };
 
         assert!(!ctx.adapter_name().is_empty());
         assert!(ctx.max_texture_dimension() >= 2048, "최소한의 텍스처 크기");
         assert!(!ctx.summary().is_empty());
-        eprintln!("GPU 환경: {}", ctx.summary());
     }
 
     /// 소프트웨어 어댑터에서는 성능 측정이 무효로 표시되어야 한다.

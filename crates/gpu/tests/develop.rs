@@ -24,19 +24,10 @@ static CONTEXT: std::sync::OnceLock<Option<GpuContext>> = std::sync::OnceLock::n
 
 /// 테스트용 컨텍스트를 얻는다. 어댑터가 없으면 `None`.
 fn context() -> Option<&'static GpuContext> {
-    CONTEXT
-        .get_or_init(|| match GpuContext::new() {
-            Ok(ctx) => {
-                eprintln!("GPU 환경: {}", ctx.summary());
-                Some(ctx)
-            }
-            Err(GpuError::NoAdapter) => {
-                eprintln!("건너뜀: GPU 어댑터가 없는 환경");
-                None
-            }
-            Err(e) => panic!("컨텍스트 생성 실패: {e}"),
-        })
-        .as_ref()
+    // 건너뛸지 실패할지의 정책은 라이브러리가 한곳에서 정한다
+    // ([`GpuContext::for_tests`] 참고). 여기서 따로 판단하면 CI에서 테스트가 조용히
+    // 건너뛴 채 초록색이 되는 구멍이 다시 생긴다.
+    CONTEXT.get_or_init(GpuContext::for_tests).as_ref()
 }
 
 /// 파이프라인도 한 번만 컴파일한다. 셰이더 컴파일은 저렴하지 않다.
