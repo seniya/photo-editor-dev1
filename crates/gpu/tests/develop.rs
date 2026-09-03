@@ -910,3 +910,150 @@ fn highlight_desaturates_instead_of_shifting_hue() {
         "고노출에서 중성 흰색으로 수렴해야 한다 (편차 {previous_spread})"
     );
 }
+
+/// 한 방향으로만 변하는 무채색 무늬는 **거의 정확히** 복원되어야 한다.
+///
+/// 방향성 데모자이킹의 핵심 성질이다. 세로로 균일한 무늬에서는 세로 방향 기울기가
+/// 0이므로 그 방향이 선택되고, 세로 이웃이 모두 같은 값이라 보간이 정확해진다.
+///
+/// 거리 가중 평균은 두 방향을 함께 섞으므로 이 경우에도 흐려진다. 실측에서 무채색
+/// 주파수 스윕의 PSNR이 15.4dB였는데 방향성 경로에서 **완전일치**가 되었다
+/// (docs/plan/demosaic-quality.md §6).
+#[test]
+fn directional_demosaic_reconstructs_one_dimensional_pattern() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 32u32;
+    let h = 16u32;
+    // 열마다 값이 다르고 행 방향으로는 균일한 무채색 무늬.
+    let mut data = vec![0u16; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            // 주기 8의 계단 무늬. 부드러운 경사보다 경계가 많아 더 어려운 입력이다.
+            let level = if (x / 4) % 2 == 0 { 250u16 } else { 750 };
+            data[(y * w + x) as usize] = level;
+        }
+    }
+    let f = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), 1000);
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    let out = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                exposure_ev: 0.0,
+                contrast: 1.0,
+                scale: 1,
+            },
+            tile,
+        )
+        .expect("현상");
+
+    // 가장자리는 되접기 때문에 위상이 달라질 수 있으므로 안쪽만 본다.
+    let mut worst = 0u8;
+    let mut worst_at = (0u32, 0u32);
+    for y in 4..h - 4 {
+        for x in 4..w - 4 {
+            let i = ((y * w + x) * 4) as usize;
+            let expected = if (x / 4) % 2 == 0 {
+                expected_byte(0.25)
+            } else {
+                expected_byte(0.75)
+            };
+            for c in 0..3 {
+                let d = out[i + c].abs_diff(expected);
+                if d > worst {
+                    worst = d;
+                    worst_at = (x, y);
+                }
+            }
+        }
+    }
+    assert!(
+        worst <= 2,
+        "1차원 무늬가 정확히 복원되지 않았다: 최대 오차 {worst} @ {worst_at:?}"
+    );
+}
+
+/// 세로 색 경계에서 **색이 옆으로 새지 않아야** 한다.
+///
+/// 녹색을 정확히 구해도 색차를 경계 양쪽에서 평균하면 색이 새어 나온다. 실측에서
+/// 유채색 막대의 경계 픽셀이 정답 (225,69,69) 자리에 (69,69,69)로 나왔고, 녹색은
+/// 전 구간 정확했으므로 원인이 색차 단계임이 드러났다. 녹색 유사도로 이웃을 가려내
+/// 고쳤으며(`green_guided_weight`), 그 성질을 값으로 고정한다.
+#[test]
+fn chroma_does_not_bleed_across_color_edge() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 32u32;
+    let h = 16u32;
+    // 왼쪽 절반은 빨강만, 오른쪽 절반은 녹색만 밝은 CFA 데이터.
+    //
+    // RGGB에서 (짝수 행, 짝수 열)=빨강, (짝수 행, 홀수 열)·(홀수 행, 짝수 열)=녹색,
+    // (홀수 행, 홀수 열)=파랑이다.
+    let mut data = vec![80u16; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let is_red = y % 2 == 0 && x % 2 == 0;
+            let is_green = (y % 2 == 0) != (x % 2 == 0);
+            let bright = if x < w / 2 { is_red } else { is_green };
+            if bright {
+                data[(y * w + x) as usize] = 900;
+            }
+        }
+    }
+    let f = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), 1000);
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let out = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                exposure_ev: 0.0,
+                contrast: 1.0,
+                scale: 1,
+            },
+            tile,
+        )
+        .expect("현상");
+
+    let at = |x: u32, y: u32, c: usize| -> u8 { out[(((y * w + x) * 4) + c as u32) as usize] };
+
+    // 경계에서 멀리 떨어진 곳은 각 영역의 성격이 뚜렷해야 한다.
+    // 왼쪽은 적색이 우세하고, 오른쪽은 녹색이 우세하다.
+    let y = h / 2;
+    assert!(
+        at(4, y, 0) > at(4, y, 1),
+        "왼쪽 영역은 적색이 우세해야 한다: {} vs {}",
+        at(4, y, 0),
+        at(4, y, 1)
+    );
+    assert!(
+        at(w - 5, y, 1) > at(w - 5, y, 0),
+        "오른쪽 영역은 녹색이 우세해야 한다: {} vs {}",
+        at(w - 5, y, 1),
+        at(w - 5, y, 0)
+    );
+
+    // 경계 바로 왼쪽에서도 적색 우세가 유지되어야 한다. 색이 새면 여기서 뒤집힌다.
+    let edge_left = w / 2 - 1;
+    assert!(
+        at(edge_left, y, 0) > at(edge_left, y, 1),
+        "경계 왼쪽에서 색이 새어 적녹이 뒤집혔다: R {} vs G {}",
+        at(edge_left, y, 0),
+        at(edge_left, y, 1)
+    );
+}

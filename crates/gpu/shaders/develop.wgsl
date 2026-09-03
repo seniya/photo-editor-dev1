@@ -146,6 +146,214 @@ fn linear_sample(row: u32, col: u32, color: u32) -> f32 {
     return clamp((raw - black) / span, 0.0, 1.0);
 }
 
+/// 좌표를 센서 범위 안으로 되접는다(mirror).
+///
+/// ## 왜 잘라내지 않고 되접는가
+///
+/// 2x2 베이어에서 `-x` 되접기와 `2(n-1)-x` 되접기는 모두 **좌표의 홀짝을 보존한다.**
+/// 따라서 되접힌 위치의 필터 색이 원래와 같아 CFA 위상이 어긋나지 않는다.
+///
+/// 단순히 잘라내면(clamp) 홀짝이 바뀌어 **경계에서 색이 뒤집힌다** — 빨강을 읽어야
+/// 하는 자리에서 녹색을 읽게 되기 때문이다. 오류가 나지 않고 조용히 틀리는 종류다.
+///
+/// X-Trans(6x6)에는 이 성질이 성립하지 않으므로 이 함수를 쓰지 않는다.
+fn mirror_coord(v: i32, n: i32) -> i32 {
+    var x = v;
+    if x < 0 {
+        x = -x;
+    }
+    if x >= n {
+        x = 2 * (n - 1) - x;
+    }
+    return clamp(x, 0, max(n - 1, 0));
+}
+
+/// 되접기를 적용해 그 위치의 필터 색에 해당하는 원시값을 읽는다.
+fn raw_mirrored(row: i32, col: i32) -> f32 {
+    let r = mirror_coord(row, i32(params.sensor_size.y));
+    let c = mirror_coord(col, i32(params.sensor_size.x));
+    return linear_sample(u32(r), u32(c), cfa_color_at(u32(r), u32(c)));
+}
+
+/// 베이어 격자에서 지정 위치의 녹색값을 구한다.
+///
+/// 녹색 위치면 원시값을 그대로 쓰고, 적/청 위치면 **방향성 보간**을 한다.
+///
+/// ## 방향을 고르는 이유
+///
+/// 이전 구현은 주변을 거리 가중 평균했다. 평탄면에서는 정확하지만 **경계를 가로질러
+/// 섞어 버린다.** 실측에서 사선 경계의 오차가 평탄면의 180배였다
+/// (docs/plan/demosaic-quality.md §6.2).
+///
+/// 경계를 가로지르지 않으려면 **경계가 뻗은 방향으로만** 보간해야 한다. 그 방향은
+/// 기울기가 작은 쪽이다. 그래서 가로·세로 각각의 기울기를 재고 작은 쪽을 고른다.
+///
+/// ## 곡률 보정 항
+///
+/// 단순히 녹색 이웃 둘을 평균하면 저역 통과 필터가 되어 해상력을 잃는다. 중심 채널
+/// (적 또는 청)의 **2차 미분**을 더해 그것을 보정한다.
+///
+/// ```text
+/// 가로 추정 = (G_좌 + G_우)/2 + (2C - C_좌좌 - C_우우)/4
+/// ```
+///
+/// 근거는 적·청·녹이 같은 장면을 보므로 **국소 곡률이 서로 비슷하다**는 점이다.
+/// 중심 채널에서 관측한 곡률을 녹색에 옮겨 쓰면 이웃 평균이 놓친 세부를 되살린다.
+/// `±2` 위치는 2x2 베이어에서 중심과 같은 색이므로 곡률을 직접 잴 수 있다.
+fn bayer_green(row: i32, col: i32) -> f32 {
+    let r = mirror_coord(row, i32(params.sensor_size.y));
+    let c = mirror_coord(col, i32(params.sensor_size.x));
+    let color = cfa_color_at(u32(r), u32(c));
+    if color != COLOR_RED && color != COLOR_BLUE {
+        return linear_sample(u32(r), u32(c), color);
+    }
+
+    let center = linear_sample(u32(r), u32(c), color);
+
+    let g_left = raw_mirrored(r, c - 1);
+    let g_right = raw_mirrored(r, c + 1);
+    let g_up = raw_mirrored(r - 1, c);
+    let g_down = raw_mirrored(r + 1, c);
+
+    let c_left = raw_mirrored(r, c - 2);
+    let c_right = raw_mirrored(r, c + 2);
+    let c_up = raw_mirrored(r - 2, c);
+    let c_down = raw_mirrored(r + 2, c);
+
+    let curve_h = 2.0 * center - c_left - c_right;
+    let curve_v = 2.0 * center - c_up - c_down;
+
+    // 기울기는 녹색 이웃의 차이와 중심 채널의 곡률을 함께 본다. 전자는 경계의 존재를,
+    // 후자는 세부의 급격함을 알려 준다.
+    let grad_h = abs(g_left - g_right) + abs(curve_h);
+    let grad_v = abs(g_up - g_down) + abs(curve_v);
+
+    let est_h = 0.5 * (g_left + g_right) + 0.25 * curve_h;
+    let est_v = 0.5 * (g_up + g_down) + 0.25 * curve_v;
+
+    // 기울기가 작은 방향이 경계를 가로지르지 않는 방향이다. 같으면 평균한다 —
+    // 평탄면이나 대각 경계에서 한쪽을 임의로 고르면 격자 무늬가 생긴다.
+    var green = 0.5 * (est_h + est_v);
+    if grad_h < grad_v {
+        green = est_h;
+    } else if grad_v < grad_h {
+        green = est_v;
+    }
+    return clamp(green, 0.0, 1.0);
+}
+
+/// 녹색 유사도가 이 값보다 가까우면 같은 물체로 본다 (선형 0~1 기준).
+///
+/// 0.02는 8비트로 약 5계조에 해당한다. 이보다 작게 잡으면 잡음에 흔들려 한 이웃만
+/// 극단적으로 신뢰하게 되고, 크게 잡으면 단순 평균에 가까워져 경계를 가로지른다.
+const GREEN_GUIDE_FLOOR: f32 = 0.02;
+
+/// 녹색 유사도로 가중치를 만든다.
+///
+/// ## 왜 녹색이 안내자인가
+///
+/// 녹색은 표본이 두 배 많고 방향성 보간으로 이미 정확히 구해 두었다. 따라서 **어느
+/// 이웃이 같은 물체에 속하는지**를 녹색이 알려 준다. 녹색이 크게 다른 이웃은 경계
+/// 반대편에 있는 것이다.
+///
+/// 이 보정이 필요한 이유는 실측이 알려 주었다. 색차를 그대로 평균했을 때 유채색
+/// 막대 경계에서 **적색이 옆 막대의 값으로 바뀌었다** — 정답 (225,69,69) 자리에
+/// (69,69,69)가 나왔다. 녹색은 전 구간 정확했으므로 원인이 색차 단계임이 분명했다.
+fn green_guided_weight(green_center: f32, green_neighbor: f32) -> f32 {
+    return 1.0 / (GREEN_GUIDE_FLOOR + abs(green_neighbor - green_center));
+}
+
+/// 대각 이웃에서 색차(색 − 녹색)를 녹색 유사도로 가중 평균한다.
+///
+/// 적/청 위치에서 **반대쪽 색**을 구할 때 쓴다. 대각 네 이웃이 그 색이다.
+///
+/// ## 왜 색 자체가 아니라 색차를 보간하는가
+///
+/// 적색값을 직접 보간하면 경계에서 크게 틀린다. 적색은 장면의 명암을 그대로 담아
+/// 급격히 변하기 때문이다. 반면 **색차 `R − G`는 훨씬 매끄럽다** — 명암 변화가 두
+/// 채널에 함께 나타나 상쇄되고, 남는 것은 물체의 색조뿐이다.
+///
+/// 그래서 매끄러운 색차를 보간한 뒤 이미 정확히 구한 녹색을 더해 되돌린다. 이것이
+/// 데모자이킹에서 색차를 쓰는 표준적인 이유다.
+fn bayer_diagonal_color_diff(row: i32, col: i32, green_center: f32) -> f32 {
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var dy = -1; dy <= 1; dy = dy + 2) {
+        for (var dx = -1; dx <= 1; dx = dx + 2) {
+            let rr = row + dy;
+            let cc = col + dx;
+            let g = bayer_green(rr, cc);
+            let w = green_guided_weight(green_center, g);
+            sum = sum + w * (raw_mirrored(rr, cc) - g);
+            weight = weight + w;
+        }
+    }
+    return sum / max(weight, 1e-6);
+}
+
+/// 축 방향 두 이웃에서 색차를 녹색 유사도로 가중 평균한다.
+///
+/// 녹색 위치에서 적/청을 구할 때 쓴다. 녹색 위치에서는 한 축이 적색, 다른 축이
+/// 청색이므로 축별로 따로 계산해야 한다.
+///
+/// 축은 CFA가 정하므로 방향을 고를 수 없다. 대신 **같은 축의 두 이웃 중 어느 쪽이
+/// 같은 물체인지**를 녹색으로 가려낸다.
+fn bayer_axis_color_diff(row: i32, col: i32, horizontal: bool, green_center: f32) -> f32 {
+    var a = vec2<i32>(row, col - 1);
+    var b = vec2<i32>(row, col + 1);
+    if !horizontal {
+        a = vec2<i32>(row - 1, col);
+        b = vec2<i32>(row + 1, col);
+    }
+
+    let ga = bayer_green(a.x, a.y);
+    let gb = bayer_green(b.x, b.y);
+    let wa = green_guided_weight(green_center, ga);
+    let wb = green_guided_weight(green_center, gb);
+    let da = raw_mirrored(a.x, a.y) - ga;
+    let db = raw_mirrored(b.x, b.y) - gb;
+    return (wa * da + wb * db) / max(wa + wb, 1e-6);
+}
+
+/// 2x2 베이어 전용 데모자이킹.
+///
+/// 녹색을 방향성 보간으로 먼저 구하고, 적·청은 색차를 보간해 되돌린다. 설계 근거는
+/// [`bayer_green`]과 [`bayer_diagonal_color_diff`]의 설명에 있다.
+fn demosaic_bayer(row: u32, col: u32) -> vec3<f32> {
+    let r = i32(row);
+    let c = i32(col);
+    let center_color = cfa_color_at(row, col);
+    let green = bayer_green(r, c);
+
+    var red = green;
+    var blue = green;
+
+    if center_color == COLOR_RED {
+        red = linear_sample(row, col, COLOR_RED);
+        blue = green + bayer_diagonal_color_diff(r, c, green);
+    } else if center_color == COLOR_BLUE {
+        blue = linear_sample(row, col, COLOR_BLUE);
+        red = green + bayer_diagonal_color_diff(r, c, green);
+    } else {
+        // 녹색 위치. 좌우가 한 색, 상하가 다른 색이다. 어느 축이 적색인지는 패턴에
+        // 따라 다르므로(RGGB/BGGR/GRBG/GBRG) 이웃의 필터 색을 직접 확인한다.
+        let horizontal_diff = bayer_axis_color_diff(r, c, true, green);
+        let vertical_diff = bayer_axis_color_diff(r, c, false, green);
+
+        let hr = mirror_coord(r, i32(params.sensor_size.y));
+        let hc = mirror_coord(c - 1, i32(params.sensor_size.x));
+        if cfa_color_at(u32(hr), u32(hc)) == COLOR_RED {
+            red = green + horizontal_diff;
+            blue = green + vertical_diff;
+        } else {
+            blue = green + horizontal_diff;
+            red = green + vertical_diff;
+        }
+    }
+
+    return vec3<f32>(clamp(red, 0.0, 1.0), green, clamp(blue, 0.0, 1.0));
+}
+
 /// 주변 표본을 가중 평균해 세 채널을 복원한다.
 ///
 /// 거리 제곱의 역수를 가중치로 쓰는 단순한 방식이다. 화질보다 동작을 우선하는
@@ -325,7 +533,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var rgb: vec3<f32>;
     if params.needs_demosaic == 1u {
-        rgb = demosaic(sensor_row, sensor_col);
+        if params.cfa_size.x == 2u && params.cfa_size.y == 2u {
+            // 2x2 베이어는 방향성 경로를 쓴다. 격자가 규칙적이라 "가로 또는 세로"라는
+            // 방향 선택이 성립하고, ±2 위치가 중심과 같은 색이라 곡률을 직접 잴 수 있다.
+            rgb = demosaic_bayer(sensor_row, sensor_col);
+        } else {
+            // X-Trans(6x6)는 두 전제가 모두 깨진다. 전용 경로가 필요하며(roadmap_02 C3)
+            // 그때까지 거리 가중 평균을 쓴다.
+            rgb = demosaic(sensor_row, sensor_col);
+        }
     } else {
         // CFA가 아닌 입력. 단일 채널을 그대로 회색으로 쓴다. 실제 다채널 입력
         // 경로는 Phase 1 과제다(ADR-0004 후속 #4).
