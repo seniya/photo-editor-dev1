@@ -138,6 +138,8 @@ Phase 5  정식 출시        — v1.0
 ```
 총 약 44주. Phase 0의 GPU 성능 게이트(<16ms) 통과 전에는 본 개발 착수하지 않음.
 
+> **현재 상태**: Phase 0의 W1~W5 완료. 개발 머신에서 GPU를 쓸 수 없어(외부 시스템, 드라이버 복구 불가) 소프트웨어 렌더링으로 파이프라인 정확성을 전부 검증하고 **성능 게이트 판정만 유예**했다([ADR-0005](../adr/ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)). 판정에는 하드웨어 GPU 환경이 필요하다([OWNER-ACTIONS](../OWNER-ACTIONS.md)).
+
 ---
 
 ## 8. 결정된 것 / 아직 열려있는 것
@@ -150,6 +152,7 @@ Phase 5  정식 출시        — v1.0
 - 1차 출시 타겟은 Windows, 1차 개발 OS는 Linux — 불일치를 CI 매트릭스와 W5 실기 측정으로 통제 (ADR-0001)
 - LibRaw를 **CDDL-1.0**으로 수령 — 정적 링크 + 독점 상용 배포 가능. 선택 컴포넌트(RawSpeed/demosaic packs/DNG SDK/GPR SDK/OpenMP/LCMS) 전부 비활성 (ADR-0003)
 - LibRaw는 **좁은 C ABI 심**을 통해서만 접근 — `dcraw_process()`가 심 헤더에 없어 호출 경로 자체가 존재하지 않는다 (ADR-0004)
+- GPU 파이프라인은 **헤드리스 + 타일 단위**로 동작 — 창 없이 오프스크린 렌더링하며, 업로드 크기가 타일에 비례해 센서 크기와 무관하다 (ADR-0005)
 
 ### 미결정 (착수 전 확정 필요)
 | # | 항목 | 비고 |
@@ -176,7 +179,8 @@ Phase 5  정식 출시        — v1.0
 | [camera-matrix.md](./camera-matrix.md) | **실측 카메라 호환성 매트릭스** — 5개 브랜드 6개 바디 검증 결과와 제약 |
 | [roadmap_02.md](./roadmap_02.md) | Phase 1 현상 엔진 10주 계획 (초안 — Phase 0 Go 판정 후 확정) |
 | [OWNER-ACTIONS.md](../OWNER-ACTIONS.md) | **오너 직접 조치 목록** — sudo·하드웨어·법률 검토 등 개발자가 수행할 수 없는 항목 |
-| [docs/adr/](../adr/) | 기술 결정 기록 (ADR-0001~0004 완료) |
+| [docs/adr/](../adr/) | 기술 결정 기록 (ADR-0001~0005 완료) |
+| [phase0-benchmark.md](./phase0-benchmark.md) | 성능 계측 리포트 — 소프트웨어 기준선, **게이트 판정 유예** |
 | [docs/legal/third-party-notices.md](../legal/third-party-notices.md) | 서드파티 고지 초안 — CDDL 3.1 이행 및 저작자 표시 |
 
 ---

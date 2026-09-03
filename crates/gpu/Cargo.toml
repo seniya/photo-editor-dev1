@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 photo-core.workspace = true
-
-# wgpu는 W4에서 추가한다. 개발 머신의 GPU 드라이버가 복구되기 전에는(roadmap_01 R8)
-# 실제 동작을 확인할 수 없어, 의존성만 넣어두면 검증되지 않은 코드가 쌓인다.
+# 헤드리스 GPU 컨텍스트와 셰이더 실행. 창(surface)을 쓰지 않으므로 윈도잉
+# 라이브러리는 필요하지 않다 — ADR-0005의 오프스크린 전략.
+wgpu = { version = "26", default-features = false, features = ["wgsl", "vulkan", "gles", "dx12", "metal"] }
+# wgpu의 비동기 API를 동기 코드에서 쓰기 위한 최소 executor.
+pollster = "0.4"

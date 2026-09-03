@@ -1,0 +1,514 @@
+//! 현상 파이프라인 실행 테스트.
+//!
+//! 합성 센서 데이터를 만들어 셰이더가 기대한 값을 내는지 확인한다. 실제 RAW 파일을
+//! 쓰지 않는 이유는 **기대값을 계산할 수 있어야** 검증이 되기 때문이다. 사진으로는
+//! "그럴듯해 보인다"까지만 확인할 수 있다.
+//!
+//! GPU 어댑터가 없는 환경에서는 건너뛴다. 소프트웨어 렌더러(llvmpipe)에서도
+//! 정확성 검증은 유효하다 — 같은 셰이더가 같은 산술을 수행하기 때문이다.
+//! 성능 수치만 무효하다(ADR-0005).
+
+use photo_core::raw_frame::{
+    ActiveArea, BlackLevel, BlackPattern, CfaColor, CfaPattern, ColorCalibration, RawFrame,
+    RawMetadata,
+};
+use photo_gpu::{DevelopParams, DevelopPipeline, GpuContext, GpuError, Tile};
+
+/// 프로세스당 하나만 만드는 공유 컨텍스트.
+///
+/// 테스트마다 컨텍스트를 만들면 소프트웨어 렌더러(llvmpipe)가 **크래시한다**
+/// (SIGSEGV). 여러 wgpu 디바이스를 동시에 들고 있는 상황을 견디지 못하는 것으로
+/// 보인다. 실제 애플리케이션도 컨텍스트를 하나만 만들 것이므로, 테스트도 같은
+/// 형태로 맞춰 두는 편이 현실을 반영한다.
+static CONTEXT: std::sync::OnceLock<Option<GpuContext>> = std::sync::OnceLock::new();
+
+/// 테스트용 컨텍스트를 얻는다. 어댑터가 없으면 `None`.
+fn context() -> Option<&'static GpuContext> {
+    CONTEXT
+        .get_or_init(|| match GpuContext::new() {
+            Ok(ctx) => {
+                eprintln!("GPU 환경: {}", ctx.summary());
+                Some(ctx)
+            }
+            Err(GpuError::NoAdapter) => {
+                eprintln!("건너뜀: GPU 어댑터가 없는 환경");
+                None
+            }
+            Err(e) => panic!("컨텍스트 생성 실패: {e}"),
+        })
+        .as_ref()
+}
+
+/// 파이프라인도 한 번만 컴파일한다. 셰이더 컴파일은 저렴하지 않다.
+static PIPELINE: std::sync::OnceLock<DevelopPipeline> = std::sync::OnceLock::new();
+
+/// 공유 파이프라인을 얻는다.
+fn pipeline(ctx: &GpuContext) -> &'static DevelopPipeline {
+    PIPELINE.get_or_init(|| DevelopPipeline::new(ctx))
+}
+
+/// RGGB 베이어 패턴.
+fn rggb() -> CfaPattern {
+    CfaPattern::Bayer([
+        CfaColor::Red,
+        CfaColor::Green,
+        CfaColor::Green,
+        CfaColor::Blue,
+    ])
+}
+
+/// 항등 색 변환 행렬 (카메라 색공간 = sRGB로 가정).
+///
+/// 색 변환을 항등으로 두면 데모자이킹과 레벨 처리만 따로 검증할 수 있다. 여러 단계를
+/// 한꺼번에 검증하려 하면 어디가 틀렸는지 알 수 없다.
+fn identity_matrix() -> [f32; 12] {
+    [
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0,
+    ]
+}
+
+/// 지정한 크기와 캘리브레이션으로 테스트 프레임을 만든다.
+fn frame(width: u32, height: u32, data: Vec<u16>, black: BlackLevel, white: u32) -> RawFrame {
+    let metadata = RawMetadata {
+        make: "Test".to_string(),
+        model: "Synthetic".to_string(),
+        sensor_width: width,
+        sensor_height: height,
+        active_area: ActiveArea {
+            left: 0,
+            top: 0,
+            width,
+            height,
+        },
+        cfa: rggb(),
+        colors: 3,
+        black_level: black,
+        white_level: white,
+        color: ColorCalibration {
+            camera_multipliers: [1.0, 1.0, 1.0, 1.0],
+            rgb_from_camera: identity_matrix(),
+        },
+        thumbnail: None,
+    };
+    RawFrame::new(metadata, data, width).expect("합성 프레임")
+}
+
+/// sRGB 전달 함수. 셰이더와 같은 식을 CPU에서 계산해 기대값을 만든다.
+fn linear_to_srgb(c: f32) -> f32 {
+    let x = c.clamp(0.0, 1.0);
+    if x <= 0.003_130_8 {
+        x * 12.92
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// 선형 값을 8비트 sRGB로 변환한다.
+fn expected_byte(linear: f32) -> u8 {
+    (linear_to_srgb(linear) * 255.0).round() as u8
+}
+
+/// 두 바이트 값이 허용 오차 안인지 확인한다.
+///
+/// GPU와 CPU의 부동소수 연산 순서가 달라 1~2 LSB 차이는 정상이다. 그보다 큰 차이는
+/// 로직 오류다.
+fn assert_close(actual: u8, expected: u8, tolerance: u8, what: &str) {
+    let diff = actual.abs_diff(expected);
+    assert!(
+        diff <= tolerance,
+        "{what}: 실제 {actual}, 기대 {expected} (차이 {diff} > 허용 {tolerance})"
+    );
+}
+
+/// 균일한 회색 센서는 균일한 회색으로 현상되어야 한다.
+///
+/// 모든 채널이 같은 값이면 데모자이킹 결과도 모든 채널이 같아야 한다. 이것이
+/// 깨지면 CFA 패턴 해석이나 가중 평균에 문제가 있다.
+#[test]
+fn uniform_sensor_produces_uniform_gray() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    // 블랙 512, 화이트 1536 → 값 1024는 정확히 중간(0.5)이다.
+    let w = 32;
+    let h = 32;
+    let f = frame(
+        w,
+        h,
+        vec![1024u16; (w * h) as usize],
+        BlackLevel::uniform(512, [0; 4]),
+        1536,
+    );
+
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let pixels = pipeline
+        .render_tile(ctx, &f, DevelopParams::default(), tile)
+        .expect("현상 성공");
+
+    assert_eq!(pixels.len(), (w * h * 4) as usize);
+    let expected = expected_byte(0.5);
+
+    // 가장자리는 표본이 줄어 값이 달라질 수 있으므로 안쪽만 검사한다.
+    for y in 4..h - 4 {
+        for x in 4..w - 4 {
+            let i = ((y * w + x) * 4) as usize;
+            assert_close(pixels[i], expected, 2, "R");
+            assert_close(pixels[i + 1], expected, 2, "G");
+            assert_close(pixels[i + 2], expected, 2, "B");
+            assert_eq!(pixels[i + 3], 255, "알파는 불투명이어야 한다");
+        }
+    }
+}
+
+/// 블랙 레벨 이하의 값은 검게 나와야 한다.
+///
+/// 차감 결과가 음수가 되는 경우를 0으로 클램프하지 않으면 이후 행렬 연산에서 색이
+/// 뒤집힌다.
+#[test]
+fn values_below_black_clamp_to_zero() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    // 센서값 300 < 블랙 512.
+    let f = frame(
+        w,
+        h,
+        vec![300u16; (w * h) as usize],
+        BlackLevel::uniform(512, [0; 4]),
+        16383,
+    );
+
+    let pixels = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams::default(),
+            Tile {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+        )
+        .expect("현상 성공");
+
+    for y in 2..h - 2 {
+        for x in 2..w - 2 {
+            let i = ((y * w + x) * 4) as usize;
+            assert_eq!(pixels[i], 0, "R이 0이어야 한다");
+            assert_eq!(pixels[i + 1], 0, "G가 0이어야 한다");
+            assert_eq!(pixels[i + 2], 0, "B가 0이어야 한다");
+        }
+    }
+}
+
+/// 노출 보정 +1 EV는 선형 값을 두 배로 만들어야 한다.
+#[test]
+fn exposure_doubles_linear_value() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    // 블랙 0, 화이트 1000, 값 250 → 선형 0.25.
+    let f = frame(
+        w,
+        h,
+        vec![250u16; (w * h) as usize],
+        BlackLevel::uniform(0, [0; 4]),
+        1000,
+    );
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    let base = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                exposure_ev: 0.0,
+                scale: 1,
+            },
+            tile,
+        )
+        .expect("기준 현상");
+    let brighter = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                exposure_ev: 1.0,
+                scale: 1,
+            },
+            tile,
+        )
+        .expect("+1EV 현상");
+
+    let center = ((8 * w + 8) * 4) as usize;
+    assert_close(base[center], expected_byte(0.25), 2, "기준 R");
+    assert_close(brighter[center], expected_byte(0.5), 2, "+1EV R");
+}
+
+/// 2D 블랙 패턴이 실제로 차감에 쓰여야 한다.
+///
+/// Leica·DJI·Fujifilm이 이 형태다(ADR-0004 §4.5). 이들은 **스칼라 블랙이 0**이면서
+/// 패턴에 실제 값을 담고 있어, 패턴을 무시하면 차감이 전혀 일어나지 않는다.
+///
+/// 검증 방식이 중요하다. "패턴 위치마다 결과가 다른가"로는 확인할 수 없다 —
+/// 데모자이킹이 반경 2의 표본을 평균하므로 2x2 패턴의 차이가 상쇄되어 균일한
+/// 결과가 나온다. 그래서 **같은 차감량을 스칼라로 준 경우와 결과가 일치하는지,
+/// 그리고 차감하지 않은 경우와는 다른지**를 본다.
+#[test]
+fn black_pattern_is_used_for_subtraction() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    let data = vec![1000u16; (w * h) as usize];
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    // (A) 스칼라 500으로 차감.
+    let scalar = frame(w, h, data.clone(), BlackLevel::uniform(500, [0; 4]), 1500);
+    // (B) 스칼라는 0이고 패턴 전부 500 — 실제 카메라(Leica/DJI)의 형태.
+    let patterned = frame(
+        w,
+        h,
+        data.clone(),
+        BlackLevel {
+            global: 0,
+            per_channel: [0; 4],
+            pattern: Some(BlackPattern::new(2, 2, vec![500; 4]).expect("2x2 패턴")),
+        },
+        1500,
+    );
+    // (C) 차감 없음 — 패턴이 무시되면 (B)가 이것과 같아진다.
+    let none = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), 1500);
+
+    let a = pipeline
+        .render_tile(ctx, &scalar, DevelopParams::default(), tile)
+        .expect("스칼라 현상");
+    let b = pipeline
+        .render_tile(ctx, &patterned, DevelopParams::default(), tile)
+        .expect("패턴 현상");
+    let c = pipeline
+        .render_tile(ctx, &none, DevelopParams::default(), tile)
+        .expect("무차감 현상");
+
+    let center = ((8 * w + 8) * 4) as usize;
+
+    // 패턴 결과는 같은 양을 스칼라로 준 결과와 일치해야 한다.
+    for ch in 0..3 {
+        assert_close(
+            b[center + ch],
+            a[center + ch],
+            2,
+            &format!("패턴 vs 스칼라 채널 {ch}"),
+        );
+    }
+
+    // 그리고 차감하지 않은 결과와는 분명히 달라야 한다.
+    // 1000/1500 = 0.667 vs (1000-500)/1000 = 0.5 → 8비트에서 큰 차이다.
+    let diff = b[center].abs_diff(c[center]);
+    assert!(
+        diff > 10,
+        "패턴이 차감에 쓰이지 않았다 — 무차감 결과와 거의 같다 (차이 {diff})"
+    );
+}
+
+/// 타일이 달라도 같은 좌표의 결과가 같아야 한다.
+///
+/// 타일 경계에서 이음선이 생기지 않는다는 것을 보장한다. 데모자이킹이 타일 밖
+/// 표본을 읽어야 하므로, 이 성질이 깨지면 전체 이미지를 조립할 수 없다.
+#[test]
+fn tiling_produces_seamless_result() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 32;
+    let h = 32;
+    // 위치마다 값이 다른 데이터. 균일한 데이터로는 이음선을 발견할 수 없다.
+    let data: Vec<u16> = (0..w * h).map(|i| ((i * 37) % 1024) as u16).collect();
+    let f = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), 1023);
+
+    // 전체를 한 번에.
+    let whole = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams::default(),
+            Tile {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+        )
+        .expect("전체 현상");
+
+    // 오른쪽 아래 16x16 타일만.
+    let quadrant = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams::default(),
+            Tile {
+                x: 16,
+                y: 16,
+                width: 16,
+                height: 16,
+            },
+        )
+        .expect("타일 현상");
+
+    for ty in 0..16u32 {
+        for tx in 0..16u32 {
+            let ti = ((ty * 16 + tx) * 4) as usize;
+            let wi = (((ty + 16) * w + (tx + 16)) * 4) as usize;
+            for c in 0..3 {
+                assert_eq!(
+                    quadrant[ti + c],
+                    whole[wi + c],
+                    "타일 ({tx},{ty}) 채널 {c}에서 이음선"
+                );
+            }
+        }
+    }
+}
+
+/// 텍스처 한계를 넘는 센서도 **작은 타일로는 처리할 수 있어야** 한다.
+///
+/// 타일 + 여유분만 업로드하므로 센서 전체 크기는 제약이 아니다. 이것이 부분 업로드로
+/// 바꾼 이유다 — Leica SL2(센서 폭 8424)가 소프트웨어 렌더러의 한계 8192를 넘어
+/// 현상 자체가 실패했었다.
+#[test]
+fn oversized_sensor_works_with_small_tiles() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let limit = ctx.max_texture_dimension();
+    // 한계를 넘는 폭. 높이를 작게 두어 메모리를 아낀다.
+    let w = limit + 200;
+    let h = 8;
+    let data: Vec<u16> = (0..(w * h)).map(|i| (i % 1024) as u16).collect();
+    let f = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), 1023);
+
+    // 센서 오른쪽 끝의 타일. 한계를 넘는 좌표에서도 동작해야 한다.
+    let tile = Tile {
+        x: w - 64,
+        y: 0,
+        width: 64,
+        height: h,
+    };
+    let pixels = pipeline
+        .render_tile(ctx, &f, DevelopParams::default(), tile)
+        .expect("작은 타일은 센서 크기와 무관하게 처리되어야 한다");
+
+    assert_eq!(pixels.len(), (64 * h * 4) as usize);
+    // 알파가 채워졌다는 것은 셰이더가 실제로 실행되었다는 뜻이다.
+    assert!(pixels.chunks(4).all(|p| p[3] == 255));
+}
+
+/// 타일 자체가 텍스처 한계를 넘으면 분명한 오류를 내야 한다.
+///
+/// 조용히 잘린 이미지를 내는 것보다 실패하는 편이 낫다. 호출 측은 타일 크기를
+/// 줄여 다시 시도할 수 있다.
+#[test]
+fn oversized_tile_reports_limit_error() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let limit = ctx.max_texture_dimension();
+    let w = limit + 200;
+    let h = 4;
+    let f = frame(
+        w,
+        h,
+        vec![0u16; (w * h) as usize],
+        BlackLevel::uniform(0, [0; 4]),
+        1023,
+    );
+
+    // 타일 폭이 한계를 넘는다.
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: limit + 100,
+        height: h,
+    };
+    let err = pipeline
+        .render_tile(ctx, &f, DevelopParams::default(), tile)
+        .unwrap_err();
+
+    match err {
+        GpuError::ExceedsLimits { limit: l, .. } => assert_eq!(l, limit),
+        other => panic!("한계 초과 오류를 기대했다: {other:?}"),
+    }
+}
+
+/// 축소 배율이 출력 크기와 표본 위치에 반영되어야 한다.
+///
+/// 다중 해상도 파이프라인의 Preview 계층이 이 경로다. 슬라이더 응답성을 책임지는
+/// 것은 전체 해상도가 아니라 화면 크기의 Preview이므로, 성능 게이트의 실제 대상이
+/// 여기다.
+#[test]
+fn scale_produces_decimated_output() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 64;
+    let h = 64;
+    // 왼쪽 절반은 어둡고 오른쪽 절반은 밝은 데이터. 축소해도 구조가 유지되어야 한다.
+    let data: Vec<u16> = (0..w * h)
+        .map(|i| if (i % w) < w / 2 { 100u16 } else { 900u16 })
+        .collect();
+    let f = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), 1000);
+
+    // 배율 4 → 출력 16x16.
+    let out = 16u32;
+    let pixels = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                exposure_ev: 0.0,
+                scale: 4,
+            },
+            Tile {
+                x: 0,
+                y: 0,
+                width: out,
+                height: out,
+            },
+        )
+        .expect("축소 현상");
+
+    assert_eq!(pixels.len(), (out * out * 4) as usize);
+
+    // 출력 왼쪽은 어둡고 오른쪽은 밝아야 한다. 축소가 좌표를 잘못 매핑하면 이
+    // 구조가 무너진다.
+    let left = pixels[((8 * out + 2) * 4) as usize];
+    let right = pixels[((8 * out + 13) * 4) as usize];
+    assert!(
+        right > left + 40,
+        "축소 후 밝기 구조가 유지되지 않았다: 왼쪽 {left}, 오른쪽 {right}"
+    );
+}

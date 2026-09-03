@@ -19,8 +19,17 @@
 //! 개발 머신의 GPU 드라이버 복구(roadmap_01 R8)가 선행되어야 한다. 드라이버가 없는
 //! 상태에서 작성한 GPU 코드는 검증할 수 없으므로 의도적으로 비워 둔다.
 
-#![forbid(unsafe_code)]
+// GPU 버퍼에 POD를 올릴 때 바이트 변환이 필요하다. 각 unsafe 블록은 SAFETY
+// 주석으로 근거를 남기며, unsafe 함수 안에서도 블록을 생략할 수 없게 한다.
+#![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
+
+pub mod context;
+pub mod develop;
+pub mod tiling;
+
+pub use context::{AdapterClass, GpuContext, GpuError};
+pub use develop::{DevelopParams, DevelopPipeline, SensorUpload, Tile};
 
 /// 파이프라인이 처리하는 해상도 계층.
 ///

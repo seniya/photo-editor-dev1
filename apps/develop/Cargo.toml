@@ -1,0 +1,21 @@
+[package]
+name = "develop"
+description = "RAW를 GPU로 현상해 PNG로 저장하는 Phase 0 검증 도구"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+photo-core.workspace = true
+photo-gpu.workspace = true
+photo-raw.workspace = true
+# PNG 인코딩. MIT/Apache-2.0으로 CDDL 선택과 충돌하지 않는다.
+png = "0.18"
+
+[features]
+default = []
+# LibRaw 백엔드가 있어야 실제 RAW를 읽을 수 있다. 기본을 끈 이유는 ADR-0004 D5와
+# 같다 — 워크스페이스 전체 빌드가 외부 C++ 라이브러리를 요구해서는 안 된다.
+libraw = ["photo-raw/libraw"]
