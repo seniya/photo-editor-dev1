@@ -12,7 +12,7 @@
 //! 그래서 이 계층은 **타일 하나를 처리하는 것**을 기본 단위로 삼고, 전체 이미지는
 //! 호출 측이 타일을 순회해 조립한다.
 
-use photo_core::raw_frame::{CfaColor, CfaPattern, RawFrame};
+use photo_core::raw_frame::{CfaColor, CfaPattern, RawFrame, RawMetadata};
 
 use crate::context::{GpuContext, GpuError};
 
@@ -194,6 +194,115 @@ impl SensorUpload {
     /// 업로드에 쓰인 GPU 메모리 (바이트). 예산 관리와 진단용이다.
     pub fn byte_size(&self) -> u64 {
         u64::from(self.size.0) * u64::from(self.size.1) * 2
+    }
+}
+
+/// 타일 하나에 대응하는 상주 GPU 자원.
+struct TileTarget {
+    /// 렌더 대상. `x`/`y`는 센서 좌표, `width`/`height`는 출력 픽셀 수다.
+    tile: Tile,
+    output: wgpu::Texture,
+    /// 프레임마다 내용만 덮어쓰는 유니폼 버퍼.
+    params: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// 이 타일이 참조하는 센서 업로드 영역의 좌상단.
+    source_origin: (u32, u32),
+    /// 이 타일이 참조하는 센서 업로드 영역의 크기.
+    source_size: (u32, u32),
+}
+
+/// 한 프레임을 반복 렌더링하기 위한 상주 GPU 자원.
+///
+/// ## 왜 자원을 들고 있어야 하는가
+///
+/// 슬라이더를 끄는 동안 바뀌는 것은 [`DevelopParams`] 하나뿐이다. 그런데 타일마다
+/// 출력 텍스처와 버퍼를 새로 만들면 프레임당 할당이 타일 수에 비례해 늘어나고, 더
+/// 나쁜 것은 **동기화**다. 타일마다 제출하고 결과를 매핑해 기다리면 프레임당
+/// CPU↔GPU 왕복이 타일 수만큼 생긴다. 6타일이면 왕복 6회다.
+///
+/// 이것이 이론이 아니라 실측이라는 근거는 다음이다. GTX 1070에서 Nikon Z 8(45.7MP)의
+/// 출력 픽셀을 12배 줄여도(1.27MP → 0.10MP) 프레임 시간은 1.7배만 줄었다
+/// (9.30ms / 14.84ms / 15.51ms). 즉 지연의 대부분이 **출력 해상도와 무관한 고정
+/// 비용**이었고, 그 크기는 타일 수와 센서 크기에 비례했다.
+///
+/// 그래서 이 타입은 자원을 한 번 만들어 들고 있고, [`DevelopPipeline::render_frame`]이
+/// 모든 타일을 하나의 커맨드 인코더에 담아 단일 제출로 실행한 뒤 한 번만 기다린다.
+/// 실제 에디터가 한 프레임을 처리하는 형태가 그것이다.
+pub struct DevelopTargets {
+    tiles: Vec<TileTarget>,
+    /// CFA 패턴 크기. 유니폼을 다시 채울 때 필요하다.
+    cfa_size: [u32; 2],
+    /// 블랙 레벨 패턴 크기. `[0, 0]`이면 스칼라 경로다.
+    black_size: [u32; 2],
+    // 패턴 버퍼는 바인드 그룹이 참조하는 동안 살아 있어야 한다. 읽지는 않으므로
+    // 이름에 밑줄을 붙여 의도를 드러낸다.
+    _cfa: wgpu::Buffer,
+    _black: wgpu::Buffer,
+}
+
+impl DevelopTargets {
+    /// 담고 있는 타일 수.
+    pub fn tile_count(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// 출력 텍스처가 차지하는 GPU 메모리 (바이트). 예산 관리와 진단용이다.
+    pub fn output_byte_size(&self) -> u64 {
+        self.tiles.iter().map(|t| t.tile.pixel_count() * 4).sum()
+    }
+}
+
+/// 블랙 레벨 패턴을 셰이더가 읽을 형태로 펼친다.
+///
+/// 패턴이 없거나 담을 수 없으면 크기 `[0, 0]`을 반환한다. 그것이 셰이더에게
+/// 스칼라 경로를 쓰라고 알리는 신호다.
+fn black_pattern_cells(meta: &RawMetadata) -> ([u32; 2], Vec<f32>) {
+    match &meta.black_level.pattern {
+        Some(p) if p.values().len() <= MAX_PATTERN_CELLS => (
+            [p.cols(), p.rows()],
+            p.values().iter().map(|v| *v as f32).collect(),
+        ),
+        _ => ([0, 0], vec![0.0f32]),
+    }
+}
+
+/// 타일 하나에 넘길 셰이더 유니폼을 채운다.
+fn build_shader_params(
+    meta: &RawMetadata,
+    targets: &DevelopTargets,
+    target: &TileTarget,
+    params: DevelopParams,
+) -> ShaderParams {
+    // 화이트밸런스는 녹색 기준으로 정규화한다. 카메라가 기록한 원값은 1024 단위
+    // 정수처럼 나오기도 해서 그대로 곱하면 이미지가 날아간다.
+    let wb = normalized_wb(&meta.color.camera_multipliers);
+    let m = &meta.color.rgb_from_camera;
+
+    ShaderParams {
+        sensor_size: [meta.sensor_width, meta.sensor_height],
+        tile_origin: [target.tile.x, target.tile.y],
+        tile_size: [target.tile.width, target.tile.height],
+        cfa_size: targets.cfa_size,
+        black_size: targets.black_size,
+        black_scalar: meta.black_level.global as f32,
+        white_level: meta.white_level as f32,
+        wb,
+        matrix_r: [m[0], m[1], m[2], m[3]],
+        matrix_g: [m[4], m[5], m[6], m[7]],
+        matrix_b: [m[8], m[9], m[10], m[11]],
+        exposure_ev: params.exposure_ev,
+        needs_demosaic: u32::from(meta.cfa.needs_demosaic()),
+        _pad: [0, 0],
+        black_per_channel: [
+            meta.black_level.per_channel[0] as f32,
+            meta.black_level.per_channel[1] as f32,
+            meta.black_level.per_channel[2] as f32,
+            meta.black_level.per_channel[3] as f32,
+        ],
+        source_origin: [target.source_origin.0, target.source_origin.1],
+        source_size: [target.source_size.0, target.source_size.1],
+        scale: params.effective_scale(),
+        _pad2: [0; 3],
     }
 }
 
@@ -406,90 +515,34 @@ impl DevelopPipeline {
         })
     }
 
-    /// 올려 둔 센서 데이터로 타일 하나를 현상해 RGBA8 픽셀을 반환한다.
+    /// 반복 렌더링용 상주 자원을 만든다.
     ///
-    /// 반환 길이는 `tile.width * tile.height * 4`다. `upload`가 담고 있는 영역이
-    /// 이 타일을 덮어야 하며, 그렇지 않으면 범위 밖 표본이 0으로 처리되어 경계가
-    /// 어두워진다.
-    pub fn render(
+    /// 타일마다 출력 텍스처·유니폼·바인드 그룹을 **한 번만** 만들어 들고 있는다.
+    /// 왜 그래야 하는지는 [`DevelopTargets`]의 설명에 있다.
+    ///
+    /// `tiles`와 `uploads`는 같은 길이여야 하며 순서가 대응해야 한다. `tiles[i]`의
+    /// `x`/`y`는 센서 좌표, `width`/`height`는 출력 픽셀 수다.
+    pub fn create_targets(
         &self,
         ctx: &GpuContext,
-        upload: &SensorUpload,
-        meta: &photo_core::raw_frame::RawMetadata,
-        params: DevelopParams,
-        tile: Tile,
-    ) -> Result<Vec<u8>, GpuError> {
+        meta: &RawMetadata,
+        tiles: &[Tile],
+        uploads: &[SensorUpload],
+    ) -> Result<DevelopTargets, GpuError> {
+        if tiles.len() != uploads.len() {
+            return Err(GpuError::DeviceUnavailable(format!(
+                "타일 수({})와 업로드 수({})가 다릅니다",
+                tiles.len(),
+                uploads.len()
+            )));
+        }
+
         let device = ctx.device();
-        let queue = ctx.queue();
-        let scale = params.effective_scale();
 
-        // ── 출력 텍스처 ──────────────────────────────────────────────────
-        let output_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("develop output"),
-            size: wgpu::Extent3d {
-                width: tile.width,
-                height: tile.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-
-        // ── 파라미터와 패턴 버퍼 ─────────────────────────────────────────
+        // CFA와 블랙 패턴은 이미지 전체가 공유한다. 타일마다 같은 값이라 하나만 만든다.
         let (cfa_size, cfa_cells) = flatten_cfa(&meta.cfa);
+        let (black_size, black_cells) = black_pattern_cells(meta);
 
-        let (black_size, black_cells) = match &meta.black_level.pattern {
-            Some(p) if p.values().len() <= MAX_PATTERN_CELLS => (
-                [p.cols(), p.rows()],
-                p.values().iter().map(|v| *v as f32).collect::<Vec<f32>>(),
-            ),
-            // 패턴이 없거나 담을 수 없으면 스칼라 경로를 쓴다. 크기 (0,0)이
-            // 셰이더에게 그것을 알리는 신호다.
-            _ => ([0, 0], vec![0.0f32]),
-        };
-
-        // 화이트밸런스는 녹색 기준으로 정규화한다. 카메라가 기록한 원값은
-        // 1024 단위 정수처럼 나오기도 해서 그대로 곱하면 이미지가 날아간다.
-        let wb = normalized_wb(&meta.color.camera_multipliers);
-
-        let m = &meta.color.rgb_from_camera;
-        let shader_params = ShaderParams {
-            sensor_size: [meta.sensor_width, meta.sensor_height],
-            tile_origin: [tile.x, tile.y],
-            tile_size: [tile.width, tile.height],
-            cfa_size,
-            black_size,
-            black_scalar: meta.black_level.global as f32,
-            white_level: meta.white_level as f32,
-            wb,
-            matrix_r: [m[0], m[1], m[2], m[3]],
-            matrix_g: [m[4], m[5], m[6], m[7]],
-            matrix_b: [m[8], m[9], m[10], m[11]],
-            exposure_ev: params.exposure_ev,
-            needs_demosaic: u32::from(meta.cfa.needs_demosaic()),
-            _pad: [0, 0],
-            black_per_channel: [
-                meta.black_level.per_channel[0] as f32,
-                meta.black_level.per_channel[1] as f32,
-                meta.black_level.per_channel[2] as f32,
-                meta.black_level.per_channel[3] as f32,
-            ],
-            source_origin: [upload.origin.0, upload.origin.1],
-            source_size: [upload.size.0, upload.size.1],
-            scale,
-            _pad2: [0; 3],
-        };
-
-        let param_buffer = create_init_buffer(
-            device,
-            "develop params",
-            as_bytes(&shader_params),
-            wgpu::BufferUsages::UNIFORM,
-        );
         let cfa_buffer = create_init_buffer(
             device,
             "cfa pattern",
@@ -503,113 +556,268 @@ impl DevelopPipeline {
             wgpu::BufferUsages::STORAGE,
         );
 
-        let sensor_view = upload
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let output_view = output_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut targets = Vec::with_capacity(tiles.len());
+        for (tile, upload) in tiles.iter().zip(uploads) {
+            if tile.width == 0 || tile.height == 0 {
+                return Err(GpuError::ExceedsLimits {
+                    what: "타일 크기가 0".to_string(),
+                    requested: 0,
+                    limit: ctx.max_texture_dimension(),
+                });
+            }
 
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("develop bind group"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: param_buffer.as_entire_binding(),
+            let output = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("develop output"),
+                size: wgpu::Extent3d {
+                    width: tile.width,
+                    height: tile.height,
+                    depth_or_array_layers: 1,
                 },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: cfa_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: black_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&sensor_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&output_view),
-                },
-            ],
-        });
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
 
-        // ── 실행 ─────────────────────────────────────────────────────────
+            // 유니폼은 프레임마다 `queue.write_buffer`로 갱신하므로 COPY_DST가 필요하다.
+            // 버퍼를 다시 만드는 것보다 내용만 덮어쓰는 편이 할당을 없앤다.
+            let params = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("develop params"),
+                size: std::mem::size_of::<ShaderParams>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+
+            let sensor_view = upload
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
+
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("develop bind group"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: cfa_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: black_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&sensor_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&output_view),
+                    },
+                ],
+            });
+
+            targets.push(TileTarget {
+                tile: *tile,
+                output,
+                params,
+                bind_group,
+                source_origin: upload.origin,
+                source_size: upload.size,
+            });
+        }
+
+        Ok(DevelopTargets {
+            tiles: targets,
+            cfa_size,
+            black_size,
+            _cfa: cfa_buffer,
+            _black: black_buffer,
+        })
+    }
+
+    /// 모든 타일을 **하나의 제출**로 렌더링하고 GPU 완료까지 기다린다.
+    ///
+    /// 슬라이더 조작 한 번이 이 호출 하나에 대응한다. 타일별로 제출하고 기다리면
+    /// 프레임당 CPU↔GPU 왕복이 타일 수만큼 생기는데, 실측에서 그것이 지연의 대부분을
+    /// 차지했다([`DevelopTargets`] 참고). 한 프레임은 한 번만 동기화해야 한다.
+    ///
+    /// 결과는 GPU 텍스처에 남는다. CPU가 픽셀을 봐야 할 때만 [`Self::read_frame`]을
+    /// 부른다. 실제 에디터는 결과를 화면 서피스에 그리므로 리드백이 없다.
+    pub fn render_frame(
+        &self,
+        ctx: &GpuContext,
+        meta: &RawMetadata,
+        params: DevelopParams,
+        targets: &DevelopTargets,
+    ) -> Result<(), GpuError> {
+        let device = ctx.device();
+        let queue = ctx.queue();
+
+        // 바뀐 것은 파라미터뿐이다. 버퍼 내용만 덮어쓴다.
+        for target in &targets.tiles {
+            let shader_params = build_shader_params(meta, targets, target, params);
+            queue.write_buffer(&target.params, 0, as_bytes(&shader_params));
+        }
+
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
+            // 패스를 타일마다 열지 않고 하나로 둔다. 바인드 그룹만 바꿔 가며
+            // 디스패치하면 패스 경계 비용이 사라진다.
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("develop pass"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(
-                tile.width.div_ceil(WORKGROUP_SIZE),
-                tile.height.div_ceil(WORKGROUP_SIZE),
-                1,
-            );
+            for target in &targets.tiles {
+                pass.set_bind_group(0, &target.bind_group, &[]);
+                pass.dispatch_workgroups(
+                    target.tile.width.div_ceil(WORKGROUP_SIZE),
+                    target.tile.height.div_ceil(WORKGROUP_SIZE),
+                    1,
+                );
+            }
         }
-
-        // ── 결과 읽기 ────────────────────────────────────────────────────
-        //
-        // wgpu의 버퍼 복사는 행 바이트 수가 256의 배수여야 한다. 타일 폭이 그에
-        // 맞지 않으면 패딩된 버퍼로 받아 CPU에서 잘라낸다.
-        let unpadded_row = tile.width * 4;
-        let padded_row = unpadded_row.div_ceil(256) * 256;
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("develop readback"),
-            size: u64::from(padded_row) * u64::from(tile.height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &output_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_row),
-                    rows_per_image: Some(tile.height),
-                },
-            },
-            wgpu::Extent3d {
-                width: tile.width,
-                height: tile.height,
-                depth_or_array_layers: 1,
-            },
-        );
 
         queue.submit(Some(encoder.finish()));
 
-        let slice = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            // 수신 측이 사라졌다면 알릴 곳이 없으므로 오류를 무시한다.
-            let _ = tx.send(result);
-        });
-        device.poll(wgpu::PollType::Wait).ok();
-        rx.recv()
-            .map_err(|e| GpuError::DeviceUnavailable(format!("결과 대기 실패: {e}")))?
-            .map_err(|e| GpuError::DeviceUnavailable(format!("버퍼 매핑 실패: {e}")))?;
+        // 프레임당 동기화 한 번. 측정을 정직하게 하려면 GPU가 실제로 끝난 시점을
+        // 기다려야 한다. 기다리지 않으면 제출에 걸린 CPU 시간만 재게 된다.
+        device
+            .poll(wgpu::PollType::Wait)
+            .map_err(|e| GpuError::DeviceUnavailable(format!("GPU 대기 실패: {e:?}")))?;
 
-        let mapped = slice.get_mapped_range();
-        let mut pixels = Vec::with_capacity(unpadded_row as usize * tile.height as usize);
-        for y in 0..tile.height {
-            let start = y as usize * padded_row as usize;
-            pixels.extend_from_slice(&mapped[start..start + unpadded_row as usize]);
+        Ok(())
+    }
+
+    /// 마지막으로 렌더링한 결과를 타일별 RGBA8 픽셀로 읽어온다.
+    ///
+    /// 반환 순서는 [`Self::create_targets`]에 넘긴 타일 순서와 같고, 각 벡터의 길이는
+    /// `tile.width * tile.height * 4`다.
+    ///
+    /// **이 함수는 반복 렌더링 경로에 두지 않는다.** PNG 저장처럼 CPU가 결과를 봐야
+    /// 할 때만 부른다. 리드백은 GPU→CPU 전송과 매핑 대기를 수반해 프레임 예산을
+    /// 잡아먹으며, 화면에 그리는 실제 앱에는 존재하지 않는 비용이다.
+    pub fn read_frame(
+        &self,
+        ctx: &GpuContext,
+        targets: &DevelopTargets,
+    ) -> Result<Vec<Vec<u8>>, GpuError> {
+        let device = ctx.device();
+        let queue = ctx.queue();
+
+        // wgpu의 버퍼 복사는 행 바이트 수가 256의 배수여야 한다. 타일 폭이 그에
+        // 맞지 않으면 패딩된 버퍼로 받아 CPU에서 잘라낸다.
+        let mut staging = Vec::with_capacity(targets.tiles.len());
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+
+        for target in &targets.tiles {
+            let unpadded_row = target.tile.width * 4;
+            let padded_row = unpadded_row.div_ceil(256) * 256;
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("develop readback"),
+                size: u64::from(padded_row) * u64::from(target.tile.height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &target.output,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded_row),
+                        rows_per_image: Some(target.tile.height),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: target.tile.width,
+                    height: target.tile.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+
+            staging.push((buffer, unpadded_row, padded_row, target.tile.height));
         }
-        drop(mapped);
-        readback.unmap();
 
-        Ok(pixels)
+        queue.submit(Some(encoder.finish()));
+
+        // 모든 버퍼의 매핑을 먼저 요청하고 **한 번만** 기다린다. 버퍼마다 기다리면
+        // 왕복이 타일 수만큼 늘어난다.
+        let mut receivers = Vec::with_capacity(staging.len());
+        for (buffer, ..) in &staging {
+            let (tx, rx) = std::sync::mpsc::channel();
+            buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                // 수신 측이 사라졌다면 알릴 곳이 없으므로 오류를 무시한다.
+                let _ = tx.send(r);
+            });
+            receivers.push(rx);
+        }
+        device
+            .poll(wgpu::PollType::Wait)
+            .map_err(|e| GpuError::DeviceUnavailable(format!("GPU 대기 실패: {e:?}")))?;
+
+        let mut out = Vec::with_capacity(staging.len());
+        for (rx, (buffer, unpadded_row, padded_row, height)) in receivers.into_iter().zip(&staging)
+        {
+            rx.recv()
+                .map_err(|e| GpuError::DeviceUnavailable(format!("결과 대기 실패: {e}")))?
+                .map_err(|e| GpuError::DeviceUnavailable(format!("버퍼 매핑 실패: {e}")))?;
+
+            let slice = buffer.slice(..);
+            let mapped = slice.get_mapped_range();
+            let mut pixels = Vec::with_capacity(*unpadded_row as usize * *height as usize);
+            for y in 0..*height {
+                let start = y as usize * *padded_row as usize;
+                pixels.extend_from_slice(&mapped[start..start + *unpadded_row as usize]);
+            }
+            drop(mapped);
+            buffer.unmap();
+            out.push(pixels);
+        }
+
+        Ok(out)
+    }
+
+    /// 올려 둔 센서 데이터로 타일 하나를 현상해 RGBA8 픽셀을 반환한다.
+    ///
+    /// 반환 길이는 `tile.width * tile.height * 4`다. `upload`가 담고 있는 영역이
+    /// 이 타일을 덮어야 하며, 그렇지 않으면 범위 밖 표본이 0으로 처리되어 경계가
+    /// 어두워진다.
+    ///
+    /// 자원을 매번 만들고 결과를 곧바로 읽어오므로 **한 번만 그릴 때** 쓴다. 파라미터를
+    /// 바꿔 반복 렌더링할 때는 [`Self::create_targets`]와 [`Self::render_frame`]을
+    /// 써야 한다.
+    pub fn render(
+        &self,
+        ctx: &GpuContext,
+        upload: &SensorUpload,
+        meta: &RawMetadata,
+        params: DevelopParams,
+        tile: Tile,
+    ) -> Result<Vec<u8>, GpuError> {
+        let targets = self.create_targets(
+            ctx,
+            meta,
+            std::slice::from_ref(&tile),
+            std::slice::from_ref(upload),
+        )?;
+        self.render_frame(ctx, meta, params, &targets)?;
+        let mut tiles = self.read_frame(ctx, &targets)?;
+        Ok(tiles.pop().expect("타일 하나를 요청했으므로 결과가 하나"))
     }
 
     /// 업로드와 렌더링을 한 번에 수행한다.

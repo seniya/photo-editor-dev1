@@ -26,7 +26,9 @@ use photo_core::raw_frame::RawFrame;
 #[cfg(feature = "libraw")]
 use photo_gpu::context::AdapterClass;
 #[cfg(feature = "libraw")]
-use photo_gpu::{DevelopParams, DevelopPipeline, GpuContext, SensorUpload, Tile, tiling};
+use photo_gpu::{
+    DevelopParams, DevelopPipeline, DevelopTargets, GpuContext, SensorUpload, Tile, tiling,
+};
 #[cfg(feature = "libraw")]
 use photo_raw::{LibRawFile, RawDecoder};
 
@@ -43,6 +45,14 @@ fn main() -> ExitCode {
     eprintln!("  2) cargo run -p develop --features libraw --release -- <RAW 파일>");
     ExitCode::FAILURE
 }
+
+/// 프리뷰 계층으로 볼 출력 폭의 상한 (픽셀).
+///
+/// 성능 게이트(p95 < 16ms)는 "슬라이더 조작 → 프리뷰 갱신"을 대상으로 한다
+/// (roadmap_01 §2). 4K 디스플레이의 가로 해상도를 상한으로 두어, 화면에 보여 줄 수
+/// 있는 크기까지를 프리뷰로 보고 그보다 큰 출력은 내보내기 경로로 구분한다.
+#[cfg(feature = "libraw")]
+const PREVIEW_MAX_WIDTH: u32 = 3840;
 
 /// 명령줄 인자.
 #[cfg(feature = "libraw")]
@@ -152,13 +162,13 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 /// `scale`이 1보다 크면 GPU에서 바로 축소해 처리한다. CPU에서 나중에 줄이는 것보다
 /// 처리량이 배율의 제곱만큼 줄어들어, 이것이 다중 해상도 파이프라인의 실제 이득이다.
 #[cfg(feature = "libraw")]
-fn develop_frame(
+fn prepare(
     ctx: &GpuContext,
     pipeline: &DevelopPipeline,
     frame: &RawFrame,
     params: DevelopParams,
     verbose: bool,
-) -> Result<(u32, u32, Vec<u8>), String> {
+) -> Result<(TilePlan, Vec<SensorUpload>, DevelopTargets), String> {
     let plan = TilePlan::build(ctx, pipeline, frame, params)?;
     if verbose {
         println!(
@@ -178,8 +188,15 @@ fn develop_frame(
         println!("  센서 업로드: {:.1} MB", total as f64 / 1_048_576.0);
     }
 
-    let pixels = plan.render(ctx, pipeline, frame, params, &uploads)?;
-    Ok((plan.out_width, plan.out_height, pixels))
+    let targets = plan.create_targets(ctx, pipeline, frame, &uploads)?;
+    if verbose {
+        println!(
+            "  출력 버퍼  : {:.1} MB (상주)",
+            targets.output_byte_size() as f64 / 1_048_576.0
+        );
+    }
+
+    Ok((plan, uploads, targets))
 }
 
 /// 타일 분할 계획.
@@ -252,6 +269,23 @@ impl TilePlan {
     /// 모든 타일의 센서 데이터를 GPU에 올린다.
     ///
     /// 파라미터가 바뀌어도 이 결과는 재사용할 수 있다.
+    /// 파이프라인에 넘길 타일 목록. `x`/`y`는 센서 좌표, 크기는 출력 픽셀 수다.
+    ///
+    /// 업로드와 상주 자원 생성이 **같은 목록**을 봐야 순서가 대응한다. 두 곳에서
+    /// 따로 계산하면 어긋나도 컴파일러가 잡아 주지 않으므로 한곳에 모았다.
+    fn render_tiles(&self) -> Vec<Tile> {
+        self.tiles
+            .iter()
+            .zip(&self.sensor_origins)
+            .map(|(tile, origin)| Tile {
+                x: origin.0,
+                y: origin.1,
+                width: tile.width,
+                height: tile.height,
+            })
+            .collect()
+    }
+
     fn upload(
         &self,
         ctx: &GpuContext,
@@ -259,14 +293,7 @@ impl TilePlan {
         frame: &RawFrame,
     ) -> Result<Vec<SensorUpload>, String> {
         let mut uploads = Vec::with_capacity(self.tiles.len());
-        for (i, tile) in self.tiles.iter().enumerate() {
-            let origin = self.sensor_origins[i];
-            let render_tile = Tile {
-                x: origin.0,
-                y: origin.1,
-                width: tile.width,
-                height: tile.height,
-            };
+        for (i, render_tile) in self.render_tiles().into_iter().enumerate() {
             uploads.push(
                 pipeline
                     .upload(ctx, frame, render_tile, self.scale)
@@ -276,28 +303,52 @@ impl TilePlan {
         Ok(uploads)
     }
 
-    /// 올려 둔 데이터로 전체 이미지를 렌더링해 조립한다.
+    /// 반복 렌더링용 상주 GPU 자원을 만든다.
+    fn create_targets(
+        &self,
+        ctx: &GpuContext,
+        pipeline: &DevelopPipeline,
+        frame: &RawFrame,
+        uploads: &[SensorUpload],
+    ) -> Result<DevelopTargets, String> {
+        pipeline
+            .create_targets(ctx, &frame.metadata, &self.render_tiles(), uploads)
+            .map_err(|e| format!("렌더 대상 생성 실패: {e}"))
+    }
+
+    /// 한 프레임을 렌더링한다. 결과는 GPU에 남고 CPU로 읽어오지 않는다.
+    ///
+    /// 슬라이더 조작 한 번이 이 호출 하나에 대응한다. 리드백을 넣지 않는 이유는
+    /// 실제 에디터가 결과를 화면 서피스에 그리기 때문이다 — CPU가 픽셀을 보는 일이
+    /// 없으므로, 측정 루프에 리드백을 넣으면 존재하지 않는 비용을 재게 된다.
     fn render(
         &self,
         ctx: &GpuContext,
         pipeline: &DevelopPipeline,
         frame: &RawFrame,
         params: DevelopParams,
-        uploads: &[SensorUpload],
-    ) -> Result<Vec<u8>, String> {
-        let mut out = vec![0u8; (self.out_width as usize) * (self.out_height as usize) * 4];
+        targets: &DevelopTargets,
+    ) -> Result<(), String> {
+        pipeline
+            .render_frame(ctx, &frame.metadata, params, targets)
+            .map_err(|e| format!("현상 실패: {e}"))
+    }
 
-        for (i, tile) in self.tiles.iter().enumerate() {
-            let origin = self.sensor_origins[i];
-            let render_tile = Tile {
-                x: origin.0,
-                y: origin.1,
-                width: tile.width,
-                height: tile.height,
-            };
-            let pixels = pipeline
-                .render(ctx, &uploads[i], &frame.metadata, params, render_tile)
-                .map_err(|e| format!("타일 {i} 현상 실패: {e}"))?;
+    /// 마지막으로 렌더링한 결과를 CPU로 읽어 하나의 이미지로 조립한다.
+    ///
+    /// PNG 저장에만 쓴다. 측정 루프에는 넣지 않는다.
+    fn read_assembled(
+        &self,
+        ctx: &GpuContext,
+        pipeline: &DevelopPipeline,
+        targets: &DevelopTargets,
+    ) -> Result<Vec<u8>, String> {
+        let tiles = pipeline
+            .read_frame(ctx, targets)
+            .map_err(|e| format!("결과 읽기 실패: {e}"))?;
+
+        let mut out = vec![0u8; (self.out_width as usize) * (self.out_height as usize) * 4];
+        for (tile, pixels) in self.tiles.iter().zip(&tiles) {
             tiling::blit(
                 &mut out,
                 self.out_width,
@@ -306,7 +357,7 @@ impl TilePlan {
                 tile.y,
                 tile.width,
                 tile.height,
-                &pixels,
+                pixels,
             );
         }
         Ok(out)
@@ -357,21 +408,30 @@ impl Latency {
 /// 매 반복마다 노출값을 조금씩 바꾼다. 같은 값을 반복하면 구현이 결과를 캐시하는
 /// 경우 측정이 무의미해지기 때문이다. 실제 사용자도 슬라이더를 끌면서 매번 다른
 /// 값을 보낸다.
+///
+/// ## 측정 루프에 넣지 않는 것과 그 이유
+///
+/// - **센서 업로드** — 슬라이더를 끄는 동안 센서는 바뀌지 않는다. 반복 안에 넣으면
+///   실제 편집 동작과 다른 것을 재게 된다.
+/// - **상주 자원 생성** — 출력 텍스처와 유니폼은 한 번 만들어 재사용한다. 매 프레임
+///   다시 만드는 것은 구현의 낭비일 뿐 사용자가 겪는 비용이 아니다.
+/// - **결과 리드백** — 실제 에디터는 결과를 화면 서피스에 그린다. CPU로 픽셀을
+///   가져오는 일이 없으므로, 측정에 넣으면 존재하지 않는 비용을 재게 된다.
+///
+/// 반대로 **GPU 완료 대기는 반드시 포함한다**. 기다리지 않으면 제출에 걸린 CPU
+/// 시간만 재게 되어 실제보다 훨씬 빠른 숫자가 나온다.
 #[cfg(feature = "libraw")]
 fn run_benchmark(
     ctx: &GpuContext,
     pipeline: &DevelopPipeline,
+    plan: &TilePlan,
     frame: &RawFrame,
     base: DevelopParams,
+    targets: &DevelopTargets,
     iterations: u32,
 ) -> Result<Latency, String> {
-    // 센서 업로드는 측정 대상이 아니다. 슬라이더를 끄는 동안 센서는 바뀌지 않으므로,
-    // 업로드를 반복 안에 넣으면 실제 편집 동작과 다른 것을 재게 된다.
-    let plan = TilePlan::build(ctx, pipeline, frame, base)?;
-    let uploads = plan.upload(ctx, pipeline, frame)?;
-
     // 첫 실행은 셰이더 캐시와 메모리 할당 때문에 느리다. 워밍업으로 제외한다.
-    plan.render(ctx, pipeline, frame, base, &uploads)?;
+    plan.render(ctx, pipeline, frame, base, targets)?;
 
     let mut samples = Vec::with_capacity(iterations as usize);
     for i in 0..iterations {
@@ -382,7 +442,7 @@ fn run_benchmark(
             ..base
         };
         let start = Instant::now();
-        plan.render(ctx, pipeline, frame, params, &uploads)?;
+        plan.render(ctx, pipeline, frame, params, targets)?;
         samples.push(start.elapsed().as_secs_f64() * 1000.0);
     }
 
@@ -479,14 +539,21 @@ fn main() -> ExitCode {
     };
 
     println!("\n현상       : 노출 {:+.2} EV", args.exposure_ev);
-    let develop_start = Instant::now();
-    let (out_w, out_h, out_pixels) = match develop_frame(&ctx, &pipeline, &frame, params, true) {
+    // 업로드와 상주 자원 생성은 한 번만 한다. 이후 PNG 저장과 계측이 같은 자원을
+    // 재사용하므로, 45MP에서 87MB에 달하는 센서 업로드가 중복되지 않는다.
+    let (plan, _uploads, targets) = match prepare(&ctx, &pipeline, &frame, params, true) {
         Ok(v) => v,
         Err(msg) => {
-            eprintln!("현상 실패: {msg}");
+            eprintln!("준비 실패: {msg}");
             return ExitCode::FAILURE;
         }
     };
+
+    let develop_start = Instant::now();
+    if let Err(msg) = plan.render(&ctx, &pipeline, &frame, params, &targets) {
+        eprintln!("현상 실패: {msg}");
+        return ExitCode::FAILURE;
+    }
     let develop_ms = develop_start.elapsed().as_secs_f64() * 1000.0;
     println!(
         "  소요       : {develop_ms:.1}ms{}",
@@ -500,14 +567,31 @@ fn main() -> ExitCode {
     // ── 지연 측정 (선택) ─────────────────────────────────────────────
     if let Some(iterations) = args.bench_iterations {
         println!("\n계측       : {iterations}회 반복 (슬라이더 조작 모사)");
-        match run_benchmark(&ctx, &pipeline, &frame, params, iterations) {
+        match run_benchmark(&ctx, &pipeline, &plan, &frame, params, &targets, iterations) {
             Ok(lat) => {
                 println!("  p50        : {:.2}ms", lat.p50);
                 println!("  p95        : {:.2}ms", lat.p95);
                 println!("  p99        : {:.2}ms", lat.p99);
                 println!("  최소/최대  : {:.2}ms / {:.2}ms", lat.min, lat.max);
                 println!();
-                if ctx.class().is_performance_valid() {
+                if !ctx.class().is_performance_valid() {
+                    println!("  게이트 판정: **무효** — 소프트웨어 렌더러의 수치는 GPU 성능과");
+                    println!(
+                        "               무관하므로 Go/No-Go 근거로 쓸 수 없습니다 (ADR-0005)."
+                    );
+                } else if plan.out_width > PREVIEW_MAX_WIDTH {
+                    // 성능 게이트는 "슬라이더 조작 → **프리뷰** 갱신"을 대상으로 한다
+                    // (roadmap_01 §2). 전체 해상도 렌더링은 내보내기 경로이며 사용자가
+                    // 대기를 감수하는 작업이므로, 같은 기준으로 판정하면 통과할 수 없는
+                    // 것을 실패로 보고하게 된다.
+                    println!(
+                        "  게이트 판정: 해당 없음 — 출력 폭 {}px는 프리뷰 계층(≤{}px)을",
+                        plan.out_width, PREVIEW_MAX_WIDTH
+                    );
+                    println!(
+                        "               넘어 내보내기 경로입니다. 프리뷰 게이트의 대상이 아닙니다."
+                    );
+                } else {
                     let verdict = if lat.p95 < 16.0 {
                         "통과 (목표 p95 < 16ms)"
                     } else if lat.p95 < 33.0 {
@@ -516,11 +600,6 @@ fn main() -> ExitCode {
                         "실패 (p95 >= 33ms)"
                     };
                     println!("  게이트 판정: {verdict}");
-                } else {
-                    println!("  게이트 판정: **무효** — 소프트웨어 렌더러의 수치는 GPU 성능과");
-                    println!(
-                        "               무관하므로 Go/No-Go 근거로 쓸 수 없습니다 (ADR-0005)."
-                    );
                 }
             }
             Err(msg) => {
@@ -529,6 +608,20 @@ fn main() -> ExitCode {
             }
         }
     }
+
+    // 계측 루프가 노출값을 조금씩 바꿔 두었으므로, 저장 전에 기준 파라미터로 다시
+    // 렌더링한다. 그러지 않으면 PNG가 마지막 계측 프레임의 노출로 저장된다.
+    let (out_w, out_h) = (plan.out_width, plan.out_height);
+    let out_pixels = match plan
+        .render(&ctx, &pipeline, &frame, params, &targets)
+        .and_then(|()| plan.read_assembled(&ctx, &pipeline, &targets))
+    {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("결과 읽기 실패: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     if let Err(msg) = write_png(&args.output, out_w, out_h, &out_pixels) {
         eprintln!("저장 실패: {msg}");

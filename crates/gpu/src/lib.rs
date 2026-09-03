@@ -29,7 +29,7 @@ pub mod develop;
 pub mod tiling;
 
 pub use context::{AdapterClass, GpuContext, GpuError};
-pub use develop::{DevelopParams, DevelopPipeline, SensorUpload, Tile};
+pub use develop::{DevelopParams, DevelopPipeline, DevelopTargets, SensorUpload, Tile};
 
 /// 파이프라인이 처리하는 해상도 계층.
 ///

@@ -512,3 +512,126 @@ fn scale_produces_decimated_output() {
         "축소 후 밝기 구조가 유지되지 않았다: 왼쪽 {left}, 오른쪽 {right}"
     );
 }
+
+/// 상주 자원을 재사용해 파라미터만 바꿔도 결과가 갱신되어야 한다.
+///
+/// 슬라이더 응답성을 위해 출력 텍스처와 유니폼 버퍼를 한 번만 만들어 재사용하는데,
+/// 유니폼을 `queue.write_buffer`로 덮어쓰는 것이 실제로 반영되지 않으면 **슬라이더가
+/// 죽는다**. 결과는 항상 같은데 오류는 나지 않으므로, 테스트 없이는 조용히 통과하는
+/// 종류의 버그다.
+#[test]
+fn reused_targets_reflect_parameter_changes() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    // 블랙 0, 화이트 1000, 값 250 → 선형 0.25.
+    let f = frame(
+        w,
+        h,
+        vec![250u16; (w * h) as usize],
+        BlackLevel::uniform(0, [0; 4]),
+        1000,
+    );
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    let params = DevelopParams {
+        exposure_ev: 0.0,
+        scale: 1,
+    };
+    let upload = pipeline.upload(ctx, &f, tile, 1).expect("센서 업로드");
+    let targets = pipeline
+        .create_targets(ctx, &f.metadata, &[tile], std::slice::from_ref(&upload))
+        .expect("상주 자원");
+    assert_eq!(targets.tile_count(), 1, "타일 하나");
+
+    pipeline
+        .render_frame(ctx, &f.metadata, params, &targets)
+        .expect("기준 렌더링");
+    let base = pipeline.read_frame(ctx, &targets).expect("기준 읽기");
+
+    // 같은 자원으로 노출만 올린다.
+    pipeline
+        .render_frame(
+            ctx,
+            &f.metadata,
+            DevelopParams {
+                exposure_ev: 1.0,
+                ..params
+            },
+            &targets,
+        )
+        .expect("+1EV 렌더링");
+    let brighter = pipeline.read_frame(ctx, &targets).expect("+1EV 읽기");
+
+    let center = ((8 * w + 8) * 4) as usize;
+    assert_close(base[0][center], expected_byte(0.25), 2, "기준 R");
+    assert_close(brighter[0][center], expected_byte(0.5), 2, "+1EV R");
+}
+
+/// 여러 타일을 한 번에 제출한 결과가 타일을 하나씩 처리한 결과와 같아야 한다.
+///
+/// 성능을 위해 모든 타일을 하나의 컴퓨트 패스에 담아 디스패치하는데, 바인드 그룹을
+/// 바꿔 가며 연속 디스패치하는 형태라 타일 간에 자원이 섞이면 엉뚱한 영역이 그려진다.
+/// 단일 타일 경로([`DevelopPipeline::render_tile`])를 기준으로 대조한다.
+#[test]
+fn batched_tiles_match_individual_rendering() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 32;
+    let h = 16;
+    // 위치마다 다른 값을 넣는다. 균일한 데이터로는 타일이 섞여도 알 수 없다.
+    let data: Vec<u16> = (0..w * h).map(|i| (i % 900) as u16).collect();
+    let f = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), 1000);
+
+    // 좌우 절반으로 나눈다.
+    let tiles = [
+        Tile {
+            x: 0,
+            y: 0,
+            width: 16,
+            height: h,
+        },
+        Tile {
+            x: 16,
+            y: 0,
+            width: 16,
+            height: h,
+        },
+    ];
+    let params = DevelopParams {
+        exposure_ev: 0.3,
+        scale: 1,
+    };
+
+    let uploads: Vec<_> = tiles
+        .iter()
+        .map(|t| pipeline.upload(ctx, &f, *t, 1).expect("센서 업로드"))
+        .collect();
+    let targets = pipeline
+        .create_targets(ctx, &f.metadata, &tiles, &uploads)
+        .expect("상주 자원");
+    assert_eq!(targets.tile_count(), 2, "타일 두 개");
+
+    pipeline
+        .render_frame(ctx, &f.metadata, params, &targets)
+        .expect("일괄 렌더링");
+    let batched = pipeline.read_frame(ctx, &targets).expect("일괄 읽기");
+
+    for (i, tile) in tiles.iter().enumerate() {
+        let single = pipeline
+            .render_tile(ctx, &f, params, *tile)
+            .expect("단일 타일 현상");
+        assert_eq!(
+            batched[i], single,
+            "타일 {i}의 일괄 렌더링 결과가 단일 렌더링과 달라졌다"
+        );
+    }
+}
