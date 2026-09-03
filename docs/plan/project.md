@@ -2,6 +2,8 @@
 
 > 작성일: 2026-09-02 · 버전: v2 (대화 기반 갱신) · 상태: **방향 확정 / 세부 설계 대기**
 > 본 문서는 기존 5개 문서(00~04)와 이후 진행한 라이선스·RAW 디코더 조사 내용을 종합한 **최상위 개요**입니다. 세부 사항은 각 하위 문서에서 별도로 다룹니다.
+>
+> 📌 **오너가 직접 처리해야 할 작업은 [docs/OWNER-ACTIONS.md](../OWNER-ACTIONS.md)에 모아 두었습니다.**
 
 ---
 
@@ -173,7 +175,8 @@ Phase 5  정식 출시        — v1.0
 | [roadmap_01.md](./roadmap_01.md) | Phase 0 기반 검증 6주 실행 계획 — W1~W3 완료 |
 | [camera-matrix.md](./camera-matrix.md) | **실측 카메라 호환성 매트릭스** — 5개 브랜드 6개 바디 검증 결과와 제약 |
 | [roadmap_02.md](./roadmap_02.md) | Phase 1 현상 엔진 10주 계획 (초안 — Phase 0 Go 판정 후 확정) |
-| [docs/adr/](../adr/) | 기술 결정 기록 (ADR-0001~0003 완료) |
+| [OWNER-ACTIONS.md](../OWNER-ACTIONS.md) | **오너 직접 조치 목록** — sudo·하드웨어·법률 검토 등 개발자가 수행할 수 없는 항목 |
+| [docs/adr/](../adr/) | 기술 결정 기록 (ADR-0001~0004 완료) |
 | [docs/legal/third-party-notices.md](../legal/third-party-notices.md) | 서드파티 고지 초안 — CDDL 3.1 이행 및 저작자 표시 |
 
 ---

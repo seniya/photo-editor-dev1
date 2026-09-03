@@ -56,7 +56,7 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 
 - [x] 1차 개발 OS 확정 (project.md 미결정 #2) → **[ADR-0001](../adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md)** 완료
 - [x] 기준 벤치마크 머신 사양 문서화 → `BENCH-A` (ADR-0001 §2 D3)
-- [ ] **[블로커] NVIDIA 드라이버 복구** — SecureBoot MOK 키 미등록으로 GPU 사용 불가. 절차: ADR-0001 부록 A (오너 직접 수행)
+- [ ] **[블로커] NVIDIA 드라이버 복구** — SecureBoot MOK 키 미등록으로 GPU 사용 불가. 절차: [OWNER-ACTIONS #1](../OWNER-ACTIONS.md#1-nvidia-드라이버-복구) (오너 직접 수행)
 - [x] Rust 툴체인 설치 (rustup, 1.98.0 stable) 및 `rust-toolchain.toml` 버전 고정
 - [x] 저장소 구조 확정 → **[ADR-0002](../adr/ADR-0002-저장소-및-크레이트-구조.md)** 완료
   ```
@@ -88,7 +88,7 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 - [x] 빌드 스크립트에 configure 옵션 고정 → `scripts/build-libraw.sh`
 - [x] `LibRaw::capabilities()` 검증을 빌드 스크립트에 내장 — 금지 컴포넌트 활성 시 빌드 실패
 - [x] LibRaw 0.22.2 정적 빌드 성공 — `capabilities=0x40`(ZLIB만), 지원 카메라 1258종
-- [ ] `libjpeg-dev` 설치 후 재빌드 — 현재 `JPEG=off`로 **손실 압축 DNG 디코딩 불가** (W3 필수 케이스에 영향)
+- [ ] `libjpeg-dev` 설치 후 재빌드 — 현재 `JPEG=off`로 **손실 압축 DNG 디코딩 불가**. 절차: [OWNER-ACTIONS #2](../OWNER-ACTIONS.md#2-libjpeg-개발-패키지-설치)
 - [ ] 빌드 스크립트를 CI에 편입
 - [x] LibRaw FFI 바인딩 최소 구현 → **좁은 C ABI 심(shim) 채택** ([ADR-0004](../adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md)). bindgen보다 나은 이유: `dcraw_process` 미노출을 구조로 강제, LibRaw 버전 변화를 한 파일에 가둠, libclang 의존성 제거
 - [x] `RawDecoder` trait 정의 + `LibRawFile` 백엔드 구현 (ADR-0004)
