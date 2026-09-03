@@ -33,14 +33,23 @@ fn main() {
     let include = install.join("include");
     let lib = install.join("lib");
 
-    // 경로가 없으면 링크 단계에서 알아보기 어려운 오류가 나므로 여기서 멈춘다.
-    if !lib.join("libraw.a").exists() && !lib.join("raw.lib").exists() {
+    // 스레드 안전 변형(libraw_r)을 우선한다.
+    //
+    // 기본 `libraw`는 pkg-config가 스스로 "non-thread-safe"라고 밝히는 빌드다.
+    // Rust 테스트 하네스도, 장차 병렬 임포트도 여러 스레드에서 디코더를 쓰게 되므로
+    // 안전한 쪽을 링크한다. 없으면 기본 변형으로 되돌아간다.
+    let lib_name = if lib.join("libraw_r.a").exists() || lib.join("raw_r.lib").exists() {
+        "raw_r"
+    } else if lib.join("libraw.a").exists() || lib.join("raw.lib").exists() {
+        println!("cargo:warning=스레드 안전 LibRaw(libraw_r)를 찾지 못해 기본 변형을 링크합니다.");
+        "raw"
+    } else {
         panic!(
             "LibRaw 정적 라이브러리를 찾을 수 없다: {}\n\
              먼저 ./scripts/build-libraw.sh 를 실행하거나 LIBRAW_INSTALL_DIR을 지정하라.",
             lib.display()
         );
-    }
+    };
 
     cc::Build::new()
         .cpp(true)
@@ -52,7 +61,7 @@ fn main() {
         .compile("libraw_shim");
 
     println!("cargo:rustc-link-search=native={}", lib.display());
-    println!("cargo:rustc-link-lib=static=raw");
+    println!("cargo:rustc-link-lib=static={lib_name}");
 
     // LibRaw가 어떤 라이브러리에 의존하는지는 **빌드 구성에 따라 달라진다.**
     // libjpeg가 있는 환경에서 빌드하면 configure가 그것을 켜므로 jpeg 심볼이

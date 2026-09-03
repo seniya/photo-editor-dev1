@@ -96,6 +96,7 @@ LibRaw는 선택 컴포넌트를 켜면 **다른 라이선스가 유입된다.**
 | **OpenMP** (`--enable-openmp`, 기본 켜짐) | libgomp: GPLv3 + Runtime Exception | ❌ **비활성** | 주로 후처리(`dcraw_process`) 병렬화에 쓰이며, 우리는 후처리를 사용하지 않으므로 이득이 없다. Runtime Exception으로 배포는 가능하나 컴파일러별 조건을 따져야 하는 복잡도를 애초에 만들지 않는다 |
 | **LCMS** (`--enable-lcms`, 기본 켜짐) | MIT | ❌ **비활성** | 색 관리는 자체 GPU 파이프라인의 책임이다(ADR-0005 예정). 라이선스 문제는 없으나 불필요한 의존성이다 |
 | **examples** | — | ❌ **비활성** | 배포물에 불필요 |
+| **X3FTOOLS** (`-DUSE_X3FTOOLS`) | BSD 스타일 (Roland Karlsson) | ✅ **활성** | Foveon(X3F) 파일 지원. 허용적 라이선스라 CDDL 선택과 충돌하지 않으며, 저작자 표시 의무는 D6에 이미 반영되어 있다. 켜지 않으면 Sigma 카메라 파일을 **아예 열 수 없다**(실측). 지원 카메라 수가 1258 → 1274로 늘어난다 |
 | **zlib** | zlib License (허용적) | ✅ **활성** | 압축 DNG의 deflate 해제에 필요 |
 | **libjpeg / libjpeg-turbo** | IJG / BSD-3 (허용적) | ✅ **활성** | 손실 압축 DNG 디코딩에 필요 |
 
@@ -105,7 +106,8 @@ LibRaw는 선택 컴포넌트를 켜면 **다른 라이선스가 유입된다.**
 ./configure \
   --disable-openmp \
   --disable-lcms \
-  --disable-examples
+  --disable-examples \
+  CPPFLAGS="-DUSE_X3FTOOLS"
 # RawSpeed / DNG SDK / GPR SDK 관련 플래그는 일절 지정하지 않는다
 ```
 
@@ -245,21 +247,21 @@ SHA256 : de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa
 ### 7.2 `LibRaw::capabilities()` 실측
 
 ```
-LibRaw 0.22.2-Release / capabilities=0x00000040 / cameras=1258
+LibRaw 0.22.2-Release / capabilities=0x00000050 / cameras=1274
 
   RAWSPEED       off   ← LGPL-2.1 유입 없음
   RAWSPEED3      off   ← LGPL-2.1 유입 없음
   RAWSPEED_BITS  off
   DNGSDK         off   ← Adobe 라이선스 유입 없음
   GPRSDK         off
-  X3FTOOLS       off
+  X3FTOOLS       ON    ← BSD 스타일 (허용, 표시 의무는 D6)
   ZLIB           ON    ← zlib License (허용)
   JPEG           off   ← libjpeg 미설치 상태
 ```
 
-`capabilities`가 `0x40`(ZLIB 비트만)이라는 것은 **라이선스 위험 컴포넌트가 하나도 링크되지 않았음**을 바이너리 스스로 증명한 것이다. 문서나 기억이 아니라 산출물이 근거다.
+`capabilities`에 켜진 비트가 ZLIB과 X3FTOOLS뿐이라는 것은 **라이선스 위험 컴포넌트가 하나도 링크되지 않았음**을 바이너리 스스로 증명한 것이다. 문서나 기억이 아니라 산출물이 근거다.
 
-지원 카메라 1258종은 이 구성만으로도 `project.md`가 요구하는 커버리지의 출발점이 된다는 뜻이다. 실제 디코딩 성공 여부는 W3 카메라 매트릭스에서 검증한다.
+지원 카메라 1274종은 이 구성만으로도 `project.md`가 요구하는 커버리지의 출발점이 된다는 뜻이다. 실제 디코딩 성공 여부는 [카메라 매트릭스](../plan/camera-matrix.md)에서 검증했다 — 11개 브랜드 13개 파일 중 10개가 센서 데이터까지 완주했다.
 
 ### 7.3 확인된 제약: libjpeg 부재
 

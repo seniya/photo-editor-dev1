@@ -208,10 +208,53 @@ LibRaw 0.22.2는 `NEFCompression` 13/14(HE/HE*)를 **태그로 인식만** 한�
 rawler에 실험적 HE 지원 작업(dnglab 이슈 #835)이 진행 중이며, 그 결과에 따라 백엔드를
 바꾸거나 병용해야 할 수 있다. 추상화가 없었다면 그 선택지 자체가 없다.
 
-### 4.4 linear DNG는 4채널로 디코딩된다
+### 4.4 CFA가 아닌 데이터가 두 종류 나온다
 
 Apple iPhone 12 Pro의 DNG는 `pr_unpack()`이 성공하지만 `raw_image`가 비어 있고
-`color4_image`가 채워진다. D4의 `UnsupportedLayout` 구분이 여기서 필요해졌다.
+`color4_image`가 채워진다(4채널 linear DNG). Sigma SD1 Merrill의 X3F는 `color3_image`가
+채워진다(Foveon). 둘 다 디코딩은 성공했으나 CFA 배열이 아니다.
+
+D4의 `UnsupportedLayout(RawLayout)` 구분이 여기서 필요해졌다. 어떤 레이아웃인지까지
+알려주지 않으면 Phase 1에서 어떤 경로를 만들어야 하는지 알 수 없다.
+
+### 4.5 블랙 레벨은 세 곳 중 하나에 있다 — 가장 파급이 큰 발견
+
+코퍼스를 11개 브랜드로 넓히면서 드러났다. **블랙 레벨을 단일 스칼라로 가정하면 여러
+카메라에서 차감이 전혀 일어나지 않는다.**
+
+| 저장 위치 | 해당 카메라 | 값 |
+|---|---|---|
+| 스칼라 `color.black` | Canon, Nikon, Sony, Panasonic, OM, Hasselblad | 254 ~ 1008 |
+| **2D 패턴** `cblack[4]x[5]` → `cblack[6..]` | **Fujifilm(6x6), Leica(2x2), DJI(2x2)** | 511 ~ 3198 |
+| DNG 전용 `color.dng_levels` | (현재 코퍼스에서는 미사용) | — |
+
+패턴을 쓰는 세 카메라는 **모두 스칼라 `black`이 0**이다. 이를 그대로 쓰면 검은 부분이
+전혀 차감되지 않아 대비가 무너진다. 실제로 Leica SL2의 센서값 바닥은 494인데 패턴 값
+511과 일치하고, DJI FC6310은 바닥 3296에 패턴 3198/3193이다.
+
+이 발견으로 중립 모델에 `BlackPattern`을 도입했고, 백엔드는 **패턴 → DNG 전용 필드 →
+스칼라** 순으로 값을 찾는다. 잘린 패턴은 쓰지 않고 스칼라로 되돌아간다 — 부분만 쓰면
+잘못된 값을 차감하기 때문이다.
+
+부수적으로, 이전에 "확인이 필요한 값"으로 남겨 두었던 Fujifilm의 블랙 레벨 0도
+해소되었다. 0이 아니라 6x6 패턴의 1020이었다.
+
+### 4.6 기본 `libraw`는 스레드 안전하지 않다
+
+LibRaw는 `libraw.a`와 `libraw_r.a` 두 변형을 만든다. 전자의 pkg-config 설명이 스스로
+"non-thread-safe"라고 밝힌다. Rust 테스트 하네스가 테스트를 병렬로 돌리기 때문에 이
+문제가 테스트 단계에서 드러났다.
+
+`build.rs`가 `libraw_r`를 우선 링크하고, 없으면 경고와 함께 기본 변형으로 되돌아가도록
+했다. 장차 병렬 임포트(Phase 2)에서도 같은 요건이 필요하다.
+
+### 4.7 없는 파일을 LibRaw에 넘기면 "손상"으로 보고될 수 있다
+
+X3F 지원을 켠 빌드에서 존재하지 않는 경로를 `open_file()`에 넘기자 `Corrupted`가
+반환되었다. 사용자에게 "파일이 손상되었습니다"라는 틀린 메시지가 나가는 상황이다.
+
+파일 부재와 손상은 **사용자가 취할 행동이 다르다**. 그래서 `LibRawFile::open()`이
+LibRaw를 부르기 전에 경로 존재 여부를 확인하고 확정적으로 `Unreadable`을 반환한다.
 
 ---
 
@@ -248,10 +291,12 @@ Apple iPhone 12 Pro의 DNG는 `pr_unpack()`이 성공하지만 `raw_image`가 �
 
 | # | 조치 | 시점 |
 |---|---|---|
-| 1 | `libjpeg-dev` 설치 후 LibRaw 재빌드 — 손실 압축 DNG 검증 | W3 잔여 |
-| 2 | CI에 `libraw` 피처 잡 추가 (LibRaw 빌드 → 테스트) | W3 잔여 |
+| 1 | `libjpeg-dev` 설치 후 LibRaw 재빌드 — 손실 압축 DNG 검증 | [OWNER-ACTIONS #2](../OWNER-ACTIONS.md) |
+| 2 | CI에 `libraw` 피처 잡 추가 (LibRaw 빌드 → 테스트) | **완료** |
 | 3 | Nikon HE 대응 방침 결정 (camera-matrix.md §3.1의 A~D안) | Phase 1 착수 시 |
-| 4 | linear DNG(4채널) 처리 경로 구현 | Phase 1 |
-| 5 | CR3용 그리드 프리뷰 폴백 (센서에서 축소본 생성) | Phase 2 |
+| 4 | 비CFA 처리 경로 구현 — linear DNG(4채널)와 Foveon(3채널) | Phase 1 |
+| 5 | 그리드 프리뷰 폴백 (센서에서 축소본 생성) — CR3·3FR 대응 | Phase 1~2 |
 | 6 | 센서 버퍼 무복사 GPU 업로드 경로 검토 | W4~W5 |
-| 7 | `libraw_r`(스레드 안전 변형) 조사 — 병렬 임포트 대비 | Phase 2 |
+| 7 | ~~`libraw_r`(스레드 안전 변형) 조사~~ | **완료** — 기본으로 링크 |
+| 8 | 블랙 패턴이 6x6을 넘는 카메라 확인 — 현재 심은 36칸까지만 담는다 | Phase 1 |
+| 9 | Panasonic처럼 센서 최대값이 화이트 레벨을 넘는 경우의 클리핑 기준 | Phase 1 |

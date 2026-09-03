@@ -64,13 +64,17 @@ tar xzf "${TARBALL}" -C "${WORK_DIR}"
 log "configure (라이선스 안전 구성)"
 pushd "${SRC_DIR}" > /dev/null
 
+# USE_X3FTOOLS: Foveon(X3F) 파일 지원. 내장 X3F 라이브러리는 BSD 스타일 라이선스라
+# CDDL 선택과 충돌하지 않는다(ADR-0003 D6에 저작자 표시 의무 기재). 켜지 않으면
+# Sigma 카메라 파일을 아예 열 수 없다.
 ./configure \
     --prefix="${PREFIX}" \
     --disable-openmp \
     --disable-lcms \
     --disable-examples \
     --enable-static \
-    --disable-shared
+    --disable-shared \
+    CPPFLAGS="-DUSE_X3FTOOLS"
 
 log "빌드"
 make -j"$(nproc 2>/dev/null || echo 4)"

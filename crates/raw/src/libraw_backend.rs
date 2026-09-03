@@ -10,8 +10,8 @@ use std::ffi::{CStr, CString, c_char, c_int, c_uint};
 use std::path::Path;
 
 use photo_core::raw_frame::{
-    ActiveArea, BlackLevel, CfaColor, CfaPattern, ColorCalibration, RawFrame, RawMetadata,
-    ThumbnailFormat, ThumbnailInfo,
+    ActiveArea, BlackLevel, BlackPattern, CfaColor, CfaPattern, ColorCalibration, RawFrame,
+    RawMetadata, ThumbnailFormat, ThumbnailInfo,
 };
 
 use crate::ffi;
@@ -30,6 +30,86 @@ fn map_error(code: i32) -> DecodeError {
         // 심이 정의하지 않은 코드가 오면 내부 오류로 취급한다.
         _ => DecodeError::Internal,
     }
+}
+
+/// 블랙 레벨을 고른다 — DNG는 전용 필드를 우선한다.
+///
+/// # 왜 분기가 필요한가
+///
+/// DNG 파일은 레벨 정보를 일반 필드가 아니라 DNG 전용 구조체에 담는다. 실측 결과
+/// Leica SL2와 DJI FC6310의 DNG는 `color.black`이 0으로 보고되지만 실제 센서값의
+/// 바닥은 각각 494와 3296이었다. 0을 그대로 쓰면 차감이 일어나지 않아 검은 부분이
+/// 들리고 대비가 무너진다.
+///
+/// 실제 값은 세 곳 중 하나에 있으며, 구체적인 것부터 순서대로 찾는다.
+///
+/// 1. `cblack[4]`x`cblack[5]` 2D 패턴 — 있으면 스칼라를 대신한다
+/// 2. DNG 전용 필드 (`dng_levels`)
+/// 3. 일반 스칼라 필드 (`black`, `cblack[0..4]`)
+///
+/// 값이 없는 것과 0인 것을 구분할 수 없으므로, 있는 정보 중 더 구체적인 쪽을 택하는
+/// 것이 최선이다.
+fn black_level_of(meta: &ffi::PrRawMetadata) -> BlackLevel {
+    // 1순위: 2D 블랙 패턴. 있으면 스칼라 값을 대신한다.
+    //
+    // 실측 결과 Leica SL2와 DJI FC6310의 DNG는 스칼라 블랙이 0이면서 2x2 패턴에
+    // 511과 3198을 담고 있었다. 패턴을 무시하면 차감이 전혀 일어나지 않는다.
+    let pattern = black_pattern_of(meta);
+    if pattern.is_some() {
+        return BlackLevel {
+            global: meta.black,
+            per_channel: meta.cblack,
+            pattern,
+        };
+    }
+
+    // 2순위: DNG 전용 필드. 파일에 따라 여기에만 값이 있는 경우가 있다.
+    let dng_has_value =
+        meta.is_dng != 0 && (meta.dng_black != 0 || meta.dng_cblack.iter().any(|v| *v != 0));
+    if dng_has_value {
+        return BlackLevel::uniform(meta.dng_black, meta.dng_cblack);
+    }
+
+    // 3순위: 일반 스칼라 필드.
+    BlackLevel::uniform(meta.black, meta.cblack)
+}
+
+/// 2D 블랙 패턴을 중립 모델로 옮긴다.
+///
+/// 패턴이 없거나, 담을 수 없을 만큼 커서 심이 잘라낸 경우 `None`을 반환한다.
+/// 잘린 패턴을 부분적으로 쓰면 잘못된 값을 차감하게 되므로, 그 경우에는 패턴이
+/// 없는 것으로 취급해 스칼라 경로로 되돌린다.
+fn black_pattern_of(meta: &ffi::PrRawMetadata) -> Option<BlackPattern> {
+    if meta.black_pattern_truncated != 0 {
+        return None;
+    }
+    let count = (meta.black_pattern_rows as usize).checked_mul(meta.black_pattern_cols as usize)?;
+    if count == 0 || count > meta.black_pattern.len() {
+        return None;
+    }
+
+    let values: Vec<u32> = meta.black_pattern[..count].to_vec();
+    // 값이 전부 0인 패턴은 정보가 없는 것과 같다. 스칼라 경로가 더 나은 값을
+    // 가지고 있을 수 있으므로 패턴으로 취급하지 않는다.
+    if values.iter().all(|v| *v == 0) {
+        return None;
+    }
+    BlackPattern::new(meta.black_pattern_rows, meta.black_pattern_cols, values)
+}
+
+/// 화이트 레벨을 고른다 — DNG는 전용 필드를 우선한다.
+///
+/// DNG의 화이트 레벨은 채널별로 다를 수 있다. 중립 모델은 아직 단일 값만 다루므로
+/// 채널 최댓값을 쓴다. 채널별로 다른 포화값을 구분해야 할 필요가 실제로 드러나면
+/// 그때 모델을 확장한다 — 지금 추측으로 넓히지 않는다.
+fn white_level_of(meta: &ffi::PrRawMetadata) -> u32 {
+    if meta.is_dng != 0 {
+        let dng_max = meta.dng_whitelevel.iter().copied().max().unwrap_or(0);
+        if dng_max > 0 {
+            return dng_max;
+        }
+    }
+    meta.maximum
 }
 
 /// 심의 레이아웃 코드를 [`RawLayout`]으로 옮긴다.
@@ -184,6 +264,16 @@ impl LibRawFile {
     /// 센서 데이터는 이 단계에서 읽지 않는다. 라이브러리 그리드처럼 메타데이터만
     /// 필요한 경로가 수만 장을 저렴하게 처리할 수 있어야 하기 때문이다.
     pub fn open(path: &Path) -> Result<Self, DecodeError> {
+        // 존재 여부를 먼저 확인한다.
+        //
+        // LibRaw에 없는 경로를 넘기면 파서를 거치며 데이터 오류로 보고되는 경우가
+        // 있어(실측: X3F 지원을 켠 빌드에서 `Corrupted` 반환), 사용자에게 "파일이
+        // 손상되었습니다"라는 잘못된 메시지가 나간다. 파일 부재는 손상이 아니므로
+        // 여기서 확정적으로 구분한다.
+        if !path.is_file() {
+            return Err(DecodeError::Unreadable);
+        }
+
         // 경로에 널 바이트가 있으면 C 문자열로 만들 수 없다. 파일 시스템이 허용하지
         // 않는 값이므로 읽을 수 없는 경로로 취급한다.
         let c_path = CString::new(path.as_os_str().as_encoded_bytes())
@@ -265,11 +355,8 @@ impl LibRawFile {
             cfa,
             // colors는 이론상 음수가 될 수 없으나 c_int이므로 방어적으로 클램프한다.
             colors: meta.colors.clamp(0, 255) as u8,
-            black_level: BlackLevel {
-                global: meta.black,
-                per_channel: meta.cblack,
-            },
-            white_level: meta.maximum,
+            black_level: black_level_of(&meta),
+            white_level: white_level_of(&meta),
             color: ColorCalibration {
                 camera_multipliers: meta.cam_mul,
                 rgb_from_camera: meta.rgb_cam,
@@ -584,9 +671,20 @@ mod tests {
     }
 
     /// 존재하지 않는 경로는 Unreadable로 보고되어야 한다.
+    ///
+    /// LibRaw에 그대로 넘기면 파서를 거치며 `Corrupted`로 보고될 수 있는데, 그러면
+    /// 사용자에게 "파일이 손상되었습니다"라는 틀린 메시지가 나간다. 파일 부재와
+    /// 손상은 사용자가 취할 행동이 다르므로 반드시 구분해야 한다.
     #[test]
     fn missing_file_is_unreadable() {
         let err = LibRawFile::open(Path::new("/nonexistent/definitely-not-a-raw.cr3")).unwrap_err();
+        assert_eq!(err, DecodeError::Unreadable);
+    }
+
+    /// 디렉터리를 넘겨도 손상이 아니라 읽을 수 없음으로 보고해야 한다.
+    #[test]
+    fn directory_is_unreadable() {
+        let err = LibRawFile::open(&std::env::temp_dir()).unwrap_err();
         assert_eq!(err, DecodeError::Unreadable);
     }
 
@@ -620,6 +718,115 @@ mod tests {
                 "{name}: RAW가 아닌 파일이 열려서는 안 된다"
             );
         }
+    }
+
+    /// 테스트용 빈 메타데이터.
+    fn empty_meta() -> ffi::PrRawMetadata {
+        // SAFETY: PrRawMetadata는 POD이며 0으로 초기화해도 유효하다.
+        unsafe { std::mem::zeroed() }
+    }
+
+    /// 2D 블랙 패턴이 있으면 스칼라보다 우선해야 한다.
+    ///
+    /// Leica SL2·DJI FC6310의 DNG가 이 형태다. 패턴을 놓치면 차감이 0이 된다.
+    #[test]
+    fn black_pattern_takes_precedence_over_scalar() {
+        let mut meta = empty_meta();
+        meta.black = 0;
+        meta.black_pattern_rows = 2;
+        meta.black_pattern_cols = 2;
+        meta.black_pattern[..4].copy_from_slice(&[3198, 3193, 3193, 3198]);
+
+        let black = black_level_of(&meta);
+        let pattern = black.pattern.as_ref().expect("패턴이 있어야 한다");
+        assert_eq!((pattern.rows(), pattern.cols()), (2, 2));
+        assert_eq!(black.at(0, 0, 0), 3198);
+        assert_eq!(black.at(0, 1, 0), 3193);
+    }
+
+    /// 패턴이 잘렸다면 쓰지 않고 스칼라로 되돌아가야 한다.
+    ///
+    /// 부분만 쓰면 잘못된 값을 차감하게 되므로, 불완전한 정보보다 스칼라가 낫다.
+    #[test]
+    fn truncated_black_pattern_is_ignored() {
+        let mut meta = empty_meta();
+        meta.black = 512;
+        meta.black_pattern_rows = 64;
+        meta.black_pattern_cols = 64;
+        meta.black_pattern_truncated = 1;
+
+        let black = black_level_of(&meta);
+        assert!(black.pattern.is_none());
+        assert_eq!(black.global, 512);
+    }
+
+    /// 값이 전부 0인 패턴은 정보가 없는 것으로 취급한다.
+    #[test]
+    fn all_zero_black_pattern_is_ignored() {
+        let mut meta = empty_meta();
+        meta.black = 1008;
+        meta.black_pattern_rows = 2;
+        meta.black_pattern_cols = 2;
+
+        let black = black_level_of(&meta);
+        assert!(black.pattern.is_none());
+        assert_eq!(black.global, 1008);
+    }
+
+    /// DNG의 블랙 레벨은 전용 필드를 우선해야 한다.
+    ///
+    /// 실측에서 Leica SL2 DNG가 `black=0`으로 보고되었으나 실제 바닥은 494였다.
+    /// 이 분기가 없으면 DNG 계열의 검은 부분이 전부 들린다.
+    #[test]
+    fn dng_black_level_takes_precedence() {
+        let mut meta = empty_meta();
+        meta.is_dng = 1;
+        meta.black = 0;
+        meta.cblack = [0; 4];
+        meta.dng_black = 494;
+        meta.dng_cblack = [1, 0, 0, 1];
+
+        let black = black_level_of(&meta);
+        assert_eq!(black.global, 494);
+        assert_eq!(black.per_channel, [1, 0, 0, 1]);
+    }
+
+    /// DNG라도 전용 필드가 비어 있으면 일반 필드로 되돌아가야 한다.
+    #[test]
+    fn dng_falls_back_to_general_black_level() {
+        let mut meta = empty_meta();
+        meta.is_dng = 1;
+        meta.black = 512;
+        meta.dng_black = 0;
+        meta.dng_cblack = [0; 4];
+
+        assert_eq!(black_level_of(&meta).global, 512);
+    }
+
+    /// DNG가 아니면 전용 필드에 값이 있어도 무시해야 한다.
+    #[test]
+    fn non_dng_ignores_dng_fields() {
+        let mut meta = empty_meta();
+        meta.is_dng = 0;
+        meta.black = 1008;
+        meta.dng_black = 9999;
+
+        assert_eq!(black_level_of(&meta).global, 1008);
+    }
+
+    /// DNG의 화이트 레벨은 채널 최댓값을 쓴다.
+    #[test]
+    fn dng_white_level_uses_channel_maximum() {
+        let mut meta = empty_meta();
+        meta.is_dng = 1;
+        meta.maximum = 16383;
+        meta.dng_whitelevel = [65535, 65535, 65000, 0];
+
+        assert_eq!(white_level_of(&meta), 65535);
+
+        // 전용 필드가 비어 있으면 일반 필드를 쓴다.
+        meta.dng_whitelevel = [0; 4];
+        assert_eq!(white_level_of(&meta), 16383);
     }
 
     /// 썸네일 형식은 보고값보다 실제 바이트를 우선해 판별해야 한다.

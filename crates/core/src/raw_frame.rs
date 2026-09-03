@@ -65,27 +65,122 @@ pub struct ActiveArea {
     pub height: u32,
 }
 
+/// 위치에 따라 달라지는 블랙 레벨 패턴.
+///
+/// 일부 카메라는 블랙 레벨을 단일 값이 아니라 **작은 블록 단위 패턴**으로 제공한다.
+/// 센서 읽기 회로의 특성이 위치마다 미세하게 다르기 때문이다. 패턴은 이미지 전체에
+/// 타일처럼 반복된다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlackPattern {
+    rows: u32,
+    cols: u32,
+    /// `rows * cols` 개의 값, 행 우선.
+    values: Vec<u32>,
+}
+
+impl BlackPattern {
+    /// 패턴을 만든다. 치수와 값 개수가 맞지 않으면 `None`.
+    pub fn new(rows: u32, cols: u32, values: Vec<u32>) -> Option<Self> {
+        if rows == 0 || cols == 0 {
+            return None;
+        }
+        if values.len() != rows as usize * cols as usize {
+            return None;
+        }
+        Some(Self { rows, cols, values })
+    }
+
+    /// 패턴 행 수.
+    pub fn rows(&self) -> u32 {
+        self.rows
+    }
+
+    /// 패턴 열 수.
+    pub fn cols(&self) -> u32 {
+        self.cols
+    }
+
+    /// 지정한 센서 좌표에 적용할 값을 반환한다.
+    ///
+    /// 패턴은 이미지 전체에 반복되므로 좌표를 패턴 크기로 나눈 나머지를 쓴다.
+    pub fn at(&self, row: u32, col: u32) -> u32 {
+        let r = (row % self.rows) as usize;
+        let c = (col % self.cols) as usize;
+        self.values[r * self.cols as usize + c]
+    }
+
+    /// 패턴 값 전체를 행 우선으로 반환한다.
+    pub fn values(&self) -> &[u32] {
+        &self.values
+    }
+}
+
 /// 블랙 레벨 — 센서가 빛을 받지 않았을 때의 기준값.
 ///
-/// 이 값을 빼지 않으면 검은 부분이 들리고 대비가 잘못 계산된다. 전역 값과 채널별
-/// 보정값이 함께 제공되며, 실제 차감값은 둘을 합한 것이다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 이 값을 빼지 않으면 검은 부분이 들리고 대비가 잘못 계산된다.
+///
+/// # 두 가지 형태
+///
+/// 카메라에 따라 블랙 레벨이 **단일 값**으로 오기도 하고 **2D 패턴**으로 오기도 한다.
+/// 실측 결과 Nikon Z8은 단일 값 1008이었고, Leica SL2와 DJI FC6310의 DNG는 단일 값이
+/// 0이면서 2x2 패턴에 511과 3198을 담고 있었다. 후자에서 패턴을 무시하면 **차감이 전혀
+/// 일어나지 않아** 검은 부분이 그대로 들린다.
+///
+/// 따라서 패턴이 있으면 패턴이 스칼라를 대신하며, 채널별 보정값은 그 위에 더해진다.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlackLevel {
-    /// 모든 채널에 공통으로 적용되는 블랙 레벨.
+    /// 모든 위치에 공통으로 적용되는 블랙 레벨. 패턴이 있으면 패턴이 이를 대신한다.
     pub global: u32,
-    /// 채널별 추가 보정값. CFA 채널 순서와 대응한다.
+    /// 채널별 추가 보정값. CFA 채널 순서와 대응하며 항상 더해진다.
     pub per_channel: [u32; 4],
+    /// 위치별 블랙 레벨 패턴. 없으면 `global`을 쓴다.
+    pub pattern: Option<BlackPattern>,
 }
 
 impl BlackLevel {
+    /// 패턴 없이 단일 값과 채널별 보정만 갖는 블랙 레벨을 만든다.
+    pub fn uniform(global: u32, per_channel: [u32; 4]) -> Self {
+        Self {
+            global,
+            per_channel,
+            pattern: None,
+        }
+    }
+
     /// 지정한 채널에 실제로 차감해야 할 블랙 레벨을 반환한다.
     ///
-    /// 채널 인덱스가 범위를 벗어나면 전역 값만 돌려준다 — 흑백 센서처럼 채널이
-    /// 하나뿐인 경우를 호출 측에서 특별 취급하지 않아도 되게 한다.
+    /// 패턴이 있는 경우 위치 정보가 없으므로 패턴의 평균을 기준으로 삼는다. 정확한
+    /// 값이 필요하면 [`Self::at`]을 쓴다. 히스토그램 같은 개략적 용도에서는 평균으로
+    /// 충분하다.
+    ///
+    /// 채널 인덱스가 범위를 벗어나면 채널 보정 없이 기준값만 돌려준다 — 흑백 센서처럼
+    /// 채널이 하나뿐인 경우를 호출 측에서 특별 취급하지 않아도 되게 한다.
     pub fn for_channel(&self, channel: usize) -> u32 {
+        let base = match &self.pattern {
+            Some(p) if !p.values().is_empty() => {
+                let sum: u64 = p.values().iter().map(|v| u64::from(*v)).sum();
+                (sum / p.values().len() as u64) as u32
+            }
+            _ => self.global,
+        };
         match self.per_channel.get(channel) {
-            Some(extra) => self.global.saturating_add(*extra),
+            Some(extra) => base.saturating_add(*extra),
+            None => base,
+        }
+    }
+
+    /// 지정한 센서 좌표와 채널에 차감해야 할 블랙 레벨을 반환한다.
+    ///
+    /// 패턴이 있으면 그 위치의 값을, 없으면 [`Self::global`]을 기준으로 삼고, 채널별
+    /// 보정값을 더한다.
+    pub fn at(&self, row: u32, col: u32, channel: usize) -> u32 {
+        let base = match &self.pattern {
+            Some(p) => p.at(row, col),
             None => self.global,
+        };
+        match self.per_channel.get(channel) {
+            Some(extra) => base.saturating_add(*extra),
+            None => base,
         }
     }
 }
@@ -348,10 +443,7 @@ mod tests {
             },
             cfa: rggb(),
             colors: 3,
-            black_level: BlackLevel {
-                global: 512,
-                per_channel: [0, 2, 2, 0],
-            },
+            black_level: BlackLevel::uniform(512, [0, 2, 2, 0]),
             white_level: 16383,
             color: ColorCalibration {
                 camera_multipliers: [2.1, 1.0, 1.5, 0.0],
@@ -446,14 +538,72 @@ mod tests {
     /// 블랙 레벨은 전역값과 채널별 보정값의 합이어야 한다.
     #[test]
     fn black_level_combines_global_and_per_channel() {
-        let black = BlackLevel {
-            global: 512,
-            per_channel: [0, 2, 3, 0],
-        };
+        let black = BlackLevel::uniform(512, [0, 2, 3, 0]);
         assert_eq!(black.for_channel(0), 512);
         assert_eq!(black.for_channel(2), 515);
         // 범위를 벗어난 채널은 전역값만 반환한다.
         assert_eq!(black.for_channel(9), 512);
+        // 패턴이 없으면 위치와 무관하게 같은 값이다.
+        assert_eq!(black.at(0, 0, 0), 512);
+        assert_eq!(black.at(7, 3, 2), 515);
+    }
+
+    /// 패턴이 있으면 위치에 따라 다른 값을 차감해야 한다.
+    ///
+    /// Leica SL2·DJI FC6310의 DNG가 이 형태다. 패턴을 무시하면 `global`이 0이라
+    /// 차감이 전혀 일어나지 않는다.
+    #[test]
+    fn black_level_pattern_varies_by_position() {
+        let pattern = BlackPattern::new(2, 2, vec![3198, 3193, 3193, 3198]).expect("2x2 패턴");
+        let black = BlackLevel {
+            global: 0,
+            per_channel: [0; 4],
+            pattern: Some(pattern),
+        };
+
+        assert_eq!(black.at(0, 0, 0), 3198);
+        assert_eq!(black.at(0, 1, 0), 3193);
+        assert_eq!(black.at(1, 0, 0), 3193);
+        assert_eq!(black.at(1, 1, 0), 3198);
+
+        // 패턴은 이미지 전체에 반복된다.
+        assert_eq!(black.at(2, 2, 0), 3198);
+        assert_eq!(black.at(101, 100, 0), 3193);
+    }
+
+    /// 패턴이 있을 때 채널 보정값은 그 위에 더해진다.
+    #[test]
+    fn black_level_pattern_adds_per_channel_offset() {
+        let pattern = BlackPattern::new(2, 2, vec![500, 500, 500, 500]).expect("2x2 패턴");
+        let black = BlackLevel {
+            global: 0,
+            per_channel: [1, 0, 0, 2],
+            pattern: Some(pattern),
+        };
+        assert_eq!(black.at(0, 0, 0), 501);
+        assert_eq!(black.at(0, 0, 3), 502);
+    }
+
+    /// 위치 정보 없이 조회하면 패턴의 평균을 기준으로 삼는다.
+    #[test]
+    fn black_level_for_channel_averages_pattern() {
+        let pattern = BlackPattern::new(2, 2, vec![100, 200, 200, 300]).expect("2x2 패턴");
+        let black = BlackLevel {
+            global: 0,
+            per_channel: [5, 0, 0, 0],
+            pattern: Some(pattern),
+        };
+        // 평균 200 + 채널 보정 5
+        assert_eq!(black.for_channel(0), 205);
+    }
+
+    /// 잘못된 패턴 치수는 거부되어야 한다.
+    #[test]
+    fn invalid_black_pattern_is_rejected() {
+        assert!(BlackPattern::new(0, 2, vec![]).is_none());
+        assert!(BlackPattern::new(2, 0, vec![]).is_none());
+        // 값 개수가 치수와 맞지 않는다.
+        assert!(BlackPattern::new(2, 2, vec![1, 2, 3]).is_none());
     }
 
     /// 화이트밸런스 계수 유효성 판단이 0과 NaN을 걸러내야 한다.

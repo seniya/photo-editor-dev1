@@ -170,10 +170,7 @@ mod tests {
                     CfaColor::Blue,
                 ]),
                 colors: 3,
-                black_level: BlackLevel {
-                    global: 0,
-                    per_channel: [0; 4],
-                },
+                black_level: BlackLevel::uniform(0, [0; 4]),
                 white_level: 4095,
                 color: ColorCalibration {
                     camera_multipliers: [1.0; 4],

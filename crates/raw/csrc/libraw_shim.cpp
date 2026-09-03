@@ -206,6 +206,36 @@ int32_t pr_metadata(const pr_processor *proc, pr_raw_metadata *out) {
         }
     }
 
+    // 2D 블랙 패턴. cblack[4], cblack[5]가 크기이고 값은 cblack[6]부터다.
+    {
+        const uint32_t rows = d.color.cblack[4];
+        const uint32_t cols = d.color.cblack[5];
+        const uint64_t count = static_cast<uint64_t>(rows) * cols;
+
+        if (count > 0 && count <= 36) {
+            out->black_pattern_rows = rows;
+            out->black_pattern_cols = cols;
+            for (uint64_t i = 0; i < count; ++i) {
+                out->black_pattern[i] = d.color.cblack[6 + i];
+            }
+        } else if (count > 36) {
+            // 담을 수 없는 크기다. 부분만 넘기면 잘못된 값을 쓰게 되므로 크기만
+            // 알리고 값은 넘기지 않는다.
+            out->black_pattern_rows = rows;
+            out->black_pattern_cols = cols;
+            out->black_pattern_truncated = 1;
+        }
+    }
+
+    // DNG 전용 레벨. dng_version이 0이 아니면 DNG이며, 이 값들이 일반 필드보다
+    // 정확할 수 있다. 어느 쪽을 쓸지는 Rust 측이 판단하도록 둘 다 넘긴다.
+    out->is_dng = d.idata.dng_version != 0 ? 1u : 0u;
+    out->dng_black = d.color.dng_levels.dng_black;
+    for (int i = 0; i < 4; ++i) {
+        out->dng_cblack[i] = d.color.dng_levels.dng_cblack[i];
+        out->dng_whitelevel[i] = d.color.dng_levels.dng_whitelevel[i];
+    }
+
     out->thumb_width = d.thumbnail.twidth;
     out->thumb_height = d.thumbnail.theight;
     out->thumb_length = d.thumbnail.tlength;

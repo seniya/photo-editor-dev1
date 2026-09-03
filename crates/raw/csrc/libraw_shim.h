@@ -84,6 +84,28 @@ typedef struct pr_raw_metadata {
     float cam_mul[4];     /**< 촬영 시 화이트밸런스 계수. */
     float rgb_cam[12];    /**< 카메라 색공간 → sRGB 변환 행렬 (3x4, 행 우선). */
 
+    /* 2D 블랙 레벨 패턴.
+     *
+     * LibRaw는 카메라가 블록 단위 블랙 레벨을 제공하면 `cblack[4]`x`cblack[5]` 크기의
+     * 패턴을 `cblack[6..]`에 담고 스칼라 `black`은 0으로 둔다. 실측 결과 Leica SL2와
+     * DJI FC6310의 DNG가 이 형태였다 — `black=0`이지만 2x2 패턴에 511, 3198이 있었고
+     * 실제 센서값 바닥과 일치했다. 이 패턴을 읽지 않으면 해당 파일들의 검은 부분이
+     * 전혀 차감되지 않는다. */
+    uint32_t black_pattern_rows;    /**< 패턴 행 수. 0이면 패턴 없음. */
+    uint32_t black_pattern_cols;    /**< 패턴 열 수. */
+    uint32_t black_pattern[36];     /**< 패턴 값 (행 우선). 최대 6x6. */
+    uint32_t black_pattern_truncated; /**< 패턴이 36칸을 넘어 담지 못했으면 1. */
+
+    /* DNG 전용 레벨.
+     *
+     * DNG 파일은 블랙/화이트 레벨을 일반 필드가 아니라 별도 구조체에 담는다. 실측
+     * 결과 Leica SL2와 DJI의 DNG는 `black`이 0으로 보고되지만 실제 데이터 바닥은
+     * 각각 494, 3296이었다. 이 값을 쓰지 않으면 DNG 계열의 검은 부분이 들린다. */
+    uint32_t dng_black;        /**< DNG 전역 블랙 레벨. */
+    uint32_t dng_cblack[4];    /**< DNG 채널별 블랙 레벨. */
+    uint32_t dng_whitelevel[4];/**< DNG 채널별 화이트 레벨. */
+    uint32_t is_dng;           /**< DNG 레벨 필드가 채워졌으면 1. */
+
     /* 임베디드 썸네일 정보 — 실제 바이트는 pr_thumb_data()로 얻는다 */
     uint32_t thumb_width;
     uint32_t thumb_height;

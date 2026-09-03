@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use photo_core::raw_frame::CfaPattern;
+use photo_core::raw_frame::{CfaPattern, ThumbnailFormat};
 use photo_raw::{DecodeError, LibRawFile, RawDecoder, RawLayout};
 
 /// 코퍼스 디렉터리 경로.
@@ -65,6 +65,10 @@ fn canon_cr3_decodes() {
         "블랙 레벨이 언팩 후에도 확정되지 않았다"
     );
     assert_eq!(frame.metadata.white_level, 16383);
+    assert!(
+        frame.metadata.black_level.pattern.is_none(),
+        "CR3는 스칼라 블랙 레벨을 쓴다"
+    );
 }
 
 /// Canon CR3의 임베디드 프리뷰는 JPEG이 아니다 — 그리드 경로 설계에 영향을 준다.
@@ -173,6 +177,17 @@ fn fujifilm_xtrans_raf_decodes_with_6x6_pattern() {
         .filter(|c| **c == photo_core::raw_frame::CfaColor::Green)
         .count();
     assert_eq!(greens, 20, "X-Trans 6x6의 녹색 개수가 20이어야 한다");
+
+    // 블랙 레벨이 6x6 패턴으로 온다. 스칼라만 보면 0이라 차감이 전혀 일어나지 않는다.
+    let black = &frame.metadata.black_level;
+    assert_eq!(black.global, 0, "RAF의 스칼라 블랙은 0이다");
+    let bp = black.pattern.as_ref().expect("6x6 블랙 패턴이 있어야 한다");
+    assert_eq!((bp.rows(), bp.cols()), (6, 6));
+    assert!(
+        bp.values().iter().all(|v| *v == 1020),
+        "X-T50의 블랙 패턴은 전부 1020이다"
+    );
+    assert_eq!(black.at(0, 0, 0), 1020);
 }
 
 /// Apple linear DNG — 이미 색 분리된 데이터라 CFA 경로를 탈 수 없다.
@@ -247,4 +262,146 @@ fn every_sample_opens_and_reports_metadata() {
     if checked == 0 {
         eprintln!("건너뜀: 코퍼스 파일 없음 (./scripts/fetch-corpus.sh 로 받을 수 있다)");
     }
+}
+
+/// Canon CR2 — 구형 경로. CR3와 다른 디코더를 탄다.
+#[test]
+fn canon_cr2_decodes() {
+    let Some(path) = sample("Canon_5D_Mark_IV.CR2") else {
+        return;
+    };
+    let mut file = LibRawFile::open(&path).expect("CR2를 열 수 있어야 한다");
+
+    let frame = file.unpack().expect("CR2는 언팩되어야 한다");
+    assert_eq!(frame.metadata.make, "Canon");
+    assert_eq!(frame.metadata.model, "EOS 5D Mark IV");
+    assert_eq!(frame.metadata.black_level.global, 511);
+    // 채널별 보정이 있는 사례다. 이를 무시하면 미세한 색 틀어짐이 생긴다.
+    assert_eq!(frame.metadata.black_level.per_channel, [1, 0, 0, 1]);
+}
+
+/// Panasonic RW2 — 화이트 레벨이 16383이 아니라 16319다.
+///
+/// 화이트 레벨을 16비트 최댓값이나 관행값으로 가정하면 하이라이트가 잘못 잘린다.
+/// 파일이 보고하는 값을 그대로 써야 한다는 것을 이 사례가 보여준다.
+#[test]
+fn panasonic_rw2_has_non_standard_white_level() {
+    let Some(path) = sample("Panasonic_S5M2.RW2") else {
+        return;
+    };
+    let mut file = LibRawFile::open(&path).expect("RW2를 열 수 있어야 한다");
+
+    let frame = file.unpack().expect("RW2는 언팩되어야 한다");
+    assert_eq!(frame.metadata.make, "Panasonic");
+    assert_eq!(frame.metadata.white_level, 16319, "관행값 16383이 아니다");
+    assert_eq!(frame.metadata.black_level.global, 512);
+}
+
+/// Olympus/OM ORF — 12비트 센서다. 14비트로 가정하면 노출이 4배 어긋난다.
+#[test]
+fn om_orf_is_12bit() {
+    let Some(path) = sample("OM_System_OM-3.ORF") else {
+        return;
+    };
+    let mut file = LibRawFile::open(&path).expect("ORF를 열 수 있어야 한다");
+
+    let frame = file.unpack().expect("ORF는 언팩되어야 한다");
+    assert_eq!(frame.metadata.white_level, 4095, "12비트 센서");
+    assert_eq!(frame.metadata.black_level.global, 254);
+    assert_eq!(frame.metadata.black_level.per_channel, [1, 0, 1, 1]);
+}
+
+/// Leica SL2 DNG — 2D 블랙 패턴과 GB/RG 베이어 배열.
+///
+/// 스칼라 블랙이 0이라 패턴을 놓치면 차감이 전혀 일어나지 않는다.
+#[test]
+fn leica_dng_uses_black_pattern() {
+    let Some(path) = sample("Leica_SL2.DNG") else {
+        return;
+    };
+    let mut file = LibRawFile::open(&path).expect("DNG를 열 수 있어야 한다");
+
+    let frame = file.unpack().expect("Leica DNG는 언팩되어야 한다");
+    assert_eq!(frame.metadata.make, "Leica");
+
+    let black = &frame.metadata.black_level;
+    assert_eq!(black.global, 0, "스칼라 블랙은 0이다");
+    let bp = black.pattern.as_ref().expect("2x2 블랙 패턴이 있어야 한다");
+    assert_eq!((bp.rows(), bp.cols()), (2, 2));
+    assert!(bp.values().iter().all(|v| *v == 511));
+
+    // GB/RG 배열이다. RG/GB로 잘못 읽으면 색이 뒤바뀐다.
+    use photo_core::raw_frame::CfaColor;
+    assert_eq!(
+        frame.metadata.cfa,
+        CfaPattern::Bayer([
+            CfaColor::Green,
+            CfaColor::Blue,
+            CfaColor::Red,
+            CfaColor::Green
+        ])
+    );
+}
+
+/// DJI DNG — 위치마다 다른 블랙 패턴.
+///
+/// Leica와 달리 패턴 값이 균일하지 않아, 위치별 조회가 실제로 필요한 사례다.
+#[test]
+fn dji_dng_black_pattern_varies_by_position() {
+    let Some(path) = sample("DJI_FC6310.DNG") else {
+        return;
+    };
+    let mut file = LibRawFile::open(&path).expect("DNG를 열 수 있어야 한다");
+
+    let frame = file.unpack().expect("DJI DNG는 언팩되어야 한다");
+    let black = &frame.metadata.black_level;
+    let bp = black.pattern.as_ref().expect("2x2 블랙 패턴");
+    assert_eq!(bp.values(), &[3198, 3193, 3193, 3198]);
+
+    // 위치에 따라 실제로 다른 값이 나와야 한다.
+    assert_eq!(black.at(0, 0, 0), 3198);
+    assert_eq!(black.at(0, 1, 0), 3193);
+    assert_ne!(black.at(0, 0, 0), black.at(0, 1, 0));
+}
+
+/// Sigma Foveon X3F — 3채널 레이아웃이라 CFA 경로를 탈 수 없다.
+///
+/// 파일이 열린다는 것 자체가 `USE_X3FTOOLS` 빌드 옵션이 켜져 있음을 뜻한다.
+/// 이 옵션이 빠지면 열기부터 실패한다.
+#[test]
+fn sigma_foveon_reports_three_channel_layout() {
+    let Some(path) = sample("Sigma_SD1_Merrill_foveon.X3F") else {
+        return;
+    };
+    let mut file = LibRawFile::open(&path).expect("X3F를 열 수 있어야 한다 (USE_X3FTOOLS 필요)");
+
+    let meta = file.metadata().expect("메타데이터");
+    assert_eq!(meta.make, "Sigma");
+    assert!(
+        !meta.cfa.needs_demosaic(),
+        "Foveon은 데모자이킹이 필요 없다"
+    );
+
+    let err = file.unpack().unwrap_err();
+    assert_eq!(err, DecodeError::UnsupportedLayout(RawLayout::Color3x16));
+}
+
+/// Hasselblad 3FR — 썸네일이 JPEG이 아니라 비트맵이다.
+///
+/// Canon CR3(H.265)와 함께, 그리드가 임베디드 JPEG만 가정해서는 안 된다는 것을
+/// 보여주는 두 번째 사례다.
+#[test]
+fn hasselblad_thumbnail_is_not_jpeg() {
+    let Some(path) = sample("Hasselblad_CFV-50c.3FR") else {
+        return;
+    };
+    let mut file = LibRawFile::open(&path).expect("3FR을 열 수 있어야 한다");
+
+    let frame = file.unpack().expect("3FR은 언팩되어야 한다");
+    assert_eq!(frame.metadata.make, "Hasselblad");
+    assert_eq!(frame.metadata.white_level, 65535, "16비트 스케일");
+
+    let (_, info) = file.thumbnail().expect("썸네일 추출");
+    assert_eq!(info.format, ThumbnailFormat::Bitmap);
+    assert!(!info.is_usable_for_grid());
 }

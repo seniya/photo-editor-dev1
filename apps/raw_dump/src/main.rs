@@ -272,6 +272,19 @@ fn dump_one(path: &Path) -> bool {
         meta.black_level.global,
         meta.black_level.per_channel
     );
+    // 2D 패턴이 있으면 그것이 실제 차감 기준이다. 스칼라만 보면 0으로 보이는
+    // 파일들이 있어(Leica SL2, DJI) 반드시 함께 표시한다.
+    match &cal.black_level.pattern {
+        Some(p) => {
+            println!(
+                "  블랙 패턴  : {}x{} = {:?}  → 실제 차감 기준",
+                p.rows(),
+                p.cols(),
+                p.values()
+            );
+        }
+        None => println!("  블랙 패턴  : 없음 (전역값 사용)"),
+    }
     println!(
         "  화이트 레벨: {}   (언팩 전: {})",
         cal.white_level, meta.white_level

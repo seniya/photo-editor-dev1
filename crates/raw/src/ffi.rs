@@ -136,6 +136,24 @@ pub struct PrRawMetadata {
     /// 카메라 색공간 → sRGB 변환 행렬 (3x4, 행 우선).
     pub rgb_cam: [f32; 12],
 
+    /// 2D 블랙 패턴 행 수. 0이면 패턴 없음.
+    pub black_pattern_rows: c_uint,
+    /// 2D 블랙 패턴 열 수.
+    pub black_pattern_cols: c_uint,
+    /// 2D 블랙 패턴 값 (행 우선). 최대 6x6.
+    pub black_pattern: [c_uint; 36],
+    /// 패턴이 36칸을 넘어 담지 못했으면 1.
+    pub black_pattern_truncated: c_uint,
+
+    /// DNG 전역 블랙 레벨. DNG가 아니면 의미 없다.
+    pub dng_black: c_uint,
+    /// DNG 채널별 블랙 레벨.
+    pub dng_cblack: [c_uint; 4],
+    /// DNG 채널별 화이트 레벨.
+    pub dng_whitelevel: [c_uint; 4],
+    /// DNG 레벨 필드가 채워졌으면 1.
+    pub is_dng: c_uint,
+
     /// 썸네일 폭.
     pub thumb_width: c_uint,
     /// 썸네일 높이.
@@ -219,9 +237,34 @@ mod tests {
 
         // 필드 크기 합계: make(64) + model(64) + u32*7(28) + filters(4) + cdesc(8)
         // + xtrans(36) + colors(4) + is_foveon(4) + dng_version(4) + black(4)
-        // + cblack(16) + maximum(4) + cam_mul(16) + rgb_cam(48) + thumb 4개(16)
-        let field_bytes = 64 + 64 + 28 + 4 + 8 + 36 + 4 + 4 + 4 + 4 + 16 + 4 + 16 + 48 + 16;
-        assert_eq!(field_bytes, 320, "필드 합계 계산이 바뀌었다");
+        // + cblack(16) + maximum(4) + cam_mul(16) + rgb_cam(48)
+        // + black_pattern_rows(4) + cols(4) + black_pattern(144) + truncated(4)
+        // + dng_black(4) + dng_cblack(16) + dng_whitelevel(16) + is_dng(4)
+        // + thumb 4개(16)
+        let field_bytes = 64
+            + 64
+            + 28
+            + 4
+            + 8
+            + 36
+            + 4
+            + 4
+            + 4
+            + 4
+            + 16
+            + 4
+            + 16
+            + 48
+            + 4
+            + 4
+            + 144
+            + 4
+            + 4
+            + 16
+            + 16
+            + 4
+            + 16;
+        assert_eq!(field_bytes, 516, "필드 합계 계산이 바뀌었다");
 
         // 정렬 패딩이 붙어도 합계보다 작아질 수는 없다.
         assert!(

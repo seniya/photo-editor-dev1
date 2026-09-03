@@ -6,11 +6,18 @@
 #
 # 출처: raw.pixls.us — 등록된 모든 샘플이 CC0(퍼블릭 도메인)로 배포되어 재배포·
 # 사용 조건에 제약이 없다. 이것이 이 사이트를 고른 이유다(roadmap_01 R7).
+#
+# 검증 결과는 docs/plan/camera-matrix.md 에 정리되어 있다.
 
 [meta]
 source = "https://raw.pixls.us"
 license = "CC0-1.0"
 fetched = "2026-09-03"
+
+[[sample]]
+file = "Canon_5D_Mark_IV.CR2"
+sha256 = "85bfec149261ffbae90797e45caae5e204e1e61ac62b92783925b5ee0f267d76"
+bytes = 61940429
 
 [[sample]]
 file = "Canon_EOS_R5m2_CRAW.CR3"
@@ -38,7 +45,37 @@ sha256 = "65c7c0972a040ff0cda02f9307cc4ca9e015c18abbeb7a6b564e3a57b62e8800"
 bytes = 87559168
 
 [[sample]]
+file = "Panasonic_S5M2.RW2"
+sha256 = "53a171521a7f9af6910b4ab61c5a4a42de0cceb24166e15b07eee1e00675028f"
+bytes = 37309952
+
+[[sample]]
+file = "OM_System_OM-3.ORF"
+sha256 = "1cee7deb661e45101ab3ca6c4240d24ed949b167ed423703fca15c09dd8ec176"
+bytes = 21636473
+
+[[sample]]
 file = "Apple_iPhone12Pro.DNG"
 sha256 = "e91e77a4533ed7cce551d83330676ea5c47dd5e55fb38adda7819366afdbdfc2"
 bytes = 29195592
+
+[[sample]]
+file = "DJI_FC6310.DNG"
+sha256 = "6d10b59405200c84d0a7f1e317bfc2ef5a592f042ba3072b7208dc10da611bda"
+bytes = 40196555
+
+[[sample]]
+file = "Leica_SL2.DNG"
+sha256 = "d00f05468793e4509b53230e90dcdc078e823b254eee95f1c68b29e217df99bf"
+bytes = 88964096
+
+[[sample]]
+file = "Sigma_SD1_Merrill_foveon.X3F"
+sha256 = "74c0421f53e82b6a37a9ed63c7963f7cf34e49b5a51e70ff0ea7b41f726b2141"
+bytes = 47774136
+
+[[sample]]
+file = "Hasselblad_CFV-50c.3FR"
+sha256 = "e27ff177519298fe7bae64506b975190789dc0e6ad70bea58be7c78fd094eae0"
+bytes = 72417280
 
