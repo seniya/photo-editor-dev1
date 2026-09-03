@@ -72,6 +72,12 @@ impl AdapterClass {
 
 /// 헤드리스 GPU 컨텍스트.
 pub struct GpuContext {
+    /// 인스턴스를 들고 있어야 하는 이유는 **서피스가 인스턴스에서 만들어지기**
+    /// 때문이다. 헤드리스 경로에서는 필요 없었으나, 창에 그리려면 같은 인스턴스로
+    /// 서피스를 만들어야 어댑터·디바이스와 호환된다.
+    instance: wgpu::Instance,
+    /// 서피스 능력 조회(`get_capabilities`)에 어댑터가 필요하다.
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_name: String,
@@ -106,15 +112,18 @@ impl GpuContext {
 
         // 하드웨어를 우선한다. 같은 물리 장치가 여러 백엔드로 중복 노출되므로,
         // 종류를 기준으로 고르는 것이 백엔드 이름으로 고르는 것보다 안전하다.
-        let adapter = adapters
+        let index = adapters
             .iter()
-            .find(|a| {
+            .position(|a| {
                 matches!(
                     a.get_info().device_type,
                     wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
                 )
             })
-            .or_else(|| adapters.first())
+            .unwrap_or(0);
+        let adapter = adapters
+            .into_iter()
+            .nth(index)
             .expect("비어 있지 않음을 위에서 확인했다");
 
         let info = adapter.get_info();
@@ -136,6 +145,8 @@ impl GpuContext {
         let limits = device.limits();
 
         Ok(Self {
+            instance,
+            adapter,
             device,
             queue,
             adapter_name: info.name,
@@ -153,6 +164,21 @@ impl GpuContext {
     /// wgpu 큐.
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    /// wgpu 인스턴스.
+    ///
+    /// 서피스는 인스턴스에서 만들어야 이 컨텍스트의 어댑터·디바이스와 호환된다.
+    /// 다른 인스턴스로 만든 서피스는 설정 단계에서 거부된다.
+    pub fn instance(&self) -> &wgpu::Instance {
+        &self.instance
+    }
+
+    /// wgpu 어댑터.
+    ///
+    /// `surface.get_capabilities(adapter)`로 지원 포맷과 표시 모드를 조회할 때 쓴다.
+    pub fn adapter(&self) -> &wgpu::Adapter {
+        &self.adapter
     }
 
     /// 어댑터 이름 (진단·리포트용).

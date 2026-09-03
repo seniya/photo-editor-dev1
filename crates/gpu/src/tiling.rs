@@ -8,7 +8,154 @@
 //! 이 모듈은 **출력 영역을 어떻게 나눌지**만 결정한다. 실제 실행은
 //! [`crate::DevelopPipeline`]이 담당한다.
 
-use crate::develop::Tile;
+use crate::context::{GpuContext, GpuError};
+use crate::develop::{DevelopParams, DevelopPipeline, Tile};
+use photo_core::raw_frame::RawFrame;
+
+/// 한 프레임을 어떻게 타일로 나눠 처리할지에 대한 계획.
+///
+/// 업로드와 렌더링을 분리하려면 "어떤 타일들을 처리할지"가 먼저 확정되어야 한다.
+/// 계획을 값으로 분리해 두면 **같은 계획으로 파라미터만 바꿔 반복 렌더링**할 수 있고,
+/// 그것이 슬라이더 조작의 실제 형태다.
+///
+/// 두 좌표계가 섞이기 쉬우므로 구분해 둔다. [`Self::tiles`]는 **출력 좌표계**의 배치
+/// 위치이고, [`Self::render_tiles`]는 파이프라인에 넘길 **센서 좌표계**의 타일이다.
+/// 축소 배율이 1이 아니면 두 값이 달라진다.
+#[derive(Debug, Clone)]
+pub struct TilePlan {
+    scale: u32,
+    out_width: u32,
+    out_height: u32,
+    max_tile: u32,
+    /// 출력 좌표계의 타일 목록.
+    tiles: Vec<Tile>,
+    /// 각 타일이 대응하는 센서 좌표 원점.
+    sensor_origins: Vec<(u32, u32)>,
+}
+
+impl TilePlan {
+    /// 프레임과 파라미터로부터 계획을 세운다.
+    pub fn build(
+        ctx: &GpuContext,
+        frame: &RawFrame,
+        params: DevelopParams,
+    ) -> Result<Self, GpuError> {
+        let area = frame.metadata.active_area;
+        let scale = params.scale.max(1);
+
+        let out_width = (area.width / scale).max(1);
+        let out_height = (area.height / scale).max(1);
+
+        // 타일 크기는 **배율을 반영해야** 한다. 출력 타일이 덮는 센서 범위는 배율만큼
+        // 넓어지므로, 배율을 무시하면 텍스처 한계를 넘는다.
+        let device_max = DevelopPipeline::max_output_tile(ctx, scale);
+        // 한계를 꽉 채우면 드라이버가 여유 메모리를 확보하지 못해 실패하는 경우가
+        // 있어 절반으로 잡되, 너무 작으면 타일 수가 폭증하므로 하한을 둔다.
+        let max_tile = (device_max / 2).max(256).min(device_max);
+
+        let tiles = split(
+            Tile {
+                x: 0,
+                y: 0,
+                width: out_width,
+                height: out_height,
+            },
+            max_tile,
+        );
+        if tiles.is_empty() {
+            return Err(GpuError::ExceedsLimits {
+                what: "처리할 출력 영역".to_string(),
+                requested: 0,
+                limit: max_tile,
+            });
+        }
+
+        let sensor_origins = tiles
+            .iter()
+            .map(|t| (area.left + t.x * scale, area.top + t.y * scale))
+            .collect();
+
+        Ok(Self {
+            scale,
+            out_width,
+            out_height,
+            max_tile,
+            tiles,
+            sensor_origins,
+        })
+    }
+
+    /// 출력 폭 상한에 맞는 축소 배율을 고른다.
+    ///
+    /// 프리뷰는 화면에 보이는 만큼만 처리하면 된다. 배율을 정수로 제한하는 이유는
+    /// CFA 위상이 어긋나지 않게 하기 위해서다 — 소수 배율로 건너뛰면 색이 깨진다.
+    ///
+    /// 유효 영역이 상한보다 작으면 1을 반환한다(축소하지 않는다).
+    pub fn scale_for_max_width(frame: &RawFrame, max_width: u32) -> u32 {
+        scale_for_active_width(frame.metadata.active_area.width, max_width)
+    }
+
+    /// 축소 배율.
+    pub fn scale(&self) -> u32 {
+        self.scale
+    }
+
+    /// 출력 폭 (픽셀).
+    pub fn out_width(&self) -> u32 {
+        self.out_width
+    }
+
+    /// 출력 높이 (픽셀).
+    pub fn out_height(&self) -> u32 {
+        self.out_height
+    }
+
+    /// 타일 한 변의 출력 픽셀 상한.
+    pub fn max_tile(&self) -> u32 {
+        self.max_tile
+    }
+
+    /// 출력 좌표계의 타일 배치.
+    pub fn tiles(&self) -> &[Tile] {
+        &self.tiles
+    }
+
+    /// 각 타일이 대상 이미지에서 차지할 좌상단 좌표.
+    ///
+    /// [`crate::DevelopPipeline::compose_into`]에 그대로 넘길 수 있다.
+    pub fn placements(&self) -> Vec<(u32, u32)> {
+        self.tiles.iter().map(|t| (t.x, t.y)).collect()
+    }
+
+    /// 파이프라인에 넘길 타일 목록. `x`/`y`는 **센서 좌표**, 크기는 출력 픽셀 수다.
+    ///
+    /// 업로드와 상주 자원 생성이 **같은 목록**을 봐야 순서가 대응한다. 두 곳에서
+    /// 따로 계산하면 어긋나도 컴파일러가 잡아 주지 않으므로 한곳에 모았다.
+    pub fn render_tiles(&self) -> Vec<Tile> {
+        self.tiles
+            .iter()
+            .zip(&self.sensor_origins)
+            .map(|(tile, origin)| Tile {
+                x: origin.0,
+                y: origin.1,
+                width: tile.width,
+                height: tile.height,
+            })
+            .collect()
+    }
+}
+
+/// 유효 영역 폭과 상한으로부터 축소 배율을 고른다.
+///
+/// [`TilePlan::scale_for_max_width`]의 산술을 떼어 둔 것이다. `RawFrame`을 만들지
+/// 않고 규칙을 검증할 수 있어야 하기 때문이다.
+fn scale_for_active_width(active_width: u32, max_width: u32) -> u32 {
+    if max_width == 0 || active_width <= max_width {
+        1
+    } else {
+        active_width.div_ceil(max_width)
+    }
+}
 
 /// 출력 영역을 타일로 나눈다.
 ///
@@ -278,5 +425,36 @@ mod tests {
         assert_eq!(dest[0], 0);
         let inside = ((2 * 4 + 2) * 4) as usize;
         assert_eq!(dest[inside], 0xFF);
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::scale_for_active_width;
+
+    /// 유효 영역이 상한보다 작거나 같으면 축소하지 않는다.
+    #[test]
+    fn small_sensor_is_not_scaled() {
+        assert_eq!(scale_for_active_width(1200, 1600), 1);
+        assert_eq!(scale_for_active_width(1600, 1600), 1);
+    }
+
+    /// 상한을 넘으면 **넘지 않는 최소 정수 배율**을 고른다.
+    ///
+    /// 내림하면 출력이 상한을 초과해 창보다 큰 프리뷰를 만들게 된다. Sony α1의
+    /// 8660px가 실제로 이 경계에 걸린다 — 5로 나누면 1732px로 1600을 넘는다.
+    #[test]
+    fn oversized_sensor_picks_ceiling_scale() {
+        let scale = scale_for_active_width(8660, 1600);
+        assert_eq!(scale, 6);
+        assert!(8660 / scale <= 1600, "고른 배율이 상한을 지켜야 한다");
+        assert_eq!(scale_for_active_width(3200, 1600), 2);
+        assert_eq!(scale_for_active_width(3201, 1600), 3);
+    }
+
+    /// 상한 0은 축소하지 않는 것으로 본다. 0으로 나누지 않는다.
+    #[test]
+    fn zero_limit_does_not_divide_by_zero() {
+        assert_eq!(scale_for_active_width(8660, 0), 1);
     }
 }

@@ -1,0 +1,21 @@
+[package]
+name = "preview"
+description = "실제 창에 현상 결과를 표시해 표시 경로(R5)를 검증하는 도구"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# RAW를 읽으려면 LibRaw 백엔드가 필요하다. 기본 빌드가 LibRaw 설치를 요구하지
+# 않도록 피처로 분리한다 (ADR-0004 D5).
+libraw = ["photo-raw/libraw"]
+
+[dependencies]
+photo-core.workspace = true
+photo-gpu.workspace = true
+photo-raw.workspace = true
+# 창과 입력. wgpu 26이 쓰는 raw-window-handle 0.6과 호환되는 계열이다.
+winit = "0.30"
+wgpu = { version = "26", default-features = false }

@@ -22,6 +22,16 @@ const MAX_PATTERN_CELLS: usize = 36;
 /// 셰이더의 워크그룹 한 변 크기. WGSL의 `@workgroup_size`와 일치해야 한다.
 const WORKGROUP_SIZE: u32 = 8;
 
+/// 현상 결과 텍스처의 포맷.
+///
+/// WGSL의 `texture_storage_2d<rgba8unorm, write>` 선언과 일치해야 한다. 공개하는
+/// 이유는 **화면 서피스가 같은 포맷을 골라야** 타일을 그대로 복사할 수 있기 때문이다
+/// ([`crate::surface::choose_surface_setup`] 참고).
+///
+/// 셰이더가 sRGB 전달 함수를 직접 적용하므로 이 포맷은 **비-sRGB**여야 한다.
+/// `Rgba8UnormSrgb`로 바꾸면 감마가 두 번 적용된다.
+pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 /// 타일 주위로 함께 업로드하는 여유분(halo) 픽셀 수.
 ///
 /// 데모자이킹이 타일 경계 밖의 표본을 읽으므로, 여유분 없이 타일만 올리면 경계에
@@ -250,6 +260,16 @@ impl DevelopTargets {
     pub fn output_byte_size(&self) -> u64 {
         self.tiles.iter().map(|t| t.tile.pixel_count() * 4).sum()
     }
+
+    /// 타일별 출력 텍스처와 크기.
+    ///
+    /// 화면에 그리는 경로가 이 텍스처를 표본으로 읽는다. 크레이트 밖으로 텍스처를
+    /// 노출하지 않는 이유는, 수명과 사용 플래그를 이 타입이 책임지기 때문이다.
+    pub(crate) fn outputs(&self) -> impl Iterator<Item = (&wgpu::Texture, u32, u32)> {
+        self.tiles
+            .iter()
+            .map(|t| (&t.output, t.tile.width, t.tile.height))
+    }
 }
 
 /// 블랙 레벨 패턴을 셰이더가 읽을 형태로 펼친다.
@@ -378,7 +398,7 @@ impl DevelopPipeline {
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::StorageTexture {
                         access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        format: OUTPUT_FORMAT,
                         view_dimension: wgpu::TextureViewDimension::D2,
                     },
                     count: None,
@@ -576,8 +596,13 @@ impl DevelopPipeline {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                format: OUTPUT_FORMAT,
+                // TEXTURE_BINDING은 화면에 그릴 때 필요하다. 서피스 포맷이 출력
+                // 포맷과 달라 복사할 수 없으므로, 렌더 패스에서 이 텍스처를 표본으로
+                // 읽는다 ([`crate::surface::BlitPipeline`]).
+                usage: wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
 
