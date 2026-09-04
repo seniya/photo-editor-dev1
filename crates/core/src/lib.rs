@@ -17,6 +17,7 @@ pub mod color;
 pub mod edit;
 pub mod orientation;
 pub mod raw_frame;
+pub mod xmp;
 
 /// 크레이트 이름. 진단 출력과 로그에서 계층을 식별하는 데 쓴다.
 pub const CRATE_NAME: &str = "photo-core";

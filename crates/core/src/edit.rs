@@ -4,14 +4,30 @@
 //! 이 프로젝트의 확정된 원칙이다(project.md §4.3). 이 모듈은 그 명세의 최소 형태를
 //! 정의한다.
 //!
-//! 현재는 Phase 0 스파이크에 필요한 노출(exposure)만 담는다. 톤 커브·컬러 그레이딩·
-//! 마스크 등은 각각 Phase 1 이후 과제이며, 이 구조체를 확장하는 방식으로 추가한다.
+//! 현재는 노출과 대비를 담는다 — 현상 파이프라인이 실제로 지원하는 파라미터와 일치한다.
+//! 컬러 그레이딩·마스크 등은 각각 이후 과제이며, 이 구조체를 확장하는 방식으로 추가한다.
+//!
+//! 명세를 파일로 남기는 형식은 [`crate::xmp`]가 담당한다.
 
 /// 노출 보정의 하한값 (EV).
 pub const EXPOSURE_EV_MIN: f32 = -5.0;
 
 /// 노출 보정의 상한값 (EV).
 pub const EXPOSURE_EV_MAX: f32 = 5.0;
+
+/// 대비(톤 곡선 기울기)의 하한값.
+///
+/// 0 이하는 계조를 한 점으로 접거나 뒤집으므로 허용하지 않는다. 0.2는 매우 평평한
+/// 곡선이며 실용적 하한이다.
+pub const CONTRAST_MIN: f32 = 0.2;
+
+/// 대비의 상한값.
+///
+/// 3.0은 매우 강한 S자 곡선이다. 그 이상은 계조가 뭉개져 쓸 수 없다.
+pub const CONTRAST_MAX: f32 = 3.0;
+
+/// 대비의 중립값. 이 값에서 톤 곡선이 항등이 된다 (ADR-0007 D2).
+pub const CONTRAST_NEUTRAL: f32 = 1.0;
 
 /// 한 장의 사진에 적용할 편집 명세.
 ///
@@ -21,6 +37,8 @@ pub const EXPOSURE_EV_MAX: f32 = 5.0;
 pub struct EditSpec {
     /// 노출 보정량 (EV, exposure value). 0.0이 원본 그대로를 뜻한다.
     exposure_ev: f32,
+    /// 톤 곡선의 로그 공간 기울기. 1.0에서 곡선이 항등이다 (ADR-0007 D2).
+    contrast: f32,
 }
 
 impl EditSpec {
@@ -28,7 +46,10 @@ impl EditSpec {
     ///
     /// 임포트 직후의 사진이 갖는 초기 상태이며, `Default`와 동일한 값을 돌려준다.
     pub fn neutral() -> Self {
-        Self { exposure_ev: 0.0 }
+        Self {
+            exposure_ev: 0.0,
+            contrast: CONTRAST_NEUTRAL,
+        }
     }
 
     /// 현재 노출 보정량(EV)을 반환한다.
@@ -49,12 +70,28 @@ impl EditSpec {
         self.exposure_ev = ev.clamp(EXPOSURE_EV_MIN, EXPOSURE_EV_MAX);
     }
 
+    /// 현재 대비(톤 곡선 기울기)를 반환한다.
+    pub fn contrast(&self) -> f32 {
+        self.contrast
+    }
+
+    /// 대비를 설정한다.
+    ///
+    /// [`CONTRAST_MIN`]~[`CONTRAST_MAX`] 범위로 클램프하고 `NaN`은 무시한다. 노출과
+    /// 같은 이유다 — 슬라이더가 보낸 비정상 값이 편집 상태를 오염시키지 않게 한다.
+    pub fn set_contrast(&mut self, contrast: f32) {
+        if contrast.is_nan() {
+            return;
+        }
+        self.contrast = contrast.clamp(CONTRAST_MIN, CONTRAST_MAX);
+    }
+
     /// 원본과 동일한 결과를 내는 명세인지 판단한다.
     ///
     /// 참이면 렌더링 계층이 보정 단계를 건너뛸 수 있어, 임포트 직후 그리드를 그릴 때
     /// 불필요한 연산을 피할 수 있다.
     pub fn is_neutral(&self) -> bool {
-        self.exposure_ev == 0.0
+        self.exposure_ev == 0.0 && self.contrast == CONTRAST_NEUTRAL
     }
 }
 
@@ -74,8 +111,37 @@ mod tests {
     fn neutral_spec_has_no_adjustment() {
         let spec = EditSpec::neutral();
         assert_eq!(spec.exposure_ev(), 0.0);
+        assert_eq!(spec.contrast(), CONTRAST_NEUTRAL);
         assert!(spec.is_neutral());
         assert_eq!(spec, EditSpec::default());
+    }
+
+    /// 대비도 범위로 클램프되고 NaN은 무시되어야 한다.
+    #[test]
+    fn contrast_is_clamped_and_nan_safe() {
+        let mut spec = EditSpec::neutral();
+        spec.set_contrast(1.5);
+        assert_eq!(spec.contrast(), 1.5);
+        assert!(!spec.is_neutral(), "대비가 1.0이 아니면 중립이 아니다");
+
+        spec.set_contrast(100.0);
+        assert_eq!(spec.contrast(), CONTRAST_MAX);
+        spec.set_contrast(-1.0);
+        assert_eq!(spec.contrast(), CONTRAST_MIN);
+
+        spec.set_contrast(f32::NAN);
+        assert_eq!(spec.contrast(), CONTRAST_MIN, "NaN은 무시된다");
+    }
+
+    /// 대비만 바뀌어도 중립이 아니어야 한다.
+    ///
+    /// `is_neutral`이 노출만 보면 대비가 걸린 사진의 보정 단계를 건너뛰어 **편집이
+    /// 사라진 것처럼** 보인다.
+    #[test]
+    fn contrast_alone_breaks_neutrality() {
+        let mut spec = EditSpec::neutral();
+        spec.set_contrast(1.3);
+        assert!(!spec.is_neutral());
     }
 
     /// 범위 안의 값은 그대로 저장되어야 한다.

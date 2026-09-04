@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]
-//!         [--max-width <픽셀>] [--bench <n>]
+//!         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]
 //! ```
 
 #![cfg_attr(not(feature = "libraw"), allow(unused))]
@@ -67,6 +67,13 @@ struct Args {
     max_width: Option<u32>,
     /// 지정하면 현상을 이 횟수만큼 반복해 지연 분포를 측정한다.
     bench_iterations: Option<u32>,
+    /// 현상 후 편집 명세를 XMP 사이드카로 저장한다.
+    save_xmp: bool,
+    /// 지정한 XMP 사이드카에서 편집 명세를 읽어 쓴다.
+    ///
+    /// 읽은 값이 `--exposure`·`--contrast`를 **대체한다.** 파일에 담긴 것이 사용자가
+    /// 이전에 저장한 편집이므로, 명령줄 기본값보다 우선하는 편이 자연스럽다.
+    load_xmp: Option<PathBuf>,
 }
 
 /// 인자를 해석한다. 형식이 맞지 않으면 사용법을 반환한다.
@@ -78,6 +85,8 @@ fn parse_args() -> Result<Args, String> {
     let mut contrast = 1.0f32;
     let mut max_width = None;
     let mut bench_iterations = None;
+    let mut save_xmp = false;
+    let mut load_xmp = None;
 
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -112,6 +121,13 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| "픽셀 수를 숫자로 해석할 수 없습니다".to_string())?,
                 );
             }
+            "--save-xmp" => save_xmp = true,
+            "--load-xmp" => {
+                load_xmp = Some(PathBuf::from(
+                    it.next()
+                        .ok_or("--load-xmp 다음에 파일 경로가 필요합니다")?,
+                ));
+            }
             "--bench" => {
                 bench_iterations = Some(
                     it.next()
@@ -143,6 +159,8 @@ fn parse_args() -> Result<Args, String> {
         contrast,
         max_width,
         bench_iterations,
+        save_xmp,
+        load_xmp,
     })
 }
 
@@ -373,7 +391,7 @@ fn main() -> ExitCode {
         Err(msg) => {
             eprintln!("오류: {msg}\n");
             eprintln!(
-                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>] [--max-width <픽셀>] [--bench <n>]"
+                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]"
             );
             return ExitCode::FAILURE;
         }
@@ -450,17 +468,44 @@ fn main() -> ExitCode {
         Some(max) => TilePlan::scale_for_max_width(&frame, max),
         None => 1,
     };
+    // 명령줄 값을 편집 명세에 넣어 검증·클램프를 한곳에서 받는다. 사이드카를 읽으면
+    // 그 값이 명령줄을 대체한다 — 파일에 담긴 것이 사용자가 이전에 저장한 편집이다.
+    let mut spec = photo_core::edit::EditSpec::neutral();
+    spec.set_exposure_ev(args.exposure_ev);
+    spec.set_contrast(args.contrast);
+
+    if let Some(path) = &args.load_xmp {
+        match std::fs::read_to_string(path)
+            .map_err(|e| format!("읽기 실패: {e}"))
+            .and_then(|text| photo_core::xmp::from_xmp(&text).map_err(|e| e.to_string()))
+        {
+            Ok(loaded) => {
+                spec = loaded;
+                println!(
+                    "XMP 읽기   : {} → 노출 {:+.2} EV / 대비 {:.2}",
+                    path.display(),
+                    spec.exposure_ev(),
+                    spec.contrast()
+                );
+            }
+            Err(msg) => {
+                eprintln!("XMP 읽기 실패: {}: {msg}", path.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
     let params = DevelopParams {
-        exposure_ev: args.exposure_ev,
-        contrast: args.contrast,
+        exposure_ev: spec.exposure_ev(),
+        contrast: spec.contrast(),
         scale,
     };
 
     println!(
         "\n현상       : 노출 {:+.2} EV / 대비 {:.2}{}",
-        args.exposure_ev,
-        args.contrast,
-        if (args.contrast - 1.0).abs() < 1e-6 {
+        spec.exposure_ev(),
+        spec.contrast(),
+        if (spec.contrast() - 1.0).abs() < 1e-6 {
             " (항등 — 톤 곡선 없음)"
         } else {
             ""
@@ -565,6 +610,23 @@ fn main() -> ExitCode {
         eprintln!("저장 실패: {msg}");
         return ExitCode::FAILURE;
     }
+    if args.save_xmp {
+        // 사이드카는 이미지 옆에 두고 확장자를 바꾼다 — Lightroom과 같은 규약이다.
+        let name = args
+            .output
+            .file_name()
+            .map(|n| photo_core::xmp::sidecar_name(&n.to_string_lossy()))
+            .unwrap_or_else(|| "sidecar.xmp".to_string());
+        let path = args.output.with_file_name(name);
+        match std::fs::write(&path, photo_core::xmp::to_xmp(&spec)) {
+            Ok(()) => println!("XMP 저장   : {}", path.display()),
+            Err(e) => {
+                eprintln!("XMP 저장 실패: {}: {e}", path.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
     println!(
         "\n저장       : {} ({} x {})",
         args.output.display(),
