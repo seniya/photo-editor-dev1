@@ -1,0 +1,12 @@
+[package]
+name = "highlightcheck"
+description = "포화 영역에서 디테일이 얼마나 살아남는지 순위 상관으로 측정하는 도구"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+photo-core.workspace = true
+photo-gpu.workspace = true

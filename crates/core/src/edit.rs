@@ -35,6 +35,20 @@ pub const CONTRAST_NEUTRAL: f32 = 1.0;
 /// 계조가 뒤집힐 수 있다.
 pub const REGION_ADJUST_LIMIT: f32 = 1.0;
 
+/// 하이라이트 여유의 중립값. 이 값에서 여유 처리가 항등이 된다.
+///
+/// `f(y) = y(1 + y/H²)/(1 + y)`에서 `H = 1`이면 `f(y) = y`로 **대수적으로 정확히
+/// 항등**이다. 근사가 아니므로 기본값에서 결과가 한 비트도 바뀌지 않는다.
+pub const HEADROOM_NEUTRAL: f32 = 1.0;
+
+/// 하이라이트 여유의 상한.
+///
+/// 4.0은 2스톱이다. 실측에서 0.5스톱(1.41)이면 포화 구역의 밝기 순서가 순위 상관
+/// 0.995로 되살아나고 그 이상은 압축만 늘어난다 — 여유 4.0에서 0.988로 오히려
+/// 조금 낮았다(`apps/highlightcheck`). 그래도 상한을 여유 있게 두는 이유는 강한
+/// 필름 룩처럼 의도적으로 눌러 담는 쓰임이 있기 때문이다.
+pub const HEADROOM_MAX: f32 = 4.0;
+
 /// 한 장의 사진에 적용할 편집 명세.
 ///
 /// 이 구조체 자체는 픽셀을 알지 못한다. 렌더링 계층(`photo-gpu`)이 이 값을 읽어
@@ -49,6 +63,16 @@ pub struct EditSpec {
     shadows: f32,
     /// 하이라이트 보정 (−1 ~ +1). 0이 중립이다.
     highlights: f32,
+    /// 화이트 레벨을 넘는 밝기를 담을 여유. 1.0이 중립(여유 없음)이다.
+    ///
+    /// **왜 별도의 값인가.** `highlights`는 이미 표현 범위 안에 있는 밝은 부분을
+    /// 재배치하는 조절이다. 화이트를 넘은 값에는 손이 닿지 않는다 — 실측에서
+    /// `highlights = -1.0`으로 끝까지 내려도 포화 구역이 여전히 완전히 평탄했다.
+    ///
+    /// 1.0 위쪽을 보여주려면 **화이트를 1 아래로 내려야** 한다. `f(1) = 1`을 지키면서
+    /// 1보다 큰 입력을 구분해 보여주는 단조 함수는 존재할 수 없기 때문이다. 그것은
+    /// 재배치가 아니라 매핑 범위의 변경이므로 값을 따로 둔다.
+    highlight_headroom: f32,
 }
 
 impl EditSpec {
@@ -61,6 +85,7 @@ impl EditSpec {
             contrast: CONTRAST_NEUTRAL,
             shadows: 0.0,
             highlights: 0.0,
+            highlight_headroom: HEADROOM_NEUTRAL,
         }
     }
 
@@ -108,6 +133,23 @@ impl EditSpec {
         self.highlights
     }
 
+    /// 하이라이트 여유. 1.0이면 여유 없음(중립)이다.
+    pub fn highlight_headroom(&self) -> f32 {
+        self.highlight_headroom
+    }
+
+    /// 하이라이트 여유를 설정한다.
+    ///
+    /// [`HEADROOM_NEUTRAL`]~[`HEADROOM_MAX`] 범위로 클램프하고 `NaN`은 무시한다.
+    /// 1.0 미만은 1.0이 된다 — 그 아래는 화이트를 1보다 크게 만들려는 요청이며
+    /// 표현할 수 없다.
+    pub fn set_highlight_headroom(&mut self, value: f32) {
+        if value.is_nan() {
+            return;
+        }
+        self.highlight_headroom = value.clamp(HEADROOM_NEUTRAL, HEADROOM_MAX);
+    }
+
     /// 섀도 보정을 설정한다. 범위로 클램프하고 `NaN`은 무시한다.
     pub fn set_shadows(&mut self, value: f32) {
         if value.is_nan() {
@@ -133,6 +175,7 @@ impl EditSpec {
             && self.contrast == CONTRAST_NEUTRAL
             && self.shadows == 0.0
             && self.highlights == 0.0
+            && self.highlight_headroom == HEADROOM_NEUTRAL
     }
 }
 
@@ -146,6 +189,58 @@ impl Default for EditSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 여유는 기본이 중립이어야 한다.
+    ///
+    /// 이 값이 기본으로 켜지면 모든 사진의 룩이 바뀌고 화질·색 하네스의 기준선이
+    /// 무효가 된다. 켜는 것은 제품 결정이므로 기본은 꺼져 있어야 한다.
+    #[test]
+    fn headroom_is_neutral_by_default() {
+        let spec = EditSpec::neutral();
+        assert_eq!(spec.highlight_headroom(), HEADROOM_NEUTRAL);
+        assert!(spec.is_neutral());
+    }
+
+    /// 여유를 바꾸면 더 이상 중립이 아니어야 한다.
+    ///
+    /// `is_neutral()`이 이 값을 빠뜨리면 편집이 있는데 없다고 보고하게 되고, 사이드카
+    /// 저장이나 캐시 무효화가 조용히 건너뛰어진다.
+    #[test]
+    fn changing_headroom_breaks_neutrality() {
+        let mut spec = EditSpec::neutral();
+        spec.set_highlight_headroom(1.41);
+        assert!(!spec.is_neutral());
+        assert!((spec.highlight_headroom() - 1.41).abs() < 1e-6);
+    }
+
+    /// 1.0 미만은 1.0으로 올라와야 한다.
+    ///
+    /// 그 아래는 화이트를 1보다 크게 만들려는 요청이며 표현할 수 없다.
+    #[test]
+    fn headroom_below_one_is_clamped_up() {
+        let mut spec = EditSpec::neutral();
+        spec.set_highlight_headroom(0.5);
+        assert_eq!(spec.highlight_headroom(), HEADROOM_NEUTRAL);
+        spec.set_highlight_headroom(-3.0);
+        assert_eq!(spec.highlight_headroom(), HEADROOM_NEUTRAL);
+    }
+
+    /// 상한을 넘으면 상한으로 잘려야 한다.
+    #[test]
+    fn headroom_above_max_is_clamped_down() {
+        let mut spec = EditSpec::neutral();
+        spec.set_highlight_headroom(100.0);
+        assert_eq!(spec.highlight_headroom(), HEADROOM_MAX);
+    }
+
+    /// NaN은 무시하고 이전 값을 유지해야 한다.
+    #[test]
+    fn headroom_ignores_nan() {
+        let mut spec = EditSpec::neutral();
+        spec.set_highlight_headroom(1.6);
+        spec.set_highlight_headroom(f32::NAN);
+        assert!((spec.highlight_headroom() - 1.6).abs() < 1e-6);
+    }
 
     /// 초기 상태는 보정이 없는 중립 상태여야 한다.
     #[test]

@@ -11,6 +11,7 @@ members = [
     "apps/preview",
     "apps/colorcheck",
     "apps/qualitycheck",
+    "apps/highlightcheck",
 ]
 
 # 모든 크레이트가 공유하는 메타데이터. 개별 Cargo.toml에서 `.workspace = true`로 상속한다.

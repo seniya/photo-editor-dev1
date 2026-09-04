@@ -111,6 +111,7 @@ pub fn to_xmp(spec: &EditSpec) -> String {
     let contrast = format!("{:.6}", spec.contrast());
     let shadows = format!("{:.6}", spec.shadows());
     let highlights = format!("{:.6}", spec.highlights());
+    let headroom = format!("{:.6}", spec.highlight_headroom());
 
     format!(
         r#"<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
@@ -132,6 +133,7 @@ pub fn to_xmp(spec: &EditSpec) -> String {
         곡선의 모양도 다르므로 그쪽에는 기록하지 않는다. §2.1의 원칙을 따른다. -->
    <{NS_PREFIX}:Shadows>{shadows}</{NS_PREFIX}:Shadows>
    <{NS_PREFIX}:Highlights>{highlights}</{NS_PREFIX}:Highlights>
+   <{NS_PREFIX}:HighlightHeadroom>{headroom}</{NS_PREFIX}:HighlightHeadroom>
   </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>
@@ -183,6 +185,15 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
     let highlights_name = format!("{NS_PREFIX}:Highlights");
     if let Some(raw) = find_property(text, &highlights_name) {
         spec.set_highlights(parse_number(&highlights_name, &raw)?);
+        found = true;
+    }
+
+    // 여유를 하이라이트 **뒤에** 읽는 순서 자체는 중요하지 않지만, 이름이 서로의
+    // 접두사가 아닌지는 중요하다. `Highlights`와 `HighlightHeadroom`은 9번째 글자에서
+    // 갈리므로 요소 검색(`<이름>`)이 서로를 잡지 않는다.
+    let headroom_name = format!("{NS_PREFIX}:HighlightHeadroom");
+    if let Some(raw) = find_property(text, &headroom_name) {
+        spec.set_highlight_headroom(parse_number(&headroom_name, &raw)?);
         found = true;
     }
 
@@ -264,6 +275,7 @@ mod tests {
         spec.set_contrast(1.42);
         spec.set_shadows(0.35);
         spec.set_highlights(-0.62);
+        spec.set_highlight_headroom(1.41);
 
         let restored = from_xmp(&to_xmp(&spec)).expect("읽기");
         assert!(
@@ -283,6 +295,12 @@ mod tests {
             "섀도: {} vs {}",
             restored.shadows(),
             spec.shadows()
+        );
+        assert!(
+            (restored.highlight_headroom() - spec.highlight_headroom()).abs() < 1e-5,
+            "여유가 왕복하지 않았다: {} vs {}",
+            restored.highlight_headroom(),
+            spec.highlight_headroom()
         );
         assert!(
             (restored.highlights() - spec.highlights()).abs() < 1e-5,

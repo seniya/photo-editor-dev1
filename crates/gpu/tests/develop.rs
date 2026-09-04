@@ -245,6 +245,8 @@ fn exposure_doubles_linear_value() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 1,
+
+                highlight_headroom: 1.0,
             },
             tile,
         )
@@ -259,6 +261,8 @@ fn exposure_doubles_linear_value() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 1,
+
+                highlight_headroom: 1.0,
             },
             tile,
         )
@@ -501,6 +505,8 @@ fn scale_produces_decimated_output() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 4,
+
+                highlight_headroom: 1.0,
             },
             Tile {
                 x: 0,
@@ -557,6 +563,8 @@ fn reused_targets_reflect_parameter_changes() {
         shadows: 0.0,
         highlights: 0.0,
         scale: 1,
+
+        highlight_headroom: 1.0,
     };
     let upload = pipeline.upload(ctx, &f, tile, 1).expect("센서 업로드");
     let targets = pipeline
@@ -628,6 +636,8 @@ fn batched_tiles_match_individual_rendering() {
         shadows: 0.0,
         highlights: 0.0,
         scale: 1,
+
+        highlight_headroom: 1.0,
     };
 
     let uploads: Vec<_> = tiles
@@ -691,6 +701,8 @@ fn non_positive_contrast_is_coerced_to_identity() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 1,
+
+                highlight_headroom: 1.0,
             },
             tile,
         )
@@ -707,6 +719,8 @@ fn non_positive_contrast_is_coerced_to_identity() {
                     shadows: 0.0,
                     highlights: 0.0,
                     scale: 1,
+
+                    highlight_headroom: 1.0,
                 },
                 tile,
             )
@@ -758,6 +772,8 @@ fn contrast_preserves_neutrality() {
                         shadows: 0.0,
                         highlights: 0.0,
                         scale: 1,
+
+                        highlight_headroom: 1.0,
                     },
                     tile,
                 )
@@ -813,6 +829,8 @@ fn contrast_preserves_tonal_order() {
                         shadows: 0.0,
                         highlights: 0.0,
                         scale: 1,
+
+                        highlight_headroom: 1.0,
                     },
                     tile,
                 )
@@ -866,6 +884,8 @@ fn white_stays_white_across_contrast() {
                     shadows: 0.0,
                     highlights: 0.0,
                     scale: 1,
+
+                    highlight_headroom: 1.0,
                 },
                 tile,
             )
@@ -923,6 +943,8 @@ fn highlight_desaturates_instead_of_shifting_hue() {
                     shadows: 0.0,
                     highlights: 0.0,
                     scale: 1,
+
+                    highlight_headroom: 1.0,
                 },
                 tile,
             )
@@ -987,6 +1009,8 @@ fn directional_demosaic_reconstructs_one_dimensional_pattern() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 1,
+
+                highlight_headroom: 1.0,
             },
             tile,
         )
@@ -1063,6 +1087,8 @@ fn chroma_does_not_bleed_across_color_edge() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 1,
+
+                highlight_headroom: 1.0,
             },
             tile,
         )
@@ -1139,6 +1165,8 @@ fn separated_channels_pass_through_without_demosaic() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 1,
+
+                highlight_headroom: 1.0,
             },
             tile,
         )
@@ -1204,6 +1232,8 @@ fn region_adjustments_never_invert_tonal_order() {
                             shadows,
                             highlights,
                             scale: 1,
+
+                            highlight_headroom: 1.0,
                         },
                         tile,
                     )
@@ -1259,6 +1289,8 @@ fn region_adjustments_preserve_black_and_white() {
                             shadows,
                             highlights,
                             scale: 1,
+
+                            highlight_headroom: 1.0,
                         },
                         tile,
                     )
@@ -1312,6 +1344,8 @@ fn region_adjustments_preserve_neutrality() {
                         shadows,
                         highlights,
                         scale: 1,
+
+                        highlight_headroom: 1.0,
                     },
                     tile,
                 )
@@ -1364,6 +1398,8 @@ fn shadow_lift_affects_dark_tones_more() {
                     shadows,
                     highlights: 0.0,
                     scale: 1,
+
+                    highlight_headroom: 1.0,
                 },
                 tile,
             )
@@ -1451,6 +1487,8 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 1,
+
+                highlight_headroom: 1.0,
             },
             tile,
         )
@@ -1545,6 +1583,8 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 1,
+
+                highlight_headroom: 1.0,
             },
             tile,
         )
@@ -1732,6 +1772,8 @@ fn xtrans_reconstructs_one_dimensional_pattern() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 1,
+
+                highlight_headroom: 1.0,
             },
             tile,
         )
@@ -1786,6 +1828,8 @@ fn xtrans_uniform_sensor_stays_neutral() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 1,
+
+                highlight_headroom: 1.0,
             },
             Tile {
                 x: 0,
@@ -1845,6 +1889,8 @@ fn xtrans_nyquist_pattern_collapses_toward_neutral() {
                 shadows: 0.0,
                 highlights: 0.0,
                 scale: 1,
+
+                highlight_headroom: 1.0,
             },
             Tile {
                 x: 0,
@@ -1882,4 +1928,199 @@ fn xtrans_nyquist_pattern_collapses_toward_neutral() {
         mean < 90.0,
         "나이키스트에서 평균 채널 차이 {mean:.1} — 색 감쇠가 동작하지 않는다"
     );
+}
+
+/// 하이라이트 여유 1.0은 **한 비트도** 바꾸지 않아야 한다.
+///
+/// `f(y) = y(1 + y/H²)/(1 + y)`에서 `H = 1`이면 `f(y) = y(1+y)/(1+y) = y`로 대수적으로
+/// 정확히 항등이다. 근사가 아니므로 결과가 완전히 같아야 한다.
+///
+/// 이것이 기본값을 안전하게 만드는 근거다. 여유를 넣으면서 모든 사진의 룩이 바뀌면
+/// 화질·색 하네스의 기준선이 전부 무효가 된다.
+///
+/// 셰이더의 조기 반환(`headroom <= 1.0`)을 없애도 이 테스트는 통과한다 — 대수적
+/// 항등이 부동소수에서도 성립한다. 조기 반환은 계산을 아끼는 것이고 정확성을
+/// 책임지는 것이 아니다.
+#[test]
+fn neutral_headroom_changes_nothing() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 32u32;
+    let h = 32u32;
+    let white = 1000u32;
+    // 화이트 레벨에 닿는 값까지 포함한다 — 여유가 걸린다면 여기서 티가 난다.
+    let data: Vec<u16> = (0..(w * h))
+        .map(|i| ((i * 997) % (white + 1)) as u16)
+        .collect();
+
+    let frame = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), white);
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let base = DevelopParams {
+        exposure_ev: 0.0,
+        contrast: 1.0,
+        shadows: 0.0,
+        highlights: 0.0,
+        highlight_headroom: 1.0,
+        scale: 1,
+    };
+
+    let a = pipeline.render_tile(ctx, &frame, base, tile).expect("현상");
+    // 명시적으로 1.0을 준 경우와 0.5(클램프되어 1.0)를 준 경우가 모두 같아야 한다.
+    for headroom in [1.0f32, 0.5, 0.0, -2.0] {
+        let b = pipeline
+            .render_tile(
+                ctx,
+                &frame,
+                DevelopParams {
+                    highlight_headroom: headroom,
+                    ..base
+                },
+                tile,
+            )
+            .expect("현상");
+        assert_eq!(a, b, "여유 {headroom}에서 결과가 바뀌었다");
+    }
+}
+
+/// 하이라이트 여유는 **색상을 유지**해야 한다.
+///
+/// 휘도에만 걸고 RGB를 비례로 조정하므로 채널 비율이 보존된다. 채널마다 따로 걸면
+/// 비율이 바뀌어 색상이 틀어진다 — `fit_to_gamut`이 고친 것과 같은 종류의 실수다.
+#[test]
+fn headroom_preserves_channel_ratios() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16u32;
+    let h = 16u32;
+    let white = 1000u32;
+
+    // 채널이 분리된 유채색 입력. 비율 (900, 600, 300) = 3 : 2 : 1이다.
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for _ in 0..(w * h) {
+        data.extend_from_slice(&[900u16, 600, 300]);
+    }
+
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), white);
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.colors = 3;
+    let frame = RawFrame::new_interleaved(metadata, data, w * 3, 3).expect("3채널 프레임");
+
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let params = |headroom: f32| DevelopParams {
+        exposure_ev: 0.0,
+        contrast: 1.0,
+        shadows: 0.0,
+        highlights: 0.0,
+        highlight_headroom: headroom,
+        scale: 1,
+    };
+
+    // 여유를 넣으면 전체가 어두워지지만 **비율은 유지되어야** 한다.
+    let base = pipeline
+        .render_tile(ctx, &frame, params(1.0), tile)
+        .expect("현상");
+    let rolled = pipeline
+        .render_tile(ctx, &frame, params(2.0), tile)
+        .expect("현상");
+
+    let center = ((8 * w + 8) * 4) as usize;
+    // 선형으로 되돌려 비율을 본다. sRGB 감마가 걸린 값끼리 나누면 의미가 없다.
+    let lin = |v: u8| {
+        let c = f32::from(v) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let ratio = |out: &[u8]| {
+        let g = lin(out[center + 1]);
+        (lin(out[center]) / g, lin(out[center + 2]) / g)
+    };
+    let (rg_a, bg_a) = ratio(&base);
+    let (rg_b, bg_b) = ratio(&rolled);
+
+    assert!(
+        (rg_a - rg_b).abs() < 0.02,
+        "적/녹 비율이 바뀌었다: {rg_a} → {rg_b}"
+    );
+    assert!(
+        (bg_a - bg_b).abs() < 0.02,
+        "청/녹 비율이 바뀌었다: {bg_a} → {bg_b}"
+    );
+
+    // 여유가 실제로 걸렸는지 확인한다. 걸리지 않았다면 위 검사가 무의미하다.
+    assert!(
+        rolled[center + 1] < base[center + 1],
+        "여유 2.0에서 어두워져야 한다: {} → {}",
+        base[center + 1],
+        rolled[center + 1]
+    );
+}
+
+/// 하이라이트 여유는 계조를 뒤집지 않아야 한다.
+///
+/// 확장 Reinhard는 단조 증가이지만, 휘도 기반 비례 조정과 8비트 양자화가 끼면
+/// 실행으로 확인하는 편이 안전하다.
+#[test]
+fn headroom_never_inverts_tonal_order() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 64u32;
+    let h = 4u32;
+    let white = 1000u32;
+    // 가로로 단조 증가하는 무채색 램프.
+    let mut data = Vec::with_capacity((w * h) as usize);
+    for _ in 0..h {
+        for x in 0..w {
+            data.push((x * white / (w - 1)) as u16);
+        }
+    }
+
+    let frame = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), white);
+    for headroom in [1.0f32, 1.2, 1.41, 2.0, 4.0] {
+        let out = pipeline
+            .render_tile(
+                ctx,
+                &frame,
+                DevelopParams {
+                    exposure_ev: 0.0,
+                    contrast: 1.0,
+                    shadows: 0.0,
+                    highlights: 0.0,
+                    highlight_headroom: headroom,
+                    scale: 1,
+                },
+                Tile {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+            )
+            .expect("현상");
+
+        let y = 2u32;
+        for x in 1..w {
+            let prev = out[((y * w + x - 1) * 4 + 1) as usize];
+            let cur = out[((y * w + x) * 4 + 1) as usize];
+            assert!(
+                cur >= prev,
+                "여유 {headroom}, x={x}에서 계조가 뒤집혔다: {prev} → {cur}"
+            );
+        }
+    }
 }

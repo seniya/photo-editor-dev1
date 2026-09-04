@@ -81,6 +81,20 @@ pub struct DevelopParams {
     pub shadows: f32,
     /// 하이라이트 보정 (−1 ~ +1). 0이면 변화 없음, 음수는 밝은 부분을 눌러 내린다.
     pub highlights: f32,
+    /// 화이트 레벨을 넘는 밝기를 담을 여유. **1.0이면 여유 없음(기본)**이다.
+    ///
+    /// 하이라이트가 포화될 때 채널이 동시에 잘리지 않으므로, 첫 채널이 잘린 뒤에도
+    /// 남은 채널에 밝기 정보가 있다. 실측에서 포화 채널이 1~2개인 구역의 밝기 순서가
+    /// 순위 상관 0.995 이상으로 온전했다(`apps/highlightcheck`) — 정보는 파이프라인을
+    /// 통과하고 있었고 없는 것은 표현 범위뿐이었다.
+    ///
+    /// **기본이 1.0인 이유**: `f(1) = 1`을 유지하면서 1보다 큰 입력을 보여주는 단조
+    /// 함수는 존재할 수 없다. 하이라이트 디테일은 **화이트가 회색이 되는 대가**로만
+    /// 얻으며, 그 대가를 기본값으로 삼는 것은 제품 룩의 결정이다.
+    ///
+    /// 1.0 미만은 1.0으로 보정한다 — 그 아래는 화이트를 1보다 크게 만들려는 요청이며
+    /// 의미가 없다.
+    pub highlight_headroom: f32,
     /// 출력 한 픽셀이 건너뛰는 센서 픽셀 수. 1이면 원본 해상도.
     ///
     /// 다중 해상도 파이프라인의 계층을 고르는 값이다. 화면 표시용 Preview는 보통
@@ -96,6 +110,7 @@ impl Default for DevelopParams {
             contrast: 1.0,
             shadows: 0.0,
             highlights: 0.0,
+            highlight_headroom: 1.0,
             scale: 1,
         }
     }
@@ -114,6 +129,15 @@ impl DevelopParams {
     fn effective_contrast(&self) -> f32 {
         if self.contrast > 0.0 {
             self.contrast
+        } else {
+            1.0
+        }
+    }
+
+    /// 실제로 쓸 하이라이트 여유. 1.0 미만과 NaN을 1.0으로 보정한다.
+    fn effective_headroom(&self) -> f32 {
+        if self.highlight_headroom.is_finite() && self.highlight_headroom > 1.0 {
+            self.highlight_headroom
         } else {
             1.0
         }
@@ -181,12 +205,15 @@ struct ShaderParams {
     channels: u32,
     shadows: f32,
     highlights: f32,
+    /// 화이트 레벨을 넘는 밝기를 담을 여유. 1.0이면 여유 없음(항등).
+    highlight_headroom: f32,
     // WGSL 유니폼 구조체는 전체 크기가 16바이트의 배수여야 한다. Rust의
     // `#[repr(C)]`는 최대 정렬이 4라 그렇게 맞춰 주지 않으므로 직접 채운다.
     //
     // `contrast`·`channels`가 원래 패딩에서 8바이트를 가져갔고, `shadows`·`highlights`가
     // 8바이트를 더 쓴다. 그래서 전체 크기가 176 → 192바이트로 한 블록 늘어난다.
-    _pad2: [u32; 3],
+    // `highlight_headroom`은 남은 패딩에서 4바이트를 가져가므로 크기가 그대로다.
+    _pad2: [u32; 2],
 }
 
 /// 구조체를 바이트 슬라이스로 본다.
@@ -425,7 +452,8 @@ fn build_shader_params(
         channels: target.channels,
         shadows: params.shadows.clamp(-1.0, 1.0),
         highlights: params.highlights.clamp(-1.0, 1.0),
-        _pad2: [0; 3],
+        highlight_headroom: params.effective_headroom(),
+        _pad2: [0; 2],
     }
 }
 

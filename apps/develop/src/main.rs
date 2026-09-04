@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]
-//!         [--shadows <-1~1>] [--highlights <-1~1>]
+//!         [--shadows <-1~1>] [--highlights <-1~1>] [--headroom <1~4>]
 //!         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]
 //!         [--fast-preview] [--preview]
 //! ```
@@ -69,6 +69,8 @@ struct Args {
     shadows: f32,
     /// 하이라이트 보정 (−1 ~ +1).
     highlights: f32,
+    /// 화이트 레벨을 넘는 밝기를 담을 여유. 1.0이면 여유 없음.
+    highlight_headroom: f32,
     /// 출력 폭 상한. 초과하면 GPU에서 정수 배수로 축소해 처리한다.
     max_width: Option<u32>,
     /// 화면 표시용 배율 정책으로 이 폭의 창을 채운다.
@@ -107,6 +109,7 @@ fn parse_args() -> Result<Args, String> {
     let mut contrast = 1.0f32;
     let mut shadows = 0.0f32;
     let mut highlights = 0.0f32;
+    let mut highlight_headroom = 1.0f32;
     let mut max_width = None;
     let mut display_target = None;
     let mut bench_iterations = None;
@@ -153,6 +156,13 @@ fn parse_args() -> Result<Args, String> {
                     .ok_or("--highlights 다음에 값이 필요합니다 (−1 ~ +1)")?
                     .parse()
                     .map_err(|_| "하이라이트 값을 숫자로 해석할 수 없습니다".to_string())?;
+            }
+            "--headroom" => {
+                highlight_headroom = it
+                    .next()
+                    .ok_or("--headroom 다음에 값이 필요합니다 (1 ~ 4)")?
+                    .parse()
+                    .map_err(|_| "여유 값을 숫자로 해석할 수 없습니다".to_string())?;
             }
             "--max-width" => {
                 max_width = Some(
@@ -210,6 +220,7 @@ fn parse_args() -> Result<Args, String> {
         contrast,
         shadows,
         highlights,
+        highlight_headroom,
         max_width,
         display_target,
         bench_iterations,
@@ -716,6 +727,7 @@ fn main() -> ExitCode {
     spec.set_contrast(args.contrast);
     spec.set_shadows(args.shadows);
     spec.set_highlights(args.highlights);
+    spec.set_highlight_headroom(args.highlight_headroom);
 
     if let Some(path) = &args.load_xmp {
         match std::fs::read_to_string(path)
@@ -745,17 +757,19 @@ fn main() -> ExitCode {
         contrast: spec.contrast(),
         shadows: spec.shadows(),
         highlights: spec.highlights(),
+        highlight_headroom: spec.highlight_headroom(),
         scale,
     };
 
     println!(
-        "\n현상       : 노출 {:+.2} EV / 대비 {:.2} / 섀도 {:+.2} / 하이라이트 {:+.2}{}",
+        "\n현상       : 노출 {:+.2} EV / 대비 {:.2} / 섀도 {:+.2} / 하이라이트 {:+.2} / 여유 {:.2}{}",
         spec.exposure_ev(),
         spec.contrast(),
         spec.shadows(),
         spec.highlights(),
-        if (spec.contrast() - 1.0).abs() < 1e-6 {
-            " (항등 — 톤 곡선 없음)"
+        spec.highlight_headroom(),
+        if spec.is_neutral() {
+            " (항등 — 파이프라인이 색채측정적으로 중립이다)"
         } else {
             ""
         }

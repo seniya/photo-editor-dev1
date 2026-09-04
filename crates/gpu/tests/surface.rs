@@ -194,6 +194,8 @@ fn blit_matches_pipeline_output() {
         shadows: 0.0,
         highlights: 0.0,
         scale: 1,
+
+        highlight_headroom: 1.0,
     };
 
     // 좌우로 나눈 두 타일. 타일이 하나면 배치 오류가 드러나지 않는다.
@@ -295,6 +297,8 @@ fn blit_works_for_rgba_target() {
         shadows: 0.0,
         highlights: 0.0,
         scale: 1,
+
+        highlight_headroom: 1.0,
     };
 
     let upload = pipeline.upload(ctx, &f, tile, 1).expect("센서 업로드");
