@@ -31,6 +31,7 @@
 //! 인공물의 **모양**을 눈으로 확인하기 위한 것이다.
 
 mod metrics;
+mod mtf;
 mod patterns;
 
 use std::path::{Path, PathBuf};
@@ -316,6 +317,27 @@ fn run() -> Result<(), String> {
                 false_color
             );
 
+            // 해상력은 사선 경계에서만 잴 수 있다. 정답과 결과를 함께 재서 **파이프라인이
+            // 얼마나 번지게 하는지**를 본다 — 정답 자체도 픽셀 개구 때문에 완벽하지 않다.
+            if truth.edge_line.is_some() {
+                let edge_at = |y: u32| truth.edge_x_at(y).unwrap_or(0.0);
+                let t = mtf::measure_slanted_edge(&expected, truth.width, truth.height, edge_at);
+                let a = mtf::measure_slanted_edge(&actual, truth.width, truth.height, edge_at);
+                match (t, a) {
+                    (Some(t), Some(a)) => println!(
+                        "  {:<17} | 해상력 MTF50 정답 {:.3} → 결과 {:.3} cyc/px \
+                         ({:+.1}%) / 경계 폭 {:.2} → {:.2} px",
+                        "",
+                        t.mtf50,
+                        a.mtf50,
+                        (a.mtf50 / t.mtf50 - 1.0) * 100.0,
+                        t.edge_width,
+                        a.edge_width
+                    ),
+                    _ => println!("  {:<17} | 해상력: 측정 불가 (표본 부족)", ""),
+                }
+            }
+
             if let Some(dir) = &args.out {
                 let stem = format!(
                     "{}_{}",
@@ -360,6 +382,11 @@ fn run() -> Result<(), String> {
     println!("  · 경계%     정답에서 경계로 분류된 픽셀 비율.");
     println!("              100%에 가까우면 '평탄' 열이 0인 것은 좋은 뜻이 아니라");
     println!("              **평탄면이 아예 없다**는 뜻이다 — 나이키스트 격자가 그 경우다");
+    println!("  · 해상력    사선 경계의 MTF50 (cycles/pixel). 높을수록 선명하다.");
+    println!("              정답과 나란히 내는 이유는 정답 자체도 픽셀 개구 때문에");
+    println!("              완벽하지 않기 때문이다 — 파이프라인이 **추가로** 얼마나");
+    println!("              번지게 하는지가 알고 싶은 값이다.");
+    println!("              서브픽셀 단면을 쓰므로 0.5 cyc/px를 넘는 값이 나올 수 있다.");
     println!("  · 위색      정답이 무채색인 패턴에서 결과에 나타난 채도 C*ab의 최대/평균.");
     println!("              정답에 색이 없으므로 이 값은 전부 인공물이다.");
     println!("              최대는 최악의 한 점, 평균은 얼마나 넓게 퍼졌는지를 말한다");

@@ -26,6 +26,12 @@
 //! - **나이키스트 격자** — 1픽셀 교대 패턴. CFA 샘플링의 이론적 한계이며 어떤
 //!   알고리즘도 완전히 복원할 수 없다. **얼마나 우아하게 실패하는지**를 본다
 
+/// 픽셀 개구를 적분할 때 한 변을 나누는 표본 수.
+///
+/// 4x4 = 16 표본이면 경계가 픽셀을 가로지르는 위치를 충분히 세밀하게 담는다. 늘려도
+/// 결과가 거의 바뀌지 않으므로 비용을 아꼈다.
+const APERTURE_SAMPLES: usize = 4;
+
 /// 정답 이미지. 선형 RGB(0~1)를 채널 순서로 담는다.
 pub struct Truth {
     pub width: u32,
@@ -38,6 +44,11 @@ pub struct Truth {
     pub neutral: bool,
     /// 이 패턴으로 무엇을 보려는지.
     pub targets: &'static str,
+    /// 사선 경계 패턴이면 각 행의 경계 x 좌표를 계산하는 계수 `(절편, 기울기)`.
+    ///
+    /// 해상력(MTF) 측정에 필요하다. 경계 위치를 추정하지 않고 **이미 아는 값을 쓰면**
+    /// 추정 오차가 결과에 섞이지 않는다. 경계가 없는 패턴은 `None`이다.
+    pub edge_line: Option<(f64, f64)>,
 }
 
 impl Truth {
@@ -47,12 +58,41 @@ impl Truth {
         targets: &'static str,
         width: u32,
         height: u32,
-        f: impl Fn(u32, u32) -> [f32; 3],
+        f: impl Fn(f64, f64) -> [f32; 3],
     ) -> Self {
         let mut linear = Vec::with_capacity((width * height * 3) as usize);
         for y in 0..height {
             for x in 0..width {
-                linear.extend_from_slice(&f(x, y));
+                // 픽셀 **면적 전체**를 적분한다.
+                //
+                // 실제 센서는 픽셀 중심의 한 점이 아니라 면적의 빛을 모은다. 중심값만
+                // 취하면 **물리적으로 존재할 수 없는 무한히 날카로운 경계**가 만들어져
+                // 두 가지 문제가 생긴다.
+                //
+                // - 해상력(MTF)이 측정 범위 끝까지 1에 가깝게 남아 판별력이 없다
+                // - 데모자이킹의 난이도가 실제보다 과장된다 — 어떤 센서도 그런 입력을
+                //   받지 않기 때문이다
+                //
+                // 적분하면 개구 한계 MTF(sinc, 50% 지점 약 0.603 cyc/px)가 정답의
+                // 기준선이 되고, 파이프라인이 **추가로** 얼마나 번지게 하는지 볼 수 있다.
+                let mut acc = [0.0f32; 3];
+                for sy in 0..APERTURE_SAMPLES {
+                    for sx in 0..APERTURE_SAMPLES {
+                        // 픽셀 `x`가 연속 좌표 `[x, x+1)`을 덮는다고 본다.
+                        //
+                        // 중심 기준 `[x-0.5, x+0.5)`으로 두면 표본의 절반이 이웃 칸으로
+                        // 넘어가, 1픽셀 격자 같은 패턴이 **평탄하게 뭉개진다.** 실제로
+                        // 나이키스트 격자가 균일한 회색이 되어 측정이 무의미해졌다.
+                        let ox = (sx as f64 + 0.5) / APERTURE_SAMPLES as f64;
+                        let oy = (sy as f64 + 0.5) / APERTURE_SAMPLES as f64;
+                        let v = f(f64::from(x) + ox, f64::from(y) + oy);
+                        for c in 0..3 {
+                            acc[c] += v[c];
+                        }
+                    }
+                }
+                let n = (APERTURE_SAMPLES * APERTURE_SAMPLES) as f32;
+                linear.extend_from_slice(&[acc[0] / n, acc[1] / n, acc[2] / n]);
             }
         }
         Self {
@@ -62,7 +102,20 @@ impl Truth {
             name,
             neutral,
             targets,
+            edge_line: None,
         }
+    }
+
+    /// 사선 경계의 위치를 알려 준다. 해상력 측정에 쓴다.
+    fn with_edge_line(mut self, intercept: f64, slope: f64) -> Self {
+        self.edge_line = Some((intercept, slope));
+        self
+    }
+
+    /// 지정한 행의 경계 x 좌표. 경계가 없는 패턴은 `None`.
+    pub fn edge_x_at(&self, y: u32) -> Option<f64> {
+        self.edge_line
+            .map(|(intercept, slope)| intercept + f64::from(y) * slope)
     }
 
     /// 픽셀의 선형 RGB.
@@ -96,16 +149,17 @@ fn slanted_edge(size: u32) -> Truth {
     Truth::new(
         "slanted_edge",
         true,
-        "지퍼링 — 사선 경계에서의 계단 인공물",
+        "지퍼링·해상력 — 사선 경계에서의 계단 인공물과 번짐",
         size,
         size,
         |x, y| {
             // 경계선: x = size/2 + y/8. 완만한 사선이다.
-            let boundary = size as f32 * 0.5 + y as f32 / 8.0;
-            let v = if (x as f32) < boundary { 0.06 } else { 0.78 };
+            let boundary = f64::from(size) * 0.5 + y / 8.0;
+            let v = if x < boundary { 0.06f32 } else { 0.78 };
             [v, v, v]
         },
     )
+    .with_edge_line(f64::from(size) * 0.5, 1.0 / 8.0)
 }
 
 /// 무채색 주파수 스윕.
@@ -121,10 +175,10 @@ fn neutral_sweep(size: u32) -> Truth {
         size,
         size,
         |x, _| {
-            let t = x as f32 / size as f32;
+            let t = x / f64::from(size);
             // 주파수를 t에 비례해 올린다. 위상은 적분값이어야 매끄럽다.
-            let phase = std::f32::consts::PI * (t * t) * size as f32 * 0.5;
-            let v = 0.42 + 0.34 * phase.sin();
+            let phase = std::f64::consts::PI * (t * t) * f64::from(size) * 0.5;
+            let v = (0.42 + 0.34 * phase.sin()) as f32;
             [v, v, v]
         },
     )
@@ -150,7 +204,7 @@ fn color_bars(size: u32) -> Truth {
         size,
         size,
         move |x, _| {
-            let bar = ((x * BARS.len() as u32) / size) as usize;
+            let bar = ((x * BARS.len() as f64) / f64::from(size)).floor().max(0.0) as usize;
             BARS[bar.min(BARS.len() - 1)]
         },
     )
@@ -169,7 +223,9 @@ fn nyquist_checker(size: u32) -> Truth {
         size,
         size,
         |x, y| {
-            let v = if (x + y) % 2 == 0 { 0.72 } else { 0.10 };
+            // 좌표가 실수이므로 내림해 격자를 판정한다.
+            let cell = (x.floor() as i64 + y.floor() as i64).rem_euclid(2);
+            let v = if cell == 0 { 0.72f32 } else { 0.10 };
             [v, v, v]
         },
     )
