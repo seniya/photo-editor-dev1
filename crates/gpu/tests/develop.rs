@@ -1382,3 +1382,105 @@ fn shadow_lift_affects_dark_tones_more() {
         "섀도 보정이 어두운 쪽에 더 크게 작용해야 한다: 어두움 {dark_gain} vs 밝음 {bright_gain}"
     );
 }
+
+/// 색역 밖의 색(행렬이 음수로 보내는 색)은 **잘라내지 않고 압축**되어야 한다.
+///
+/// ## 왜 중요한가
+///
+/// 카메라 센서는 sRGB보다 넓은 범위를 담을 수 있다. 그래서 카메라→sRGB 행렬은 비대각
+/// 성분에 큰 음수를 갖고(실측 −0.94, −5.28), 채도가 높은 색에서 결과가 음수가 된다.
+///
+/// 음수를 0으로 자르면 **채널 비율이 깨져 색상이 틀어진다.** 하이라이트의 마젠타와 같은
+/// 원리이며, 이쪽은 밝은 영역이 아니라 **선명한 색**에서 나타난다 — 꽃이나 조명처럼.
+///
+/// 실측에서 Leica SL2의 5.85%, Nikon Z 8의 1.22% 픽셀이 영향을 받았고 최대 차이가
+/// 36~59계조였다.
+///
+/// ## 기대값을 손으로 계산한다
+///
+/// 입력 `(0.2, 0.8, 0.4)`에 행렬 `R = 1.5r − 0.5g`를 적용하면 `R = −0.1`이 된다.
+/// 휘도는 `0.2126(−0.1) + 0.7152(0.8) + 0.0722(0.4) = 0.5798`이고, 최소 채널을
+/// 정확히 0으로 만드는 혼합 비율은 `0.1 / (0.5798 + 0.1) = 0.1471`이다. 따라서
+///
+/// ```text
+/// R = −0.1 + 0.1471(0.5798 + 0.1) = 0.0000
+/// G =  0.8 + 0.1471(0.5798 − 0.8) = 0.7676
+/// B =  0.4 + 0.1471(0.5798 − 0.4) = 0.4264
+/// ```
+///
+/// 잘라냈다면 `(0, 0.8, 0.4)`가 되므로 G와 B에서 구분된다.
+#[test]
+fn out_of_gamut_colors_are_compressed_not_clipped() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16u32;
+    let h = 16u32;
+    // 데모자이킹을 거치지 않는 3채널 입력을 쓴다. 모자이크를 통해 정확한 RGB를
+    // 만들어 넣기는 어렵지만, 색역 처리는 데모자이킹과 무관하다.
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for _ in 0..(w * h) {
+        data.extend_from_slice(&[200u16, 800, 400]);
+    }
+
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 1000);
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.colors = 3;
+    // R 행에 음수를 넣어 색역 밖으로 보낸다. 실제 카메라 행렬이 이런 형태다.
+    metadata.color.rgb_from_camera = [
+        1.5, -0.5, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0,
+    ];
+
+    let f = RawFrame::new_interleaved(metadata, data, w * 3, 3).expect("3채널 프레임");
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let out = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                exposure_ev: 0.0,
+                contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
+                scale: 1,
+            },
+            tile,
+        )
+        .expect("현상");
+
+    let i = ((8 * w + 8) * 4) as usize;
+    assert_close(out[i], expected_byte(0.0), 2, "적색 (0으로 압축)");
+    assert_close(
+        out[i + 1],
+        expected_byte(0.7676),
+        2,
+        "녹색 (회색 쪽으로 당겨짐)",
+    );
+    assert_close(
+        out[i + 2],
+        expected_byte(0.4264),
+        2,
+        "청색 (회색 쪽으로 당겨짐)",
+    );
+
+    // 잘라내기였다면 녹색이 0.8, 청색이 0.4였을 것이다. 구분되는지 확인한다.
+    assert!(
+        out[i + 1] < expected_byte(0.8) - 2,
+        "녹색이 잘라내기 값(0.8)과 구분되어야 한다: {} vs {}",
+        out[i + 1],
+        expected_byte(0.8)
+    );
+    assert!(
+        out[i + 2] > expected_byte(0.4) + 2,
+        "청색이 잘라내기 값(0.4)과 구분되어야 한다: {} vs {}",
+        out[i + 2],
+        expected_byte(0.4)
+    );
+}
