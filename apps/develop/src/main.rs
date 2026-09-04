@@ -199,6 +199,7 @@ fn prepare(
         );
     }
 
+    let upload_start = Instant::now();
     let mut uploads = Vec::with_capacity(plan.tiles().len());
     for (i, tile) in plan.render_tiles().into_iter().enumerate() {
         uploads.push(
@@ -207,9 +208,16 @@ fn prepare(
                 .map_err(|e| format!("타일 {i} 업로드 실패: {e}"))?,
         );
     }
+    let upload_ms = upload_start.elapsed().as_secs_f64() * 1000.0;
     if verbose {
         let total: u64 = uploads.iter().map(|u| u.byte_size()).sum();
-        println!("  센서 업로드: {:.1} MB", total as f64 / 1_048_576.0);
+        // 시간을 함께 낸다. 업로드 최적화(roadmap_02 D1)의 이득을 판단하려면 크기가
+        // 아니라 **시간**을 알아야 한다.
+        println!(
+            "  센서 업로드: {:.1} MB / {:.1}ms",
+            total as f64 / 1_048_576.0,
+            upload_ms
+        );
     }
 
     let targets = pipeline
