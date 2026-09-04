@@ -119,6 +119,7 @@ fn histogram(frame: &RawFrame) -> [u64; HISTOGRAM_BINS] {
 ///
 /// 이 진단이 실제로 답을 준 사례가 있다 — roadmap_02 §3.3이 남긴 "Fujifilm 블랙
 /// 레벨 재확인" 항목이다.
+#[cfg(feature = "libraw")]
 fn print_black_level_diagnosis(frame: &RawFrame) {
     let meta = &frame.metadata;
     let area = meta.active_area;
