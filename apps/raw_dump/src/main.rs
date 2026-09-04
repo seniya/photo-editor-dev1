@@ -107,6 +107,79 @@ fn histogram(frame: &RawFrame) -> [u64; HISTOGRAM_BINS] {
     bins
 }
 
+/// 유효 영역의 저역 분위수와 블랙 레벨의 정합을 진단한다.
+///
+/// **왜 필요한가.** 블랙 레벨이 틀리면 검은 부분이 들리거나 잘려 나가는데, 그것을
+/// 히스토그램으로는 볼 수 없다 — 구간 폭이 4096이라 바닥의 1000 단위 차이가 첫 칸
+/// 안에 묻힌다.
+///
+/// 판정 기준은 간단하다. 블랙 레벨이 맞으면 유효 영역의 값이 **거의 전부 그 위에**
+/// 있어야 한다. 잡음이 아래로 삐져나가는 화소는 있지만 소수다. 반대로 큰 비율이
+/// 아래에 있으면 블랙 레벨이 실제보다 높게 보고된 것이다.
+///
+/// 이 진단이 실제로 답을 준 사례가 있다 — roadmap_02 §3.3이 남긴 "Fujifilm 블랙
+/// 레벨 재확인" 항목이다.
+fn print_black_level_diagnosis(frame: &RawFrame) {
+    let meta = &frame.metadata;
+    let area = meta.active_area;
+    let Some(black) = meta.black_level.uniform_base() else {
+        println!("  (위치별 블랙 레벨이라 단일 기준으로 진단할 수 없다)");
+        return;
+    };
+
+    // 유효 영역의 값을 채널별로 모은다. 채널이 분리된 센서(Foveon)는 층마다 감도가
+    // 크게 다르므로 섞어서 보면 어느 층이 문제인지 알 수 없다.
+    let channels = frame.channels().max(1) as usize;
+    let mut per_channel: Vec<Vec<u16>> = vec![Vec::new(); channels];
+    for y in area.top..area.top + area.height {
+        let Some(row) = frame.row(y) else { continue };
+        let start = area.left as usize * channels;
+        let end = (((area.left + area.width) as usize) * channels).min(row.len());
+        if start >= end {
+            continue;
+        }
+        for (i, &v) in row[start..end].iter().enumerate() {
+            per_channel[i % channels].push(v);
+        }
+    }
+    if per_channel[0].is_empty() {
+        println!("  (유효 영역이 비어 있다)");
+        return;
+    }
+
+    println!("  블랙 기준  : {black}");
+    let mut worst_ratio = 0.0f64;
+    for (c, values) in per_channel.iter_mut().enumerate() {
+        values.sort_unstable();
+        let n = values.len();
+        let at = |q: f64| values[((n as f64 * q) as usize).min(n - 1)];
+        let below = values.partition_point(|&v| u32::from(v) < black);
+        let ratio = below as f64 / n as f64 * 100.0;
+        worst_ratio = worst_ratio.max(ratio);
+        let label = if channels == 1 {
+            "  분위수    ".to_string()
+        } else {
+            format!("  [{c}] 분위수")
+        };
+        println!(
+            "{label} : 최소 {:5} / 0.01% {:5} / 0.1% {:5} / 1% {:5} / 50% {:5}  미달 {ratio:.3}%",
+            values[0],
+            at(0.0001),
+            at(0.001),
+            at(0.01),
+            at(0.5)
+        );
+    }
+
+    if worst_ratio > 5.0 {
+        println!("  ⚠ 미달이 5%를 넘는다 — 블랙 레벨이 실제보다 높게 보고된 것으로 보인다");
+    } else if worst_ratio > 0.5 {
+        println!("  참고: 미달이 0.5%를 넘는다. 잡음보다 많으므로 확인할 값이다");
+    } else {
+        println!("  판정: 블랙 레벨이 센서 바닥과 맞는다 (미달이 잡음 수준)");
+    }
+}
+
 /// 히스토그램을 막대 그래프로 출력한다.
 #[cfg(feature = "libraw")]
 fn print_histogram(bins: &[u64; HISTOGRAM_BINS]) {
@@ -385,6 +458,9 @@ fn dump_one(path: &Path) -> bool {
             meta.white_level
         );
     }
+
+    println!("\n[블랙 레벨 정합 — 유효 영역]");
+    print_black_level_diagnosis(&frame);
 
     println!("\n[히스토그램 — 유효 영역]");
     print_histogram(&histogram(&frame));
