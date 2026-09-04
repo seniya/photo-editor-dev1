@@ -345,14 +345,40 @@ impl DevelopTargets {
 ///
 /// 패턴이 없거나 담을 수 없으면 크기 `[0, 0]`을 반환한다. 그것이 셰이더에게
 /// 스칼라 경로를 쓰라고 알리는 신호다.
+///
+/// **값이 모두 같은 패턴도 스칼라로 접는다.** 실측에서 흔한 경우이며(Leica SL2의
+/// 2x2는 네 칸 모두 511, Fujifilm X-T50의 6x6은 서른여섯 칸 모두 1020), 접지 않으면
+/// 데모자이킹이 표본마다 나머지 연산 두 번과 스토리지 읽기 한 번을 치른다. 실측에서
+/// 렌더링이 1.5~1.7배 느려졌다([phase0-benchmark
+/// §5.4](../../../docs/plan/phase0-benchmark.md)).
+///
+/// 접을 때 쓸 스칼라 값은 [`effective_black_scalar`]가 정한다 — `global`을 쓰면
+/// 안 되는 이유가 거기 있다.
 fn black_pattern_cells(meta: &RawMetadata) -> ([u32; 2], Vec<f32>) {
     match &meta.black_level.pattern {
+        // 균일한 패턴은 위치 정보를 담고 있지 않으므로 스칼라와 같다.
+        Some(p) if p.uniform_value().is_some() => ([0, 0], vec![0.0f32]),
         Some(p) if p.values().len() <= MAX_PATTERN_CELLS => (
             [p.cols(), p.rows()],
             p.values().iter().map(|v| *v as f32).collect(),
         ),
         _ => ([0, 0], vec![0.0f32]),
     }
+}
+
+/// 셰이더의 스칼라 경로에 넘길 블랙 레벨.
+///
+/// 패턴이 균일하면 **패턴 값**이고, 패턴이 없으면 `global`이다. 패턴이 위치에 따라
+/// 실제로 다르면 셰이더가 스칼라를 쓰지 않으므로 값은 의미가 없다 — 그때도 `global`을
+/// 넘긴다.
+///
+/// `global`을 무조건 쓰면 안 된다. 패턴을 담은 파일은 `global`이 0인 경우가 많아
+/// (Leica SL2, DJI FC6310) **차감이 사라지고 검은 부분이 들린다.** 오류가 나지 않는
+/// 종류의 결함이므로 값의 출처를 여기 한곳으로 모았다.
+fn effective_black_scalar(meta: &RawMetadata) -> f32 {
+    meta.black_level
+        .uniform_base()
+        .unwrap_or(meta.black_level.global) as f32
 }
 
 /// 타일 하나에 넘길 셰이더 유니폼을 채운다.
@@ -373,7 +399,7 @@ fn build_shader_params(
         tile_size: [target.tile.width, target.tile.height],
         cfa_size: targets.cfa_size,
         black_size: targets.black_size,
-        black_scalar: meta.black_level.global as f32,
+        black_scalar: effective_black_scalar(meta),
         white_level: meta.white_level as f32,
         wb,
         matrix_r: [m[0], m[1], m[2], m[3]],

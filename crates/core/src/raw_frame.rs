@@ -113,6 +113,24 @@ impl BlackPattern {
     pub fn values(&self) -> &[u32] {
         &self.values
     }
+
+    /// 모든 칸이 같은 값이면 그 값을 반환한다.
+    ///
+    /// 실측 결과 이런 패턴이 흔하다 — Leica SL2의 2x2는 네 칸이 모두 511이고
+    /// Fujifilm X-T50의 6x6은 서른여섯 칸이 모두 1020이다. **패턴의 형태를 하고
+    /// 있지만 위치 정보를 담고 있지 않다.**
+    ///
+    /// 이를 구별하면 소비자가 위치별 조회를 건너뛸 수 있다. 조회 자체는 싸 보이지만
+    /// 데모자이킹이 출력 화소마다 이웃을 스무 번 넘게 읽고 그 표본마다 부르기 때문에
+    /// 실측에서 렌더링이 1.5~1.7배 느려졌다
+    /// ([phase0-benchmark §5.4](../../../docs/plan/phase0-benchmark.md)).
+    ///
+    /// 빈 패턴은 [`Self::new`]가 거부하므로 여기서 `None`이 되는 경우는 값이 실제로
+    /// 다를 때뿐이다.
+    pub fn uniform_value(&self) -> Option<u32> {
+        let first = *self.values.first()?;
+        self.values.iter().all(|v| *v == first).then_some(first)
+    }
 }
 
 /// 블랙 레벨 — 센서가 빛을 받지 않았을 때의 기준값.
@@ -144,6 +162,21 @@ impl BlackLevel {
             global,
             per_channel,
             pattern: None,
+        }
+    }
+
+    /// 위치와 무관하게 쓸 수 있는 단일 기준값이 있으면 반환한다.
+    ///
+    /// 패턴이 없으면 [`Self::global`]이고, 패턴이 있어도 값이 모두 같으면 그 값이다.
+    /// 값이 실제로 위치에 따라 다를 때만 `None`이다.
+    ///
+    /// **`global`을 그대로 쓰면 안 된다.** 패턴을 담은 파일은 `global`이 0인 경우가
+    /// 많다(Leica SL2, DJI FC6310의 DNG가 그렇다). 패턴이 균일하다고 판단해
+    /// `global`로 대체하면 차감이 사라져 검은 부분이 들린다.
+    pub fn uniform_base(&self) -> Option<u32> {
+        match &self.pattern {
+            Some(p) => p.uniform_value(),
+            None => Some(self.global),
         }
     }
 
@@ -658,6 +691,65 @@ mod tests {
     }
 
     /// 잘못된 패턴 치수는 거부되어야 한다.
+    /// 값이 모두 같은 패턴은 균일하다고 판정해야 한다.
+    ///
+    /// 실측에서 Leica SL2가 2x2 네 칸 모두 511, Fujifilm X-T50이 6x6 서른여섯 칸
+    /// 모두 1020이었다. 두 경우 모두 위치별 조회가 필요 없다.
+    #[test]
+    fn uniform_pattern_is_detected() {
+        let leica = BlackPattern::new(2, 2, vec![511, 511, 511, 511]).expect("2x2");
+        assert_eq!(leica.uniform_value(), Some(511));
+
+        let fuji = BlackPattern::new(6, 6, vec![1020; 36]).expect("6x6");
+        assert_eq!(fuji.uniform_value(), Some(1020));
+    }
+
+    /// 한 칸이라도 다르면 균일하지 않다.
+    ///
+    /// DJI FC6310이 실제로 이 경우다 — [3198, 3193, 3193, 3198]. 차이가 5뿐이지만
+    /// 실제 데이터이므로 버려서는 안 된다.
+    #[test]
+    fn varying_pattern_is_not_uniform() {
+        let dji = BlackPattern::new(2, 2, vec![3198, 3193, 3193, 3198]).expect("2x2");
+        assert_eq!(dji.uniform_value(), None);
+    }
+
+    /// 균일 판정은 `global`이 아니라 **패턴 값**을 돌려주어야 한다.
+    ///
+    /// 패턴을 담은 파일은 `global`이 0인 경우가 많다. `global`로 대체하면 차감이
+    /// 사라져 검은 부분이 들린다 — 오류 없이 그림만 틀리는 종류의 결함이다.
+    #[test]
+    fn uniform_base_uses_pattern_value_not_global() {
+        let level = BlackLevel {
+            global: 0,
+            per_channel: [0; 4],
+            pattern: BlackPattern::new(2, 2, vec![511, 511, 511, 511]),
+        };
+        assert_eq!(
+            level.uniform_base(),
+            Some(511),
+            "global 0이 아니라 511이어야 한다"
+        );
+    }
+
+    /// 패턴이 없으면 `global`이 기준값이다.
+    #[test]
+    fn uniform_base_falls_back_to_global_without_pattern() {
+        let level = BlackLevel::uniform(1008, [0; 4]);
+        assert_eq!(level.uniform_base(), Some(1008));
+    }
+
+    /// 값이 다른 패턴에는 단일 기준값이 없다.
+    #[test]
+    fn uniform_base_is_none_for_varying_pattern() {
+        let level = BlackLevel {
+            global: 0,
+            per_channel: [0; 4],
+            pattern: BlackPattern::new(2, 2, vec![3198, 3193, 3193, 3198]),
+        };
+        assert_eq!(level.uniform_base(), None);
+    }
+
     #[test]
     fn invalid_black_pattern_is_rejected() {
         assert!(BlackPattern::new(0, 2, vec![]).is_none());
