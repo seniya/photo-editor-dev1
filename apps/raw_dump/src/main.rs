@@ -64,9 +64,13 @@ fn describe_cfa(cfa: &CfaPattern) -> String {
             format!("Bayer {}{}/{}{}", ch(p[0]), ch(p[1]), ch(p[2]), ch(p[3]))
         }
         CfaPattern::XTrans(p) => {
-            // 6x6 전체를 찍으면 출력이 지저분해지므로 첫 행만 보여준다.
-            let first_row: String = p[..6].iter().map(|&c| ch(c)).collect();
-            format!("X-Trans (첫 행 {first_row})")
+            // 6x6 전체를 행마다 나눠 보여준다. 첫 행만으로는 위상을 알 수 없고,
+            // X-Trans 전용 데모자이킹을 설계할 때 배치 전체가 필요하다.
+            let rows: Vec<String> = p
+                .chunks(6)
+                .map(|row| row.iter().map(|&c| ch(c)).collect())
+                .collect();
+            format!("X-Trans 6x6 [{}]", rows.join(" / "))
         }
         CfaPattern::Monochrome => "흑백 (CFA 없음)".to_string(),
         CfaPattern::NoCfa => "색 분리됨 (데모자이킹 불필요)".to_string(),

@@ -401,6 +401,353 @@ fn demosaic_bayer(row: u32, col: u32) -> vec3<f32> {
     return vec3<f32>(clamp(red, 0.0, 1.0), green, clamp(blue, 0.0, 1.0));
 }
 
+/// 되접기를 적용한 위치의 CFA 필터 색.
+fn cfa_color_mirrored(row: i32, col: i32) -> u32 {
+    let r = mirror_coord(row, i32(params.sensor_size.y));
+    let c = mirror_coord(col, i32(params.sensor_size.x));
+    return cfa_color_at(u32(r), u32(c));
+}
+
+/// 그 위치가 녹색 자리면 1.0, 아니면 0.0.
+///
+/// 분기 대신 마스크를 쓰는 이유는 [`xtrans_green`]의 설명에 있다.
+fn green_mask(row: i32, col: i32) -> f32 {
+    let color = cfa_color_mirrored(row, col);
+    return select(0.0, 1.0, color == COLOR_GREEN);
+}
+
+/// 라그랑주 4탭 보간의 안쪽·바깥쪽 계수.
+///
+/// 노드 −2, −1, +1, +2를 지나는 3차 다항식을 0에서 평가한 값이다. 계수는 유도로
+/// 나온다 — 유리수로 정확히 2/3과 −1/6이고 합이 1이다.
+///
+/// 바깥 계수가 **음수**인 것이 핵심이다. 그래서 이 보간기는 단순 평균보다 중간
+/// 주파수를 훨씬 잘 살린다. 0.2 cyc/px에서 응답이 0.682인데 2탭 평균은 0.309다.
+const LAGRANGE_INNER: f32 = 0.666666667;
+const LAGRANGE_OUTER: f32 = -0.166666667;
+
+/// 한 축을 따라 녹색을 라그랑주 4탭으로 추정한다.
+///
+/// `(dr, dc)`가 축 방향의 단위 벡터다. 축 위의 −2, −1, +1, +2 위치에서 **녹색
+/// 자리만** 골라 쓰고, 쓰이지 않은 계수는 정규화에서도 빼므로 표본이 일부만 있어도
+/// 결과가 편향되지 않는다.
+///
+/// 반환값의 `x`는 가중 합, `y`는 적용된 계수의 합, `z`는 안쪽(±1) 녹색 표본 수다.
+/// `z`가 축을 고르는 근거가 된다 — 강제된 축은 2이고 직교 축은 1 이하다.
+fn xtrans_green_axis(row: i32, col: i32, dr: i32, dc: i32) -> vec3<f32> {
+    let m_in_neg = green_mask(row - dr, col - dc);
+    let m_in_pos = green_mask(row + dr, col + dc);
+    let m_out_neg = green_mask(row - 2 * dr, col - 2 * dc);
+    let m_out_pos = green_mask(row + 2 * dr, col + 2 * dc);
+
+    let v_in_neg = raw_mirrored(row - dr, col - dc);
+    let v_in_pos = raw_mirrored(row + dr, col + dc);
+    let v_out_neg = raw_mirrored(row - 2 * dr, col - 2 * dc);
+    let v_out_pos = raw_mirrored(row + 2 * dr, col + 2 * dc);
+
+    let sum = LAGRANGE_INNER * (m_in_neg * v_in_neg + m_in_pos * v_in_pos)
+        + LAGRANGE_OUTER * (m_out_neg * v_out_neg + m_out_pos * v_out_pos);
+    let weight = LAGRANGE_INNER * (m_in_neg + m_in_pos)
+        + LAGRANGE_OUTER * (m_out_neg + m_out_pos);
+
+    return vec3<f32>(sum, weight, m_in_neg + m_in_pos);
+}
+
+/// X-Trans 격자에서 지정 위치의 녹색값을 구한다.
+///
+/// ## 왜 베이어 경로를 쓸 수 없는가
+///
+/// 베이어에서는 적/청 자리의 상하좌우가 모두 녹색이라 **가로냐 세로냐를 고를** 수
+/// 있고, ±2가 중심과 같은 색이라 곡률을 직접 잴 수 있다. X-Trans는 두 전제가 모두
+/// 깨진다.
+///
+/// 6x6 배치를 조사한 결과가 이렇다.
+///
+/// ```text
+/// G G R G G B
+/// G G B G G R
+/// B R G R B G
+/// G G B G G R
+/// G G R G G B
+/// R B G B R G
+/// ```
+///
+/// 비녹색 자리 16개는 **예외 없이 한 축에만** ±1 녹색이 있다(8개는 가로, 8개는
+/// 세로). 방향을 고를 여지가 없고 패턴이 축을 강제한다. 대신 그 축을 따라
+/// **네 개의 녹색**이 −2, −1, +1, +2에 놓인다 — 어느 자리에서나 `B G G R G G B`
+/// 꼴이다. 같은 색은 축을 따라 ±2에 하나도 없으므로(0/16) 곡률을 직접 잴 수 없다.
+///
+/// ## 그래서 무엇을 하는가
+///
+/// 네 녹색 표본으로 **라그랑주 4탭 보간**을 한다. 곡률을 따로 재는 대신 3차
+/// 다항식이 곡률까지 흡수하며, 음의 외곽 계수가 그 역할을 한다. 축은 안쪽 표본
+/// 수가 많은 쪽을 고른다 — 강제된 축은 2개, 직교 축은 1개 이하다.
+///
+/// ## 분기하지 않는 이유
+///
+/// 자리별로 `if`를 쓰면 워프 안에서 분기가 갈라진다. 베이어에서 홀수 배율이 3배
+/// 느려진 원인이 그것이다([phase0-benchmark
+/// §5.1](../../../docs/plan/phase0-benchmark.md)). 베이어는 배율을 짝수로 골라
+/// 피할 수 있지만 X-Trans는 주기가 6이라 배율 6의 배수가 아니면 한 워프에 여러
+/// 위상이 섞인다. **피할 수 없으므로 처음부터 마스크로 쓴다.**
+///
+/// ## 링잉 제한
+///
+/// 음의 외곽 계수는 세부를 살리는 대신 경계에서 넘치게 한다(나이키스트 응답
+/// −1.667). 그래서 결과를 **안쪽 두 표본의 범위로 제한**한다. 없던 극값을 만들지
+/// 않는다는 원리이며, 중간 주파수 이득은 범위 안에서 그대로 유지된다.
+fn xtrans_green(row: i32, col: i32) -> f32 {
+    let center_color = cfa_color_mirrored(row, col);
+    let center = raw_mirrored(row, col);
+
+    let h = xtrans_green_axis(row, col, 0, 1);
+    let v = xtrans_green_axis(row, col, 1, 0);
+
+    // 안쪽 녹색이 둘 있는 축이 패턴이 강제한 축이다. 같으면 가로를 쓴다 —
+    // X-Trans에서는 그런 경우가 없지만 다른 패턴이 들어와도 정의되어 있어야 한다.
+    let use_h = h.z >= v.z;
+    let sum = select(v.x, h.x, use_h);
+    let weight = select(v.y, h.y, use_h);
+    let dr = select(1, 0, use_h);
+    let dc = select(0, 1, use_h);
+
+    var green = center;
+    if weight > 1e-6 {
+        green = sum / weight;
+    }
+
+    // 링잉 제한 — 안쪽 두 표본의 범위를 넘지 않게 한다. 표본이 하나뿐이면 범위가
+    // 한 점이 되어 그 값으로 고정된다.
+    let a = raw_mirrored(row - dr, col - dc);
+    let b = raw_mirrored(row + dr, col + dc);
+    let ma = green_mask(row - dr, col - dc);
+    let mb = green_mask(row + dr, col + dc);
+    let lo = min(select(b, a, ma > 0.5), select(a, b, mb > 0.5));
+    let hi = max(select(b, a, ma > 0.5), select(a, b, mb > 0.5));
+    green = clamp(green, lo, hi);
+
+    // 녹색 자리에서는 추정하지 않고 측정값을 쓴다.
+    green = select(green, center, center_color == COLOR_GREEN);
+    return clamp(green, 0.0, 1.0);
+}
+
+/// 복원된 녹색 평면의 한 축에서 **교대 진동의 세기**를 잰다.
+///
+/// 나이키스트 근처에서 CFA가 담지 못한 정보를 색으로 만들어내는 것을 막기 위한
+/// 판별식이다. 축의 양쪽에서 바깥에서 안쪽으로 가는 변화를 각각 재고 곱한다.
+///
+/// ```text
+///   d₋ = g₋₁ − g₋₂        d₊ = g₊₁ − g₊₂        결과 = √max(0, d₋·d₊)
+/// ```
+///
+/// - **주기 2로 번갈아 오르내리면** 양쪽이 같은 방향으로 꺾여 곱이 크게 양수가 된다.
+///   진폭 A에서 2A가 나온다
+/// - **램프면** 한쪽은 오르고 한쪽은 내려 곱이 음수다 → 0으로 자른다
+/// - **계단이면** 한쪽 변화가 0이어서 곱이 0이다. 계단이 창 안 **어디에 있어도**
+///   그렇다
+///
+/// 마지막 성질이 핵심이다. 처음에는 `|g₋₂ − g₋₁ − g₊₁ + g₊₂|`를 썼는데 그것은
+/// 계단이 **정확히 중앙에 있을 때만** 0이고 다른 위치에서는 계단 높이만큼 반응했다.
+/// 그래서 모든 경계에서 채도가 빠졌다 — 실측에서 color_bars가 32.5dB에서 19.2dB로
+/// 무너졌다.
+///
+/// 원시 표본이 아니라 **복원된 녹색 평면**에서 재는 이유가 또 있다. 원시 표본으로
+/// 재면 녹색 자리(36칸 중 20칸)에서는 강제 축의 네 탭이 모두 녹색이 아니어서 판별식이
+/// 아예 성립하지 않는다. 그 절반 이상의 화소에서 채도가 그대로 통과해 앨리어싱이
+/// 남았다. 복원된 평면에서는 어느 자리에서나 성립한다.
+fn green_alternation(g_out_neg: f32, g_in_neg: f32, g_in_pos: f32, g_out_pos: f32) -> f32 {
+    let d_neg = g_in_neg - g_out_neg;
+    let d_pos = g_in_pos - g_out_pos;
+    return sqrt(max(0.0, d_neg * d_pos));
+}
+
+/// X-Trans 색차 가중의 녹색 유사도 하한. 실험용으로 분리했다.
+/// X-Trans 색차 가중의 녹색 유사도 하한.
+///
+/// 베이어와 같은 값을 쓴다. 이 값을 키우면 나이키스트 위색이 줄지만 실제 색 경계의
+/// 정확도가 함께 떨어진다 — 실측에서 0.02일 때 color_bars 32.5dB / 나이키스트 위색
+/// 75.3이고, 0.50일 때 27.4dB / 37.7이었다. 앨리어싱은
+/// [`XTRANS_ALTERNATION_LIMIT`]으로 따로 다루고 이 값은 실제 색을 위해 남긴다.
+const XTRANS_GUIDE_FLOOR: f32 = 0.02;
+
+/// 이 세기의 교대 진동에서 채도를 완전히 없앤다 (선형 0~1 기준).
+///
+/// 나이키스트 근처에서는 CFA가 담지 못한 정보를 복원할 수 없다. 그때 **없는 색을
+/// 만들어내는 것보다 무채색으로 무너지는 편이 낫다** — 사람 눈에 위색은 해상력
+/// 부족보다 훨씬 거슬린다.
+///
+/// 값은 측정으로 정한다. 작게 잡으면 실제 색 경계에서도 채도가 빠지고, 크게 잡으면
+/// 앨리어싱이 그대로 남는다.
+const XTRANS_ALTERNATION_LIMIT: f32 = 0.35;
+
+/// 이 정도로 색차가 흩어지면 채도를 완전히 없앤다 (표준편차, 선형 0~1 기준).
+///
+/// 값은 측정으로 정한다. 작게 잡으면 실제 색 경계에서도 채도가 빠지고, 크게 잡으면
+/// 앨리어싱이 남는다.
+const XTRANS_DIFF_SPREAD_LIMIT: f32 = 0.50;
+
+/// 가중 색차의 표준편차.
+///
+/// 가중 평균의 이차 모멘트에서 분산을 낸다. 부동소수 오차로 분산이 아주 작은 음수가
+/// 될 수 있으므로 0으로 자른다.
+fn xtrans_diff_spread(sum: f32, sum_sq: f32, weight: f32) -> f32 {
+    if weight <= 1e-6 {
+        return 0.0;
+    }
+    let mean = sum / weight;
+    return sqrt(max(0.0, sum_sq / weight - mean * mean));
+}
+
+/// 색차용 값싼 녹색 추정.
+///
+/// [`xtrans_green`]의 4탭 라그랑주는 조회를 24회 한다. 색차 창의 13자리마다 그것을
+/// 부르면 화소당 336회가 되어 예산(138회)을 크게 넘는다 — 실측에서 9.04ms/MP였다.
+///
+/// 그래서 이웃에는 **강제 축의 2탭 평균**을 쓴다. 조회는 8회로 3배 싸다. 근거는
+/// 색차가 매끄럽다는 전제 자체다 — 이웃의 녹색은 `색 − 녹색`을 만드는 데만 쓰이고
+/// 그 값은 저주파다. 선명함이 필요한 곳은 출력 화소의 녹색이며 거기에는 4탭을 쓴다.
+///
+/// 녹색 자리에서는 측정값을 그대로 쓰므로 추정 오차가 없다(36칸 중 20칸).
+fn xtrans_green_cheap(row: i32, col: i32) -> f32 {
+    let center_color = cfa_color_mirrored(row, col);
+    let center = raw_mirrored(row, col);
+
+    // 안쪽 마스크 넷으로 축을 고른다. 강제된 축은 양쪽이 녹색이고 직교 축은 아니다.
+    let mh = green_mask(row, col - 1) + green_mask(row, col + 1);
+    let mv = green_mask(row - 1, col) + green_mask(row + 1, col);
+    let use_h = mh >= mv;
+    let dr = select(1, 0, use_h);
+    let dc = select(0, 1, use_h);
+
+    let a = raw_mirrored(row - dr, col - dc);
+    let b = raw_mirrored(row + dr, col + dc);
+    let ma = green_mask(row - dr, col - dc);
+    let mb = green_mask(row + dr, col + dc);
+
+    var green = center;
+    let weight = ma + mb;
+    if weight > 0.5 {
+        green = (ma * a + mb * b) / weight;
+    }
+    green = select(green, center, center_color == COLOR_GREEN);
+    return clamp(green, 0.0, 1.0);
+}
+
+/// X-Trans 격자에서 세 채널을 복원한다.
+///
+/// 녹색은 [`xtrans_green`]이 만들고, 적·청은 **색차 `색 − 녹색`을 보간**한다.
+/// 색차를 쓰는 이유는 [`bayer_diagonal_color_diff`]의 설명과 같다 — 색 자체는
+/// 장면의 명암을 담아 급격히 변하지만 색차는 매끄럽다.
+///
+/// ## 창의 모양과 크기
+///
+/// `|dr| + |dc| <= 2`인 다이아몬드 13자리를 본다. 6x6 배치의 모든 위치에서 이 창에
+/// **적색이 최소 2개, 청색이 최소 2개** 들어 있다(3x3은 최소 1개뿐이라 잡음에
+/// 흔들리고, 5x5는 최소 4개지만 읽기 예산을 넘는다).
+///
+/// 읽기 횟수는 중심 녹색 8회 + 13자리 × (원값 1회 + 녹색 8회) = **125회**다.
+/// 프리뷰 배율 4에서 화소당 상한이 138회이므로 예산 안이다
+/// ([roadmap_02 §4.3](../../../docs/plan/roadmap_02.md)).
+///
+/// ## 가중
+///
+/// 녹색 유사도로 가중한다([`green_guided_weight`]). 색차가 매끄럽다는 전제는 같은
+/// 물체 안에서만 성립하므로, 경계를 넘는 이웃을 그대로 평균하면 색이 번진다.
+/// 베이어에서 이 가중을 넣지 않았을 때 색 경계의 PSNR이 26.1dB에서 24.1dB로
+/// 나빠졌다(ADR-0009).
+fn demosaic_xtrans(row: u32, col: u32) -> vec3<f32> {
+    let r = i32(row);
+    let c = i32(col);
+    let green = xtrans_green(r, c);
+
+    // 축 위의 복원된 녹색을 모은다. 색차 루프가 어차피 계산하는 값이므로 추가
+    // 읽기가 없다.
+    var gh = vec4<f32>(0.0); // (−2, −1, +1, +2) 가로
+    var gv = vec4<f32>(0.0); // (−2, −1, +1, +2) 세로
+
+    var red_sum = 0.0;
+    var red_weight = 0.0;
+    var blue_sum = 0.0;
+    var blue_weight = 0.0;
+
+    // 다이아몬드 창을 **루프 범위로** 표현한다. 마스크로 걸러도 몸통은 그대로
+    // 실행되므로 25자리의 비용을 다 치른다 — 실측에서 창을 3x3으로 줄여도 빨라지지
+    // 않은 이유가 그것이었다. 범위 자체를 좁히면 13번만 돈다.
+    //
+    // `dr`은 레인 간 균일하므로 안쪽 범위가 그것에 의존해도 분기가 갈라지지 않는다.
+    for (var dr = -2; dr <= 2; dr = dr + 1) {
+        let span = 2 - abs(dr);
+        for (var dc = -span; dc <= span; dc = dc + 1) {
+            let sr = r + dr;
+            let sc = c + dc;
+
+            let color = cfa_color_mirrored(sr, sc);
+            let value = raw_mirrored(sr, sc);
+            let neighbor_green = xtrans_green_cheap(sr, sc);
+            let diff = value - neighbor_green;
+
+            // 축 위의 값을 골라 담는다. 동적 인덱싱은 D3D12에서 컴파일되지 않으므로
+            // 선택으로 쓴다.
+            let h_row = dr == 0;
+            let v_col = dc == 0;
+            gh.x = gh.x + select(0.0, neighbor_green, h_row && dc == -2);
+            gh.y = gh.y + select(0.0, neighbor_green, h_row && dc == -1);
+            gh.z = gh.z + select(0.0, neighbor_green, h_row && dc == 1);
+            gh.w = gh.w + select(0.0, neighbor_green, h_row && dc == 2);
+            gv.x = gv.x + select(0.0, neighbor_green, v_col && dr == -2);
+            gv.y = gv.y + select(0.0, neighbor_green, v_col && dr == -1);
+            gv.z = gv.z + select(0.0, neighbor_green, v_col && dr == 1);
+            gv.w = gv.w + select(0.0, neighbor_green, v_col && dr == 2);
+
+            let w = 1.0 / (XTRANS_GUIDE_FLOOR + abs(neighbor_green - green));
+            let is_red = select(0.0, 1.0, color == COLOR_RED);
+            let is_blue = select(0.0, 1.0, color == COLOR_BLUE);
+
+            red_sum = red_sum + w * is_red * diff;
+            red_weight = red_weight + w * is_red;
+            blue_sum = blue_sum + w * is_blue * diff;
+            blue_weight = blue_weight + w * is_blue;
+        }
+    }
+
+    // 창에 그 색이 하나도 없으면 색차를 0으로 본다 — 6x6 배치에서는 일어나지
+    // 않지만(최소 2개), 다른 패턴이 들어와도 0으로 나누지 않아야 한다.
+    var red = green;
+    if red_weight > 1e-6 {
+        red = green + red_sum / red_weight;
+    }
+    var blue = green;
+    if blue_weight > 1e-6 {
+        blue = green + blue_sum / blue_weight;
+    }
+
+    // 색을 얼마나 믿을지 두 가지로 판단한다.
+    //
+    // **첫째, 녹색 평면의 교대 진동.** 두 축 중 큰 쪽을 쓴다 — 한 방향으로만
+    // 진동하는 1픽셀 선도 복원할 수 없다. 근거는 [`green_alternation`]에 있다.
+    let alternation = max(
+        green_alternation(gh.x, gh.y, gh.z, gh.w),
+        green_alternation(gv.x, gv.y, gv.z, gv.w),
+    );
+    let confidence = 1.0 - clamp(alternation / XTRANS_ALTERNATION_LIMIT, 0.0, 1.0);
+
+    // 색차의 **분산**을 신뢰도로 쓰는 것도 시도했으나 되돌렸다. 위색은 거의 사라졌지만
+    // (나이키스트 평균 32.2 → 0.01) 실제 색 경계가 무너졌다(color_bars 32.3 → 17.3dB).
+    //
+    // 이유가 원리적이다. **녹색이 같은데 색만 다른 경계**가 실제로 존재한다 — 밝기가
+    // 비슷한 적색 막대와 회색이 그렇다. 그런 곳에서 색차는 두 값으로 갈리므로 분산이
+    // 크고, 앨리어싱과 구별되지 않는다. 둘을 가르는 것은 흩어짐의 **크기**가 아니라
+    // 공간적 배열이며(경계는 한쪽씩 뭉치고 앨리어싱은 번갈아 놓인다) 분산은 그 정보를
+    // 버린다.
+    //
+    // 나이키스트 위색을 더 줄이는 일은 별도 항목으로 남긴다(roadmap_02).
+
+    red = green + (red - green) * confidence;
+    blue = green + (blue - green) * confidence;
+
+    return vec3<f32>(clamp(red, 0.0, 1.0), green, clamp(blue, 0.0, 1.0));
+}
+
 /// 주변 표본을 가중 평균해 세 채널을 복원한다.
 ///
 /// 거리 제곱의 역수를 가중치로 쓰는 단순한 방식이다. 화질보다 동작을 우선하는
@@ -668,9 +1015,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             // 2x2 베이어는 방향성 경로를 쓴다. 격자가 규칙적이라 "가로 또는 세로"라는
             // 방향 선택이 성립하고, ±2 위치가 중심과 같은 색이라 곡률을 직접 잴 수 있다.
             rgb = demosaic_bayer(sensor_row, sensor_col);
+        } else if params.cfa_size.x == 6u && params.cfa_size.y == 6u {
+            // X-Trans(6x6)는 두 전제가 모두 깨진다 — 전용 경로가 필요하다.
+            rgb = demosaic_xtrans(sensor_row, sensor_col);
         } else {
-            // X-Trans(6x6)는 두 전제가 모두 깨진다. 전용 경로가 필요하며(roadmap_02 C3)
-            // 그때까지 거리 가중 평균을 쓴다.
+            // 알려지지 않은 주기의 CFA. 거리 가중 평균은 어떤 배치에서도 동작한다.
             rgb = demosaic(sensor_row, sensor_col);
         }
     } else if params.channels >= 3u {

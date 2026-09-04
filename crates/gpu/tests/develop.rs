@@ -1572,3 +1572,313 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
         assert_close(out[base + 2], expected_byte(0.5), 2, "청색(상수)");
     }
 }
+
+/// Fujifilm X-Trans의 6x6 배치.
+///
+/// 실측값이다 — X-T50에서 `raw_dump`으로 확인했다. 이 배치의 성질이 전용 경로 설계의
+/// 근거이므로 테스트가 그것을 고정한다.
+fn xtrans_pattern() -> CfaPattern {
+    const ROWS: [&str; 6] = ["GGRGGB", "GGBGGR", "BRGRBG", "GGBGGR", "GGRGGB", "RBGBRG"];
+    let mut cells = [CfaColor::Green; 36];
+    for (r, row) in ROWS.iter().enumerate() {
+        for (c, ch) in row.chars().enumerate() {
+            cells[r * 6 + c] = match ch {
+                'R' => CfaColor::Red,
+                'B' => CfaColor::Blue,
+                _ => CfaColor::Green,
+            };
+        }
+    }
+    CfaPattern::XTrans(cells)
+}
+
+/// X-Trans 전용 경로의 전제 두 가지를 배치에서 직접 확인한다.
+///
+/// 설계가 이 성질에 기대고 있다. 다른 배치가 들어오면 셰이더의 가정이 깨지므로
+/// **셰이더를 실행하지 않고도** 검증되어야 한다.
+///
+/// 1. 비녹색 자리는 한 축에만 ±1 녹색이 있다 — 방향을 고를 수 없고 패턴이 강제한다
+/// 2. 그 축을 따라 −2, −1, +1, +2가 모두 녹색이다 — 라그랑주 4탭이 성립한다
+#[test]
+fn xtrans_layout_forces_exactly_one_green_axis() {
+    let CfaPattern::XTrans(cells) = xtrans_pattern() else {
+        panic!("X-Trans 배치여야 한다");
+    };
+    let at = |r: i32, c: i32| cells[(r.rem_euclid(6) * 6 + c.rem_euclid(6)) as usize];
+    let is_green = |r: i32, c: i32| at(r, c) == CfaColor::Green;
+
+    let mut non_green = 0;
+    let mut horizontal = 0;
+    for r in 0..6i32 {
+        for c in 0..6i32 {
+            if is_green(r, c) {
+                continue;
+            }
+            non_green += 1;
+
+            let h = is_green(r, c - 1) && is_green(r, c + 1);
+            let v = is_green(r - 1, c) && is_green(r + 1, c);
+            assert!(h || v, "({r},{c})에 ±1 녹색 축이 없다");
+            assert!(
+                !(h && v),
+                "({r},{c})에 축이 둘 있다 — 베이어식 방향 선택이 성립한다는 뜻"
+            );
+
+            if h {
+                horizontal += 1;
+            }
+            // 강제된 축을 따라 네 표본이 모두 녹색이어야 라그랑주 4탭이 성립한다.
+            let (dr, dc) = if h { (0, 1) } else { (1, 0) };
+            for d in [-2, -1, 1, 2] {
+                assert!(
+                    is_green(r + dr * d, c + dc * d),
+                    "({r},{c})의 강제 축 {d} 위치가 녹색이 아니다"
+                );
+            }
+        }
+    }
+    assert_eq!(non_green, 16, "6x6에 비녹색이 16칸이어야 한다");
+    assert_eq!(horizontal, 8, "가로 강제와 세로 강제가 같은 수여야 한다");
+}
+
+/// 색차 창(다이아몬드 반경 2)에 어느 위치에서나 적색과 청색이 들어 있어야 한다.
+///
+/// 없으면 그 화소의 색차를 0으로 두게 되어 채도가 빠진다. 3x3으로 줄이면 최소 1개로
+/// 떨어져 잡음에 흔들리는데, 다이아몬드 13자리는 최소 2개를 보장한다.
+#[test]
+fn xtrans_color_difference_window_always_has_red_and_blue() {
+    let CfaPattern::XTrans(cells) = xtrans_pattern() else {
+        panic!("X-Trans 배치여야 한다");
+    };
+    let at = |r: i32, c: i32| cells[(r.rem_euclid(6) * 6 + c.rem_euclid(6)) as usize];
+
+    let mut worst_red = usize::MAX;
+    let mut worst_blue = usize::MAX;
+    for r in 0..6i32 {
+        for c in 0..6i32 {
+            let mut red = 0;
+            let mut blue = 0;
+            for dr in -2..=2i32 {
+                let span = 2 - dr.abs();
+                for dc in -span..=span {
+                    match at(r + dr, c + dc) {
+                        CfaColor::Red => red += 1,
+                        CfaColor::Blue => blue += 1,
+                        _ => {}
+                    }
+                }
+            }
+            worst_red = worst_red.min(red);
+            worst_blue = worst_blue.min(blue);
+        }
+    }
+    assert!(worst_red >= 2, "최악의 위치에서 적색이 {worst_red}개뿐이다");
+    assert!(
+        worst_blue >= 2,
+        "최악의 위치에서 청색이 {worst_blue}개뿐이다"
+    );
+}
+
+/// X-Trans 전용 경로가 1차원 무늬를 복원해야 한다.
+///
+/// 강제 축을 따라 −2, −1, +1, +2의 녹색으로 라그랑주 4탭 보간을 한다. 세로로 일정하고
+/// 가로로만 변하는 무늬라면 그 보간이 원래 값을 되살려야 한다 — 거리 가중 평균은
+/// 이것을 흐린다.
+#[test]
+fn xtrans_reconstructs_one_dimensional_pattern() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 48u32;
+    let h = 48u32;
+    let white = 1000u32;
+
+    // 세로로 일정하고 가로로만 변하는 사인파. 주기를 **6**으로 둔다.
+    //
+    // 주기가 이 값이어야 4탭과 2탭이 갈린다. 0.167 cyc/px에서 라그랑주 4탭의 응답은
+    // 0.833이고 2탭 평균은 0.500이다 — 진폭의 3분의 1이 차이 난다. 주기 12로 두면
+    // 2탭도 0.866을 내므로 4탭을 검증하지 못한다(실제로 외곽 계수를 0으로 만들어도
+    // 통과했다).
+    let value_at = |x: u32| -> u16 {
+        let phase = (x % 6) as f32 / 6.0 * std::f32::consts::TAU;
+        (500.0 + 300.0 * phase.sin()) as u16
+    };
+    let mut data = Vec::with_capacity((w * h) as usize);
+    for _ in 0..h {
+        for x in 0..w {
+            data.push(value_at(x));
+        }
+    }
+
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), white);
+    metadata.cfa = xtrans_pattern();
+
+    let frame = RawFrame::new(metadata, data, w).expect("X-Trans 프레임");
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    let out = pipeline
+        .render_tile(
+            ctx,
+            &frame,
+            DevelopParams {
+                exposure_ev: 0.0,
+                contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
+                scale: 1,
+            },
+            tile,
+        )
+        .expect("현상");
+
+    // 가장자리를 피해 안쪽만 본다. 되접기 경계는 별개의 문제다.
+    let mut worst = 0.0f32;
+    for y in 8..h - 8 {
+        for x in 8..w - 8 {
+            let expected = value_at(x) as f32 / white as f32;
+            let base = ((y * w + x) * 4) as usize;
+            // 무채색 무늬이므로 세 채널이 모두 같은 값이어야 한다.
+            for channel in 0..3usize {
+                let got = out[base + channel] as f32;
+                let want = expected_byte(expected) as f32;
+                worst = worst.max((got - want).abs());
+            }
+        }
+    }
+    // 라그랑주 4탭이면 최대 오차가 19이고, 외곽 계수를 0으로 만들어 2탭으로
+    // 퇴화시키면 30이다. 상한을 그 사이인 24로 잡아 4탭이 실제로 걸려 있는지 지킨다.
+    assert!(
+        worst <= 24.0,
+        "주기 6 사인파 최대 오차 {worst} — 2탭으로 퇴화했다"
+    );
+}
+
+/// 무채색 입력은 X-Trans에서도 무채색으로 나와야 한다.
+///
+/// 색차 보간과 채도 감쇠가 함께 걸리는 경로이므로, 어느 쪽이 틀려도 색이 생긴다.
+#[test]
+fn xtrans_uniform_sensor_stays_neutral() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 36u32;
+    let h = 36u32;
+    let white = 1000u32;
+    let data = vec![500u16; (w * h) as usize];
+
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), white);
+    metadata.cfa = xtrans_pattern();
+
+    let frame = RawFrame::new(metadata, data, w).expect("X-Trans 프레임");
+    let out = pipeline
+        .render_tile(
+            ctx,
+            &frame,
+            DevelopParams {
+                exposure_ev: 0.0,
+                contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
+                scale: 1,
+            },
+            Tile {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+        )
+        .expect("현상");
+
+    for y in 4..h - 4 {
+        for x in 4..w - 4 {
+            let base = ((y * w + x) * 4) as usize;
+            let (r, g, b) = (out[base], out[base + 1], out[base + 2]);
+            assert!(
+                r.abs_diff(g) <= 1 && g.abs_diff(b) <= 1,
+                "({x},{y})에 색이 생겼다: {r},{g},{b}"
+            );
+            assert_close(g, expected_byte(0.5), 2, "밝기");
+        }
+    }
+}
+
+/// 나이키스트 교대 무늬에서는 **색을 만들지 않고** 무채색으로 무너져야 한다.
+///
+/// CFA가 담지 못한 정보는 복원할 수 없다. 그때 없는 색을 만들어내면 사람 눈에 가장
+/// 거슬리는 인공물이 된다. 셰이더는 복원된 녹색 평면의 교대 진동을 재서 채도를
+/// 줄인다 — 이 테스트가 그 장치의 존재를 고정한다.
+#[test]
+fn xtrans_nyquist_pattern_collapses_toward_neutral() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 36u32;
+    let h = 36u32;
+    let white = 1000u32;
+
+    // 주기 2 체커보드 — 복원이 불가능한 영역이다.
+    let mut data = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            data.push(if (x + y) % 2 == 0 { 900u16 } else { 100 });
+        }
+    }
+
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), white);
+    metadata.cfa = xtrans_pattern();
+
+    let frame = RawFrame::new(metadata, data, w).expect("X-Trans 프레임");
+    let out = pipeline
+        .render_tile(
+            ctx,
+            &frame,
+            DevelopParams {
+                exposure_ev: 0.0,
+                contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
+                scale: 1,
+            },
+            Tile {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+        )
+        .expect("현상");
+
+    // 채널 간 차이의 **평균**을 본다. 최댓값이 아니라 평균인 이유가 있다 — 감쇠는
+    // 판별식이 반응하는 화소에서만 걸리므로 최악의 한 점은 거의 그대로다(실측
+    // 154 → 145). 넓게 퍼진 위색이 줄어드는 것이 이 장치가 실제로 하는 일이며,
+    // 화질 하네스에서도 평균이 75.3에서 32.2로 줄었다.
+    let mut total = 0u64;
+    let mut count = 0u64;
+    for y in 6..h - 6 {
+        for x in 6..w - 6 {
+            let base = ((y * w + x) * 4) as usize;
+            let (r, g, b) = (out[base], out[base + 1], out[base + 2]);
+            total += u64::from(r.max(g).max(b) - r.min(g).min(b));
+            count += 1;
+        }
+    }
+    let mean = total as f64 / count as f64;
+
+    // 감쇠를 끄면(한계를 1000으로 두고 확인) 평균 차이가 144.9이고, 켜면 60.4다 —
+    // 58% 줄어든다. 상한을 그 사이인 90으로 잡아 **장치가 걸려 있다는 사실**을
+    // 지킨다. 60에 붙여 잡으면 무관한 개선에도 깨지고, 145에 붙이면 장치가 빠져도
+    // 통과한다.
+    //
+    // 위색을 0으로 만드는 것은 이 항목의 목표가 아니다 — 그것은 별도 항목이며,
+    // 색차 분산으로 시도했다가 실제 색 경계가 무너져 되돌린 기록이 셰이더에 있다.
+    assert!(
+        mean < 90.0,
+        "나이키스트에서 평균 채널 차이 {mean:.1} — 색 감쇠가 동작하지 않는다"
+    );
+}
