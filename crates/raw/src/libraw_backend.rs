@@ -523,6 +523,43 @@ impl Drop for LibRawFile {
     }
 }
 
+impl LibRawFile {
+    /// 이미 색이 분리된 다채널 버퍼로 프레임을 만든다.
+    ///
+    /// `pr_raw_image()`가 NULL을 주는 경우 중 **처리 가능한** 경로다. 코퍼스에서
+    /// Apple linear DNG가 4채널, Sigma Foveon이 3채널로 디코딩된다
+    /// ([camera-matrix.md §3.3](../../../docs/plan/camera-matrix.md)).
+    ///
+    /// 처리할 수 없는 레이아웃이면 어떤 레이아웃이었는지 담아 오류를 낸다. **"미지원"과
+    /// "별도 경로 필요"를 구분하는 것이 중요하다** — 전자는 포기이고 후자는 할 일이다.
+    fn unpack_color_image(&mut self, metadata: RawMetadata) -> Result<RawFrame, DecodeError> {
+        let mut len: c_uint = 0;
+        let mut channels: c_int = 0;
+        // SAFETY: handle은 유효하고 언팩이 성공한 상태다.
+        let ptr = unsafe { ffi::pr_color_image(self.handle, &mut len, &mut channels) };
+        if ptr.is_null() || len == 0 || channels <= 0 {
+            // SAFETY: 같은 조건.
+            let layout = map_layout(unsafe { ffi::pr_raw_layout(self.handle) });
+            return Err(DecodeError::UnsupportedLayout(layout));
+        }
+        let channels = channels as u32;
+
+        // SAFETY: 심이 ptr과 len의 유효성을 보장한다. len은 심에서
+        // `raw_width * raw_height * channels`로 계산되므로 할당 범위 안이다.
+        let pixels = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+
+        let height = metadata.sensor_height as usize;
+        if height == 0 || !(len as usize).is_multiple_of(height) {
+            return Err(DecodeError::Corrupted);
+        }
+        let stride = (len as usize / height) as u32;
+
+        // 여기서도 센서 데이터를 한 번 복사한다. 무복사 경로는 D4 과제다.
+        RawFrame::new_interleaved(metadata, pixels.to_vec(), stride, channels)
+            .map_err(|_| DecodeError::Corrupted)
+    }
+}
+
 impl RawDecoder for LibRawFile {
     fn unpack(&mut self) -> Result<RawFrame, DecodeError> {
         // SAFETY: handle은 유효한 핸들이다.
@@ -540,11 +577,9 @@ impl RawDecoder for LibRawFile {
         // SAFETY: unpack이 성공했으므로 버퍼가 유효하다.
         let ptr = unsafe { ffi::pr_raw_image(self.handle, &mut len) };
         if ptr.is_null() || len == 0 {
-            // 단일 채널 CFA가 아니다. 어떤 레이아웃으로 디코딩되었는지 알려주어
-            // "미지원"과 "별도 경로 필요"를 구분할 수 있게 한다.
-            // SAFETY: handle은 유효하고 언팩이 성공한 상태다.
-            let layout = map_layout(unsafe { ffi::pr_raw_layout(self.handle) });
-            return Err(DecodeError::UnsupportedLayout(layout));
+            // 단일 채널 CFA가 아니다. 이미 색이 분리된 데이터일 수 있으므로 그 경로를
+            // 먼저 시도한다 — Foveon(3채널)과 linear DNG(4채널)가 여기에 해당한다.
+            return self.unpack_color_image(metadata);
         }
 
         // SAFETY: 심이 ptr과 len의 유효성을 보장한다.

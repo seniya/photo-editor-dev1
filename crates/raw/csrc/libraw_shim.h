@@ -176,6 +176,26 @@ int32_t pr_unpack(pr_processor *proc);
  */
 const uint16_t *pr_raw_image(const pr_processor *proc, uint32_t *out_len);
 
+/**
+ * 이미 색 분리된 다채널 버퍼를 반환한다.
+ *
+ * `pr_raw_image()`가 NULL을 주는 경우 중 **처리 가능한** 경로를 위한 것이다. Foveon
+ * (3채널)과 linear DNG(4채널)가 여기에 해당하며, 둘 다 CFA가 아니라 이미 화소마다
+ * 여러 채널을 갖고 있다.
+ *
+ * 값은 화소 단위로 인터리브되어 있다 — `[c0,c1,c2][c0,c1,c2]...` 순서다.
+ *
+ * `out_len`에는 요소 개수(uint16_t 개수)를, `out_channels`에는 채널 수(3 또는 4)를
+ * 기록한다. 해당 버퍼가 없으면 NULL을 반환하고 두 값 모두 0으로 둔다.
+ *
+ * 길이는 `raw_width * raw_height * channels`로 계산한다. `raw_pitch`를 쓰지 않는
+ * 이유는 그 필드가 단일 채널 경로를 위해 설정되며 다채널 버퍼에서 신뢰할 수 있다는
+ * 보장이 없기 때문이다. 할당 크기를 넘겨 읽는 것보다 문서화된 최소 크기를 쓰는 편이
+ * 안전하다.
+ */
+const uint16_t *pr_color_image(const pr_processor *proc, uint32_t *out_len,
+                               int32_t *out_channels);
+
 /* ── 언팩된 데이터의 레이아웃 ─────────────────────────────────────────── */
 
 /** 언팩된 버퍼가 없다. */

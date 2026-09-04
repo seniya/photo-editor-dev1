@@ -319,8 +319,14 @@ pub struct RawFrame {
     pub metadata: RawMetadata,
     /// 센서 값. 길이는 `stride * sensor_height`.
     data: Vec<u16>,
-    /// 한 행의 요소 수. 정렬 패딩 때문에 `sensor_width`보다 클 수 있다.
+    /// 한 행의 요소 수. 정렬 패딩 때문에 `sensor_width * channels`보다 클 수 있다.
     stride: u32,
+    /// 화소당 값의 개수.
+    ///
+    /// CFA 센서는 1이다 — 화소마다 필터 하나를 통과한 값 하나만 기록된다. 이미 색이
+    /// 분리된 데이터는 3(Foveon) 또는 4(linear DNG)이며, 값이 화소 단위로
+    /// 인터리브되어 있다.
+    channels: u32,
 }
 
 /// [`RawFrame::new`]가 데이터를 거부하는 이유.
@@ -348,10 +354,31 @@ impl RawFrame {
     /// 문제"를 입구에서 잡기 위한 것이다. 손상된 파일이나 디코더 버그가 0 크기 프레임,
     /// 길이가 맞지 않는 버퍼, 센서 밖을 가리키는 크롭으로 흘러들어오는 경로를 막는다.
     pub fn new(metadata: RawMetadata, data: Vec<u16>, stride: u32) -> Result<Self, FrameError> {
+        Self::new_interleaved(metadata, data, stride, 1)
+    }
+
+    /// 화소당 값이 여럿인 데이터로 프레임을 만든다.
+    ///
+    /// Foveon(3채널)이나 linear DNG(4채널)처럼 **이미 색이 분리된** 입력을 위한 것이다.
+    /// 값은 화소 단위로 인터리브되어 있어야 한다 — `[c0,c1,c2][c0,c1,c2]...` 순서다.
+    ///
+    /// CFA 입력과 같은 타입으로 다루는 이유는 이후 계층이 둘을 **같은 경로로 옮기고**
+    /// 데모자이킹 단계에서만 갈라지기 때문이다. 타입을 나누면 업로드·타일링·메타데이터
+    /// 처리가 전부 두 벌이 된다.
+    pub fn new_interleaved(
+        metadata: RawMetadata,
+        data: Vec<u16>,
+        stride: u32,
+        channels: u32,
+    ) -> Result<Self, FrameError> {
         if metadata.sensor_width == 0 || metadata.sensor_height == 0 {
             return Err(FrameError::ZeroDimensions);
         }
-        if stride < metadata.sensor_width {
+        if channels == 0 {
+            return Err(FrameError::ZeroDimensions);
+        }
+        // 한 행에는 화소마다 `channels`개의 값이 있어야 한다.
+        if stride < metadata.sensor_width.saturating_mul(channels) {
             return Err(FrameError::StrideTooSmall);
         }
 
@@ -376,7 +403,13 @@ impl RawFrame {
             metadata,
             data,
             stride,
+            channels,
         })
+    }
+
+    /// 화소당 값의 개수. CFA는 1, 색 분리된 입력은 3 또는 4다.
+    pub fn channels(&self) -> u32 {
+        self.channels
     }
 
     /// 센서 값 전체를 읽기 전용으로 반환한다.
@@ -393,6 +426,9 @@ impl RawFrame {
     ///
     /// 행 단위 접근을 제공하는 이유는 GPU 업로드와 타일링이 행 기준으로 이루어지기
     /// 때문이다. 호출 측이 stride 계산을 되풀이하지 않게 한다.
+    ///
+    /// **다채널 프레임에서는 반환된 슬라이스가 화소 단위로 인터리브되어 있다.**
+    /// `x`번째 화소의 `c`번째 값은 `row[x * channels + c]`다.
     pub fn row(&self, y: u32) -> Option<&[u16]> {
         if y >= self.metadata.sensor_height {
             return None;
@@ -656,5 +692,50 @@ mod tests {
         assert!(CfaPattern::XTrans([CfaColor::Green; 36]).needs_demosaic());
         assert!(!CfaPattern::Monochrome.needs_demosaic());
         assert!(!CfaPattern::NoCfa.needs_demosaic());
+    }
+
+    /// 다채널 프레임은 화소당 값 개수를 보고해야 한다.
+    #[test]
+    fn interleaved_frame_reports_channels() {
+        // 센서 16x8, 유효 영역 4x2. 헬퍼가 유효 영역을 (4,4)에 두므로 센서가 더 커야 한다.
+        let meta = metadata(16, 8, 4, 2);
+        // 폭 16 × 3채널 = 48이 한 행이고, 높이가 8이다.
+        let frame =
+            RawFrame::new_interleaved(meta, vec![7u16; 48 * 8], 48, 3).expect("3채널 프레임");
+        assert_eq!(frame.channels(), 3);
+        assert_eq!(frame.stride(), 48);
+        assert_eq!(frame.row(0).expect("행").len(), 48);
+    }
+
+    /// 기본 생성자는 단일 채널이다.
+    #[test]
+    fn plain_frame_is_single_channel() {
+        let meta = metadata(16, 8, 4, 2);
+        let frame = RawFrame::new(meta, vec![7u16; 16 * 8], 16).expect("단일 채널 프레임");
+        assert_eq!(frame.channels(), 1);
+    }
+
+    /// stride가 `폭 × 채널 수`보다 작으면 거부해야 한다.
+    ///
+    /// 단일 채널 기준으로만 검사하면 3채널 데이터에서 행이 겹쳐 읽혀 이미지가
+    /// 기울어진다. 오류가 아니라 조용히 틀리는 종류다.
+    #[test]
+    fn stride_must_cover_all_channels() {
+        let meta = metadata(16, 8, 4, 2);
+        // 폭 16 × 3채널 = 48이 필요한데 16만 준다.
+        assert_eq!(
+            RawFrame::new_interleaved(meta, vec![0u16; 16 * 8], 16, 3),
+            Err(FrameError::StrideTooSmall)
+        );
+    }
+
+    /// 채널 수 0은 거부해야 한다.
+    #[test]
+    fn zero_channels_is_rejected() {
+        let meta = metadata(16, 8, 4, 2);
+        assert_eq!(
+            RawFrame::new_interleaved(meta, vec![0u16; 16 * 8], 16, 0),
+            Err(FrameError::ZeroDimensions)
+        );
     }
 }

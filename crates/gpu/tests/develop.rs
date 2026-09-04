@@ -61,8 +61,12 @@ fn identity_matrix() -> [f32; 12] {
 }
 
 /// 지정한 크기와 캘리브레이션으로 테스트 프레임을 만든다.
-fn frame(width: u32, height: u32, data: Vec<u16>, black: BlackLevel, white: u32) -> RawFrame {
-    let metadata = RawMetadata {
+/// 합성 프레임용 메타데이터를 만든다.
+///
+/// 프레임과 따로 둔 이유는 CFA가 아닌 입력을 시험할 때 `cfa`와 `colors`만 바꿔
+/// 재사용하기 때문이다. 프레임을 통째로 만들어 메타데이터만 꺼내는 것보다 낫다.
+fn test_metadata(width: u32, height: u32, black: BlackLevel, white: u32) -> RawMetadata {
+    RawMetadata {
         make: "Test".to_string(),
         model: "Synthetic".to_string(),
         sensor_width: width,
@@ -82,7 +86,11 @@ fn frame(width: u32, height: u32, data: Vec<u16>, black: BlackLevel, white: u32)
             rgb_from_camera: identity_matrix(),
         },
         thumbnail: None,
-    };
+    }
+}
+
+fn frame(width: u32, height: u32, data: Vec<u16>, black: BlackLevel, white: u32) -> RawFrame {
+    let metadata = test_metadata(width, height, black, white);
     RawFrame::new(metadata, data, width).expect("합성 프레임")
 }
 
@@ -1055,5 +1063,67 @@ fn chroma_does_not_bleed_across_color_edge() {
         "경계 왼쪽에서 색이 새어 적녹이 뒤집혔다: R {} vs G {}",
         at(edge_left, y, 0),
         at(edge_left, y, 1)
+    );
+}
+
+/// 이미 색이 분리된 입력은 데모자이킹 없이 채널을 그대로 읽어야 한다.
+///
+/// Foveon(3채널)이나 linear DNG(4채널)처럼 화소마다 이미 여러 값이 있는 데이터를 위한
+/// 경로다. **추정할 것이 없으므로 데모자이킹을 하지 않는다** — 하면 오히려 흐려진다.
+///
+/// 이 테스트가 지키는 것은 채널이 **뒤섞이지 않는다**는 것이다. 인터리브 순서나
+/// 텍스처 성분 대응이 어긋나면 적색과 청색이 바뀌는데, 오류가 나지 않고 색만 틀린다.
+#[test]
+fn separated_channels_pass_through_without_demosaic() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16u32;
+    let h = 16u32;
+    // 화소마다 (R, G, B) = (900, 500, 100). 세 값이 뚜렷이 달라야 섞임을 알 수 있다.
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for _ in 0..(w * h) {
+        data.extend_from_slice(&[900u16, 500, 100]);
+    }
+
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 1000);
+    // CFA가 아님을 선언한다. 이것이 파이프라인의 분기를 결정한다.
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.colors = 3;
+
+    let f = RawFrame::new_interleaved(metadata, data, w * 3, 3).expect("3채널 프레임");
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    let out = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                exposure_ev: 0.0,
+                contrast: 1.0,
+                scale: 1,
+            },
+            tile,
+        )
+        .expect("현상");
+
+    // 항등 행렬과 중성 WB이므로 선형값 0.9 / 0.5 / 0.1이 그대로 감마를 거쳐 나온다.
+    let center = ((8 * w + 8) * 4) as usize;
+    assert_close(out[center], expected_byte(0.9), 2, "적색");
+    assert_close(out[center + 1], expected_byte(0.5), 2, "녹색");
+    assert_close(out[center + 2], expected_byte(0.1), 2, "청색");
+
+    // 채널 순서가 유지되어야 한다 — R > G > B.
+    assert!(
+        out[center] > out[center + 1] && out[center + 1] > out[center + 2],
+        "채널이 뒤섞였다: {},{},{}",
+        out[center],
+        out[center + 1],
+        out[center + 2]
     );
 }

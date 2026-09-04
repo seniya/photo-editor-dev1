@@ -77,6 +77,13 @@ struct Params {
     // `_pad2`가 있던 자리를 쓴다. 구조체 전체 크기가 바뀌지 않으므로 Rust 쪽 정렬
     // 검사 테스트도 그대로 통과한다.
     contrast: f32,
+
+    // 입력 화소당 값의 개수.
+    //
+    // 1이면 CFA 센서 — 화소마다 필터 하나를 통과한 값 하나뿐이라 데모자이킹이 필요하다.
+    // 3 이상이면 **이미 색이 분리된 데이터**(Foveon, linear DNG)이며 채널을 그대로
+    // 읽는다. 텍스처는 4채널로 올라오지만 유효한 성분은 이 값만큼이다.
+    channels: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -84,7 +91,11 @@ struct Params {
 @group(0) @binding(1) var<storage, read> cfa_pattern: array<u32>;
 // 블랙 레벨 패턴. 행 우선, 최대 6x6 = 36칸.
 @group(0) @binding(2) var<storage, read> black_pattern: array<f32>;
-// 센서 원시값. 타일 영역 + 데모자이킹 여유분을 담은 단일 채널 텍스처.
+// 센서 원시값. 타일 영역 + 데모자이킹 여유분을 담은 텍스처.
+//
+// CFA 입력은 단일 채널(R16Uint), 이미 색이 분리된 입력은 4채널(Rgba16Uint)로 올라온다.
+// 표본 타입이 같은 정수라 바인드 그룹 레이아웃은 하나로 충분하다 — 포맷은 레이아웃의
+// 일부가 아니기 때문이다.
 @group(0) @binding(3) var sensor: texture_2d<u32>;
 // 출력. 타일 크기의 sRGB 이미지.
 @group(0) @binding(4) var output: texture_storage_2d<rgba8unorm, write>;
@@ -144,6 +155,37 @@ fn linear_sample(row: u32, col: u32, color: u32) -> f32 {
     let black = black_at(row, col, color);
     let span = max(params.white_level - black, 1.0);
     return clamp((raw - black) / span, 0.0, 1.0);
+}
+
+/// 이미 색이 분리된 입력에서 세 채널을 그대로 읽는다.
+///
+/// Foveon(3채널)이나 linear DNG(4채널)처럼 화소마다 이미 여러 값이 있는 데이터를 위한
+/// 경로다. **데모자이킹을 하지 않는다** — 추정할 것이 없기 때문이다.
+///
+/// 블랙 레벨 차감과 정규화는 CFA 경로와 같은 규칙을 따른다. 채널별 블랙 보정도 채널
+/// 순서대로 적용한다. 4번째 채널은 읽지 않는다 — 3x4 색 변환 행렬의 4번째 열이 0이라
+/// 결과에 기여하지 않고, LibRaw도 `colors`가 3이면 앞 세 개만 의미 있다고 본다.
+fn separated_sample(row: u32, col: u32) -> vec3<f32> {
+    let tex = vec2<i32>(
+        i32(col) - i32(params.source_origin.x),
+        i32(row) - i32(params.source_origin.y),
+    );
+    if tex.x < 0 || tex.y < 0 || tex.x >= i32(params.source_size.x) || tex.y >= i32(params.source_size.y) {
+        return vec3<f32>(0.0);
+    }
+
+    let raw = textureLoad(sensor, tex, 0);
+
+    // 블랙 레벨은 위치 패턴·스칼라가 채널에 공통이고 채널별 보정만 다르다.
+    // `black_at`이 둘을 합쳐 주므로 채널마다 부른다.
+    let black = vec3<f32>(
+        black_at(row, col, COLOR_RED),
+        black_at(row, col, COLOR_GREEN),
+        black_at(row, col, COLOR_BLUE),
+    );
+    let span = max(vec3<f32>(params.white_level) - black, vec3<f32>(1.0));
+    let value = vec3<f32>(f32(raw.r), f32(raw.g), f32(raw.b));
+    return clamp((value - black) / span, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 /// 좌표를 센서 범위 안으로 되접는다(mirror).
@@ -542,9 +584,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             // 그때까지 거리 가중 평균을 쓴다.
             rgb = demosaic(sensor_row, sensor_col);
         }
+    } else if params.channels >= 3u {
+        // 이미 색이 분리된 데이터. 데모자이킹을 건너뛰고 채널을 그대로 읽는다.
+        rgb = separated_sample(sensor_row, sensor_col);
     } else {
-        // CFA가 아닌 입력. 단일 채널을 그대로 회색으로 쓴다. 실제 다채널 입력
-        // 경로는 Phase 1 과제다(ADR-0004 후속 #4).
+        // CFA도 아니고 다채널도 아닌 경우 — 흑백 센서다. 단일 값을 회색으로 쓴다.
         let v = linear_sample(sensor_row, sensor_col, COLOR_GREEN);
         rgb = vec3<f32>(v, v, v);
     }

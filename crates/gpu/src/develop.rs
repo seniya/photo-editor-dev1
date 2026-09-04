@@ -168,12 +168,14 @@ struct ShaderParams {
 
     scale: u32,
     contrast: f32,
+    /// 입력 화소당 값의 개수. 셰이더가 CFA 경로와 다채널 경로를 가르는 데 쓴다.
+    channels: u32,
     // WGSL 유니폼 구조체는 전체 크기가 16바이트의 배수여야 한다. Rust의
     // `#[repr(C)]`는 최대 정렬이 4라 그렇게 맞춰 주지 않으므로 직접 채운다.
     //
-    // `contrast`는 이 패딩에서 4바이트를 가져왔다. 전체 크기가 176바이트로 그대로여서
-    // 정렬 검사 테스트가 변경 없이 통과한다.
-    _pad2: [u32; 2],
+    // `contrast`와 `channels`가 이 패딩에서 8바이트를 가져왔다. 전체 크기가
+    // 176바이트로 그대로여서 정렬 검사 테스트가 변경 없이 통과한다.
+    _pad2: u32,
 }
 
 /// 구조체를 바이트 슬라이스로 본다.
@@ -222,6 +224,8 @@ pub struct SensorUpload {
     origin: (u32, u32),
     /// 업로드된 영역의 크기.
     size: (u32, u32),
+    /// 입력 화소당 값의 개수. 1이면 CFA, 3~4면 이미 색이 분리된 데이터다.
+    channels: u32,
 }
 
 impl std::fmt::Debug for SensorUpload {
@@ -245,9 +249,17 @@ impl SensorUpload {
         self.size
     }
 
+    /// 입력 화소당 값의 개수.
+    pub fn channels(&self) -> u32 {
+        self.channels
+    }
+
     /// 업로드에 쓰인 GPU 메모리 (바이트). 예산 관리와 진단용이다.
+    ///
+    /// 3채널 입력은 4채널 텍스처로 넓혀 올리므로 실제 사용량은 입력보다 크다.
     pub fn byte_size(&self) -> u64 {
-        u64::from(self.size.0) * u64::from(self.size.1) * 2
+        let texture_channels: u32 = if self.channels == 1 { 1 } else { 4 };
+        u64::from(self.size.0) * u64::from(self.size.1) * u64::from(texture_channels) * 2
     }
 }
 
@@ -263,6 +275,8 @@ struct TileTarget {
     source_origin: (u32, u32),
     /// 이 타일이 참조하는 센서 업로드 영역의 크기.
     source_size: (u32, u32),
+    /// 입력 화소당 값의 개수.
+    channels: u32,
 }
 
 /// 한 프레임을 반복 렌더링하기 위한 상주 GPU 자원.
@@ -367,7 +381,8 @@ fn build_shader_params(
         source_size: [target.source_size.0, target.source_size.1],
         scale: params.effective_scale(),
         contrast: params.effective_contrast(),
-        _pad2: [0; 2],
+        channels: target.channels,
+        _pad2: 0,
     }
 }
 
@@ -533,9 +548,29 @@ impl DevelopPipeline {
         // stride가 sensor_width보다 클 수 있으므로(정렬 패딩) 행 단위로 잘라
         // 연속 버퍼를 만든다. 패딩을 그대로 올리면 이미지가 기울어진다.
         let mut packed: Vec<u16> = Vec::with_capacity(src_w as usize * src_h as usize);
+        // 채널 수에 따라 텍스처 포맷이 갈린다. wgpu에 3채널 정수 포맷이 없으므로
+        // 3채널 입력은 4채널로 넓혀 올린다 — 남는 성분은 셰이더가 읽지 않는다.
+        let channels = frame.channels().max(1);
+        let texture_channels: u32 = if channels == 1 { 1 } else { 4 };
+
         for y in src_y..src_bottom {
             let row = frame.row(y).expect("센서 높이 범위 안");
-            packed.extend_from_slice(&row[src_x as usize..src_right as usize]);
+            if channels == 1 {
+                packed.extend_from_slice(&row[src_x as usize..src_right as usize]);
+            } else {
+                for x in src_x..src_right {
+                    let base = (x * channels) as usize;
+                    for c in 0..texture_channels {
+                        // 입력 채널 수를 넘는 성분은 0으로 채운다.
+                        let value = if c < channels {
+                            row.get(base + c as usize).copied().unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        packed.push(value);
+                    }
+                }
+            }
         }
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -548,7 +583,11 @@ impl DevelopPipeline {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R16Uint,
+            format: if texture_channels == 1 {
+                wgpu::TextureFormat::R16Uint
+            } else {
+                wgpu::TextureFormat::Rgba16Uint
+            },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -563,7 +602,7 @@ impl DevelopPipeline {
             bytemuck_u16(&packed),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(src_w * 2),
+                bytes_per_row: Some(src_w * texture_channels * 2),
                 rows_per_image: Some(src_h),
             },
             wgpu::Extent3d {
@@ -577,6 +616,7 @@ impl DevelopPipeline {
             texture,
             origin: (src_x, src_y),
             size: (src_w, src_h),
+            channels,
         })
     }
 
@@ -699,6 +739,7 @@ impl DevelopPipeline {
                 bind_group,
                 source_origin: upload.origin,
                 source_size: upload.size,
+                channels: upload.channels,
             });
         }
 

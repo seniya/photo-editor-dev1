@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use photo_core::raw_frame::{CfaPattern, ThumbnailFormat};
-use photo_raw::{DecodeError, LibRawFile, RawDecoder, RawLayout};
+use photo_raw::{DecodeError, LibRawFile, RawDecoder};
 
 /// 코퍼스 디렉터리 경로.
 fn corpus_dir() -> PathBuf {
@@ -195,7 +195,7 @@ fn fujifilm_xtrans_raf_decodes_with_6x6_pattern() {
 /// 이것은 "지원하지 않음"이 아니라 "다른 경로가 필요함"이다. 그 구분을 코드가
 /// 유지하는지 확인한다.
 #[test]
-fn apple_dng_reports_non_cfa_layout() {
+fn apple_linear_dng_decodes_as_four_channels() {
     let Some(path) = sample("Apple_iPhone12Pro.DNG") else {
         return;
     };
@@ -206,12 +206,23 @@ fn apple_dng_reports_non_cfa_layout() {
     // 이미 색 분리된 데이터이므로 데모자이킹이 필요 없다고 보고해야 한다.
     assert!(!meta.cfa.needs_demosaic());
 
-    let err = file.unpack().unwrap_err();
+    // 이제 다채널 경로로 언팩된다. 이전에는 `UnsupportedLayout(Color4x16)`으로
+    // 거부했고, 그 테스트가 깨진 것이 **좋은 소식**이었다 — 제약이 해소된 신호다.
+    let frame = file.unpack().expect("linear DNG가 언팩되어야 한다");
+    assert_eq!(frame.channels(), 4, "linear DNG는 화소당 4채널이다");
     assert_eq!(
-        err,
-        DecodeError::UnsupportedLayout(RawLayout::Color4x16),
-        "linear DNG는 4채널 레이아웃으로 보고되어야 한다"
+        frame.stride(),
+        frame.metadata.sensor_width * 4,
+        "한 행은 폭 × 채널 수만큼의 값을 갖는다"
     );
+    assert_eq!(
+        frame.data().len(),
+        (frame.metadata.sensor_width * frame.metadata.sensor_height * 4) as usize
+    );
+
+    // 메타데이터가 보고하는 유효 채널 수는 4가 아니라 3이다. LibRaw는 버퍼를 항상
+    // 4채널로 두고 `colors`로 의미 있는 개수를 알린다.
+    assert_eq!(meta.colors, 3, "유효 색 채널은 3개다");
 }
 
 /// 코퍼스 전체에 대해 최소 계약을 확인한다.
@@ -369,7 +380,7 @@ fn dji_dng_black_pattern_varies_by_position() {
 /// 파일이 열린다는 것 자체가 `USE_X3FTOOLS` 빌드 옵션이 켜져 있음을 뜻한다.
 /// 이 옵션이 빠지면 열기부터 실패한다.
 #[test]
-fn sigma_foveon_reports_three_channel_layout() {
+fn sigma_foveon_decodes_as_three_channels() {
     let Some(path) = sample("Sigma_SD1_Merrill_foveon.X3F") else {
         return;
     };
@@ -382,8 +393,23 @@ fn sigma_foveon_reports_three_channel_layout() {
         "Foveon은 데모자이킹이 필요 없다"
     );
 
-    let err = file.unpack().unwrap_err();
-    assert_eq!(err, DecodeError::UnsupportedLayout(RawLayout::Color3x16));
+    // 이제 다채널 경로로 언팩된다.
+    let frame = file.unpack().expect("Foveon이 언팩되어야 한다");
+    assert_eq!(frame.channels(), 3, "Foveon은 화소당 3개의 층 값을 갖는다");
+    assert_eq!(frame.stride(), frame.metadata.sensor_width * 3);
+
+    // 화이트밸런스가 쓸 수 없는 값으로 온다 — 실측 `[0, 1, 0, 0]`이다. 중립으로
+    // 되돌리는 경로가 동작해야 한다.
+    assert!(
+        !frame.metadata.color.has_usable_multipliers(),
+        "Foveon의 WB 계수는 사용 불가로 판정되어야 한다"
+    );
+
+    // ⚠ 언팩과 현상은 되지만 **색은 아직 틀리다.** Foveon의 세 층은 누적 흡수 값이라
+    // 3x3 행렬만으로 RGB가 되지 않는다. 실측에서 적색 채널이 사실상 0으로 죽었다
+    // (출력 평균 RGB 2.8 / 57.8 / 90.8). LibRaw는 이 분리를 자체 처리 경로에서만
+    // 수행하는데 우리는 그것을 쓰지 않는다(ADR-0004). 전용 처리가 필요하다 —
+    // docs/plan/camera-matrix.md §3.3 참고.
 }
 
 /// Hasselblad 3FR — 썸네일이 JPEG이 아니라 비트맵이다.

@@ -190,6 +190,15 @@ unsafe extern "C" {
     /// 언팩된 센서 버퍼를 반환한다. `out_len`은 `u16` 요소 개수다.
     pub fn pr_raw_image(proc: *const PrProcessor, out_len: *mut c_uint) -> *const u16;
 
+    /// 이미 색 분리된 다채널 버퍼를 반환한다 (Foveon 3채널, linear DNG 4채널).
+    ///
+    /// 값은 화소 단위로 인터리브되어 있다. 해당 버퍼가 없으면 NULL이다.
+    pub fn pr_color_image(
+        proc: *const PrProcessor,
+        out_len: *mut c_uint,
+        out_channels: *mut c_int,
+    ) -> *const u16;
+
     /// 언팩된 데이터의 레이아웃 코드를 반환한다.
     pub fn pr_raw_layout(proc: *const PrProcessor) -> c_int;
 

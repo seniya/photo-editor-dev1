@@ -279,6 +279,53 @@ const uint16_t *pr_raw_image(const pr_processor *proc, uint32_t *out_len) {
     return d.rawdata.raw_image;
 }
 
+const uint16_t *pr_color_image(const pr_processor *proc, uint32_t *out_len,
+                               int32_t *out_channels) {
+    if (out_len != nullptr) {
+        *out_len = 0;
+    }
+    if (out_channels != nullptr) {
+        *out_channels = 0;
+    }
+    if (proc == nullptr || !proc->unpacked) {
+        return nullptr;
+    }
+
+    const libraw_data_t &d = const_cast<pr_processor *>(proc)->raw.imgdata;
+    const libraw_rawdata_t &r = d.rawdata;
+
+    const uint16_t *base = nullptr;
+    int32_t channels = 0;
+    // 순서가 중요하다. LibRaw는 여러 별칭 포인터를 같은 할당에 걸어 두므로,
+    // pr_raw_layout()과 같은 순서로 확인해 두 함수가 같은 버퍼를 가리키게 한다.
+    if (r.color3_image != nullptr) {
+        base = reinterpret_cast<const uint16_t *>(r.color3_image);
+        channels = 3;
+    } else if (r.color4_image != nullptr) {
+        base = reinterpret_cast<const uint16_t *>(r.color4_image);
+        channels = 4;
+    } else {
+        return nullptr;
+    }
+
+    if (d.sizes.raw_width <= 0 || d.sizes.raw_height <= 0) {
+        return nullptr;
+    }
+
+    // raw_pitch를 쓰지 않는다. 그 필드는 단일 채널 경로를 위해 설정되며 다채널
+    // 버퍼에서 신뢰할 수 있다는 보장이 없다. 할당 크기를 넘겨 읽는 것보다 문서화된
+    // 최소 크기를 쓰는 편이 안전하다.
+    if (out_len != nullptr) {
+        *out_len = static_cast<uint32_t>(d.sizes.raw_width) *
+                   static_cast<uint32_t>(d.sizes.raw_height) *
+                   static_cast<uint32_t>(channels);
+    }
+    if (out_channels != nullptr) {
+        *out_channels = channels;
+    }
+    return base;
+}
+
 int32_t pr_raw_layout(const pr_processor *proc) {
     if (proc == nullptr || !proc->unpacked) {
         return PR_LAYOUT_NONE;
