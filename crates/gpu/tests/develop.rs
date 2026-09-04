@@ -1524,11 +1524,12 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
     // stride가 타일 폭보다 넓다 — 이것이 bytes_per_row가 필요한 이유다.
     let frame = RawFrame::new_interleaved(metadata, data, w * 4, 4).expect("4채널 프레임");
 
-    // 타일을 (16, 16)에서 시작한다. HALO를 빼도 센서 원점이 아니므로 offset이
-    // 실제로 쓰인다.
+    // 타일을 (20, 12)에서 시작한다. HALO를 빼도 센서 원점이 아니므로 offset이
+    // 실제로 쓰인다. x와 y를 **다르게** 잡는 것이 중요하다 — 같게 두면 두 값을
+    // 맞바꾼 계산 오류가 같은 결과를 내 그대로 통과한다.
     let tile = Tile {
-        x: 16,
-        y: 16,
+        x: 20,
+        y: 12,
         width: 16,
         height: 16,
     };

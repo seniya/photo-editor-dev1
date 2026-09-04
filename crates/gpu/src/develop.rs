@@ -591,7 +591,9 @@ impl DevelopPipeline {
                     // 청크 크기를 상수로 알려 주면 컴파일러가 3→4 성분 재배치를
                     // 벡터화한다. 런타임 변수로 두면 픽셀당 6바이트씩 옮기는
                     // 스칼라 루프가 남는다.
-                    for (dst, pixel) in out_row.chunks_exact_mut(4).zip(src.chunks_exact(3)) {
+                    let out_pixels = out_row.as_chunks_mut::<4>().0;
+                    let in_pixels = src.as_chunks::<3>().0;
+                    for (dst, pixel) in out_pixels.iter_mut().zip(in_pixels) {
                         dst[0] = pixel[0];
                         dst[1] = pixel[1];
                         dst[2] = pixel[2];
