@@ -241,6 +241,8 @@ fn exposure_doubles_linear_value() {
             DevelopParams {
                 exposure_ev: 0.0,
                 contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 scale: 1,
             },
             tile,
@@ -253,6 +255,8 @@ fn exposure_doubles_linear_value() {
             DevelopParams {
                 exposure_ev: 1.0,
                 contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 scale: 1,
             },
             tile,
@@ -493,6 +497,8 @@ fn scale_produces_decimated_output() {
             DevelopParams {
                 exposure_ev: 0.0,
                 contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 scale: 4,
             },
             Tile {
@@ -547,6 +553,8 @@ fn reused_targets_reflect_parameter_changes() {
     let params = DevelopParams {
         exposure_ev: 0.0,
         contrast: 1.0,
+        shadows: 0.0,
+        highlights: 0.0,
         scale: 1,
     };
     let upload = pipeline.upload(ctx, &f, tile, 1).expect("센서 업로드");
@@ -568,6 +576,8 @@ fn reused_targets_reflect_parameter_changes() {
             DevelopParams {
                 exposure_ev: 1.0,
                 contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 ..params
             },
             &targets,
@@ -614,6 +624,8 @@ fn batched_tiles_match_individual_rendering() {
     let params = DevelopParams {
         exposure_ev: 0.3,
         contrast: 1.0,
+        shadows: 0.0,
+        highlights: 0.0,
         scale: 1,
     };
 
@@ -675,6 +687,8 @@ fn non_positive_contrast_is_coerced_to_identity() {
             DevelopParams {
                 exposure_ev: 0.0,
                 contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 scale: 1,
             },
             tile,
@@ -689,6 +703,8 @@ fn non_positive_contrast_is_coerced_to_identity() {
                 DevelopParams {
                     exposure_ev: 0.0,
                     contrast: bad,
+                    shadows: 0.0,
+                    highlights: 0.0,
                     scale: 1,
                 },
                 tile,
@@ -738,6 +754,8 @@ fn contrast_preserves_neutrality() {
                     DevelopParams {
                         exposure_ev: 0.0,
                         contrast,
+                        shadows: 0.0,
+                        highlights: 0.0,
                         scale: 1,
                     },
                     tile,
@@ -791,6 +809,8 @@ fn contrast_preserves_tonal_order() {
                     DevelopParams {
                         exposure_ev: 0.0,
                         contrast,
+                        shadows: 0.0,
+                        highlights: 0.0,
                         scale: 1,
                     },
                     tile,
@@ -842,6 +862,8 @@ fn white_stays_white_across_contrast() {
                 DevelopParams {
                     exposure_ev: 0.0,
                     contrast,
+                    shadows: 0.0,
+                    highlights: 0.0,
                     scale: 1,
                 },
                 tile,
@@ -897,6 +919,8 @@ fn highlight_desaturates_instead_of_shifting_hue() {
                 DevelopParams {
                     exposure_ev: ev,
                     contrast: 1.0,
+                    shadows: 0.0,
+                    highlights: 0.0,
                     scale: 1,
                 },
                 tile,
@@ -959,6 +983,8 @@ fn directional_demosaic_reconstructs_one_dimensional_pattern() {
             DevelopParams {
                 exposure_ev: 0.0,
                 contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 scale: 1,
             },
             tile,
@@ -1033,6 +1059,8 @@ fn chroma_does_not_bleed_across_color_edge() {
             DevelopParams {
                 exposure_ev: 0.0,
                 contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 scale: 1,
             },
             tile,
@@ -1107,6 +1135,8 @@ fn separated_channels_pass_through_without_demosaic() {
             DevelopParams {
                 exposure_ev: 0.0,
                 contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 scale: 1,
             },
             tile,
@@ -1126,5 +1156,229 @@ fn separated_channels_pass_through_without_demosaic() {
         out[center],
         out[center + 1],
         out[center + 2]
+    );
+}
+
+/// 섀도·하이라이트 보정의 어떤 조합에서도 **계조가 뒤집히지 않아야** 한다.
+///
+/// 이것이 영역 보정 설계의 핵심 보장이다. 보정은 `y = x + a·w(x)` 형태이고, 단조
+/// 증가하려면 모든 x에서 `1 + a·w'(x) > 0`이어야 한다. 두 가중 함수의 도함수 절댓값
+/// 상한이 4이므로 계수를 1/4로 제한해 이를 보장한다(셰이더의 `REGION_GAIN_LIMIT`).
+///
+/// 증명이 있어도 실행으로 확인한다 — 부동소수 연산과 클램프가 끼어들기 때문이다.
+#[test]
+fn region_adjustments_never_invert_tonal_order() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let levels = [20u16, 80, 180, 320, 500, 700, 850, 950, 999];
+
+    // 양 극단과 그 조합을 모두 본다. 한쪽만 보면 서로 상쇄되는 경우를 놓친다.
+    for shadows in [-1.0f32, -0.5, 0.0, 0.5, 1.0] {
+        for highlights in [-1.0f32, -0.5, 0.0, 0.5, 1.0] {
+            let mut previous = -1i32;
+            for level in levels {
+                let f = frame(
+                    w,
+                    h,
+                    vec![level; (w * h) as usize],
+                    BlackLevel::uniform(0, [0; 4]),
+                    1000,
+                );
+                let out = pipeline
+                    .render_tile(
+                        ctx,
+                        &f,
+                        DevelopParams {
+                            exposure_ev: 0.0,
+                            contrast: 1.0,
+                            shadows,
+                            highlights,
+                            scale: 1,
+                        },
+                        tile,
+                    )
+                    .expect("현상");
+                let value = i32::from(out[((8 * w + 8) * 4 + 1) as usize]);
+                assert!(
+                    value >= previous,
+                    "섀도 {shadows} 하이라이트 {highlights}에서 계조가 역전되었다: \
+                     레벨 {level} → {value} (이전 {previous})"
+                );
+                previous = value;
+            }
+        }
+    }
+}
+
+/// 영역 보정은 **검정과 흰색을 움직이지 않아야** 한다.
+///
+/// 두 가중 함수가 0과 1에서 0이 되도록 설계했기 때문에 성립하는 성질이다. 이것이
+/// 깨지면 섀도를 올릴 때 검정이 들뜨고 하이라이트를 내릴 때 흰색이 회색이 된다 —
+/// 사진 편집에서 가장 눈에 거슬리는 결과다.
+#[test]
+fn region_adjustments_preserve_black_and_white() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    for (level, expected, label) in [(0u16, 0u8, "검정"), (1000, 255, "흰색")] {
+        let f = frame(
+            w,
+            h,
+            vec![level; (w * h) as usize],
+            BlackLevel::uniform(0, [0; 4]),
+            1000,
+        );
+        for shadows in [-1.0f32, 1.0] {
+            for highlights in [-1.0f32, 1.0] {
+                let out = pipeline
+                    .render_tile(
+                        ctx,
+                        &f,
+                        DevelopParams {
+                            exposure_ev: 0.0,
+                            contrast: 1.0,
+                            shadows,
+                            highlights,
+                            scale: 1,
+                        },
+                        tile,
+                    )
+                    .expect("현상");
+                let value = out[((8 * w + 8) * 4 + 1) as usize];
+                assert_close(
+                    value,
+                    expected,
+                    1,
+                    &format!("{label} (섀도 {shadows} 하이라이트 {highlights})"),
+                );
+            }
+        }
+    }
+}
+
+/// 영역 보정도 중성색을 중성으로 남겨야 한다.
+///
+/// 휘도에만 걸고 채널 비율을 유지하는 설계가 대비뿐 아니라 영역 보정에도 적용된다는
+/// 것을 확인한다. 색 측정의 E2a 판정이 톤 설정 전체와 무관하게 유지되는 근거다.
+#[test]
+fn region_adjustments_preserve_neutrality() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    for level in [120u16, 400, 700, 950] {
+        let f = frame(
+            w,
+            h,
+            vec![level; (w * h) as usize],
+            BlackLevel::uniform(0, [0; 4]),
+            1000,
+        );
+        for (shadows, highlights) in [(1.0f32, -1.0f32), (-1.0, 1.0), (0.7, 0.7)] {
+            let out = pipeline
+                .render_tile(
+                    ctx,
+                    &f,
+                    DevelopParams {
+                        exposure_ev: 0.0,
+                        contrast: 1.0,
+                        shadows,
+                        highlights,
+                        scale: 1,
+                    },
+                    tile,
+                )
+                .expect("현상");
+            let i = ((8 * w + 8) * 4) as usize;
+            let (r, g, b) = (out[i], out[i + 1], out[i + 2]);
+            let spread = r.max(g).max(b) - r.min(g).min(b);
+            assert!(
+                spread <= 1,
+                "레벨 {level} 섀도 {shadows} 하이라이트 {highlights}에서 중성이 깨졌다: {r},{g},{b}"
+            );
+        }
+    }
+}
+
+/// 섀도 보정은 **어두운 쪽에 더 크게** 작용해야 한다.
+///
+/// 대비와 구별되는 성질이다. 대비는 전 계조를 한꺼번에 기울이지만 영역 보정은 치우쳐
+/// 있어야 한다 — 그것이 "그림자만 살리고 하늘은 그대로 두는" 조절을 가능하게 한다.
+#[test]
+fn shadow_lift_affects_dark_tones_more() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16;
+    let h = 16;
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let center = ((8 * w + 8) * 4 + 1) as usize;
+
+    let render = |level: u16, shadows: f32| -> u8 {
+        let f = frame(
+            w,
+            h,
+            vec![level; (w * h) as usize],
+            BlackLevel::uniform(0, [0; 4]),
+            1000,
+        );
+        pipeline
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    exposure_ev: 0.0,
+                    contrast: 1.0,
+                    shadows,
+                    highlights: 0.0,
+                    scale: 1,
+                },
+                tile,
+            )
+            .expect("현상")[center]
+    };
+
+    // 어두운 톤과 밝은 톤에서 섀도를 올릴 때의 변화량을 비교한다.
+    let dark_gain = i32::from(render(100, 1.0)) - i32::from(render(100, 0.0));
+    let bright_gain = i32::from(render(900, 1.0)) - i32::from(render(900, 0.0));
+
+    assert!(
+        dark_gain > 0,
+        "섀도를 올리면 어두운 톤이 밝아져야 한다: {dark_gain}"
+    );
+    assert!(
+        dark_gain > bright_gain,
+        "섀도 보정이 어두운 쪽에 더 크게 작용해야 한다: 어두움 {dark_gain} vs 밝음 {bright_gain}"
     );
 }

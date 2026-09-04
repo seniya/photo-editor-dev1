@@ -29,6 +29,12 @@ pub const CONTRAST_MAX: f32 = 3.0;
 /// 대비의 중립값. 이 값에서 톤 곡선이 항등이 된다 (ADR-0007 D2).
 pub const CONTRAST_NEUTRAL: f32 = 1.0;
 
+/// 섀도·하이라이트 보정의 절댓값 상한.
+///
+/// 셰이더의 영역 가중 보정이 이 범위를 전제로 단조성을 보장한다 — 계수 상한을 넘으면
+/// 계조가 뒤집힐 수 있다.
+pub const REGION_ADJUST_LIMIT: f32 = 1.0;
+
 /// 한 장의 사진에 적용할 편집 명세.
 ///
 /// 이 구조체 자체는 픽셀을 알지 못한다. 렌더링 계층(`photo-gpu`)이 이 값을 읽어
@@ -39,6 +45,10 @@ pub struct EditSpec {
     exposure_ev: f32,
     /// 톤 곡선의 로그 공간 기울기. 1.0에서 곡선이 항등이다 (ADR-0007 D2).
     contrast: f32,
+    /// 섀도 보정 (−1 ~ +1). 0이 중립이다.
+    shadows: f32,
+    /// 하이라이트 보정 (−1 ~ +1). 0이 중립이다.
+    highlights: f32,
 }
 
 impl EditSpec {
@@ -49,6 +59,8 @@ impl EditSpec {
         Self {
             exposure_ev: 0.0,
             contrast: CONTRAST_NEUTRAL,
+            shadows: 0.0,
+            highlights: 0.0,
         }
     }
 
@@ -86,12 +98,41 @@ impl EditSpec {
         self.contrast = contrast.clamp(CONTRAST_MIN, CONTRAST_MAX);
     }
 
+    /// 섀도 보정량.
+    pub fn shadows(&self) -> f32 {
+        self.shadows
+    }
+
+    /// 하이라이트 보정량.
+    pub fn highlights(&self) -> f32 {
+        self.highlights
+    }
+
+    /// 섀도 보정을 설정한다. 범위로 클램프하고 `NaN`은 무시한다.
+    pub fn set_shadows(&mut self, value: f32) {
+        if value.is_nan() {
+            return;
+        }
+        self.shadows = value.clamp(-REGION_ADJUST_LIMIT, REGION_ADJUST_LIMIT);
+    }
+
+    /// 하이라이트 보정을 설정한다. 범위로 클램프하고 `NaN`은 무시한다.
+    pub fn set_highlights(&mut self, value: f32) {
+        if value.is_nan() {
+            return;
+        }
+        self.highlights = value.clamp(-REGION_ADJUST_LIMIT, REGION_ADJUST_LIMIT);
+    }
+
     /// 원본과 동일한 결과를 내는 명세인지 판단한다.
     ///
     /// 참이면 렌더링 계층이 보정 단계를 건너뛸 수 있어, 임포트 직후 그리드를 그릴 때
     /// 불필요한 연산을 피할 수 있다.
     pub fn is_neutral(&self) -> bool {
-        self.exposure_ev == 0.0 && self.contrast == CONTRAST_NEUTRAL
+        self.exposure_ev == 0.0
+            && self.contrast == CONTRAST_NEUTRAL
+            && self.shadows == 0.0
+            && self.highlights == 0.0
     }
 }
 
@@ -131,6 +172,40 @@ mod tests {
 
         spec.set_contrast(f32::NAN);
         assert_eq!(spec.contrast(), CONTRAST_MIN, "NaN은 무시된다");
+    }
+
+    /// 섀도·하이라이트도 범위로 클램프되고 NaN에 안전해야 한다.
+    #[test]
+    fn region_adjustments_are_clamped_and_nan_safe() {
+        let mut spec = EditSpec::neutral();
+        spec.set_shadows(0.4);
+        spec.set_highlights(-0.6);
+        assert_eq!(spec.shadows(), 0.4);
+        assert_eq!(spec.highlights(), -0.6);
+        assert!(!spec.is_neutral());
+
+        spec.set_shadows(9.0);
+        assert_eq!(spec.shadows(), REGION_ADJUST_LIMIT);
+        spec.set_highlights(-9.0);
+        assert_eq!(spec.highlights(), -REGION_ADJUST_LIMIT);
+
+        spec.set_shadows(f32::NAN);
+        assert_eq!(spec.shadows(), REGION_ADJUST_LIMIT, "NaN은 무시된다");
+    }
+
+    /// 섀도나 하이라이트만 바뀌어도 중립이 아니어야 한다.
+    ///
+    /// `is_neutral`이 일부만 보면 그 보정이 걸린 사진의 처리를 건너뛰어 **편집이
+    /// 사라진 것처럼** 보인다.
+    #[test]
+    fn region_adjustment_alone_breaks_neutrality() {
+        let mut a = EditSpec::neutral();
+        a.set_shadows(0.2);
+        assert!(!a.is_neutral());
+
+        let mut b = EditSpec::neutral();
+        b.set_highlights(-0.2);
+        assert!(!b.is_neutral());
     }
 
     /// 대비만 바뀌어도 중립이 아니어야 한다.

@@ -256,6 +256,8 @@ fn run() -> Result<(), String> {
     let params = DevelopParams {
         exposure_ev: 0.0,
         contrast: 1.0,
+        shadows: 0.0,
+        highlights: 0.0,
         scale: 1,
     };
 

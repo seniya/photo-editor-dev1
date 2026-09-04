@@ -84,6 +84,11 @@ struct Params {
     // 3 이상이면 **이미 색이 분리된 데이터**(Foveon, linear DNG)이며 채널을 그대로
     // 읽는다. 텍스처는 4채널로 올라오지만 유효한 성분은 이 값만큼이다.
     channels: u32,
+
+    // 섀도 보정. 0이면 변화 없음, 양수는 어두운 부분을 들어올리고 음수는 눌러 내린다.
+    shadows: f32,
+    // 하이라이트 보정. 0이면 변화 없음, 음수는 밝은 부분을 눌러 내리고 양수는 들어올린다.
+    highlights: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -490,6 +495,58 @@ fn tone_curve(x: f32, contrast: f32) -> f32 {
     return y * (1.0 + y / (w * w)) / (1.0 + y);
 }
 
+/// 영역 가중 보정의 계수 상한.
+///
+/// ## 왜 이 값인가 — 단조성을 보장하기 위해서다
+///
+/// 보정은 `y = x + a·w(x)` 형태다. 이것이 단조 증가하려면 모든 x에서
+/// `1 + a·w'(x) > 0`이어야 한다.
+///
+/// 섀도 가중 함수 `w_s(x) = 4x(1-x)²`의 도함수는 `4(1-x)(1-3x)`이고 `x = 0`에서 최대
+/// 절댓값 **4**를 갖는다. 하이라이트 가중 `w_h(x) = 4x²(1-x)`의 도함수는 `4x(2-3x)`이고
+/// `x = 1`에서 절댓값 **4**다.
+///
+/// 따라서 `|a| ≤ 1/4`이면 `1 + a·w' ≥ 1 - 1 = 0`을 넘지 않으므로 **단조성이 보장된다.**
+/// 사용자 값 −1~+1을 이 범위로 옮긴다.
+const REGION_GAIN_LIMIT: f32 = 0.25;
+
+/// 섀도 영역 가중 함수. 0과 1에서 0이 되고 어두운 쪽에 치우쳐 있다.
+///
+/// 양 끝에서 0이 되는 것이 중요하다 — **검정은 검정으로, 흰색은 흰색으로 남는다.**
+/// 그래서 섀도를 조절해도 흰색이 회색이 되거나 검정이 들뜨지 않는다.
+fn shadow_weight(x: f32) -> f32 {
+    let inv = 1.0 - x;
+    return 4.0 * x * inv * inv;
+}
+
+/// 하이라이트 영역 가중 함수. 0과 1에서 0이 되고 밝은 쪽에 치우쳐 있다.
+fn highlight_weight(x: f32) -> f32 {
+    return 4.0 * x * x * (1.0 - x);
+}
+
+/// 섀도·하이라이트 보정을 적용한다.
+///
+/// ## 왜 영역 가중인가
+///
+/// 대비(`tone_curve`)는 전 계조를 한꺼번에 기울인다. 그러나 사진 편집에서 필요한 것은
+/// **어두운 부분만 들어올리거나 밝은 부분만 눌러 내리는 것**이다 — 역광 사진의 그림자를
+/// 살리면서 하늘은 그대로 두는 식이다.
+///
+/// 그래서 영역에 치우친 가중 함수를 곱해 더한다. 계수 상한이 단조성을 보장하므로
+/// (`REGION_GAIN_LIMIT` 참고) 어떤 조합에서도 계조가 뒤집히지 않는다.
+///
+/// 두 보정은 **순서와 무관하게 합산**한다. 곱하거나 순차 적용하면 한쪽이 다른 쪽의
+/// 유효 범위를 바꿔 조절이 서로 간섭한다.
+fn apply_regions(x: f32, shadows: f32, highlights: f32) -> f32 {
+    if shadows == 0.0 && highlights == 0.0 {
+        return x;
+    }
+    let s = clamp(shadows, -1.0, 1.0) * REGION_GAIN_LIMIT;
+    let h = clamp(highlights, -1.0, 1.0) * REGION_GAIN_LIMIT;
+    let y = x + s * shadow_weight(x) + h * highlight_weight(x);
+    return clamp(y, 0.0, 1.0);
+}
+
 /// 톤 곡선을 **휘도에만** 적용하고 채널 비율을 유지한다.
 ///
 /// ## 왜 채널별로 적용하지 않는가
@@ -510,7 +567,11 @@ fn apply_tone(rgb: vec3<f32>, contrast: f32) -> vec3<f32> {
     if lum <= 1e-6 {
         return rgb;
     }
-    return rgb * (tone_curve(lum, contrast) / lum);
+    // 대비를 먼저 걸고 영역 보정을 얹는다. 순서가 중요하다 — 영역 가중 함수가
+    // 0~1 범위를 전제하므로 어깨를 거쳐 범위가 정리된 뒤에 적용해야 한다.
+    let curved = tone_curve(lum, contrast);
+    let adjusted = apply_regions(curved, params.shadows, params.highlights);
+    return rgb * (adjusted / lum);
 }
 
 /// 범위를 넘는 색을 **색상을 유지한 채** 표현 가능한 범위로 되돌린다.

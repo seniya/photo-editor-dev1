@@ -10,6 +10,7 @@
 //!
 //! ```text
 //! develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]
+//!         [--shadows <-1~1>] [--highlights <-1~1>]
 //!         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]
 //!         [--fast-preview] [--preview]
 //! ```
@@ -64,6 +65,10 @@ struct Args {
     exposure_ev: f32,
     /// 톤 곡선의 로그 공간 기울기. 1.0이면 곡선이 항등이다.
     contrast: f32,
+    /// 섀도 보정 (−1 ~ +1).
+    shadows: f32,
+    /// 하이라이트 보정 (−1 ~ +1).
+    highlights: f32,
     /// 출력 폭 상한. 초과하면 GPU에서 정수 배수로 축소해 처리한다.
     max_width: Option<u32>,
     /// 지정하면 현상을 이 횟수만큼 반복해 지연 분포를 측정한다.
@@ -94,6 +99,8 @@ fn parse_args() -> Result<Args, String> {
     let mut output: Option<PathBuf> = None;
     let mut exposure_ev = 0.0f32;
     let mut contrast = 1.0f32;
+    let mut shadows = 0.0f32;
+    let mut highlights = 0.0f32;
     let mut max_width = None;
     let mut bench_iterations = None;
     let mut fast_preview = false;
@@ -125,6 +132,20 @@ fn parse_args() -> Result<Args, String> {
                 if contrast <= 0.0 {
                     return Err("--contrast는 0보다 커야 합니다".to_string());
                 }
+            }
+            "--shadows" => {
+                shadows = it
+                    .next()
+                    .ok_or("--shadows 다음에 값이 필요합니다 (−1 ~ +1)")?
+                    .parse()
+                    .map_err(|_| "섀도 값을 숫자로 해석할 수 없습니다".to_string())?;
+            }
+            "--highlights" => {
+                highlights = it
+                    .next()
+                    .ok_or("--highlights 다음에 값이 필요합니다 (−1 ~ +1)")?
+                    .parse()
+                    .map_err(|_| "하이라이트 값을 숫자로 해석할 수 없습니다".to_string())?;
             }
             "--max-width" => {
                 max_width = Some(
@@ -172,6 +193,8 @@ fn parse_args() -> Result<Args, String> {
         output,
         exposure_ev,
         contrast,
+        shadows,
+        highlights,
         max_width,
         bench_iterations,
         fast_preview,
@@ -555,7 +578,7 @@ fn main() -> ExitCode {
         Err(msg) => {
             eprintln!("오류: {msg}\n");
             eprintln!(
-                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]\n         [--fast-preview] [--preview]"
+                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--shadows <-1~1>] [--highlights <-1~1>] [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]\n         [--fast-preview] [--preview]"
             );
             return ExitCode::FAILURE;
         }
@@ -655,6 +678,8 @@ fn main() -> ExitCode {
     let mut spec = photo_core::edit::EditSpec::neutral();
     spec.set_exposure_ev(args.exposure_ev);
     spec.set_contrast(args.contrast);
+    spec.set_shadows(args.shadows);
+    spec.set_highlights(args.highlights);
 
     if let Some(path) = &args.load_xmp {
         match std::fs::read_to_string(path)
@@ -664,10 +689,12 @@ fn main() -> ExitCode {
             Ok(loaded) => {
                 spec = loaded;
                 println!(
-                    "XMP 읽기   : {} → 노출 {:+.2} EV / 대비 {:.2}",
+                    "XMP 읽기   : {} → 노출 {:+.2} EV / 대비 {:.2} / 섀도 {:+.2} / 하이라이트 {:+.2}",
                     path.display(),
                     spec.exposure_ev(),
-                    spec.contrast()
+                    spec.contrast(),
+                    spec.shadows(),
+                    spec.highlights()
                 );
             }
             Err(msg) => {
@@ -680,13 +707,17 @@ fn main() -> ExitCode {
     let params = DevelopParams {
         exposure_ev: spec.exposure_ev(),
         contrast: spec.contrast(),
+        shadows: spec.shadows(),
+        highlights: spec.highlights(),
         scale,
     };
 
     println!(
-        "\n현상       : 노출 {:+.2} EV / 대비 {:.2}{}",
+        "\n현상       : 노출 {:+.2} EV / 대비 {:.2} / 섀도 {:+.2} / 하이라이트 {:+.2}{}",
         spec.exposure_ev(),
         spec.contrast(),
+        spec.shadows(),
+        spec.highlights(),
         if (spec.contrast() - 1.0).abs() < 1e-6 {
             " (항등 — 톤 곡선 없음)"
         } else {

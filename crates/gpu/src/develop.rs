@@ -74,6 +74,13 @@ pub struct DevelopParams {
     /// 0 이하는 1.0으로 보정한다 — 0이면 모든 값이 한 점으로 접히고 음수는 계조가
     /// 뒤집힌다.
     pub contrast: f32,
+    /// 섀도 보정 (−1 ~ +1). 0이면 변화 없음, 양수는 어두운 부분을 들어올린다.
+    ///
+    /// 대비와 다른 점은 **영역에 치우친다**는 것이다. 역광 사진의 그림자를 살리면서
+    /// 하늘은 그대로 두는 식의 조절이며, 양 끝(검정·흰색)은 움직이지 않는다.
+    pub shadows: f32,
+    /// 하이라이트 보정 (−1 ~ +1). 0이면 변화 없음, 음수는 밝은 부분을 눌러 내린다.
+    pub highlights: f32,
     /// 출력 한 픽셀이 건너뛰는 센서 픽셀 수. 1이면 원본 해상도.
     ///
     /// 다중 해상도 파이프라인의 계층을 고르는 값이다. 화면 표시용 Preview는 보통
@@ -87,6 +94,8 @@ impl Default for DevelopParams {
         Self {
             exposure_ev: 0.0,
             contrast: 1.0,
+            shadows: 0.0,
+            highlights: 0.0,
             scale: 1,
         }
     }
@@ -170,12 +179,14 @@ struct ShaderParams {
     contrast: f32,
     /// 입력 화소당 값의 개수. 셰이더가 CFA 경로와 다채널 경로를 가르는 데 쓴다.
     channels: u32,
+    shadows: f32,
+    highlights: f32,
     // WGSL 유니폼 구조체는 전체 크기가 16바이트의 배수여야 한다. Rust의
     // `#[repr(C)]`는 최대 정렬이 4라 그렇게 맞춰 주지 않으므로 직접 채운다.
     //
-    // `contrast`와 `channels`가 이 패딩에서 8바이트를 가져왔다. 전체 크기가
-    // 176바이트로 그대로여서 정렬 검사 테스트가 변경 없이 통과한다.
-    _pad2: u32,
+    // `contrast`·`channels`가 원래 패딩에서 8바이트를 가져갔고, `shadows`·`highlights`가
+    // 8바이트를 더 쓴다. 그래서 전체 크기가 176 → 192바이트로 한 블록 늘어난다.
+    _pad2: [u32; 3],
 }
 
 /// 구조체를 바이트 슬라이스로 본다.
@@ -382,7 +393,9 @@ fn build_shader_params(
         scale: params.effective_scale(),
         contrast: params.effective_contrast(),
         channels: target.channels,
-        _pad2: 0,
+        shadows: params.shadows.clamp(-1.0, 1.0),
+        highlights: params.highlights.clamp(-1.0, 1.0),
+        _pad2: [0; 3],
     }
 }
 
@@ -1080,7 +1093,7 @@ mod tests {
         // vec2*4(32) + vec2(8) + f32*2(8) + vec4*4(64) + f32(4) + u32(4) + pad(8)
         // + vec4(16) + vec2*2(16) + u32(4) + pad(12) = 176
         assert_eq!(size % 16, 0, "유니폼 구조체는 16바이트 배수여야 한다");
-        assert_eq!(size, 176, "필드 구성이 바뀌었다 — 셰이더와 함께 확인할 것");
+        assert_eq!(size, 192, "필드 구성이 바뀌었다 — 셰이더와 함께 확인할 것");
     }
 
     /// 타일 픽셀 수 계산이 u32 곱셈 오버플로 없이 이루어져야 한다.

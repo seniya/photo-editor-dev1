@@ -190,6 +190,8 @@ fn blit_matches_pipeline_output() {
     let params = DevelopParams {
         exposure_ev: 0.0,
         contrast: 1.0,
+        shadows: 0.0,
+        highlights: 0.0,
         scale: 1,
     };
 
@@ -289,6 +291,8 @@ fn blit_works_for_rgba_target() {
     let params = DevelopParams {
         exposure_ev: 0.0,
         contrast: 1.0,
+        shadows: 0.0,
+        highlights: 0.0,
         scale: 1,
     };
 

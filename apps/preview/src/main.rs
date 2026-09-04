@@ -211,6 +211,8 @@ mod app {
             let params = DevelopParams {
                 exposure_ev: 0.0,
                 contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 scale,
             };
             let plan = TilePlan::build(&self.ctx, &self.frame, params)
@@ -321,6 +323,8 @@ mod app {
             let params = DevelopParams {
                 exposure_ev: ((self.drawn % 200) as f32) * 0.01 - 1.0,
                 contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 scale: state.plan.scale(),
             };
 

@@ -109,6 +109,8 @@ pub fn to_xmp(spec: &EditSpec) -> String {
     // 소수점 자릿수를 고정한다. `{}`로 쓰면 `1` 과 `1.0`이 섞여 파일 비교가 어렵다.
     let exposure = format!("{:.6}", spec.exposure_ev());
     let contrast = format!("{:.6}", spec.contrast());
+    let shadows = format!("{:.6}", spec.shadows());
+    let highlights = format!("{:.6}", spec.highlights());
 
     format!(
         r#"<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
@@ -126,6 +128,10 @@ pub fn to_xmp(spec: &EditSpec) -> String {
         (Adobe 태그 이름을 여기 적지 않는 이유는 태그를 문자열로 찾는 도구가 이 주석에
          걸리지 않게 하기 위해서다.) -->
    <{NS_PREFIX}:ContrastSlope>{contrast}</{NS_PREFIX}:ContrastSlope>
+   <!-- 섀도·하이라이트도 우리 정의다. Adobe의 같은 이름 태그는 -100~100 범위이고
+        곡선의 모양도 다르므로 그쪽에는 기록하지 않는다. §2.1의 원칙을 따른다. -->
+   <{NS_PREFIX}:Shadows>{shadows}</{NS_PREFIX}:Shadows>
+   <{NS_PREFIX}:Highlights>{highlights}</{NS_PREFIX}:Highlights>
   </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>
@@ -165,6 +171,18 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
     let contrast_name = format!("{NS_PREFIX}:ContrastSlope");
     if let Some(raw) = find_property(text, &contrast_name) {
         spec.set_contrast(parse_number(&contrast_name, &raw)?);
+        found = true;
+    }
+
+    let shadows_name = format!("{NS_PREFIX}:Shadows");
+    if let Some(raw) = find_property(text, &shadows_name) {
+        spec.set_shadows(parse_number(&shadows_name, &raw)?);
+        found = true;
+    }
+
+    let highlights_name = format!("{NS_PREFIX}:Highlights");
+    if let Some(raw) = find_property(text, &highlights_name) {
+        spec.set_highlights(parse_number(&highlights_name, &raw)?);
         found = true;
     }
 
@@ -244,6 +262,8 @@ mod tests {
         let mut spec = EditSpec::neutral();
         spec.set_exposure_ev(-1.75);
         spec.set_contrast(1.42);
+        spec.set_shadows(0.35);
+        spec.set_highlights(-0.62);
 
         let restored = from_xmp(&to_xmp(&spec)).expect("읽기");
         assert!(
@@ -258,6 +278,34 @@ mod tests {
             restored.contrast(),
             spec.contrast()
         );
+        assert!(
+            (restored.shadows() - spec.shadows()).abs() < 1e-5,
+            "섀도: {} vs {}",
+            restored.shadows(),
+            spec.shadows()
+        );
+        assert!(
+            (restored.highlights() - spec.highlights()).abs() < 1e-5,
+            "하이라이트: {} vs {}",
+            restored.highlights(),
+            spec.highlights()
+        );
+    }
+
+    /// 섀도·하이라이트도 Adobe 태그에 기록해서는 안 된다.
+    ///
+    /// Adobe의 같은 이름 태그는 −100~100 범위이고 곡선 모양도 다르다. §2.1의 원칙을
+    /// 섀도·하이라이트에도 적용한다는 것을 테스트로 고정한다.
+    #[test]
+    fn region_adjustments_are_not_written_to_adobe_namespace() {
+        let mut spec = EditSpec::neutral();
+        spec.set_shadows(0.5);
+        spec.set_highlights(-0.5);
+        let xmp = to_xmp(&spec);
+        assert!(!xmp.contains("crs:Shadows"), "{xmp}");
+        assert!(!xmp.contains("crs:Highlights"), "{xmp}");
+        assert!(xmp.contains(&format!("{NS_PREFIX}:Shadows")), "{xmp}");
+        assert!(xmp.contains(&format!("{NS_PREFIX}:Highlights")), "{xmp}");
     }
 
     /// 여러 값에서 왕복 오차가 허용 범위 안이어야 한다.
