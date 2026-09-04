@@ -2124,3 +2124,125 @@ fn headroom_never_inverts_tonal_order() {
         }
     }
 }
+
+/// 톤 단계는 **유채색의 채널 비율**을 유지해야 한다.
+///
+/// 기존 테스트들은 `r == g == b`인 입력이 무채색으로 남는 것을 확인한다. 그것은 필요
+/// 조건이지만 충분하지 않다 — 무채색은 어떤 per-channel 곡선을 걸어도 무채색으로
+/// 남는다. 유채색에서 비율이 유지되는지가 실제 성질이다.
+///
+/// ## 왜 이 성질이 중요한가
+///
+/// 이것이 **작업 색공간이 필요하지 않다는 근거**다(roadmap_02 B3). 톤 단계가
+/// `rgb * g(Y(rgb))` 형태이면, 원색 집합을 바꾸는 선형 변환 `M`에 대해
+///
+/// ```text
+///   M · (w · g(Y_W(w))) = (M · w) · g(Y(M · w))
+/// ```
+///
+/// 가 성립한다. `g`가 스칼라이고 휘도 `Y`는 물리량이라 원색 집합에 불변이기 때문이다.
+/// 즉 넓은 작업 색공간을 끼워도 결과가 **수학적으로 같다.**
+///
+/// 이 성질이 깨지는 순간(per-channel 곡선, HSL, 컬러 그레이딩) 작업 색공간이 실제로
+/// 필요해진다. 그래서 이 테스트는 **B3을 다시 열어야 하는 시점을 알려 주는 경보**다.
+#[test]
+fn tone_stage_preserves_chromatic_channel_ratios() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16u32;
+    let h = 16u32;
+    let white = 1000u32;
+
+    // 유채색 입력. 색역 안에 머무르는 수준으로 잡아 색역 맞춤이 끼지 않게 한다.
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for _ in 0..(w * h) {
+        data.extend_from_slice(&[700u16, 400, 200]);
+    }
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), white);
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.colors = 3;
+    let frame = RawFrame::new_interleaved(metadata, data, w * 3, 3).expect("3채널 프레임");
+
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let lin = |v: u8| {
+        let c = f32::from(v) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let center = ((8 * w + 8) * 4) as usize;
+    let ratios = |out: &[u8]| {
+        let g = lin(out[center + 1]);
+        (lin(out[center]) / g, lin(out[center + 2]) / g)
+    };
+
+    let base = pipeline
+        .render_tile(
+            ctx,
+            &frame,
+            DevelopParams {
+                exposure_ev: 0.0,
+                contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
+                highlight_headroom: 1.0,
+                scale: 1,
+            },
+            tile,
+        )
+        .expect("현상");
+    let (rg0, bg0) = ratios(&base);
+    // 입력 비율은 700:400:200 = 1.75 : 1 : 0.5다. 항등 행렬이므로 그대로 나와야 한다.
+    assert!((rg0 - 1.75).abs() < 0.02, "기준 적/녹 비율 {rg0}");
+    assert!((bg0 - 0.5).abs() < 0.02, "기준 청/녹 비율 {bg0}");
+
+    // 대비·섀도·하이라이트를 각각 크게 흔들어도 비율이 유지되어야 한다.
+    for (contrast, shadows, highlights) in [
+        (1.5f32, 0.0f32, 0.0f32),
+        (0.5, 0.0, 0.0),
+        (1.0, 1.0, 0.0),
+        (1.0, 0.0, -1.0),
+        (1.8, -0.7, 0.7),
+    ] {
+        let out = pipeline
+            .render_tile(
+                ctx,
+                &frame,
+                DevelopParams {
+                    exposure_ev: 0.0,
+                    contrast,
+                    shadows,
+                    highlights,
+                    highlight_headroom: 1.0,
+                    scale: 1,
+                },
+                tile,
+            )
+            .expect("현상");
+        let (rg, bg) = ratios(&out);
+        assert!(
+            (rg - rg0).abs() < 0.03,
+            "대비 {contrast} 섀도 {shadows} 하이라이트 {highlights}: 적/녹 비율이 {rg0} → {rg}"
+        );
+        assert!(
+            (bg - bg0).abs() < 0.03,
+            "대비 {contrast} 섀도 {shadows} 하이라이트 {highlights}: 청/녹 비율이 {bg0} → {bg}"
+        );
+        // 톤이 실제로 걸렸는지 확인한다. 아무 변화가 없으면 위 검사가 무의미하다.
+        if (contrast - 1.0).abs() > 1e-6 || shadows != 0.0 || highlights != 0.0 {
+            assert_ne!(
+                out[center + 1],
+                base[center + 1],
+                "톤이 밝기를 바꾸지 않았다 — 검사가 무의미하다"
+            );
+        }
+    }
+}
