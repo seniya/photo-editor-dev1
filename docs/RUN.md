@@ -31,6 +31,31 @@ cargo run --release -p studio --features libraw -- <RAW 파일 경로>
 
 ---
 
+## 2.1 어느 OS에서 되나
+
+| OS | 상태 |
+|---|---|
+| **Linux** | ✅ 확인됨 — GTX 1070 / Vulkan에서 이 문서의 모든 수치를 측정했습니다 |
+| **macOS** | ◑ 될 것으로 봅니다. `build-libraw.sh`가 autotools를 쓰고 wgpu가 Metal을 지원합니다. 실측하지 않았습니다 |
+| **Windows** | ⚠ **RAW를 열 수 없습니다** — 아래 참고 |
+
+Windows에서 UI 자체는 뜹니다(wgpu가 D3D12를 씁니다. CI가 매 커밋마다 확인합니다).
+그런데 `build-libraw.sh`가 bash + autotools 스크립트라 Windows에서 돌지 않습니다.
+`--features libraw` 없이 빌드하면 창은 뜨지만 파일을 열 때 이렇게 나옵니다.
+
+```
+LibRaw 백엔드 없이 빌드되었습니다. --features libraw로 빌드하세요.
+```
+
+Windows에서 쓰시려면 LibRaw를 따로 빌드해야 합니다. **`vcpkg install libraw`로
+받은 것을 그냥 쓰면 안 됩니다** — 우리 빌드 스크립트는 OpenMP와 RawSpeed가 꺼져
+있는지 실제로 검증하는데([ADR-0003](./adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)),
+기성 패키지는 그것이 켜져 있을 수 있고 그러면 배포 라이선스 상태가 바뀝니다.
+
+집이 Windows라면 알려 주세요. MSYS2 기반 빌드 경로를 만들어 두겠습니다.
+
+---
+
 ## 3. 무엇을 할 수 있나
 
 왼쪽 패널에 슬라이더 다섯 개가 있습니다.
