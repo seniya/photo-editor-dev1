@@ -453,6 +453,75 @@ impl LibRawFile {
         map_layout(unsafe { ffi::pr_raw_layout(self.handle) })
     }
 
+    /// 목표 폭에 알맞은 프리뷰를 고르는 정렬 기준.
+    ///
+    /// **가장 큰 것을 고르는 것은 빠른 표시에 반대다.** 실측에서 Sony α1은 썸네일 3개를
+    /// 담고 있는데 가장 큰 것이 8640x5760 / 9.7MB이고 그 아래가 1616x1080 / 484KB다.
+    /// 프리뷰 목표가 1600px이므로 후자로 충분하며 **20배 작다.**
+    ///
+    /// 그래서 목표 폭을 덮는 가장 작은 것을 고른다. 없으면 있는 것 중 가장 큰 것을
+    /// 쓴다 — 목표보다 작아도 즉시 보여줄 수 있는 편이 아무것도 없는 것보다 낫다.
+    fn preview_sort_key(entry: &ThumbnailEntry, target_width: u32) -> (u8, u64) {
+        let area = u64::from(entry.width) * u64::from(entry.height);
+        if entry.width >= target_width {
+            // 1순위: 목표를 덮는 것 중 작은 순.
+            (0, area)
+        } else {
+            // 2순위: 목표에 못 미치는 것 중 큰 순.
+            (1, u64::MAX - area)
+        }
+    }
+
+    /// 목표 폭에 알맞은 임베디드 프리뷰를 꺼낸다.
+    ///
+    /// [`Self::thumbnail`]과 다른 점은 **선택 기준**뿐이다. 그쪽은 가장 큰 것을 골라
+    /// 그리드 화질을 우선하고, 이쪽은 목표 폭을 덮는 가장 작은 것을 골라 **속도를**
+    /// 우선한다.
+    ///
+    /// 형식 판정은 언팩된 실제 바이트로 한다 — 목록의 보고만 믿으면 실패한다. 실측에서
+    /// Canon EOS R5 Mark II의 CR3는 가장 큰 항목을 JPEG으로 보고하지만 실제로는 H.265
+    /// 컨테이너였다.
+    ///
+    /// 쓸 수 있는 프리뷰가 없으면 마지막으로 얻은 것을 그대로 돌려준다. 호출 측이
+    /// [`ThumbnailInfo::is_usable_for_grid`]로 확인해 센서에서 직접 만드는 경로로
+    /// 넘어가야 한다.
+    pub fn preview_for_width(
+        &mut self,
+        target_width: u32,
+    ) -> Result<(Vec<u8>, ThumbnailInfo), DecodeError> {
+        let mut candidates = self.thumbnail_list();
+        candidates.retain(|e| e.byte_len > 0);
+        candidates.sort_by_key(|e| Self::preview_sort_key(e, target_width));
+
+        let mut fallback: Option<(Vec<u8>, ThumbnailInfo)> = None;
+        for entry in &candidates {
+            // SAFETY: handle은 유효하고 index는 목록 범위 안이다.
+            let rc = unsafe { ffi::pr_unpack_thumb_at(self.handle, entry.index) };
+            if rc != ffi::PR_OK {
+                continue;
+            }
+            let Ok(bytes) = self.thumb_bytes_after_unpack() else {
+                continue;
+            };
+            let info = self.thumb_info(&bytes)?;
+            if info.is_usable_for_grid() {
+                return Ok((bytes, info));
+            }
+            if fallback.is_none() {
+                fallback = Some((bytes, info));
+            }
+        }
+
+        if let Some(result) = fallback {
+            return Ok(result);
+        }
+
+        // 목록을 제공하지 않는 형식이면 LibRaw의 기본 선택을 따른다.
+        let bytes = self.thumbnail_bytes()?;
+        let info = self.thumb_info(&bytes)?;
+        Ok((bytes, info))
+    }
+
     /// 파일에 담긴 썸네일 목록을 조회한다.
     ///
     /// 목록을 제공하지 않는 형식이면 빈 벡터를 반환한다.
@@ -961,5 +1030,90 @@ mod tests {
     fn unknown_cdesc_does_not_panic() {
         let pattern = to_cfa_pattern(0x9494_9494, "", &[0u8; 36], 3);
         assert_eq!(pattern, CfaPattern::Bayer([CfaColor::Green; 4]));
+    }
+
+    /// 프리뷰 선택은 **목표를 덮는 가장 작은 것**을 골라야 한다.
+    ///
+    /// 가장 큰 것을 고르면 빠른 표시에 반대다. 실측에서 Sony α1의 가장 큰 프리뷰가
+    /// 8640x5760 / 9.7MB인데, 목표 1600px에는 1616x1080 / 484KB로 충분하고 20배 작다.
+    #[test]
+    fn preview_selection_prefers_smallest_that_covers_target() {
+        let entries = vec![
+            ThumbnailEntry {
+                index: 0,
+                is_jpeg: true,
+                width: 1616,
+                height: 1080,
+                byte_len: 484_164,
+            },
+            ThumbnailEntry {
+                index: 1,
+                is_jpeg: true,
+                width: 160,
+                height: 120,
+                byte_len: 13_144,
+            },
+            ThumbnailEntry {
+                index: 2,
+                is_jpeg: true,
+                width: 8640,
+                height: 5760,
+                byte_len: 9_751_756,
+            },
+        ];
+        let mut sorted = entries.clone();
+        sorted.sort_by_key(|e| LibRawFile::preview_sort_key(e, 1600));
+        assert_eq!(sorted[0].index, 0, "1616x1080이 먼저여야 한다: {sorted:?}");
+        assert_eq!(sorted[1].index, 2, "그다음이 8640x5760이다");
+        assert_eq!(sorted[2].index, 1, "목표에 못 미치는 것은 마지막이다");
+    }
+
+    /// 목표를 덮는 것이 없으면 가장 큰 것을 골라야 한다.
+    ///
+    /// 목표보다 작아도 즉시 보여줄 수 있는 편이 아무것도 없는 것보다 낫다.
+    #[test]
+    fn preview_selection_falls_back_to_largest_available() {
+        let entries = vec![
+            ThumbnailEntry {
+                index: 0,
+                is_jpeg: true,
+                width: 160,
+                height: 120,
+                byte_len: 100,
+            },
+            ThumbnailEntry {
+                index: 1,
+                is_jpeg: true,
+                width: 640,
+                height: 480,
+                byte_len: 200,
+            },
+        ];
+        let mut sorted = entries.clone();
+        sorted.sort_by_key(|e| LibRawFile::preview_sort_key(e, 1600));
+        assert_eq!(sorted[0].index, 1, "640x480이 먼저여야 한다: {sorted:?}");
+    }
+
+    /// 목표와 정확히 같은 크기는 덮는 것으로 본다.
+    #[test]
+    fn preview_selection_treats_exact_match_as_covering() {
+        let exact = ThumbnailEntry {
+            index: 0,
+            is_jpeg: true,
+            width: 1600,
+            height: 1067,
+            byte_len: 1,
+        };
+        let smaller = ThumbnailEntry {
+            index: 1,
+            is_jpeg: true,
+            width: 1599,
+            height: 1066,
+            byte_len: 1,
+        };
+        assert!(
+            LibRawFile::preview_sort_key(&exact, 1600)
+                < LibRawFile::preview_sort_key(&smaller, 1600)
+        );
     }
 }

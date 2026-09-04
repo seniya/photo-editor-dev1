@@ -501,3 +501,96 @@ fn hasselblad_thumbnail_is_not_jpeg() {
     assert_eq!(info.format, ThumbnailFormat::Bitmap);
     assert!(!info.is_usable_for_grid());
 }
+
+/// 임베디드 프리뷰 경로가 코퍼스 전체에서 동작해야 한다.
+///
+/// 이 경로가 존재하는 이유는 **열기 시간의 병목이 CPU 센서 디코딩**이라는 실측이다
+/// (443~903ms). 카메라가 넣어 둔 JPEG 프리뷰를 꺼내 먼저 보여주면 그것을 기다리지
+/// 않아도 된다.
+///
+/// 여기서 고정하는 것은 두 가지다 — 쓸 수 있는 프리뷰는 **실제로 디코딩되고**, 쓸 수
+/// 없는 파일은 **그렇다고 보고한다.** 후자를 조용히 넘기면 화면이 비어 있는 이유를
+/// 알 수 없다.
+#[test]
+fn embedded_preview_path_works_across_corpus() {
+    let dir = corpus_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        eprintln!("건너뜀: 코퍼스 디렉터리 없음 ({})", dir.display());
+        return;
+    };
+
+    let mut usable = Vec::new();
+    let mut unusable = Vec::new();
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if !matches!(
+            ext.as_str(),
+            "CR2" | "CR3" | "NEF" | "ARW" | "RAF" | "DNG" | "ORF" | "RW2" | "3FR" | "X3F"
+        ) {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Ok(mut file) = LibRawFile::open(&path) else {
+            continue;
+        };
+        let Ok((bytes, info)) = file.preview_for_width(1600) else {
+            unusable.push(name);
+            continue;
+        };
+
+        if !info.is_usable_for_grid() {
+            unusable.push(name);
+            continue;
+        }
+
+        // 쓸 수 있다고 보고했으면 실제로 디코딩되어야 한다. 형식 보고만 믿고 넘기면
+        // 화면에 그리려는 순간 실패한다.
+        let image = photo_raw::preview::decode_jpeg_scaled(&bytes, 1600)
+            .unwrap_or_else(|e| panic!("{name}: 프리뷰 디코딩 실패 {e}"));
+        assert!(image.width > 0 && image.height > 0, "{name}: 크기가 0이다");
+        assert_eq!(
+            image.rgb.len(),
+            image.pixel_count() * 3,
+            "{name}: RGB 버퍼 길이가 크기와 맞지 않는다"
+        );
+        // 축소 디코딩은 **목표보다 작게 줄이지 않는다.** 화질을 잃고 되돌릴 수 없기
+        // 때문이다. 원본 프리뷰 자체가 목표보다 작은 경우만 예외다.
+        assert!(
+            image.width >= 1600 || info.width < 1600,
+            "{name}: 목표(1600)보다 작게 디코딩되었다 ({} x {}, 원본 {} 폭)",
+            image.width,
+            image.height,
+            info.width
+        );
+        usable.push(name);
+    }
+
+    if usable.is_empty() && unusable.is_empty() {
+        return;
+    }
+
+    usable.sort();
+    unusable.sort();
+    eprintln!("프리뷰 사용 가능 {}개: {usable:?}", usable.len());
+    eprintln!("프리뷰 사용 불가 {}개: {unusable:?}", unusable.len());
+
+    // 실측에서 쓸 수 없는 것은 두 개다 — Canon R5 II(H.265)와 Hasselblad(비압축
+    // 비트맵). 이 목록이 바뀌면 프리뷰 판정이나 파일 구성이 달라진 것이다.
+    assert_eq!(
+        unusable,
+        vec![
+            "Canon_EOS_R5m2_CRAW.CR3".to_string(),
+            "Hasselblad_CFV-50c.3FR".to_string(),
+        ],
+        "프리뷰를 쓸 수 없는 파일 목록이 바뀌었다"
+    );
+}

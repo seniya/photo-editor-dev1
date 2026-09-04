@@ -11,6 +11,7 @@
 //! ```text
 //! develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]
 //!         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]
+//!         [--fast-preview]
 //! ```
 
 #![cfg_attr(not(feature = "libraw"), allow(unused))]
@@ -69,6 +70,11 @@ struct Args {
     bench_iterations: Option<u32>,
     /// 현상 후 편집 명세를 XMP 사이드카로 저장한다.
     save_xmp: bool,
+    /// 센서를 디코딩하지 않고 임베디드 프리뷰만 꺼내 저장한다.
+    ///
+    /// 열기 체감 속도를 재고 확인하기 위한 경로다. 결과는 **카메라의 렌더링**이며
+    /// 우리 색 파이프라인을 거치지 않는다.
+    fast_preview: bool,
     /// 지정한 XMP 사이드카에서 편집 명세를 읽어 쓴다.
     ///
     /// 읽은 값이 `--exposure`·`--contrast`를 **대체한다.** 파일에 담긴 것이 사용자가
@@ -85,6 +91,7 @@ fn parse_args() -> Result<Args, String> {
     let mut contrast = 1.0f32;
     let mut max_width = None;
     let mut bench_iterations = None;
+    let mut fast_preview = false;
     let mut save_xmp = false;
     let mut load_xmp = None;
 
@@ -121,6 +128,7 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| "픽셀 수를 숫자로 해석할 수 없습니다".to_string())?,
                 );
             }
+            "--fast-preview" => fast_preview = true,
             "--save-xmp" => save_xmp = true,
             "--load-xmp" => {
                 load_xmp = Some(PathBuf::from(
@@ -159,6 +167,7 @@ fn parse_args() -> Result<Args, String> {
         contrast,
         max_width,
         bench_iterations,
+        fast_preview,
         save_xmp,
         load_xmp,
     })
@@ -384,6 +393,146 @@ fn run_benchmark(
     Latency::from_samples(samples).ok_or_else(|| "표본이 없습니다".to_string())
 }
 
+/// 임베디드 프리뷰만 꺼내 저장한다. 센서를 디코딩하지 않는다.
+///
+/// ## 무엇을 위한 경로인가
+///
+/// 열기 경로의 병목은 **CPU 센서 디코딩**이다 — 실측에서 45~51MP 파일이 670~903ms를
+/// 쓴다. 그런데 대부분의 RAW는 카메라가 만든 JPEG 프리뷰를 이미 품고 있으므로, 그것을
+/// 먼저 보여주면 센서를 기다리지 않아도 화면이 채워진다.
+///
+/// ## 결과는 우리 현상이 아니다
+///
+/// 임베디드 프리뷰는 **카메라 제조사의 렌더링**이다. 우리 색 파이프라인을 거치지
+/// 않았고 카메라의 색 취향과 톤 곡선이 들어 있다. 편집도 적용할 수 없다 — 편집은 센서
+/// 데이터에 걸리기 때문이다. 이 경로는 "파일이 무엇인지"를 즉시 보여줄 뿐이다.
+#[cfg(feature = "libraw")]
+fn run_fast_preview(args: &Args) -> ExitCode {
+    let total_start = Instant::now();
+
+    let open_start = Instant::now();
+    let mut file = match LibRawFile::open(&args.input) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("{}: 열기 실패 — {e}", args.input.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("메타데이터 실패: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let open_ms = open_start.elapsed().as_secs_f64() * 1000.0;
+
+    println!("입력       : {} {}", metadata.make, metadata.model);
+    println!(
+        "센서       : {} x {} ({:.1} MP)",
+        metadata.sensor_width,
+        metadata.sensor_height,
+        (f64::from(metadata.sensor_width) * f64::from(metadata.sensor_height)) / 1e6
+    );
+    println!("열기+메타  : {open_ms:.1}ms");
+
+    let target = args.max_width.unwrap_or(PREVIEW_MAX_WIDTH.min(1600));
+    let extract_start = Instant::now();
+    let (bytes, info) = match file.preview_for_width(target) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("프리뷰 추출 실패: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let extract_ms = extract_start.elapsed().as_secs_f64() * 1000.0;
+
+    println!(
+        "프리뷰 선택: {} x {} / {:.1} KB / 형식={:?} (목표 폭 {target})",
+        info.width,
+        info.height,
+        info.byte_len as f64 / 1024.0,
+        info.format
+    );
+    println!("추출       : {extract_ms:.1}ms");
+
+    if !info.is_usable_for_grid() {
+        eprintln!();
+        eprintln!(
+            "이 파일의 임베디드 프리뷰는 그릴 수 없는 형식입니다 ({:?}).",
+            info.format
+        );
+        eprintln!("센서에서 직접 만들어야 합니다 — `--fast-preview` 없이 실행하세요.");
+        eprintln!("(roadmap_02 D3: 센서 기반 프리뷰 생성)");
+        return ExitCode::FAILURE;
+    }
+
+    let decode_start = Instant::now();
+    let image = match photo_raw::preview::decode_jpeg_scaled(&bytes, target) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("프리뷰 디코딩 실패: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let decode_ms = decode_start.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "디코딩     : {decode_ms:.1}ms → {} x {}",
+        image.width, image.height
+    );
+
+    // RGB를 RGBA로 넓힌다. 방향 변환과 PNG 저장이 모두 RGBA를 다룬다.
+    let mut rgba = Vec::with_capacity(image.pixel_count() * 4);
+    for px in image.rgb.as_chunks::<3>().0 {
+        rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+    }
+
+    // 프리뷰에 방향이 이미 적용되어 있는지는 **종횡비로 판별한다.**
+    //
+    // 임베디드 프리뷰는 카메라에 따라 회전된 상태로 저장되기도 하고 센서 방향 그대로
+    // 저장되기도 한다. 무조건 적용하면 이미 회전된 프리뷰가 이중으로 돌아간다.
+    //
+    // 실측 근거: Apple linear DNG의 가장 큰 프리뷰가 4032x3024로 **센서와 같은 가로
+    // 방향**이었다(방향 코드는 90도 시계). 즉 적용해야 하는 경우가 실제로 존재한다.
+    //
+    // 정사각형에 가까운 센서에서는 두 종횡비가 구별되지 않는다. 그 경우 센서 방향으로
+    // 저장되었다고 보고 적용한다 — 회전이 필요한 쪽이 더 흔하다.
+    let orientation = metadata.orientation;
+    let sensor_landscape = metadata.sensor_width >= metadata.sensor_height;
+    let preview_landscape = image.width >= image.height;
+    let already_oriented = orientation.swap_xy && sensor_landscape != preview_landscape;
+
+    let (pixels, out_w, out_h) = if already_oriented {
+        println!("방향       : 프리뷰에 이미 적용된 것으로 판단 (종횡비 불일치)");
+        (rgba, image.width, image.height)
+    } else {
+        let (p, w, h) = orientation.apply_rgba8(rgba, image.width, image.height);
+        if !orientation.is_identity() {
+            println!("방향       : 적용 → {w} x {h}");
+        }
+        (p, w, h)
+    };
+
+    if let Err(msg) = write_png(&args.output, out_w, out_h, &pixels) {
+        eprintln!("저장 실패: {msg}");
+        return ExitCode::FAILURE;
+    }
+
+    let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "\n저장       : {} ({} x {})",
+        args.output.display(),
+        out_w,
+        out_h
+    );
+    println!("합계       : {total_ms:.1}ms");
+    println!();
+    println!("⚠ 이 이미지는 **카메라의 렌더링**입니다. 우리 색 파이프라인을 거치지");
+    println!("  않았으므로 현상 결과와 색이 다르며, 편집을 적용할 수 없습니다.");
+
+    ExitCode::SUCCESS
+}
+
 #[cfg(feature = "libraw")]
 fn main() -> ExitCode {
     let args = match parse_args() {
@@ -391,11 +540,16 @@ fn main() -> ExitCode {
         Err(msg) => {
             eprintln!("오류: {msg}\n");
             eprintln!(
-                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]"
+                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]\n         [--fast-preview]"
             );
             return ExitCode::FAILURE;
         }
     };
+
+    // 프리뷰 경로는 GPU를 쓰지 않는다. 초기화 전에 갈라 그 비용도 재지 않는다.
+    if args.fast_preview {
+        return run_fast_preview(&args);
+    }
 
     // ── GPU 준비 ──────────────────────────────────────────────────────
     let ctx = match GpuContext::new() {

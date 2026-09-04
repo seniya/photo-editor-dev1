@@ -33,6 +33,11 @@ mod ffi;
 #[cfg(feature = "libraw")]
 pub mod libraw_backend;
 
+/// 임베디드 프리뷰 디코딩. `libraw` 피처에 묶여 있다 — 프리뷰 바이트를 얻는 경로가
+/// 그쪽뿐이기 때문이다.
+#[cfg(feature = "libraw")]
+pub mod preview;
+
 #[cfg(feature = "libraw")]
 pub use libraw_backend::{BuildInfo, LibRawFile, ThumbnailEntry};
 

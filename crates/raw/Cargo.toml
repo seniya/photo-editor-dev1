@@ -9,6 +9,10 @@ publish.workspace = true
 
 [dependencies]
 photo-core.workspace = true
+# 임베디드 프리뷰(JPEG) 디코딩. MIT/Apache-2.0으로 CDDL 선택과 충돌하지 않는다
+# (ADR-0003). `libraw` 피처에 묶는 이유는 썸네일 바이트를 얻는 경로가 그쪽뿐이기
+# 때문이다 — 피처가 꺼진 빌드에 쓸모없는 의존성을 넣지 않는다.
+jpeg-decoder = { version = "0.3", optional = true }
 
 [build-dependencies]
 # LibRaw 심(shim) 컴파일용. `libraw` 피처가 꺼져 있으면 빌드 스크립트가 아무 일도
@@ -20,4 +24,4 @@ default = []
 # LibRaw 백엔드를 활성화한다. 활성화하려면 먼저 `scripts/build-libraw.sh`로 LibRaw를
 # 빌드해야 한다. 기본값을 끈 이유는 CI와 신규 개발자의 `cargo build`가 외부 C++
 # 라이브러리 없이도 성공해야 하기 때문이다 (ADR-0004 D5).
-libraw = ["dep:cc"]
+libraw = ["dep:cc", "dep:jpeg-decoder"]
