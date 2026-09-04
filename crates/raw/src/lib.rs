@@ -180,6 +180,7 @@ mod tests {
                 white_level: 4095,
                 color: ColorCalibration {
                     camera_multipliers: [1.0; 4],
+                    reference_multipliers: [1.0; 4],
                     rgb_from_camera: [0.0; 12],
                 },
                 thumbnail: None,

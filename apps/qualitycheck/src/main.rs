@@ -150,6 +150,7 @@ fn frame(truth: &Truth, cfa: CfaPattern) -> RawFrame {
         white_level: WHITE_LEVEL,
         color: ColorCalibration {
             camera_multipliers: [1.0, 1.0, 1.0, 1.0],
+            reference_multipliers: [1.0, 1.0, 1.0, 1.0],
             rgb_from_camera: [
                 1.0, 0.0, 0.0, 0.0, //
                 0.0, 1.0, 0.0, 0.0, //

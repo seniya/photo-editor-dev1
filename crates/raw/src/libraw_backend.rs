@@ -366,6 +366,7 @@ impl LibRawFile {
             white_level: white_level_of(&meta),
             color: ColorCalibration {
                 camera_multipliers: meta.cam_mul,
+                reference_multipliers: meta.pre_mul,
                 rgb_from_camera: meta.rgb_cam,
             },
             thumbnail,

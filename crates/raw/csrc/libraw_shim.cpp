@@ -199,6 +199,7 @@ int32_t pr_metadata(const pr_processor *proc, pr_raw_metadata *out) {
     out->maximum = d.color.maximum;
     for (int i = 0; i < 4; ++i) {
         out->cam_mul[i] = d.color.cam_mul[i];
+        out->pre_mul[i] = d.color.pre_mul[i];
     }
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 4; ++c) {

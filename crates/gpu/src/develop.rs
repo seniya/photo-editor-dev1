@@ -390,7 +390,11 @@ fn build_shader_params(
 ) -> ShaderParams {
     // 화이트밸런스는 녹색 기준으로 정규화한다. 카메라가 기록한 원값은 1024 단위
     // 정수처럼 나오기도 해서 그대로 곱하면 이미지가 날아간다.
-    let wb = normalized_wb(&meta.color.camera_multipliers);
+    //
+    // 촬영 시 계수가 없으면 카메라 기준(주광) 계수로 넘어간다. **중성으로 되돌리면
+    // 안 된다** — 채널별 감도가 크게 다른 센서에서는 중성 승수가 곧 잘못된 색이다.
+    // Sigma SD1 Merrill의 X3F가 그 경우이며 적색이 음수로 떨어져 죽어 있었다.
+    let wb = normalized_wb(&meta.color.effective_multipliers());
     let m = &meta.color.rgb_from_camera;
 
     ShaderParams {

@@ -84,6 +84,7 @@ fn test_metadata(width: u32, height: u32, black: BlackLevel, white: u32) -> RawM
         white_level: white,
         color: ColorCalibration {
             camera_multipliers: [1.0, 1.0, 1.0, 1.0],
+            reference_multipliers: [1.0, 1.0, 1.0, 1.0],
             rgb_from_camera: identity_matrix(),
         },
         thumbnail: None,

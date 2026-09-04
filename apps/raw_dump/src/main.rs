@@ -330,6 +330,13 @@ fn dump_one(path: &Path) -> bool {
             cal.color.camera_multipliers[2] / g
         );
     }
+    println!(
+        "  기준 WB    : [{:.4}, {:.4}, {:.4}, {:.4}] (pre_mul)",
+        cal.color.reference_multipliers[0],
+        cal.color.reference_multipliers[1],
+        cal.color.reference_multipliers[2],
+        cal.color.reference_multipliers[3]
+    );
     println!("  sRGB 변환 행렬 (3x4):");
     for r in 0..3 {
         let row = &cal.color.rgb_from_camera[r * 4..r * 4 + 4];
@@ -346,6 +353,32 @@ fn dump_one(path: &Path) -> bool {
         .iter()
         .fold((u16::MAX, 0u16), |(lo, hi), &v| (lo.min(v), hi.max(v)));
     println!("  값 범위   : {min} ~ {max}");
+
+    // 채널이 분리된 센서(Foveon, linear DNG)는 채널별 통계가 필요하다. 층마다 감도가
+    // 크게 다르므로 전체 범위만으로는 어느 층이 문제인지 알 수 없다.
+    let channels = frame.channels();
+    if channels > 1 {
+        let mut sums = vec![0u64; channels as usize];
+        let mut mins = vec![u16::MAX; channels as usize];
+        let mut maxs = vec![0u16; channels as usize];
+        let mut count = 0u64;
+        for pixel in frame.data().chunks_exact(channels as usize) {
+            for (c, &v) in pixel.iter().enumerate() {
+                sums[c] += u64::from(v);
+                mins[c] = mins[c].min(v);
+                maxs[c] = maxs[c].max(v);
+            }
+            count += 1;
+        }
+        println!("  채널별    : ({channels}채널, {count} 화소)");
+        for c in 0..channels as usize {
+            let mean = sums[c] as f64 / count as f64;
+            println!(
+                "    [{c}] 평균 {mean:8.1}  범위 {:5} ~ {:5}",
+                mins[c], maxs[c]
+            );
+        }
+    }
     if u32::from(max) > meta.white_level && meta.white_level > 0 {
         println!(
             "  ⚠ 최대값이 보고된 화이트 레벨({})을 초과합니다",

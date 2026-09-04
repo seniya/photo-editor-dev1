@@ -223,6 +223,15 @@ impl BlackLevel {
 pub struct ColorCalibration {
     /// 카메라가 기록한 화이트밸런스 계수 (채널별 승수).
     pub camera_multipliers: [f32; 4],
+    /// 카메라 기준(주광) 화이트밸런스 계수.
+    ///
+    /// 촬영 시 계수가 기록되지 않은 파일의 대안이다. 카메라 모델별 표에서 오는 값이며
+    /// 장면에 의존하지 않는다.
+    ///
+    /// 실측에서 Sigma SD1 Merrill의 X3F가 이 경우였다 — 촬영 시 계수가
+    /// `[0, 1, 0, 0]`으로 비어 있었다. Foveon은 층마다 감도가 3배까지 다르므로
+    /// (층 평균 107.6 / 208.5 / 326.4) 계수 없이 현상하면 색이 무너진다.
+    pub reference_multipliers: [f32; 4],
     /// 카메라 색공간 → sRGB 변환 행렬 (3x4, 행 우선).
     ///
     /// 4열인 이유는 4채널 센서(RGBE 등)를 함께 다루기 위함이다. 3채널 센서에서는
@@ -236,10 +245,32 @@ impl ColorCalibration {
     /// 일부 파일은 계수가 0이거나 기록되지 않는다. 그 값을 그대로 곱하면 이미지가
     /// 검게 나오므로, 파이프라인은 이 경우 카메라 기본값 대신 다른 추정치를 써야 한다.
     pub fn has_usable_multipliers(&self) -> bool {
-        // 첫 3채널(RGB)이 모두 유한하고 양수여야 쓸 수 있다.
-        self.camera_multipliers[..3]
-            .iter()
-            .all(|m| m.is_finite() && *m > 0.0)
+        Self::usable(&self.camera_multipliers)
+    }
+
+    /// 기준 계수가 사용 가능한 값인지 판단한다.
+    pub fn has_usable_reference(&self) -> bool {
+        Self::usable(&self.reference_multipliers)
+    }
+
+    /// 실제로 곱할 화이트밸런스 계수.
+    ///
+    /// 촬영 시 계수가 있으면 그것을, 없으면 기준 계수를, 둘 다 없으면 중성(모두 1)을
+    /// 쓴다. **중성으로 곧장 되돌리면 안 된다** — 채널별 감도가 크게 다른 센서에서는
+    /// 중성 승수가 곧 잘못된 색이다. Foveon이 그 경우이며 적색이 음수로 떨어졌다.
+    pub fn effective_multipliers(&self) -> [f32; 4] {
+        if self.has_usable_multipliers() {
+            self.camera_multipliers
+        } else if self.has_usable_reference() {
+            self.reference_multipliers
+        } else {
+            [1.0; 4]
+        }
+    }
+
+    /// 첫 3채널이 모두 유한하고 양수인지.
+    fn usable(m: &[f32; 4]) -> bool {
+        m[..3].iter().all(|v| v.is_finite() && *v > 0.0)
     }
 }
 
@@ -540,6 +571,7 @@ mod tests {
             white_level: 16383,
             color: ColorCalibration {
                 camera_multipliers: [2.1, 1.0, 1.5, 0.0],
+                reference_multipliers: [2.1, 1.0, 1.5, 0.0],
                 rgb_from_camera: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
             },
             thumbnail: Some(ThumbnailInfo {
@@ -691,6 +723,61 @@ mod tests {
     }
 
     /// 잘못된 패턴 치수는 거부되어야 한다.
+    /// 촬영 시 계수가 쓸 만하면 그것을 쓴다.
+    #[test]
+    fn effective_multipliers_prefer_camera_values() {
+        let cal = ColorCalibration {
+            camera_multipliers: [2.1, 1.0, 1.5, 0.0],
+            reference_multipliers: [2.5, 1.0, 1.3, 0.0],
+            rgb_from_camera: [0.0; 12],
+        };
+        assert_eq!(cal.effective_multipliers(), [2.1, 1.0, 1.5, 0.0]);
+    }
+
+    /// 촬영 시 계수가 비어 있으면 기준 계수로 넘어가야 한다.
+    ///
+    /// **중성(모두 1)으로 되돌리면 안 된다.** 채널별 감도가 크게 다른 센서에서는
+    /// 중성 승수가 곧 잘못된 색이다. Sigma SD1 Merrill의 X3F가 실측 사례이며,
+    /// 중성으로 두었을 때 적색이 음수로 떨어져 평균 2.9(8비트)까지 죽었다.
+    #[test]
+    fn effective_multipliers_fall_back_to_reference() {
+        let cal = ColorCalibration {
+            // LibRaw가 이 파일에서 실제로 보고한 값이다.
+            camera_multipliers: [0.0, 1.0, 0.0, 0.0],
+            reference_multipliers: [3.8470, 1.7755, 1.0267, 0.0],
+            rgb_from_camera: [0.0; 12],
+        };
+        assert!(!cal.has_usable_multipliers());
+        assert!(cal.has_usable_reference());
+        assert_eq!(cal.effective_multipliers(), [3.8470, 1.7755, 1.0267, 0.0]);
+    }
+
+    /// 둘 다 없으면 중성으로 간다. 그것이 마지막 수단이다.
+    #[test]
+    fn effective_multipliers_end_at_neutral() {
+        let cal = ColorCalibration {
+            camera_multipliers: [0.0; 4],
+            reference_multipliers: [f32::NAN, 1.0, 1.0, 0.0],
+            rgb_from_camera: [0.0; 12],
+        };
+        assert_eq!(cal.effective_multipliers(), [1.0; 4]);
+    }
+
+    /// 음수나 NaN이 섞인 계수는 쓸 수 없다고 판정해야 한다.
+    #[test]
+    fn multipliers_with_bad_values_are_rejected() {
+        let bad = |m: [f32; 4]| ColorCalibration {
+            camera_multipliers: m,
+            reference_multipliers: [1.0; 4],
+            rgb_from_camera: [0.0; 12],
+        };
+        assert!(!bad([-1.0, 1.0, 1.0, 0.0]).has_usable_multipliers());
+        assert!(!bad([f32::NAN, 1.0, 1.0, 0.0]).has_usable_multipliers());
+        assert!(!bad([f32::INFINITY, 1.0, 1.0, 0.0]).has_usable_multipliers());
+        // 4번째 채널은 판정에 넣지 않는다 — 3채널 센서에서 항상 0이다.
+        assert!(bad([2.0, 1.0, 1.5, 0.0]).has_usable_multipliers());
+    }
+
     /// 값이 모두 같은 패턴은 균일하다고 판정해야 한다.
     ///
     /// 실측에서 Leica SL2가 2x2 네 칸 모두 511, Fujifilm X-T50이 6x6 서른여섯 칸
@@ -763,6 +850,7 @@ mod tests {
     fn wb_multiplier_validity_is_checked() {
         let mut color = ColorCalibration {
             camera_multipliers: [2.0, 1.0, 1.5, 0.0],
+            reference_multipliers: [2.0, 1.0, 1.5, 0.0],
             rgb_from_camera: [0.0; 12],
         };
         assert!(color.has_usable_multipliers());
