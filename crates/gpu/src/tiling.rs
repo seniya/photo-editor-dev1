@@ -10,7 +10,7 @@
 
 use crate::context::{GpuContext, GpuError};
 use crate::develop::{DevelopParams, DevelopPipeline, Tile};
-use photo_core::raw_frame::RawFrame;
+use photo_core::raw_frame::{RawFrame, RawMetadata};
 
 /// 한 프레임을 어떻게 타일로 나눠 처리할지에 대한 계획.
 ///
@@ -157,6 +157,146 @@ fn scale_for_active_width(active_width: u32, max_width: u32) -> u32 {
     }
 }
 
+/// 프리뷰 갱신 예산 (ms). 완료 조건 E5의 기준이다.
+pub const PREVIEW_BUDGET_MS: f32 = 16.0;
+
+/// 프레임의 출력 화소당 현상 비용 등급.
+///
+/// 같은 화소 수라도 프레임에 따라 비용이 **10배**까지 다르다. 단일 상수로 예산을
+/// 잡으면 싼 프레임이 비싼 프레임 때문에 필요 이상으로 작게 그려진다. 그래서
+/// 메타데이터로 등급을 나눈다.
+///
+/// 등급별 비율은 GTX 1070 / Vulkan에서 코퍼스 12개를 재어 얻은 값이며, 각 등급의
+/// **가장 비싼** 파일을 기준으로 삼았다. 근거 표는
+/// [phase0-benchmark §5.4](../../../docs/plan/phase0-benchmark.md)에 있다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderCost {
+    /// CFA가 아니어서 데모자이킹을 하지 않는다 (Foveon, linear DNG).
+    ///
+    /// 실측 0.19~0.20ms/MP. 이웃을 읽지 않으므로 압도적으로 싸다.
+    Separated,
+    /// CFA이고 블랙 레벨이 단일 값이다. 코퍼스의 다수가 여기 속한다.
+    ///
+    /// 실측 0.99~1.21ms/MP.
+    ScalarCfa,
+    /// CFA이고 블랙 레벨이 2D 패턴이다.
+    ///
+    /// 실측 1.49~2.00ms/MP — 스칼라의 **1.5~2배**다. 데모자이킹이 출력 화소마다
+    /// 이웃을 20여 번 읽고, 그 표본마다 패턴을 조회하기 때문이다.
+    PatternedCfa,
+}
+
+impl RenderCost {
+    /// 프레임 메타데이터에서 등급을 판정한다.
+    pub fn of(metadata: &RawMetadata) -> Self {
+        if !metadata.cfa.needs_demosaic() {
+            Self::Separated
+        } else if metadata.black_level.pattern.is_some() {
+            Self::PatternedCfa
+        } else {
+            Self::ScalarCfa
+        }
+    }
+
+    /// 출력 100만 화소당 예상 소요 시간 (ms).
+    pub fn ms_per_megapixel(self) -> f32 {
+        match self {
+            Self::Separated => 0.20,
+            Self::ScalarCfa => 1.21,
+            Self::PatternedCfa => 2.00,
+        }
+    }
+
+    /// 홀수 배율을 피해야 하는 등급인가.
+    ///
+    /// 홀수 배율의 대가는 CFA 자리별 분기가 워프 안에서 갈라지는 데서 온다. 데모자이킹을
+    /// 하지 않는 프레임에는 그 분기가 없으므로 홀수를 피할 이유도 없다.
+    pub fn avoids_odd_scales(self) -> bool {
+        self != Self::Separated
+    }
+
+    /// 주어진 시간 예산 안에 그릴 수 있는 출력 화소 수.
+    pub fn pixel_budget(self, budget_ms: f32) -> u32 {
+        let pixels = (budget_ms / self.ms_per_megapixel()) * 1_000_000.0;
+        pixels.clamp(1.0, u32::MAX as f32) as u32
+    }
+}
+
+/// 화면 표시용 축소 배율을 고른다.
+///
+/// [`scale_for_active_width`]와 목적이 다르다. 그쪽은 "출력이 이 폭을 넘지 않게"가
+/// 계약이고, 이쪽은 "이 폭의 화면을 채우는 가장 좋은 그림을 예산 안에 그린다"다.
+/// 두 가지가 다르다.
+///
+/// # 홀수 배율을 피한다
+///
+/// 홀수 배율은 짝수 배율보다 화소당 **약 3배** 비싸다. 출력 화소 n이 센서 화소
+/// `n × 배율`을 읽으므로, 배율이 짝수면 워크그룹의 모든 화소가 같은 CFA 자리에
+/// 떨어져 워프 전체가 같은 분기를 탄다. 홀수면 패리티가 번갈아 바뀌어 데모자이킹
+/// 분기가 워프 안에서 갈라지고 GPU가 양쪽을 모두 실행한다.
+///
+/// 실측에서 배율 2는 12.52MP를 12.3ms에, 배율 3은 그보다 작은 5.57MP를 15.7ms에
+/// 그렸다 — **큰 쪽이 더 빠르다**([phase0-benchmark
+/// §5.1](../../../docs/plan/phase0-benchmark.md)).
+///
+/// # 목표보다 크게 그려도 된다
+///
+/// 화면에 올릴 때 블릿이 뷰포트로 크기를 맞추므로, 목표보다 크게 그린 뒤 줄이는
+/// 것이 가능하다. 그래서 목표를 **덮는** 가장 싼 짝수 배율을 먼저 고른다. 목표보다
+/// 작게 그려 늘리는 것과 달리 세부를 잃지 않는다.
+///
+/// # 예산을 넘으면 작게 그린다
+///
+/// 덮는 배율이 [`DISPLAY_PIXEL_BUDGET`]을 넘으면 예산에 들어올 때까지 배율을
+/// 키운다(= 출력을 줄인다). 이때는 목표보다 작은 그림을 늘려 보여주게 되므로
+/// 부드러워지지만, 예산을 넘겨 슬라이더가 끊기는 것보다 낫다.
+///
+/// 유효 영역이 목표보다 작으면 1을 반환한다. 배율 1도 갈라짐을 피할 수 없지만
+/// 1:1로 보는 방법이 달리 없다.
+pub fn scale_for_display(
+    active_width: u32,
+    active_height: u32,
+    target_width: u32,
+    cost: RenderCost,
+    budget_ms: f32,
+) -> u32 {
+    if target_width == 0 || active_width <= target_width {
+        return 1;
+    }
+
+    let pixel_budget = u64::from(cost.pixel_budget(budget_ms));
+    // 데모자이킹이 없는 프레임은 홀수 배율의 대가가 없으므로 1씩 움직인다.
+    let step = if cost.avoids_odd_scales() { 2 } else { 1 };
+
+    // 목표를 덮는 가장 큰(=출력이 가장 작은) 배율.
+    let mut scale = active_width / target_width;
+    if cost.avoids_odd_scales() {
+        scale &= !1;
+    }
+    if scale == 0 {
+        // 목표를 덮을 수 있는 배율이 없다. 가장 큰 그림을 주는 배율이 최선이며,
+        // 목표보다 작게 나오는 것은 정상이다.
+        scale = step;
+    }
+
+    while output_pixels(active_width, active_height, scale) > pixel_budget {
+        scale += step;
+        // 배율이 유효 영역보다 커지면 출력이 1픽셀이 되어 더 줄일 것이 없다.
+        if scale >= active_width {
+            break;
+        }
+    }
+    scale
+}
+
+/// 주어진 배율에서의 출력 화소 수.
+///
+/// u64로 계산한다. 1억 화소급에서 u32 곱셈이 넘칠 수 있다.
+fn output_pixels(active_width: u32, active_height: u32, scale: u32) -> u64 {
+    let scale = scale.max(1);
+    u64::from(active_width / scale) * u64::from(active_height / scale)
+}
+
 /// 출력 영역을 타일로 나눈다.
 ///
 /// 반환 순서는 위에서 아래, 왼쪽에서 오른쪽이다. 순서를 고정하는 이유는 결과를
@@ -256,6 +396,178 @@ pub fn blit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 비용 등급이 실측 순서를 지켜야 한다.
+    ///
+    /// 값 자체는 측정에서 왔으므로 언제든 갱신될 수 있다. 하지만 순서가 뒤집히면
+    /// 판정 논리가 무의미해지므로 그것을 고정한다.
+    #[test]
+    fn cost_classes_keep_measured_ordering() {
+        let sep = RenderCost::Separated.ms_per_megapixel();
+        let scalar = RenderCost::ScalarCfa.ms_per_megapixel();
+        let patterned = RenderCost::PatternedCfa.ms_per_megapixel();
+        assert!(sep < scalar, "데모자이킹 없는 쪽이 싸야 한다");
+        assert!(scalar < patterned, "2D 블랙 패턴이 더 비싸야 한다");
+        // 실측에서 5배 이상 차이가 났다. 등급을 나눈 이유가 이 폭이다.
+        assert!(scalar / sep > 4.0);
+    }
+
+    /// 예산이 클수록 그릴 수 있는 화소가 많아야 한다.
+    #[test]
+    fn pixel_budget_grows_with_time_budget() {
+        let c = RenderCost::ScalarCfa;
+        assert!(c.pixel_budget(32.0) > c.pixel_budget(16.0));
+        // 16ms / 1.21ms/MP = 13.2MP.
+        let mp = c.pixel_budget(PREVIEW_BUDGET_MS) as f64 / 1e6;
+        assert!((mp - 13.2).abs() < 0.2, "{mp}MP");
+    }
+
+    /// 예산이 0이나 음수여도 패닉하거나 되돌아가지 않아야 한다.
+    #[test]
+    fn pixel_budget_handles_degenerate_input() {
+        assert_eq!(RenderCost::ScalarCfa.pixel_budget(0.0), 1);
+        assert_eq!(RenderCost::ScalarCfa.pixel_budget(-5.0), 1);
+    }
+
+    /// 데모자이킹이 없는 프레임에는 홀수 배율을 허용해야 한다.
+    ///
+    /// 홀수의 대가는 CFA 자리별 분기에서 오므로, 그 분기가 없으면 홀수를 피할 이유가
+    /// 없다. 피하면 쓸 수 있는 배율의 절반을 버리는 셈이다.
+    #[test]
+    fn separated_frames_may_use_odd_scales() {
+        // 4032x3024 linear DNG, 목표 1300px. 3으로 나누면 1344px로 목표를 덮는다.
+        let scale = scale_for_display(4032, 3024, 1300, RenderCost::Separated, PREVIEW_BUDGET_MS);
+        assert_eq!(
+            scale, 3,
+            "짝수만 고르면 배율 2(2016px)로 필요 이상 크게 그린다"
+        );
+    }
+
+    /// 2D 블랙 패턴 프레임은 같은 조건에서 더 작게 그려야 한다.
+    #[test]
+    fn patterned_black_level_gets_a_smaller_budget() {
+        // Leica SL2 47.1MP, 4K 목표. 배율 2는 11.8MP로 스칼라 예산에는 들지만
+        // 패턴 예산(8MP)에는 들지 않는다 — 실측 20.4ms로 예산을 넘었다.
+        let scalar = scale_for_display(8392, 5613, 3840, RenderCost::ScalarCfa, PREVIEW_BUDGET_MS);
+        let patterned = scale_for_display(
+            8392,
+            5613,
+            3840,
+            RenderCost::PatternedCfa,
+            PREVIEW_BUDGET_MS,
+        );
+        assert_eq!(scalar, 2);
+        assert!(
+            patterned > scalar,
+            "패턴 프레임이 더 작게 그려야 한다: {patterned} vs {scalar}"
+        );
+    }
+
+    /// 표시 배율은 홀수를 고르지 않아야 한다.
+    ///
+    /// 이것이 이 함수가 존재하는 이유다. 홀수 배율은 화소당 약 3배 비싸다.
+    #[test]
+    fn display_scale_is_never_odd_above_one() {
+        // 폭·목표를 넓게 훑어 홀수가 하나도 나오지 않는지 본다.
+        for width in [4000u32, 5220, 6744, 8272, 8660, 11656] {
+            let height = width * 2 / 3;
+            for target in [800u32, 1280, 1600, 1920, 2560, 2900, 3840] {
+                for cost in [RenderCost::ScalarCfa, RenderCost::PatternedCfa] {
+                    let scale = scale_for_display(width, height, target, cost, PREVIEW_BUDGET_MS);
+                    assert!(
+                        scale == 1 || scale.is_multiple_of(2),
+                        "{width}px 센서 / 목표 {target}px / {cost:?}에서 홀수 배율 {scale}"
+                    );
+                }
+                let scale = scale_for_display(
+                    width,
+                    height,
+                    target,
+                    RenderCost::ScalarCfa,
+                    PREVIEW_BUDGET_MS,
+                );
+                assert!(
+                    scale == 1 || scale.is_multiple_of(2),
+                    "{width}px 센서 / 목표 {target}px에서 홀수 배율 {scale}이 선택됐다"
+                );
+            }
+        }
+    }
+
+    /// 목표를 덮는 배율을 고를 수 있으면 덮어야 한다.
+    ///
+    /// 블릿이 줄여 주므로 크게 그리는 것이 손해가 아니다. 작게 그려 늘리면 세부를
+    /// 잃고 되돌릴 수 없다.
+    #[test]
+    fn display_scale_covers_the_target_when_budget_allows() {
+        // Sony ILCE-1 50.1MP, 4K 창.
+        let scale = scale_for_display(8660, 5784, 2900, RenderCost::ScalarCfa, PREVIEW_BUDGET_MS);
+        assert_eq!(scale, 2, "배율 2(4330px, 12.5MP)가 예산 안에 든다");
+        assert!(8660 / scale >= 2900, "출력이 목표를 덮어야 한다");
+    }
+
+    /// 예산을 넘으면 목표보다 작게라도 그려야 한다.
+    #[test]
+    fn display_scale_backs_off_when_over_budget() {
+        // 1.5억 화소 가상 센서. 배율 2로는 37MP가 되어 예산을 크게 넘는다.
+        let (w, h) = (15_000u32, 10_000u32);
+        let cost = RenderCost::ScalarCfa;
+        let scale = scale_for_display(w, h, 3840, cost, PREVIEW_BUDGET_MS);
+        let pixels = output_pixels(w, h, scale);
+        assert!(
+            pixels <= u64::from(cost.pixel_budget(PREVIEW_BUDGET_MS)),
+            "배율 {scale}의 출력 {pixels}화소가 예산을 넘는다"
+        );
+        assert!(scale.is_multiple_of(2), "물러날 때도 짝수여야 한다");
+    }
+
+    /// 유효 영역이 목표보다 작으면 확대하지 않는다.
+    #[test]
+    fn display_scale_is_one_when_sensor_is_smaller_than_target() {
+        let c = RenderCost::ScalarCfa;
+        assert_eq!(scale_for_display(1600, 1200, 3840, c, PREVIEW_BUDGET_MS), 1);
+        // 딱 같을 때도 축소하지 않는다.
+        assert_eq!(scale_for_display(3840, 2160, 3840, c, PREVIEW_BUDGET_MS), 1);
+    }
+
+    /// 목표가 유효 영역의 절반보다 크면 짝수로는 덮을 수 없다.
+    ///
+    /// 이때 배율 2가 최선이다 — 목표보다 작지만 홀수 배율 1은 더 비싸고, 그보다
+    /// 큰 짝수는 더 작아진다.
+    #[test]
+    fn display_scale_falls_back_to_two_when_no_even_scale_covers() {
+        // 5000px 센서에 목표 3000px. 배율 1은 덮지만 홀수고, 배율 2는 2500px다.
+        let scale = scale_for_display(5000, 3333, 3000, RenderCost::ScalarCfa, PREVIEW_BUDGET_MS);
+        assert_eq!(scale, 2);
+        assert!(
+            5000 / scale < 3000,
+            "이 경우는 목표를 덮지 못하는 것이 정상이다"
+        );
+    }
+
+    /// 목표가 0이어도 패닉하지 않아야 한다.
+    #[test]
+    fn display_scale_handles_zero_target() {
+        assert_eq!(
+            scale_for_display(8660, 5784, 0, RenderCost::ScalarCfa, PREVIEW_BUDGET_MS),
+            1
+        );
+    }
+
+    /// 예산이 0이면 무한 루프에 빠지지 않아야 한다.
+    #[test]
+    fn display_scale_terminates_with_zero_budget() {
+        let scale = scale_for_display(8660, 5784, 1600, RenderCost::ScalarCfa, 0.0);
+        assert!(scale >= 2, "배율 {scale}");
+    }
+
+    /// 출력 화소 수 계산이 1억 화소급에서 넘치지 않아야 한다.
+    #[test]
+    fn output_pixels_does_not_overflow() {
+        // 15000x10000 = 1.5억 화소. u32 곱셈이면 넘친다.
+        assert_eq!(output_pixels(15_000, 10_000, 1), 150_000_000);
+        assert_eq!(output_pixels(15_000, 10_000, 2), 7_500u64 * 5_000);
+    }
 
     /// 딱 나누어지는 영역은 균등한 타일로 쪼개져야 한다.
     #[test]

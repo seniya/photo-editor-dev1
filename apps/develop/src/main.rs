@@ -71,6 +71,12 @@ struct Args {
     highlights: f32,
     /// 출력 폭 상한. 초과하면 GPU에서 정수 배수로 축소해 처리한다.
     max_width: Option<u32>,
+    /// 화면 표시용 배율 정책으로 이 폭의 창을 채운다.
+    ///
+    /// `--max-width`와 계약이 다르다. 그쪽은 "이 폭을 넘기지 않는다"이고 이쪽은
+    /// "이 폭의 화면에 올릴 최선을 예산 안에 그린다"다. 홀수 배율을 피하고 목표를
+    /// 넘겨 그릴 수도 있다 — 근거는 [`photo_gpu::tiling::scale_for_display`].
+    display_target: Option<u32>,
     /// 지정하면 현상을 이 횟수만큼 반복해 지연 분포를 측정한다.
     bench_iterations: Option<u32>,
     /// 현상 후 편집 명세를 XMP 사이드카로 저장한다.
@@ -102,6 +108,7 @@ fn parse_args() -> Result<Args, String> {
     let mut shadows = 0.0f32;
     let mut highlights = 0.0f32;
     let mut max_width = None;
+    let mut display_target = None;
     let mut bench_iterations = None;
     let mut fast_preview = false;
     let mut preview = false;
@@ -155,6 +162,14 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| "픽셀 수를 숫자로 해석할 수 없습니다".to_string())?,
                 );
             }
+            "--display-target" => {
+                display_target = Some(
+                    it.next()
+                        .ok_or("--display-target 다음에 픽셀 수가 필요합니다")?
+                        .parse()
+                        .map_err(|_| "픽셀 수를 숫자로 해석할 수 없습니다".to_string())?,
+                );
+            }
             "--fast-preview" => fast_preview = true,
             "--preview" => preview = true,
             "--save-xmp" => save_xmp = true,
@@ -196,6 +211,7 @@ fn parse_args() -> Result<Args, String> {
         shadows,
         highlights,
         max_width,
+        display_target,
         bench_iterations,
         fast_preview,
         preview,
@@ -578,7 +594,7 @@ fn main() -> ExitCode {
         Err(msg) => {
             eprintln!("오류: {msg}\n");
             eprintln!(
-                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--shadows <-1~1>] [--highlights <-1~1>] [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]\n         [--fast-preview] [--preview]"
+                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--shadows <-1~1>] [--highlights <-1~1>] [--max-width <픽셀>] [--display-target <픽셀>]\n         [--bench <n>] [--save-xmp] [--load-xmp <파일>] [--fast-preview] [--preview]"
             );
             return ExitCode::FAILURE;
         }
@@ -673,9 +689,25 @@ fn main() -> ExitCode {
     //
     // 축소는 CPU가 아니라 GPU에서 한다. 처리량이 배율의 제곱만큼 줄어들어, 이것이
     // 다중 해상도 파이프라인의 실제 이득이다.
-    let scale = match args.max_width {
-        Some(max) => TilePlan::scale_for_max_width(&frame, max),
-        None => 1,
+    let scale = match (args.display_target, args.max_width) {
+        // 표시 정책이 지정되면 그것이 우선한다. 둘의 계약이 다르므로 섞지 않는다.
+        (Some(target), _) => {
+            let area = &frame.metadata.active_area;
+            let cost = photo_gpu::tiling::RenderCost::of(&frame.metadata);
+            println!(
+                "  비용 등급  : {cost:?} ({:.2}ms/MP)",
+                cost.ms_per_megapixel()
+            );
+            photo_gpu::tiling::scale_for_display(
+                area.width,
+                area.height,
+                target,
+                cost,
+                photo_gpu::tiling::PREVIEW_BUDGET_MS,
+            )
+        }
+        (None, Some(max)) => TilePlan::scale_for_max_width(&frame, max),
+        (None, None) => 1,
     };
     // 명령줄 값을 편집 명세에 넣어 검증·클램프를 한곳에서 받는다. 사이드카를 읽으면
     // 그 값이 명령줄을 대체한다 — 파일에 담긴 것이 사용자가 이전에 저장한 편집이다.
