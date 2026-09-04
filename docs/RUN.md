@@ -6,11 +6,25 @@
 
 ## 1. 세 줄 요약
 
+### Linux · macOS
+
 ```bash
-git pull                       # 최신 코드
+git pull
 ./scripts/build-libraw.sh      # RAW 디코더를 vendor/ 아래에 빌드 (첫 1회, 3~5분)
 cargo run --release -p studio --features libraw -- <RAW 파일 경로>
 ```
+
+### Windows (PowerShell)
+
+```powershell
+git pull
+powershell -ExecutionPolicy Bypass -File scripts\fetch-libraw.ps1
+cargo run --release -p studio --features libraw -- <RAW 파일 경로>
+```
+
+Windows는 **소스를 받아 두면 cargo가 직접 컴파일한다.** 첫 빌드는 LibRaw 79개 파일을
+컴파일하므로 2~5분 걸리고, 그 뒤로는 캐시된다. nmake나 Visual Studio 개발자
+프롬프트가 필요 없다 — Rust가 이미 요구하는 컴파일러를 그대로 쓴다.
 
 파일 경로를 빼고 실행해도 됩니다. 창에 RAW 파일을 **끌어다 놓거나** 왼쪽 패널의
 경로 칸에 입력하고 `열기`를 누르면 됩니다.
@@ -33,26 +47,28 @@ cargo run --release -p studio --features libraw -- <RAW 파일 경로>
 
 ## 2.1 어느 OS에서 되나
 
-| OS | 상태 |
-|---|---|
-| **Linux** | ✅ 확인됨 — GTX 1070 / Vulkan에서 이 문서의 모든 수치를 측정했습니다 |
-| **macOS** | ◑ 될 것으로 봅니다. `build-libraw.sh`가 autotools를 쓰고 wgpu가 Metal을 지원합니다. 실측하지 않았습니다 |
-| **Windows** | ⚠ **RAW를 열 수 없습니다** — 아래 참고 |
+| OS | 상태 | RAW 디코더 |
+|---|---|---|
+| **Linux** | ✅ 확인됨 — 이 문서의 모든 수치를 GTX 1070 / Vulkan에서 측정했습니다 | autotools (`build-libraw.sh`) |
+| **Windows** | ✅ CI가 매 커밋마다 빌드·동작을 확인합니다 | **소스 직접 컴파일** (`fetch-libraw.ps1`) |
+| **macOS** | ◑ 될 것으로 봅니다. 실측하지 않았습니다 | 둘 다 가능 |
 
-Windows에서 UI 자체는 뜹니다(wgpu가 D3D12를 씁니다. CI가 매 커밋마다 확인합니다).
-그런데 `build-libraw.sh`가 bash + autotools 스크립트라 Windows에서 돌지 않습니다.
-`--features libraw` 없이 빌드하면 창은 뜨지만 파일을 열 때 이렇게 나옵니다.
+### Windows에서의 차이 — 부동소수 DNG
 
-```
-LibRaw 백엔드 없이 빌드되었습니다. --features libraw로 빌드하세요.
-```
+Windows 경로는 zlib을 링크하지 않습니다. LibRaw에서 zlib은 **부동소수(deflate 압축)
+DNG**에만 쓰이며, 코퍼스 13개에 그 형식이 없어 **다른 12개 파일의 출력은 Linux 빌드와
+바이트 단위로 동일**합니다(실측 확인).
 
-Windows에서 쓰시려면 LibRaw를 따로 빌드해야 합니다. **`vcpkg install libraw`로
-받은 것을 그냥 쓰면 안 됩니다** — 우리 빌드 스크립트는 OpenMP와 RawSpeed가 꺼져
-있는지 실제로 검증하는데([ADR-0003](./adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)),
-기성 패키지는 그것이 켜져 있을 수 있고 그러면 배포 라이선스 상태가 바뀝니다.
+부동소수 DNG를 쓰실 일이 생기면 알려 주세요.
 
-집이 Windows라면 알려 주세요. MSYS2 기반 빌드 경로를 만들어 두겠습니다.
+### 라이선스는 구성으로 보장됩니다
+
+[ADR-0003](./adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)이 금지한 컴포넌트
+(RawSpeed, DNG SDK, GoPro SDK)는 모두 `USE_*` 매크로로 켜집니다. Windows 경로는 그
+매크로를 **정의하지 않으므로 켜질 방법이 없습니다.**
+
+`vcpkg install libraw`로 받은 것을 쓰면 안 되는 이유가 이것입니다 — 기성 패키지는
+그 컴포넌트가 켜져 있을 수 있고, 그러면 배포 라이선스 상태가 바뀝니다.
 
 ---
 
@@ -140,6 +156,13 @@ LibRaw 백엔드 없이 빌드되었습니다
 ```
 
 `--features libraw`를 빠뜨렸습니다.
+
+```
+LibRaw 소스를 찾을 수 없다: ...vendor/build/LibRaw-0.22.2
+```
+
+Windows에서 `fetch-libraw.ps1`을 먼저 실행하세요. 다른 곳에 풀어 두셨다면
+`LIBRAW_SRC_DIR` 환경 변수로 알려 주면 됩니다.
 
 Nikon Z8/Z9의 **High Efficiency** 파일은 LibRaw 0.22가 압축을 풀지 못해 열리지
 않습니다([근거](./plan/camera-matrix.md)). 같은 카메라의 무손실 압축 파일은 됩니다.

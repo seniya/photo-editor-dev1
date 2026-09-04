@@ -217,3 +217,126 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod vendored_build_tests {
+    use std::path::{Path, PathBuf};
+
+    /// LibRaw 소스 트리를 찾는다. 없으면 `None`이며 테스트는 건너뛴다.
+    fn src_dir() -> Option<PathBuf> {
+        if let Ok(dir) = std::env::var("LIBRAW_SRC_DIR") {
+            let p = PathBuf::from(dir);
+            return p.join("Makefile.am").is_file().then_some(p);
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.parent()?;
+        let p = root.join("vendor/build/LibRaw-0.22.2");
+        p.join("Makefile.am").is_file().then_some(p)
+    }
+
+    /// `build.rs`가 컴파일할 파일 목록. 그쪽의 규칙과 **같아야 한다.**
+    fn our_list(src: &Path) -> Vec<String> {
+        fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                if path.is_dir() {
+                    walk(&path, root, out);
+                } else if path.extension().is_some_and(|e| e == "cpp") {
+                    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    if name.ends_with("_ph.cpp") {
+                        continue;
+                    }
+                    if let Ok(rel) = path.strip_prefix(root) {
+                        out.push(rel.to_string_lossy().replace('\\', "/"));
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&src.join("src"), src, &mut out);
+        out.sort();
+        out
+    }
+
+    /// LibRaw의 `Makefile.am`이 밝힌 공식 목록.
+    fn upstream_list(src: &Path) -> Vec<String> {
+        let am = std::fs::read_to_string(src.join("Makefile.am")).expect("Makefile.am");
+        // `lib_libraw_a_SOURCES = ...` 블록은 빈 줄에서 끝난다. 줄 끝의 `\`로
+        // 이어지므로 블록을 통째로 잘라 경로만 골라낸다.
+        let start = am
+            .find("lib_libraw_a_SOURCES")
+            .expect("소스 목록 변수를 찾을 수 없다");
+        let block = &am[start..];
+        let end = block.find("\n\n").unwrap_or(block.len());
+        let mut out: Vec<String> = block[..end]
+            .split_whitespace()
+            // 줄 이음 백슬래시가 **공백 없이** 붙어 있는 줄이 있다 —
+            // `src/integration/rawspeed_glue.cpp\` 가 그렇다. 떼지 않으면 그 항목을
+            // 놓치고 "우리만 컴파일하는 파일"로 잘못 보고한다.
+            .map(|t| t.trim_end_matches('\\'))
+            .filter(|t| t.starts_with("src/") && t.ends_with(".cpp"))
+            .map(|t| t.to_string())
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// 우리가 컴파일하는 목록이 LibRaw의 공식 목록과 **정확히 같아야 한다.**
+    ///
+    /// ## 왜 이 테스트가 필요한가
+    ///
+    /// `build.rs`는 `src/` 아래의 `.cpp`를 훑고 `*_ph.cpp`만 뺀다. 그 규칙이 지금은
+    /// 상류와 일치하지만 **LibRaw 버전을 올리면 어긋날 수 있다.**
+    ///
+    /// 어긋나는 방향에 따라 증상이 다르다.
+    ///
+    /// - 우리가 **더 많이** 넣으면 심볼이 중복되어 링크가 깨진다. 시끄럽게 실패하므로
+    ///   그나마 낫다 — 실제로 `postprocessing_ph.cpp`가 `LibRaw::fuji_rotate()`를
+    ///   중복 정의해 이 규칙을 찾게 되었다
+    /// - 우리가 **더 적게** 넣으면 그 기능만 조용히 사라진다. 코퍼스에 그 카메라가
+    ///   없으면 아무도 모른다
+    ///
+    /// 두 번째가 위험하므로 목록 자체를 고정한다.
+    #[test]
+    fn vendored_source_list_matches_upstream() {
+        let Some(src) = src_dir() else {
+            // 소스가 없는 환경(피처 없이 빌드, 배포 tarball)에서는 검증할 것이 없다.
+            return;
+        };
+        let ours = our_list(&src);
+        let upstream = upstream_list(&src);
+
+        assert!(!upstream.is_empty(), "상류 목록을 읽지 못했다");
+
+        let missing: Vec<_> = upstream.iter().filter(|f| !ours.contains(f)).collect();
+        let extra: Vec<_> = ours.iter().filter(|f| !upstream.contains(f)).collect();
+
+        assert!(
+            missing.is_empty(),
+            "상류가 컴파일하는데 우리가 빠뜨린 파일 (기능이 조용히 사라진다): {missing:?}"
+        );
+        assert!(
+            extra.is_empty(),
+            "우리만 컴파일하는 파일 (심볼 중복으로 링크가 깨진다): {extra:?}"
+        );
+        assert_eq!(ours.len(), upstream.len());
+    }
+
+    /// 상류 목록에 `*_ph.cpp`가 없다는 사실을 고정한다.
+    ///
+    /// 우리 제외 규칙이 이 사실에 기대고 있다. 상류가 그것을 포함하도록 바뀌면
+    /// 규칙 자체를 다시 생각해야 한다.
+    #[test]
+    fn upstream_excludes_placeholder_files() {
+        let Some(src) = src_dir() else { return };
+        let upstream = upstream_list(&src);
+        let placeholders: Vec<_> = upstream.iter().filter(|f| f.ends_with("_ph.cpp")).collect();
+        assert!(
+            placeholders.is_empty(),
+            "상류가 플레이스홀더를 포함하기 시작했다: {placeholders:?}"
+        );
+    }
+}

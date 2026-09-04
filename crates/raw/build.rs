@@ -24,6 +24,125 @@ fn libraw_install_dir() -> std::path::PathBuf {
         .join("vendor/libraw-install")
 }
 
+/// LibRaw 소스 트리를 찾는다.
+///
+/// 우선순위는 `LIBRAW_SRC_DIR` 환경 변수, 그다음 저장소의 기본 위치다.
+#[cfg(feature = "libraw")]
+fn libraw_src_dir() -> std::path::PathBuf {
+    if let Ok(dir) = std::env::var("LIBRAW_SRC_DIR") {
+        println!("cargo:rerun-if-env-changed=LIBRAW_SRC_DIR");
+        return std::path::PathBuf::from(dir);
+    }
+    let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    manifest
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("워크스페이스 루트를 찾을 수 없다")
+        .join(format!("vendor/build/LibRaw-{LIBRAW_VERSION}"))
+}
+
+/// 함께 쓰는 LibRaw 버전. 소스 디렉터리 이름과 스크립트의 값이 같아야 한다.
+#[cfg(feature = "libraw")]
+const LIBRAW_VERSION: &str = "0.22.2";
+
+/// 디렉터리 아래의 `.cpp` 파일을 모두 모은다.
+#[cfg(feature = "libraw")]
+fn collect_cpp(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    // 파일 목록의 순서를 고정한다. 순서가 흔들리면 재빌드가 불필요하게 일어난다.
+    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_cpp(&path, out);
+        } else if path.extension().is_some_and(|e| e == "cpp") {
+            // `*_ph.cpp`는 **플레이스홀더**다. GPL 데모자이킹 팩을 함께 빌드할 때
+            // 쓰이는 대체 구현이며, 정규 파일과 같은 심볼을 정의한다. 함께 넣으면
+            // `LibRaw::fuji_rotate()` 같은 심볼이 중복되어 링크가 깨진다.
+            //
+            // LibRaw의 `Makefile.am`도 이 셋을 빼고 79개만 컴파일한다. 우리 목록이
+            // 상류와 정확히 일치하는지는 테스트가 확인한다.
+            if path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().ends_with("_ph.cpp"))
+            {
+                continue;
+            }
+            out.push(path);
+        }
+    }
+}
+
+/// LibRaw를 소스에서 직접 컴파일한다.
+///
+/// ## 왜 이 경로가 필요한가
+///
+/// `scripts/build-libraw.sh`는 bash + autotools다. **Windows에서 돌지 않는다.**
+/// LibRaw가 함께 주는 `Makefile.msvc`는 nmake와 Visual Studio 개발자 프롬프트를
+/// 요구하고, 산출물 이름과 pkg-config 파일이 유닉스 빌드와 다르다.
+///
+/// 그래서 외부 빌드 시스템을 아예 쓰지 않는다. `cc` 크레이트는 Rust가 이미 요구하는
+/// 컴파일러를 그대로 쓰므로 **Windows·Linux·macOS가 같은 경로**를 탄다.
+///
+/// ## 라이선스가 구성으로 보장된다
+///
+/// [ADR-0003](../../docs/adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)이 금지한
+/// 컴포넌트(RawSpeed, DNG SDK, GoPro SDK)는 모두 `USE_*` 매크로로 켜진다. 여기서는
+/// **그 매크로를 정의하지 않으므로** 켜질 방법이 없다. autotools 경로는 빌드 후
+/// `capabilities()`를 읽어 검증했지만, 이쪽은 애초에 켤 수단이 없다.
+///
+/// `src/integration/` 아래의 글루 코드는 그 매크로가 없으면 빈 파일로 컴파일된다.
+///
+/// ## zlib은 넣지 않는다
+///
+/// LibRaw에서 zlib은 **부동소수 DNG**(deflate 압축)에만 쓰인다 —
+/// `src/decoders/fp_dng.cpp`와 `utils_libraw.cpp` 두 곳뿐이다. 코퍼스 13개에 그
+/// 형식이 없으므로 코퍼스 전체의 동작은 유닉스 빌드와 같다. 의존성을 하나 줄이는
+/// 대가로 부동소수 DNG를 잃는다.
+#[cfg(feature = "libraw")]
+fn compile_libraw_from_source(src: &std::path::Path) {
+    let mut files = Vec::new();
+    collect_cpp(&src.join("src"), &mut files);
+    assert!(
+        !files.is_empty(),
+        "LibRaw 소스를 찾을 수 없다: {}\n\
+         Windows: powershell -ExecutionPolicy Bypass -File scripts\\fetch-libraw.ps1\n\
+         그 외  : ./scripts/build-libraw.sh (또는 LIBRAW_SRC_DIR 지정)",
+        src.display()
+    );
+
+    println!("cargo:rerun-if-changed={}", src.join("src").display());
+
+    let mut build = cc::Build::new();
+    build
+        .cpp(true)
+        .std("c++17")
+        .include(src)
+        // 정적 링크. 이것이 없으면 Windows에서 심볼에 dllimport가 붙어 링크가 깨진다.
+        .define("LIBRAW_NODLL", None)
+        // `LIBRAW_NOTHREADS`를 **정의하지 않는다.** 그것이 스레드 안전 변형이다 —
+        // 상류의 `libraw_r`가 그 매크로 없이 빌드되고, 우리 파이프라인은 테스트
+        // 하네스와 장차 병렬 임포트에서 여러 스레드가 디코더를 쓴다.
+        //
+        // Foveon(X3F) 지원. `scripts/build-libraw.sh`가 configure에 넘기는 것과
+        // 같은 값이며, **없으면 Sigma 파일이 "지원하지 않는 형식"으로 거부된다** —
+        // 실측에서 코퍼스 12개 중 이 파일만 실패해 발견했다. 카메라 수도
+        // 1274에서 1258로 줄어든다.
+        .define("USE_X3FTOOLS", None)
+        // LibRaw는 경고가 많고 우리가 고칠 코드가 아니다.
+        .warnings(false)
+        .files(&files);
+
+    build.compile("raw_vendored");
+    println!(
+        "cargo:warning=LibRaw {LIBRAW_VERSION}를 소스에서 컴파일했습니다 ({}개 파일). \
+              금지 컴포넌트는 매크로를 정의하지 않아 켜질 수 없습니다.",
+        files.len()
+    );
+}
+
 #[cfg(feature = "libraw")]
 fn main() {
     println!("cargo:rerun-if-changed=csrc/libraw_shim.cpp");
@@ -32,6 +151,42 @@ fn main() {
     let install = libraw_install_dir();
     let include = install.join("include");
     let lib = install.join("lib");
+
+    // 설치본 디렉터리를 감시한다. 이것이 없으면 `build-libraw.sh`를 나중에 돌려도
+    // cargo가 빌드 스크립트를 다시 실행하지 않아 소스 컴파일 경로에 머문다.
+    println!("cargo:rerun-if-changed={}", lib.display());
+
+    // 미리 빌드된 설치본이 없으면 소스에서 직접 컴파일한다.
+    //
+    // 순서가 중요하다. 유닉스에서 이미 검증된 autotools 산출물이 있으면 그것을
+    // 쓴다 — CI와 개발 머신의 동작을 바꾸지 않기 위해서다. 없을 때만 새 경로를 탄다.
+    let prebuilt = lib.join("libraw_r.a").exists()
+        || lib.join("raw_r.lib").exists()
+        || lib.join("libraw.a").exists()
+        || lib.join("raw.lib").exists();
+
+    if !prebuilt {
+        let src = libraw_src_dir();
+        compile_libraw_from_source(&src);
+
+        cc::Build::new()
+            .cpp(true)
+            .std("c++17")
+            .file("csrc/libraw_shim.cpp")
+            .include("csrc")
+            .include(&src)
+            .warnings(true)
+            .compile("libraw_shim");
+
+        // C++ 표준 라이브러리. MSVC는 자동으로 링크한다.
+        let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+        match target.as_str() {
+            "macos" | "ios" => println!("cargo:rustc-link-lib=c++"),
+            "windows" => {}
+            _ => println!("cargo:rustc-link-lib=stdc++"),
+        }
+        return;
+    }
 
     // 스레드 안전 변형(libraw_r)을 우선한다.
     //

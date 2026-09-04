@@ -110,6 +110,62 @@ jobs:
       - name: raw_dump 빌드
         run: cargo build -p raw_dump --features libraw --release
 
+  # Windows에서 LibRaw 백엔드가 실제로 빌드·동작하는지 검증한다.
+  #
+  # `scripts/build-libraw.sh`는 bash + autotools라 Windows에서 돌지 않는다. 그래서
+  # `build.rs`가 소스를 직접 컴파일하는 경로를 만들었고(ADR-0011 참고 / `build.rs`의
+  # `compile_libraw_from_source`), **개발 머신이 Linux이므로 그 경로의 Windows
+  # 동작은 이 잡에서만 검증된다.**
+  #
+  # 라이선스 준수는 유닉스 잡과 검증 방식이 다르다. 그쪽은 빌드 후
+  # `capabilities()`를 읽어 확인하지만, 이쪽은 금지 컴포넌트를 켜는 `USE_*` 매크로를
+  # 애초에 정의하지 않으므로 켜질 수단이 없다.
+  libraw-windows:
+    name: LibRaw 백엔드 (Windows / 소스 컴파일)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: 툴체인 설치 (rust-toolchain.toml 기준)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: libraw-windows
+      - name: LibRaw 소스 캐시
+        id: libraw-src-cache
+        uses: actions/cache@v4
+        with:
+          path: vendor/build
+          key: libraw-src-${{ hashFiles('scripts/fetch-libraw.ps1') }}
+      - name: LibRaw 소스 받기
+        if: steps.libraw-src-cache.outputs.cache-hit != 'true'
+        run: powershell -ExecutionPolicy Bypass -File scripts/fetch-libraw.ps1
+      - name: clippy (libraw 피처)
+        run: |
+          cargo clippy -p photo-raw --features libraw --all-targets -- -D warnings
+          cargo clippy -p raw_dump --features libraw --all-targets -- -D warnings
+      - name: 테스트 (libraw 피처)
+        # 소스 목록이 상류와 어긋나지 않는지도 여기서 확인된다
+        # (vendored_source_list_matches_upstream).
+        run: cargo test -p photo-raw --features libraw
+      - name: 앱 빌드 (studio 포함)
+        run: cargo build -p raw_dump -p studio --features libraw --release
+      - name: raw_dump이 실제로 도는지 확인
+        # RAW 파일 없이도 백엔드 초기화와 버전 조회는 된다. 링크가 끝났고 LibRaw가
+        # 실제로 호출된다는 증거다.
+        #
+        # 인자가 없으면 사용법을 내고 종료 코드 1을 주므로, 코드가 아니라
+        # **출력에 버전 문자열이 있는지**로 판정한다.
+        run: |
+          $out = & ./target/release/raw_dump.exe 2>&1 | Out-String
+          Write-Host $out
+          if ($out -notmatch 'LibRaw 0\.22\.2') {
+            throw "LibRaw 버전 문자열이 출력에 없습니다 — 백엔드가 링크되지 않았을 수 있습니다."
+          }
+          if ($out -notmatch '카메라 1274종') {
+            throw "카메라 수가 1274가 아닙니다. 소스 목록이나 USE_X3FTOOLS 정의를 확인하세요."
+          }
+        shell: pwsh
+
   # GPU 파이프라인 실행 테스트.
   #
   # 기본 잡의 `cargo test`는 어댑터가 없으면 테스트가 스스로 건너뛰므로, 셰이더가
