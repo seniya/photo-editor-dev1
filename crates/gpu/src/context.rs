@@ -218,7 +218,10 @@ impl GpuContext {
         // 준비가 실제로 끝날 때까지 기다린다. 기다리지 않으면 비용이 첫 업로드로
         // 다시 넘어가 옮긴 의미가 없어진다. 실패해도 워밍업은 최적화일 뿐이므로
         // 무시한다.
-        let _ = self.device.poll(wgpu::PollType::Wait);
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
     }
 
     /// wgpu 인스턴스.

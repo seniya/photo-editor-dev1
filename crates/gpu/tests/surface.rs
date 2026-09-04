@@ -124,7 +124,12 @@ fn read_texture(ctx: &GpuContext, texture: &wgpu::Texture) -> Vec<u8> {
     slice.map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    device.poll(wgpu::PollType::Wait).expect("GPU 대기");
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .expect("GPU 대기");
     rx.recv().expect("결과 수신").expect("버퍼 매핑");
 
     let mapped = slice.get_mapped_range();

@@ -1,0 +1,23 @@
+[package]
+name = "studio"
+description = "RAW 열기 → 보정 → 내보내기를 완주하는 최소 UI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+libraw = ["photo-raw/libraw"]
+
+[dependencies]
+photo-core.workspace = true
+photo-gpu.workspace = true
+photo-raw.workspace = true
+egui = "0.33"
+egui-wgpu = "0.33"
+egui-winit = { version = "0.33", default-features = false }
+winit = "0.30"
+wgpu = { version = "27", default-features = false }
+png = "0.18"

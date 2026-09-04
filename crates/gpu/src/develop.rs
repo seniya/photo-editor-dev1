@@ -905,7 +905,10 @@ impl DevelopPipeline {
         // 프레임당 동기화 한 번. 측정을 정직하게 하려면 GPU가 실제로 끝난 시점을
         // 기다려야 한다. 기다리지 않으면 제출에 걸린 CPU 시간만 재게 된다.
         device
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
             .map_err(|e| GpuError::DeviceUnavailable(format!("GPU 대기 실패: {e:?}")))?;
 
         Ok(())
@@ -982,7 +985,10 @@ impl DevelopPipeline {
             receivers.push(rx);
         }
         device
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
             .map_err(|e| GpuError::DeviceUnavailable(format!("GPU 대기 실패: {e:?}")))?;
 
         let mut out = Vec::with_capacity(staging.len());

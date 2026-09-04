@@ -18,4 +18,4 @@ photo-gpu.workspace = true
 photo-raw.workspace = true
 # 창과 입력. wgpu 26이 쓰는 raw-window-handle 0.6과 호환되는 계열이다.
 winit = "0.30"
-wgpu = { version = "26", default-features = false }
+wgpu = { version = "27", default-features = false }

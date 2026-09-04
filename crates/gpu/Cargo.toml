@@ -11,6 +11,6 @@ publish.workspace = true
 photo-core.workspace = true
 # 헤드리스 GPU 컨텍스트와 셰이더 실행. 창(surface)을 쓰지 않으므로 윈도잉
 # 라이브러리는 필요하지 않다 — ADR-0005의 오프스크린 전략.
-wgpu = { version = "26", default-features = false, features = ["wgsl", "vulkan", "gles", "dx12", "metal"] }
+wgpu = { version = "27", default-features = false, features = ["wgsl", "vulkan", "gles", "dx12", "metal"] }
 # wgpu의 비동기 API를 동기 코드에서 쓰기 위한 최소 executor.
 pollster = "0.4"

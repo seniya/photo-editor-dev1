@@ -33,7 +33,7 @@ pub use context::{AdapterClass, GpuContext, GpuError, REQUIRE_GPU_ENV};
 pub use develop::{
     DevelopParams, DevelopPipeline, DevelopTargets, OUTPUT_FORMAT, SensorUpload, Tile,
 };
-pub use surface::{BlitPipeline, SurfaceSetup, choose_surface_setup};
+pub use surface::{BlitFit, BlitPipeline, SurfaceSetup, choose_surface_setup};
 pub use tiling::TilePlan;
 
 /// 파이프라인이 처리하는 해상도 계층.

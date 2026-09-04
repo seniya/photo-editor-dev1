@@ -21,6 +21,12 @@ pub struct SurfaceSetup {
     pub present_mode: wgpu::PresentMode,
 }
 
+/// 현상 결과를 대상 사각형에 맞출 때 쓰는 정보.
+///
+/// `(총 출력 크기, 대상 사각형 (x, y, 폭, 높이))`이다. 대상 사각형만으로는 부족하다 —
+/// 타일 좌표를 비율로 옮기려면 전체 출력 크기를 알아야 한다.
+pub type BlitFit = ((u32, u32), (f32, f32, f32, f32));
+
 /// 서피스 설정을 고른다.
 ///
 /// ## 왜 sRGB 포맷을 피하는가 — 조용한 이중 적용
@@ -201,6 +207,34 @@ impl BlitPipeline {
         dest_size: (u32, u32),
         placements: &[(u32, u32)],
     ) -> Result<(), GpuError> {
+        self.draw_scaled(ctx, targets, dest_view, dest_size, placements, None, true)
+    }
+
+    /// 현상 결과를 대상의 지정 사각형에 **맞춰** 그린다.
+    ///
+    /// `fit`이 `Some((총출력크기, 대상사각형))`이면 타일을 그 사각형에 비례 배치한다.
+    /// `None`이면 1:1로 그린다.
+    ///
+    /// ## 이음선을 만들지 않는 방법
+    ///
+    /// 배율이 정수가 아니면 타일 경계가 화소 사이에 놓인다. 각 타일의 폭을
+    /// `round(폭 × 배율)`로 계산하면 인접 타일의 경계가 어긋나 한 줄이 비거나 겹친다.
+    ///
+    /// 그래서 **경계 좌표를 먼저 반올림하고 폭을 그 차이로 정한다.** 타일 n의 오른쪽
+    /// 경계와 타일 n+1의 왼쪽 경계가 같은 식에서 나오므로 정확히 맞물린다.
+    ///
+    /// `clear`가 참이면 대상을 지운다. 사각형 밖에 이전 프레임이 남는 것을 막는다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_scaled(
+        &self,
+        ctx: &GpuContext,
+        targets: &DevelopTargets,
+        dest_view: &wgpu::TextureView,
+        dest_size: (u32, u32),
+        placements: &[(u32, u32)],
+        fit: Option<BlitFit>,
+        clear: bool,
+    ) -> Result<(), GpuError> {
         if placements.len() != targets.tile_count() {
             return Err(GpuError::DeviceUnavailable(format!(
                 "타일 수({})와 배치 좌표 수({})가 다릅니다",
@@ -256,10 +290,21 @@ impl BlitPipeline {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        // 타일이 대상을 전부 덮으므로 지울 필요가 없다. Load가 Clear보다
-                        // 싸고, 덮이지 않는 부분이 생기면 이전 프레임이 남는 것이
-                        // 검은 띠보다 눈에 잘 띈다.
-                        load: wgpu::LoadOp::Load,
+                        // 1:1로 그릴 때는 타일이 대상을 전부 덮으므로 지울 필요가 없다.
+                        // Load가 Clear보다 싸고, 덮이지 않는 부분이 생기면 이전
+                        // 프레임이 남는 것이 검은 띠보다 눈에 잘 띈다.
+                        //
+                        // 사각형에 맞춰 그릴 때는 사각형 밖이 남으므로 지운다.
+                        load: if clear {
+                            wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.05,
+                                g: 0.05,
+                                b: 0.06,
+                                a: 1.0,
+                            })
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -270,18 +315,35 @@ impl BlitPipeline {
             pass.set_pipeline(&self.pipeline);
 
             for (slot, &(dx, dy)) in slots.iter().zip(placements) {
+                let (vx, vy, vw, vh) = match fit {
+                    Some(((src_w, src_h), (rx, ry, rw, rh))) => {
+                        if src_w == 0 || src_h == 0 {
+                            continue;
+                        }
+                        let sx = rw / src_w as f32;
+                        let sy = rh / src_h as f32;
+                        // 경계를 먼저 반올림한다. 인접 타일이 같은 식을 쓰므로 맞물린다.
+                        let x0 = (rx + dx as f32 * sx).round();
+                        let x1 = (rx + (dx + slot.width) as f32 * sx).round();
+                        let y0 = (ry + dy as f32 * sy).round();
+                        let y1 = (ry + (dy + slot.height) as f32 * sy).round();
+                        (x0, y0, x1 - x0, y1 - y0)
+                    }
+                    None => (dx as f32, dy as f32, slot.width as f32, slot.height as f32),
+                };
+
                 // 대상 밖으로 나가는 타일은 건너뛴다. 창 크기가 바뀌는 도중에는 계획과
                 // 서피스 크기가 한 프레임 어긋날 수 있다.
-                if dx >= dest_w || dy >= dest_h {
+                if vx < 0.0 || vy < 0.0 || vx >= dest_w as f32 || vy >= dest_h as f32 {
                     continue;
                 }
-                let vw = slot.width.min(dest_w - dx);
-                let vh = slot.height.min(dest_h - dy);
-                if vw == 0 || vh == 0 {
+                let vw = vw.min(dest_w as f32 - vx);
+                let vh = vh.min(dest_h as f32 - vy);
+                if vw < 1.0 || vh < 1.0 {
                     continue;
                 }
 
-                pass.set_viewport(dx as f32, dy as f32, vw as f32, vh as f32, 0.0, 1.0);
+                pass.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
                 pass.set_bind_group(0, &slot.group, &[]);
                 pass.draw(0..3, 0..1);
             }
