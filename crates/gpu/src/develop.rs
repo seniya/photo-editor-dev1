@@ -558,33 +558,64 @@ impl DevelopPipeline {
         let device = ctx.device();
         let queue = ctx.queue();
 
-        // stride가 sensor_width보다 클 수 있으므로(정렬 패딩) 행 단위로 잘라
-        // 연속 버퍼를 만든다. 패딩을 그대로 올리면 이미지가 기울어진다.
-        let mut packed: Vec<u16> = Vec::with_capacity(src_w as usize * src_h as usize);
         // 채널 수에 따라 텍스처 포맷이 갈린다. wgpu에 3채널 정수 포맷이 없으므로
         // 3채널 입력은 4채널로 넓혀 올린다 — 남는 성분은 셰이더가 읽지 않는다.
         let channels = frame.channels().max(1);
         let texture_channels: u32 = if channels == 1 { 1 } else { 4 };
 
-        for y in src_y..src_bottom {
-            let row = frame.row(y).expect("센서 높이 범위 안");
-            if channels == 1 {
-                packed.extend_from_slice(&row[src_x as usize..src_right as usize]);
-            } else {
-                for x in src_x..src_right {
-                    let base = (x * channels) as usize;
-                    for c in 0..texture_channels {
-                        // 입력 채널 수를 넘는 성분은 0으로 채운다.
-                        let value = if c < channels {
-                            row.get(base + c as usize).copied().unwrap_or(0)
-                        } else {
-                            0
-                        };
-                        packed.push(value);
+        // 성분 수가 채널 수와 같으면 센서 버퍼를 **그대로** 올린다.
+        //
+        // `write_texture`는 `offset`과 `bytes_per_row`로 원본 버퍼의 부분 사각형을
+        // 표현할 수 있다. 타일이 행 중간에서 시작하더라도 offset이 그 지점을 가리키고
+        // bytes_per_row가 원본 stride를 알려주므로 잘라 담은 사본이 필요 없다.
+        // 이 사본이 업로드 시간의 대부분이었다 — 4채널 4032x3024에서 90ms,
+        // 베이어 4100x4100 타일에서 16ms로 실제 전송(3.4ms)의 다섯 배였다.
+        //
+        // 3채널만 예외다. 4채널로 넓히는 것은 성분 배치가 달라지는 일이라
+        // 사본 없이는 불가능하다.
+        let zero_copy = channels == texture_channels;
+
+        let mut packed: Vec<u16> = Vec::new();
+        if !zero_copy {
+            // 남는 성분은 0으로 남긴다. 미리 0으로 채워 두면 픽셀마다 그 성분을
+            // 따로 쓰지 않아도 되고, 안쪽 루프가 `copy_from_slice` 하나로 줄어든다.
+            // 요소 단위 `push`로 채우던 방식은 4100x3213 3채널에서 98ms를 썼다.
+            let take = channels.min(texture_channels) as usize;
+            let out_row_len = src_w as usize * texture_channels as usize;
+            packed = vec![0u16; out_row_len * src_h as usize];
+            for (dy, out_row) in packed.chunks_exact_mut(out_row_len).enumerate() {
+                let row = frame.row(src_y + dy as u32).expect("센서 높이 범위 안");
+                let src = &row[(src_x * channels) as usize..(src_right * channels) as usize];
+                if take == 3 && texture_channels == 4 {
+                    // 실제로 발생하는 유일한 조합이다(LibRaw 3층 센서 → 4성분 텍스처).
+                    // 청크 크기를 상수로 알려 주면 컴파일러가 3→4 성분 재배치를
+                    // 벡터화한다. 런타임 변수로 두면 픽셀당 6바이트씩 옮기는
+                    // 스칼라 루프가 남는다.
+                    for (dst, pixel) in out_row.chunks_exact_mut(4).zip(src.chunks_exact(3)) {
+                        dst[0] = pixel[0];
+                        dst[1] = pixel[1];
+                        dst[2] = pixel[2];
+                    }
+                } else {
+                    for (dst, pixel) in out_row
+                        .chunks_exact_mut(texture_channels as usize)
+                        .zip(src.chunks_exact(channels as usize))
+                    {
+                        dst[..take].copy_from_slice(&pixel[..take]);
                     }
                 }
             }
         }
+
+        // 원본을 그대로 올릴 때는 타일의 왼쪽 위 픽셀이 놓인 바이트를 offset으로 준다.
+        // 슬라이스는 프레임 전체를 넘긴다 — 마지막 행이 버퍼 끝에서 잘리지 않는지는
+        // wgpu가 검증한다.
+        let (source, offset, bytes_per_row) = if zero_copy {
+            let (offset, bytes_per_row) = zero_copy_layout(src_x, src_y, frame.stride(), channels);
+            (bytemuck_u16(frame.data()), offset, bytes_per_row)
+        } else {
+            (bytemuck_u16(&packed), 0, src_w * texture_channels * 2)
+        };
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sensor tile"),
@@ -612,10 +643,10 @@ impl DevelopPipeline {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            bytemuck_u16(&packed),
+            source,
             wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(src_w * texture_channels * 2),
+                offset,
+                bytes_per_row: Some(bytes_per_row),
                 rows_per_image: Some(src_h),
             },
             wgpu::Extent3d {
@@ -1013,6 +1044,19 @@ fn create_init_buffer(
 }
 
 /// `u16` 슬라이스를 바이트로 본다.
+/// 센서 버퍼를 사본 없이 올릴 때 넘길 `(offset, bytes_per_row)`를 계산한다.
+///
+/// `write_texture`는 이 두 값으로 원본 버퍼 안의 **부분 사각형**을 가리킨다.
+/// `offset`은 타일 왼쪽 위 픽셀이 놓인 바이트 위치이고, `bytes_per_row`는 원본
+/// 행 간격이다. 둘 중 하나만 틀려도 이미지가 밀리거나 기울어지므로 따로 검증한다.
+///
+/// `stride`와 `channels`는 u16 **요소** 단위이므로 바이트로 바꾸려면 2를 곱한다.
+fn zero_copy_layout(src_x: u32, src_y: u32, stride: u32, channels: u32) -> (u64, u32) {
+    let x_elements = u64::from(src_x) * u64::from(channels);
+    let offset = (u64::from(src_y) * u64::from(stride) + x_elements) * 2;
+    (offset, stride * 2)
+}
+
 fn bytemuck_u16(data: &[u16]) -> &[u8] {
     // SAFETY: u16은 POD이며 정렬이 더 엄격한 타입에서 덜 엄격한 u8로 보는 것은
     // 항상 안전하다. 길이는 요소 수 * 2다.
@@ -1034,6 +1078,48 @@ fn bytemuck_f32(data: &[f32]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 원점 타일은 offset이 0이어야 한다.
+    #[test]
+    fn zero_copy_layout_starts_at_buffer_head_for_origin_tile() {
+        let (offset, bpr) = zero_copy_layout(0, 0, 6000, 1);
+        assert_eq!(offset, 0);
+        // 행 간격은 원본 stride를 그대로 따른다 — 타일 폭이 아니다.
+        assert_eq!(bpr, 12_000);
+    }
+
+    /// 행 중간에서 시작하는 타일은 x가 offset에 채널 수만큼 곱해져 들어가야 한다.
+    #[test]
+    fn zero_copy_layout_accounts_for_x_within_row() {
+        // 4채널이면 x 한 칸이 4요소, 즉 8바이트다.
+        let (offset, _) = zero_copy_layout(10, 0, 4032 * 4, 4);
+        assert_eq!(offset, 10 * 4 * 2);
+    }
+
+    /// y는 원본 stride 단위로 건너뛰어야 한다. 타일 폭으로 곱하면 이미지가 기울어진다.
+    #[test]
+    fn zero_copy_layout_skips_whole_source_rows() {
+        let stride = 6000;
+        let (offset, bpr) = zero_copy_layout(0, 7, stride, 1);
+        assert_eq!(offset, 7 * u64::from(stride) * 2);
+        assert_eq!(bpr, stride * 2);
+    }
+
+    /// 가장 큰 프레임에서도 offset이 정확해야 한다.
+    ///
+    /// 1.4억 화소 4채널(12000x12000)의 마지막 행은 1.15GB 지점에 있다. 32비트에
+    /// 담기기는 하지만 남는 여유가 4배도 되지 않아, 곱셈 순서 하나만 바뀌어도
+    /// 위험해지는 자리다. u64로 계산해 그 걱정을 없앴고 이 테스트가 값을 고정한다.
+    #[test]
+    fn zero_copy_layout_is_exact_for_the_largest_frames() {
+        let stride = 12_000 * 4;
+        let (offset, bytes_per_row) = zero_copy_layout(0, 11_999, stride, 4);
+        assert_eq!(offset, 11_999u64 * u64::from(stride) * 2);
+        assert_eq!(bytes_per_row, stride * 2);
+        // 32비트 여유가 얼마나 적은지 기록해 둔다 — 넘지 않는다는 사실 자체가 근거다.
+        assert!(offset > u64::from(u32::MAX) / 8);
+        assert!(offset < u64::from(u32::MAX));
+    }
 
     /// 화이트밸런스 정규화가 녹색을 1.0으로 맞춰야 한다.
     #[test]

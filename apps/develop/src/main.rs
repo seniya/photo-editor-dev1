@@ -625,18 +625,22 @@ fn main() -> ExitCode {
     );
 
     // ── RAW 디코딩 ────────────────────────────────────────────────────
+    //
+    // 큐 워밍업을 디코딩과 겹친다. 디코딩은 CPU만 쓰고 워밍업은 드라이버를
+    // 기다리는 일이므로, 겹쳐 두면 첫 업로드의 일회성 34ms가 디코딩 시간
+    // 안에 묻혀 사라진다. 왜 34ms인지는 [`GpuContext::warm_up`]에 있다.
     let decode_start = Instant::now();
-    let mut file = match LibRawFile::open(&args.input) {
+    let decoded = std::thread::scope(|scope| {
+        scope.spawn(|| ctx.warm_up());
+        let mut file = LibRawFile::open(&args.input)
+            .map_err(|e| format!("{}: 열기 실패 — {e}", args.input.display()))?;
+        file.unpack()
+            .map_err(|e| format!("{}: 언팩 실패 — {e}", args.input.display()))
+    });
+    let frame = match decoded {
         Ok(f) => f,
-        Err(e) => {
-            eprintln!("{}: 열기 실패 — {e}", args.input.display());
-            return ExitCode::FAILURE;
-        }
-    };
-    let frame = match file.unpack() {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("{}: 언팩 실패 — {e}", args.input.display());
+        Err(msg) => {
+            eprintln!("{msg}");
             return ExitCode::FAILURE;
         }
     };

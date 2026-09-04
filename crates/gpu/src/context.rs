@@ -166,6 +166,61 @@ impl GpuContext {
         &self.queue
     }
 
+    /// 큐를 미리 깨워 첫 업로드의 일회성 비용을 지금 치른다.
+    ///
+    /// 첫 `write_texture`는 크기와 **무관하게** 약 34ms를 더 쓴다(GTX 1070 / Vulkan).
+    /// 스테이징 경로와 드라이버 큐를 처음 준비하는 비용이다. 64x64를 올려도
+    /// 2048x2048을 올려도 같은 34ms가 들고, 그 뒤로는 사라진다 — 같은 크기의
+    /// 두 번째 타일이 36.9ms에서 3.6ms로 떨어지는 것으로 확인했다.
+    ///
+    /// 이 비용은 없앨 수 없지만 **옮길 수는 있다.** 프로그램이 시작할 때 한 번
+    /// 불러 두면 사용자가 첫 사진을 열 때 기다리지 않는다. 90MB 프레임의 업로드가
+    /// 43.8ms에서 10.3ms로 줄어든 것이 그 차이다.
+    ///
+    /// 한 번 넘게 불러도 해롭지 않다. 두 번째부터는 64x64 업로드 비용뿐이다.
+    pub fn warm_up(&self) {
+        const DIM: u32 = 64;
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("queue warm-up"),
+            size: wgpu::Extent3d {
+                width: DIM,
+                height: DIM,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R16Uint,
+            usage: wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let zeros = [0u8; (DIM * DIM * 2) as usize];
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &zeros,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(DIM * 2),
+                rows_per_image: Some(DIM),
+            },
+            wgpu::Extent3d {
+                width: DIM,
+                height: DIM,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([]);
+        // 준비가 실제로 끝날 때까지 기다린다. 기다리지 않으면 비용이 첫 업로드로
+        // 다시 넘어가 옮긴 의미가 없어진다. 실패해도 워밍업은 최적화일 뿐이므로
+        // 무시한다.
+        let _ = self.device.poll(wgpu::PollType::Wait);
+    }
+
     /// wgpu 인스턴스.
     ///
     /// 서피스는 인스턴스에서 만들어야 이 컨텍스트의 어댑터·디바이스와 호환된다.

@@ -562,18 +562,21 @@ mod app {
 
         let pipeline = DevelopPipeline::new(&ctx);
 
+        // 큐 워밍업을 디코딩과 겹친다. 첫 업로드의 일회성 비용(약 34ms)을 여기서
+        // 흡수해 두면 사용자가 첫 프레임을 기다리지 않는다 — 근거는
+        // [`GpuContext::warm_up`]에 있다.
         let decode_start = Instant::now();
-        let mut file = match LibRawFile::open(&args.input) {
+        let decoded = std::thread::scope(|scope| {
+            scope.spawn(|| ctx.warm_up());
+            let mut file = LibRawFile::open(&args.input)
+                .map_err(|e| format!("{}: 열기 실패 — {e}", args.input.display()))?;
+            file.unpack()
+                .map_err(|e| format!("{}: 언팩 실패 — {e}", args.input.display()))
+        });
+        let frame = match decoded {
             Ok(f) => f,
-            Err(e) => {
-                eprintln!("{}: 열기 실패 — {e}", args.input.display());
-                return ExitCode::FAILURE;
-            }
-        };
-        let frame = match file.unpack() {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("{}: 언팩 실패 — {e}", args.input.display());
+            Err(msg) => {
+                eprintln!("{msg}");
                 return ExitCode::FAILURE;
             }
         };

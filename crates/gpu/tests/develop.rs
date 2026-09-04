@@ -1484,3 +1484,90 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
         expected_byte(0.4)
     );
 }
+
+/// 사본 없이 올린 4채널 센서에서, **행 중간에서 시작하는 타일**이 올바른 픽셀을
+/// 읽어야 한다.
+///
+/// 무복사 업로드는 원본 버퍼의 부분 사각형을 `offset`과 `bytes_per_row`로 가리킨다.
+/// 잘라 담은 사본을 올릴 때와 달리 두 값 중 하나만 틀려도 이미지가 밀리거나
+/// 기울어진다 — 그런데도 오류는 나지 않고 **그럴듯하게 틀린** 그림이 나온다.
+///
+/// 그래서 화소마다 자기 좌표를 값으로 갖게 만든다. 적색은 x에만, 녹색은 y에만
+/// 의존하므로, 가로로 밀리면 적색이 틀리고 세로로 기울어지면 녹색이 틀린다.
+/// 어느 쪽이 깨졌는지까지 구분된다.
+#[test]
+fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 48u32;
+    let h = 48u32;
+    let white = 1000u32;
+
+    // R = 40 + 20x, G = 40 + 10y, B = 500. 계수를 달리해 x·y 혼동도 잡는다.
+    let mut data = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            data.extend_from_slice(&[
+                (40 + 20 * x) as u16,
+                (40 + 10 * y) as u16,
+                500,
+                0, // LibRaw의 4번째 성분처럼 쓰이지 않는 자리
+            ]);
+        }
+    }
+
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), white);
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.colors = 3;
+
+    // stride가 타일 폭보다 넓다 — 이것이 bytes_per_row가 필요한 이유다.
+    let frame = RawFrame::new_interleaved(metadata, data, w * 4, 4).expect("4채널 프레임");
+
+    // 타일을 (16, 16)에서 시작한다. HALO를 빼도 센서 원점이 아니므로 offset이
+    // 실제로 쓰인다.
+    let tile = Tile {
+        x: 16,
+        y: 16,
+        width: 16,
+        height: 16,
+    };
+
+    let out = pipeline
+        .render_tile(
+            ctx,
+            &frame,
+            DevelopParams {
+                exposure_ev: 0.0,
+                contrast: 1.0,
+                shadows: 0.0,
+                highlights: 0.0,
+                scale: 1,
+            },
+            tile,
+        )
+        .expect("현상");
+
+    // 타일 안의 여러 지점을 본다. 한 점만 보면 상수 오프셋 오류를 놓친다.
+    for (ox, oy) in [(0u32, 0u32), (7, 3), (15, 15)] {
+        let sx = tile.x + ox;
+        let sy = tile.y + oy;
+        let expect_r = (40 + 20 * sx) as f32 / white as f32;
+        let expect_g = (40 + 10 * sy) as f32 / white as f32;
+
+        let base = ((oy * tile.width + ox) * 4) as usize;
+        assert_close(
+            out[base],
+            expected_byte(expect_r),
+            2,
+            &format!("({ox},{oy}) 적색 — 가로로 밀렸다면 여기가 틀린다"),
+        );
+        assert_close(
+            out[base + 1],
+            expected_byte(expect_g),
+            2,
+            &format!("({ox},{oy}) 녹색 — 세로로 기울어졌다면 여기가 틀린다"),
+        );
+        assert_close(out[base + 2], expected_byte(0.5), 2, "청색(상수)");
+    }
+}
