@@ -279,6 +279,19 @@ const uint16_t *pr_raw_image(const pr_processor *proc, uint32_t *out_len) {
     return d.rawdata.raw_image;
 }
 
+uint32_t pr_flip(const pr_processor *proc) {
+    if (proc == nullptr) {
+        return 0;
+    }
+    const int flip = const_cast<pr_processor *>(proc)->raw.imgdata.sizes.flip;
+    // 음수나 비트필드 범위를 벗어난 값은 신뢰하지 않는다. 방향을 모를 때 원본 그대로
+    // 두는 것이 임의로 회전시키는 것보다 안전하다.
+    if (flip < 0 || flip > 7) {
+        return 0;
+    }
+    return static_cast<uint32_t>(flip);
+}
+
 const uint16_t *pr_color_image(const pr_processor *proc, uint32_t *out_len,
                                int32_t *out_channels) {
     if (out_len != nullptr) {

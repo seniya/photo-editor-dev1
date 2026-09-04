@@ -277,6 +277,14 @@ pub struct RawMetadata {
     pub sensor_width: u32,
     /// 센서 데이터 전체 높이 (마진 포함).
     pub sensor_height: u32,
+    /// 촬영 시 기록된 이미지 방향.
+    ///
+    /// 센서는 항상 같은 방향으로 읽히므로, 카메라를 세로로 들고 찍으면 데이터가 옆으로
+    /// 누운 상태로 기록된다. **어느 쪽이 위쪽인지는 이 값으로만 알 수 있다.**
+    ///
+    /// 현상 파이프라인은 센서 좌표계에서 동작하고 방향은 결과 픽셀에 적용한다
+    /// ([`crate::orientation`] 참고).
+    pub orientation: crate::orientation::Orientation,
     /// 유효 이미지 영역.
     pub active_area: ActiveArea,
     /// 컬러 필터 배열 패턴.
@@ -469,6 +477,7 @@ mod tests {
         RawMetadata {
             make: "TestMake".to_string(),
             model: "TestModel".to_string(),
+            orientation: crate::orientation::Orientation::NORMAL,
             sensor_width: sensor_w,
             sensor_height: sensor_h,
             active_area: ActiveArea {

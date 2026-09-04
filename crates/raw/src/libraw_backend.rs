@@ -9,6 +9,7 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_uint};
 use std::path::Path;
 
+use photo_core::orientation::Orientation;
 use photo_core::raw_frame::{
     ActiveArea, BlackLevel, BlackPattern, CfaColor, CfaPattern, ColorCalibration, RawFrame,
     RawMetadata, ThumbnailFormat, ThumbnailInfo,
@@ -341,9 +342,15 @@ impl LibRawFile {
             None
         };
 
+        // 본 이미지 방향. 썸네일의 `tflip`과는 별개이며, 이것을 읽지 않으면 세로로
+        // 촬영한 사진이 전부 90도 누워 나온다.
+        // SAFETY: handle은 유효한 핸들이다. 언팩 여부와 무관하게 호출할 수 있다.
+        let flip = unsafe { ffi::pr_flip(self.handle) };
+
         Ok(RawMetadata {
             make: c_array_to_string(&meta.make),
             model: c_array_to_string(&meta.model),
+            orientation: Orientation::from_libraw_flip(flip),
             sensor_width: meta.raw_width,
             sensor_height: meta.raw_height,
             active_area: ActiveArea {

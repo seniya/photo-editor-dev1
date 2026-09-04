@@ -177,6 +177,22 @@ int32_t pr_unpack(pr_processor *proc);
 const uint16_t *pr_raw_image(const pr_processor *proc, uint32_t *out_len);
 
 /**
+ * 본 이미지의 방향 코드를 반환한다.
+ *
+ * LibRaw가 EXIF에서 유도한 `sizes.flip` 값이며 dcraw와 같은 **비트필드**다.
+ *
+ * - 비트 2 (값 4): 행과 열을 교환한다 (90도 회전 계열)
+ * - 비트 1 (값 2): 행 순서를 뒤집는다 (상하 반전)
+ * - 비트 0 (값 1): 열 순서를 뒤집는다 (좌우 반전)
+ *
+ * 따라서 0은 회전 없음, 3은 180도, 5는 90도 반시계, 6은 90도 시계 방향이다.
+ *
+ * 언팩 없이 호출할 수 있다. 값을 읽을 수 없으면 0(회전 없음)을 반환한다 — 방향을
+ * 모를 때 원본 그대로 두는 것이 임의로 회전시키는 것보다 안전하다.
+ */
+uint32_t pr_flip(const pr_processor *proc);
+
+/**
  * 이미 색 분리된 다채널 버퍼를 반환한다.
  *
  * `pr_raw_image()`가 NULL을 주는 경우 중 **처리 가능한** 경로를 위한 것이다. Foveon

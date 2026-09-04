@@ -190,6 +190,9 @@ unsafe extern "C" {
     /// 언팩된 센서 버퍼를 반환한다. `out_len`은 `u16` 요소 개수다.
     pub fn pr_raw_image(proc: *const PrProcessor, out_len: *mut c_uint) -> *const u16;
 
+    /// 본 이미지의 방향 코드(`sizes.flip`)를 반환한다. dcraw와 같은 비트필드다.
+    pub fn pr_flip(proc: *const PrProcessor) -> c_uint;
+
     /// 이미 색 분리된 다채널 버퍼를 반환한다 (Foveon 3채널, linear DNG 4채널).
     ///
     /// 값은 화소 단위로 인터리브되어 있다. 해당 버퍼가 없으면 NULL이다.

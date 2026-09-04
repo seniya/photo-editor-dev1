@@ -223,6 +223,76 @@ fn apple_linear_dng_decodes_as_four_channels() {
     // 메타데이터가 보고하는 유효 채널 수는 4가 아니라 3이다. LibRaw는 버퍼를 항상
     // 4채널로 두고 `colors`로 의미 있는 개수를 알린다.
     assert_eq!(meta.colors, 3, "유효 색 채널은 3개다");
+
+    // 이 파일은 코퍼스에서 **유일하게 방향 값이 있는** 파일이다. 세로로 들고 촬영해
+    // 90도 시계 방향 회전이 필요하며, 그것을 적용하지 않으면 지평선이 세로로 눕는다.
+    //
+    // 나머지 12개 파일이 모두 방향 없음이어서 이 결함이 오래 드러나지 않았다. 값을
+    // 고정해 두는 이유는 방향 처리가 회귀하면 이 파일에서만 티가 나기 때문이다.
+    let o = meta.orientation;
+    assert!(!o.is_identity(), "Apple DNG에는 방향 값이 있다");
+    assert!(o.swap_xy, "90도 계열이므로 축을 교환한다");
+    assert!(o.flip_y, "90도 시계 방향은 행을 뒤집는다");
+    assert!(!o.flip_x);
+    // 90도 계열이므로 표시 크기는 센서와 폭·높이가 뒤바뀐다.
+    assert_eq!(
+        o.output_size(meta.sensor_width, meta.sensor_height),
+        (meta.sensor_height, meta.sensor_width)
+    );
+}
+
+/// 코퍼스에서 방향 값이 있는 파일은 Apple DNG 하나뿐이어야 한다.
+///
+/// 이 사실이 **방향 미처리 결함이 오래 숨어 있던 이유**다. 기록해 두는 목적은 코퍼스를
+/// 늘릴 때 세로 촬영본을 의도적으로 넣게 하는 것이다 — 지금은 표본이 하나뿐이라
+/// 방향 처리의 회귀를 잡을 여력이 좁다.
+#[test]
+fn only_one_corpus_file_has_orientation() {
+    let dir = corpus_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        eprintln!("건너뜀: 코퍼스 디렉터리 없음 ({})", dir.display());
+        return;
+    };
+
+    let mut with_orientation = Vec::new();
+    let mut checked = 0usize;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if !matches!(
+            ext.as_str(),
+            "CR2" | "CR3" | "NEF" | "ARW" | "RAF" | "DNG" | "ORF" | "RW2" | "3FR" | "X3F"
+        ) {
+            continue;
+        }
+        let Ok(file) = LibRawFile::open(&path) else {
+            continue;
+        };
+        let Ok(meta) = file.metadata() else { continue };
+        checked += 1;
+        if !meta.orientation.is_identity() {
+            with_orientation.push(
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+
+    if checked == 0 {
+        return;
+    }
+    with_orientation.sort();
+    assert_eq!(
+        with_orientation,
+        vec!["Apple_iPhone12Pro.DNG".to_string()],
+        "방향 값이 있는 파일 목록이 바뀌었다 (검사 {checked}개)"
+    );
 }
 
 /// 코퍼스 전체에 대해 최소 계약을 확인한다.

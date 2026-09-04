@@ -157,6 +157,25 @@ fn dump_one(path: &Path) -> bool {
     println!("  색 채널 수 : {}", meta.colors);
 
     println!("\n[치수]");
+    // 방향을 함께 보고한다. 이것이 적용되지 않으면 세로 사진이 누워 나오므로,
+
+    // 파일별로 어떤 값이 오는지 확인할 수 있어야 한다.
+
+    let o = meta.orientation;
+
+    println!(
+        "  방향       : {}{}",
+        if o.is_identity() {
+            "없음".to_string()
+        } else {
+            format!("교환={} 좌우={} 상하={}", o.swap_xy, o.flip_x, o.flip_y)
+        },
+        if o.swap_xy {
+            " (90도 계열 — 폭/높이 뒤바뀜)"
+        } else {
+            ""
+        }
+    );
     println!(
         "  센서 전체  : {} x {}",
         meta.sensor_width, meta.sensor_height

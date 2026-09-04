@@ -155,6 +155,7 @@ mod tests {
             let metadata = RawMetadata {
                 make: "Stub".to_string(),
                 model: "Decoder".to_string(),
+                orientation: photo_core::orientation::Orientation::NORMAL,
                 sensor_width: 8,
                 sensor_height: 4,
                 active_area: ActiveArea {

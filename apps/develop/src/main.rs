@@ -531,8 +531,8 @@ fn main() -> ExitCode {
 
     // 계측 루프가 노출값을 조금씩 바꿔 두었으므로, 저장 전에 기준 파라미터로 다시
     // 렌더링한다. 그러지 않으면 PNG가 마지막 계측 프레임의 노출로 저장된다.
-    let (out_w, out_h) = (plan.out_width(), plan.out_height());
-    let out_pixels = match render_frame(&ctx, &pipeline, &frame, params, &targets)
+    let (rendered_w, rendered_h) = (plan.out_width(), plan.out_height());
+    let rendered = match render_frame(&ctx, &pipeline, &frame, params, &targets)
         .and_then(|()| read_assembled(&ctx, &pipeline, &plan, &targets))
     {
         Ok(v) => v,
@@ -541,6 +541,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    // 촬영 방향을 적용한다. 파이프라인은 센서 좌표계에서 동작하므로 이 변환은 결과
+    // 픽셀에 건다 — 90도 계열에서는 폭과 높이가 뒤바뀐다.
+    let orientation = frame.metadata.orientation;
+    let (out_pixels, out_w, out_h) = orientation.apply_rgba8(rendered, rendered_w, rendered_h);
+    if !orientation.is_identity() {
+        println!(
+            "방향       : 적용 (교환={} 좌우={} 상하={}) → {} x {}",
+            orientation.swap_xy, orientation.flip_x, orientation.flip_y, out_w, out_h
+        );
+    }
 
     if let Err(msg) = write_png(&args.output, out_w, out_h, &out_pixels) {
         eprintln!("저장 실패: {msg}");

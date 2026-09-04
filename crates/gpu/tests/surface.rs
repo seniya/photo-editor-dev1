@@ -54,6 +54,7 @@ fn frame(width: u32, height: u32, data: Vec<u16>) -> RawFrame {
     let metadata = RawMetadata {
         make: "Test".to_string(),
         model: "Synthetic".to_string(),
+        orientation: photo_core::orientation::Orientation::NORMAL,
         sensor_width: width,
         sensor_height: height,
         active_area: ActiveArea {

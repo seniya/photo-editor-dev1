@@ -133,6 +133,8 @@ fn frame(truth: &Truth, cfa: CfaPattern) -> RawFrame {
     let metadata = RawMetadata {
         make: "Synthetic".to_string(),
         model: truth.name.to_string(),
+        // 합성 패턴은 방향 변환이 없다. 데모자이킹만 재는 것이 목적이다.
+        orientation: photo_core::orientation::Orientation::NORMAL,
         sensor_width: truth.width,
         sensor_height: truth.height,
         active_area: ActiveArea {
