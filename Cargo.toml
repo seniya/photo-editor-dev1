@@ -6,7 +6,6 @@ members = [
     "crates/core",
     "crates/raw",
     "crates/gpu",
-    "apps/spike",
     "apps/raw_dump",
     "apps/develop",
     "apps/preview",

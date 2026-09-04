@@ -75,7 +75,7 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
   /crates/core        photo-core — 플랫폼 독립 코어 (wasm32 빌드 CI 강제)
   /crates/raw         photo-raw  — RawDecoder 추상화 + 백엔드 (W2에 LibRaw 추가)
   /crates/gpu         photo-gpu  — wgpu 파이프라인 (W4에 wgpu 추가)
-  /apps/spike         spike      — Phase 0 데모, 폐기 전제
+  /apps/spike         spike      — Phase 0 데모, 폐기 전제 (2026-09-03 제거 완료)
   /docs               plan / adr / state
   /assets/test-raw    테스트 RAW 코퍼스 (파일 자체는 미커밋)
   ```
@@ -234,7 +234,7 @@ Panasonic RW2, OM ORF, Leica DNG, DJI DNG, Hasselblad 3FR). 실행 테스트 8�
 | R3 | wgpu 백엔드별 동작·성능 편차 (Metal vs D3D12 vs Vulkan) | **높음↑** | 개발은 Linux/Vulkan, 출시는 Windows/D3D12로 불일치(ADR-0001). W1부터 CI에 Windows 포함, W5에 실기 D3D12 측정 필수화. Metal은 Phase 0 범위 외 공백으로 명시 |
 | ~~R4~~ | ~~60MP × 32bit float 메모리 폭증~~ | ~~중간~~ → **구조로 해소** | 타일링이 W4부터 필수 구조가 되었다. 업로드 크기가 타일에 비례하므로 센서 크기와 무관하다. 실기에서 재확인 필요 |
 | R5 | Tauri WebView ↔ GPU 서피스 합성 병목 | 중간 → **절반 해소** | Phase 0 말미에 디스플레이가 살아나 **wgpu 서피스 경로를 구현·검증했다** — `apps/preview`가 실제 창에 표시하고, 블릿 결과가 파이프라인 출력과 픽셀 일치한다(테스트로 고정, CI의 D3D12 포함). 서피스 획득은 0.01ms로 병목이 아니다. 남은 것은 **WebView 합성**이며 전제 패키지가 필요하다([OWNER-ACTIONS #8](../OWNER-ACTIONS.md)). 폴백(네이티브 창)이 이미 동작하는 형태로 존재한다 |
-| R6 | 스파이크 코드가 그대로 제품 코드가 되어버림 | 중간 | `/apps/spike`는 폐기 전제로 격리. Phase 1은 재작성으로 시작 |
+| ~~R6~~ | ~~스파이크 코드가 그대로 제품 코드가 되어버림~~ | ~~중간~~ → **해소** | `/apps/spike`를 폐기 전제로 격리한 것이 실제로 작동했다. Phase 1 구조가 자리 잡은 뒤 2026-09-03에 제거했고 제품 코드에 스며든 부분이 없었다 |
 | ~~R7~~ | ~~RAW 테스트 샘플 확보/저작권 문제~~ | ~~낮음~~ → **해소** | raw.pixls.us의 CC0 샘플 사용. 파일은 미커밋, `manifest.toml`로 체크섬 관리 |
 | ~~R8~~ | ~~개발 머신 GPU 드라이버 미작동 (SecureBoot MOK 미등록)~~ | ~~치명~~ → **해소** | 2026-09-03 오너가 드라이버를 복구했다(535.309.01). GTX 1070이 Vulkan `DISCRETE_GPU`로 인식되어 성능 게이트를 판정했다. [ADR-0005](../adr/ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)의 우회 전략은 소임을 마쳤고, 그 기간에 만든 정확성 검증은 그대로 유효하다. 잔여 위험은 R3(백엔드 편차) |
 | ~~R9~~ | ~~`BENCH-A`의 VRAM 8GB로 메모리 부족~~ | ~~중간~~ → **무효** | GPU를 쓸 수 없으므로 이 리스크는 성립하지 않는다. 대신 소프트웨어 렌더러의 낮은 텍스처 한계(8192)가 타일링을 조기에 강제해 결과적으로 R4를 해소했다 |
