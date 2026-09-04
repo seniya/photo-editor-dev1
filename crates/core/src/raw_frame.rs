@@ -261,6 +261,21 @@ impl ThumbnailInfo {
     pub fn is_usable_for_grid(&self) -> bool {
         self.byte_len > 0 && self.format.is_directly_displayable()
     }
+
+    /// 목표 폭의 프리뷰로 쓸 만한지 판단한다.
+    ///
+    /// [`Self::is_usable_for_grid`]가 "그릴 수 있는가"를 묻는다면, 이것은 **"쓸 만큼
+    /// 큰가"** 를 묻는다. 둘은 다르다 — 160x120 썸네일은 그릴 수 있지만 1600px 프리뷰로
+    /// 확대하면 뭉개진다.
+    ///
+    /// 기준을 목표의 절반으로 둔 이유는 2배 확대가 실용적 상한이라는 점이다. 그 이상
+    /// 늘리면 센서에서 직접 만드는 편이 낫다 — 느리지만 정확하다.
+    ///
+    /// 실측 근거: 코퍼스에서 Canon 5D Mark IV의 작은 썸네일이 160x120이고 Sony α1도
+    /// 같은 크기의 항목을 갖는다. 그것을 1600px로 늘리면 10배이므로 쓸 수 없다.
+    pub fn is_adequate_for_width(&self, target_width: u32) -> bool {
+        self.is_usable_for_grid() && self.width * 2 >= target_width
+    }
 }
 
 /// RAW 파일에서 추출한 메타데이터와 캘리브레이션 정보.
@@ -669,6 +684,42 @@ mod tests {
     }
 
     /// JPEG 썸네일만 그리드에서 곧바로 쓸 수 있어야 한다.
+    #[test]
+    fn adequacy_requires_both_usability_and_size() {
+        let big = ThumbnailInfo {
+            width: 1620,
+            height: 1080,
+            byte_len: 500_000,
+            format: ThumbnailFormat::Jpeg,
+        };
+        let small = ThumbnailInfo {
+            width: 160,
+            height: 120,
+            byte_len: 13_000,
+            format: ThumbnailFormat::Jpeg,
+        };
+        let big_but_unusable = ThumbnailInfo {
+            width: 1620,
+            height: 1080,
+            byte_len: 500_000,
+            format: ThumbnailFormat::H265,
+        };
+
+        assert!(big.is_adequate_for_width(1600));
+        assert!(
+            !small.is_adequate_for_width(1600),
+            "160px를 1600px로 늘리는 것은 10배다"
+        );
+        assert!(
+            !big_but_unusable.is_adequate_for_width(1600),
+            "그릴 수 없으면 크기와 무관하게 쓸 수 없다"
+        );
+
+        // 목표의 절반이 경계다. 2배 확대가 실용적 상한이라는 판단이다.
+        assert!(big.is_adequate_for_width(3240), "정확히 2배는 허용");
+        assert!(!big.is_adequate_for_width(3241), "2배를 넘으면 거부");
+    }
+
     #[test]
     fn only_jpeg_thumbnails_are_grid_usable() {
         let jpeg = ThumbnailInfo {

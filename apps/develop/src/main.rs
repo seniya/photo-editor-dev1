@@ -11,7 +11,7 @@
 //! ```text
 //! develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]
 //!         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]
-//!         [--fast-preview]
+//!         [--fast-preview] [--preview]
 //! ```
 
 #![cfg_attr(not(feature = "libraw"), allow(unused))]
@@ -75,6 +75,11 @@ struct Args {
     /// 열기 체감 속도를 재고 확인하기 위한 경로다. 결과는 **카메라의 렌더링**이며
     /// 우리 색 파이프라인을 거치지 않는다.
     fast_preview: bool,
+    /// 프리뷰를 만든다. 임베디드가 쓸 만하면 그것을, 아니면 센서에서 직접 만든다.
+    ///
+    /// 실제 앱이 파일을 열 때 하는 판단과 같다 — 빠른 쪽을 먼저 시도하고 안 되면
+    /// 정확한 쪽으로 되돌아간다.
+    preview: bool,
     /// 지정한 XMP 사이드카에서 편집 명세를 읽어 쓴다.
     ///
     /// 읽은 값이 `--exposure`·`--contrast`를 **대체한다.** 파일에 담긴 것이 사용자가
@@ -92,6 +97,7 @@ fn parse_args() -> Result<Args, String> {
     let mut max_width = None;
     let mut bench_iterations = None;
     let mut fast_preview = false;
+    let mut preview = false;
     let mut save_xmp = false;
     let mut load_xmp = None;
 
@@ -129,6 +135,7 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--fast-preview" => fast_preview = true,
+            "--preview" => preview = true,
             "--save-xmp" => save_xmp = true,
             "--load-xmp" => {
                 load_xmp = Some(PathBuf::from(
@@ -168,6 +175,7 @@ fn parse_args() -> Result<Args, String> {
         max_width,
         bench_iterations,
         fast_preview,
+        preview,
         save_xmp,
         load_xmp,
     })
@@ -406,8 +414,17 @@ fn run_benchmark(
 /// 임베디드 프리뷰는 **카메라 제조사의 렌더링**이다. 우리 색 파이프라인을 거치지
 /// 않았고 카메라의 색 취향과 톤 곡선이 들어 있다. 편집도 적용할 수 없다 — 편집은 센서
 /// 데이터에 걸리기 때문이다. 이 경로는 "파일이 무엇인지"를 즉시 보여줄 뿐이다.
+/// 임베디드 프리뷰 시도의 결과.
 #[cfg(feature = "libraw")]
-fn run_fast_preview(args: &Args) -> ExitCode {
+enum EmbeddedOutcome {
+    /// 프리뷰를 만들어 저장했다 (또는 저장 중 실패했다).
+    Done(ExitCode),
+    /// 쓸 수 없다. 호출 측이 센서 경로로 되돌아갈지 결정한다.
+    Inadequate(String),
+}
+
+#[cfg(feature = "libraw")]
+fn try_embedded_preview(args: &Args) -> EmbeddedOutcome {
     let total_start = Instant::now();
 
     let open_start = Instant::now();
@@ -415,14 +432,14 @@ fn run_fast_preview(args: &Args) -> ExitCode {
         Ok(f) => f,
         Err(e) => {
             eprintln!("{}: 열기 실패 — {e}", args.input.display());
-            return ExitCode::FAILURE;
+            return EmbeddedOutcome::Done(ExitCode::FAILURE);
         }
     };
     let metadata = match file.metadata() {
         Ok(m) => m,
         Err(e) => {
             eprintln!("메타데이터 실패: {e}");
-            return ExitCode::FAILURE;
+            return EmbeddedOutcome::Done(ExitCode::FAILURE);
         }
     };
     let open_ms = open_start.elapsed().as_secs_f64() * 1000.0;
@@ -440,13 +457,23 @@ fn run_fast_preview(args: &Args) -> ExitCode {
     let extract_start = Instant::now();
     let (bytes, info) = match file.preview_for_width(target) {
         Ok(v) => v,
-        Err(e) => {
-            eprintln!("프리뷰 추출 실패: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return EmbeddedOutcome::Inadequate(format!("추출 실패 — {e}")),
     };
     let extract_ms = extract_start.elapsed().as_secs_f64() * 1000.0;
 
+    // "그릴 수 있는가"와 "쓸 만큼 큰가"는 다르다. 160x120 썸네일은 그릴 수 있지만
+    // 1600px로 늘리면 뭉개진다.
+    if !info.format.is_directly_displayable() {
+        return EmbeddedOutcome::Inadequate(format!("그릴 수 없는 형식 {:?}", info.format));
+    }
+    if !info.is_adequate_for_width(target) {
+        return EmbeddedOutcome::Inadequate(format!(
+            "너무 작다 ({} x {}, 목표 {target})",
+            info.width, info.height
+        ));
+    }
+
+    println!("프리뷰 원본: **임베디드** — 카메라가 넣어 둔 JPEG");
     println!(
         "프리뷰 선택: {} x {} / {:.1} KB / 형식={:?} (목표 폭 {target})",
         info.width,
@@ -456,24 +483,12 @@ fn run_fast_preview(args: &Args) -> ExitCode {
     );
     println!("추출       : {extract_ms:.1}ms");
 
-    if !info.is_usable_for_grid() {
-        eprintln!();
-        eprintln!(
-            "이 파일의 임베디드 프리뷰는 그릴 수 없는 형식입니다 ({:?}).",
-            info.format
-        );
-        eprintln!("센서에서 직접 만들어야 합니다 — `--fast-preview` 없이 실행하세요.");
-        eprintln!("(roadmap_02 D3: 센서 기반 프리뷰 생성)");
-        return ExitCode::FAILURE;
-    }
-
     let decode_start = Instant::now();
     let image = match photo_raw::preview::decode_jpeg_scaled(&bytes, target) {
         Ok(v) => v,
-        Err(e) => {
-            eprintln!("프리뷰 디코딩 실패: {e}");
-            return ExitCode::FAILURE;
-        }
+        // 형식이 맞다고 보고했는데 디코딩이 실패하면 그 보고를 신뢰할 수 없다는 뜻이다.
+        // 센서 경로가 있으므로 실패로 끝내지 않는다.
+        Err(e) => return EmbeddedOutcome::Inadequate(format!("디코딩 실패 — {e}")),
     };
     let decode_ms = decode_start.elapsed().as_secs_f64() * 1000.0;
     println!(
@@ -515,7 +530,7 @@ fn run_fast_preview(args: &Args) -> ExitCode {
 
     if let Err(msg) = write_png(&args.output, out_w, out_h, &pixels) {
         eprintln!("저장 실패: {msg}");
-        return ExitCode::FAILURE;
+        return EmbeddedOutcome::Done(ExitCode::FAILURE);
     }
 
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
@@ -530,7 +545,7 @@ fn run_fast_preview(args: &Args) -> ExitCode {
     println!("⚠ 이 이미지는 **카메라의 렌더링**입니다. 우리 색 파이프라인을 거치지");
     println!("  않았으므로 현상 결과와 색이 다르며, 편집을 적용할 수 없습니다.");
 
-    ExitCode::SUCCESS
+    EmbeddedOutcome::Done(ExitCode::SUCCESS)
 }
 
 #[cfg(feature = "libraw")]
@@ -540,15 +555,28 @@ fn main() -> ExitCode {
         Err(msg) => {
             eprintln!("오류: {msg}\n");
             eprintln!(
-                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]\n         [--fast-preview]"
+                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]\n         [--fast-preview] [--preview]"
             );
             return ExitCode::FAILURE;
         }
     };
 
     // 프리뷰 경로는 GPU를 쓰지 않는다. 초기화 전에 갈라 그 비용도 재지 않는다.
-    if args.fast_preview {
-        return run_fast_preview(&args);
+    if args.fast_preview || args.preview {
+        match try_embedded_preview(&args) {
+            EmbeddedOutcome::Done(code) => return code,
+            EmbeddedOutcome::Inadequate(reason) => {
+                if args.fast_preview {
+                    eprintln!();
+                    eprintln!("임베디드 프리뷰를 쓸 수 없습니다: {reason}");
+                    eprintln!("센서에서 만들려면 `--preview`를 쓰세요 (느리지만 항상 됩니다).");
+                    return ExitCode::FAILURE;
+                }
+                // `--preview`는 센서 경로로 되돌아간다. 아래로 흘러간다.
+                println!("프리뷰 원본: **센서** — 임베디드를 쓸 수 없습니다 ({reason})");
+                println!("             느리지만 우리 색 파이프라인을 거친 정확한 결과입니다.");
+            }
+        }
     }
 
     // ── GPU 준비 ──────────────────────────────────────────────────────

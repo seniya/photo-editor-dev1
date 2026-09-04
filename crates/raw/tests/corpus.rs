@@ -547,7 +547,9 @@ fn embedded_preview_path_works_across_corpus() {
             continue;
         };
 
-        if !info.is_usable_for_grid() {
+        // "그릴 수 있는가"와 "쓸 만큼 큰가"는 다르다. 후자까지 봐야 실제 정책과
+        // 같은 판정이 된다 — 160x120 썸네일은 그릴 수 있지만 1600px로 늘리면 뭉개진다.
+        if !info.is_adequate_for_width(1600) {
             unusable.push(name);
             continue;
         }
@@ -592,5 +594,13 @@ fn embedded_preview_path_works_across_corpus() {
             "Hasselblad_CFV-50c.3FR".to_string(),
         ],
         "프리뷰를 쓸 수 없는 파일 목록이 바뀌었다"
+    );
+
+    // **센서 디코딩이 불가한 파일도 프리뷰는 나와야 한다.** Nikon HE는 LibRaw가
+    // 압축을 풀지 못해 현상할 수 없지만(camera-matrix §3.1), 임베디드 JPEG은 온전하다.
+    // 그리드에 띄우는 것까지는 된다는 주장의 실제 근거다.
+    assert!(
+        usable.contains(&"Nikon_Z8_high_efficiency.NEF".to_string()),
+        "센서를 못 읽는 파일도 프리뷰는 나와야 한다: {usable:?}"
     );
 }
