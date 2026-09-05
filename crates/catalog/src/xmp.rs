@@ -1,0 +1,534 @@
+//! 네임스페이스를 검증하고 소유 속성 범위만 교체하는 XMP 가져오기·병합.
+use crate::Selection;
+use photo_core::{edit::EditSpec, xmp::NS_URI};
+use std::{collections::BTreeMap, ops::Range};
+
+pub const MAX_BYTES: usize = 1024 * 1024;
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
+const XMP: &str = "http://ns.adobe.com/xap/1.0/";
+const X: &str = "adobe:ns:meta/";
+const EDIT_NAMES: [&str; 13] = [
+    "ExposureEv",
+    "ContrastSlope",
+    "Shadows",
+    "Highlights",
+    "HighlightHeadroom",
+    "BlackPoint",
+    "WhitePoint",
+    "HslRed",
+    "HslYellow",
+    "HslGreen",
+    "HslCyan",
+    "HslBlue",
+    "HslMagenta",
+];
+
+/// 최초 가져오기에서 복원한 편집과 선별 값. 미지 속성만 있는 정상 문서는 중립이다.
+#[derive(Debug)]
+pub struct State {
+    pub spec: EditSpec,
+    pub selection: Selection,
+}
+
+struct Parsed<'a> {
+    text: &'a str,
+    values: BTreeMap<String, String>,
+    remove: Vec<Range<usize>>,
+    insertion: usize,
+    close_empty: Option<String>,
+}
+
+/// 실제 네임스페이스 URI로 관리 대상 속성을 식별한다. 같은 접두사 이름은 근거가 아니다.
+fn owned(namespace: Option<&str>, name: &str) -> Option<String> {
+    match namespace {
+        Some(NS_URI) if EDIT_NAMES.contains(&name) || matches!(name, "Rating" | "Flag") => {
+            Some(format!("pdev:{name}"))
+        }
+        Some(CRS) if name == "Exposure2012" => Some("crs:Exposure2012".into()),
+        Some(XMP) if matches!(name, "Rating" | "Label") => Some(format!("xmp:{name}")),
+        _ => None,
+    }
+}
+
+/// 중복 속성은 어느 값을 채택할지 추측하지 않고 충돌로 보류한다.
+fn insert(values: &mut BTreeMap<String, String>, key: String, value: String) -> Result<(), String> {
+    if values.insert(key.clone(), value).is_some() {
+        return Err(format!("XMP 속성이 중복됩니다: {key}"));
+    }
+    Ok(())
+}
+
+/// UTF-8 바이트와 다른 인코딩 선언을 섞어 외부 도구가 문자를 잘못 읽게 하지 않는다.
+fn validate_declaration(text: &str) -> Result<(), String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.starts_with("<?xml") && text.as_bytes().get(5).is_some_and(u8::is_ascii_whitespace) {
+        let end = text.find("?>").ok_or("XML 선언이 닫히지 않았습니다.")?;
+        let tag = format!("<declaration{}/>", &text[5..end]);
+        let declaration =
+            roxmltree::Document::parse(&tag).map_err(|e| format!("XML 선언 오류: {e}"))?;
+        let root = declaration.root_element();
+        if root.attribute("version") != Some("1.0")
+            || root
+                .attribute("encoding")
+                .is_some_and(|encoding| !encoding.eq_ignore_ascii_case("UTF-8"))
+        {
+            return Err("XML 1.0 / UTF-8 선언만 지원합니다. 원문을 유지합니다.".into());
+        }
+    }
+    Ok(())
+}
+
+/// 문서 구조·크기·네임스페이스와 단순 속성 표현을 검증하고 원문 교체 범위를 구한다.
+fn parse_document(bytes: &[u8]) -> Result<Parsed<'_>, String> {
+    if bytes.len() > MAX_BYTES {
+        return Err("XMP가 1 MiB를 넘습니다.".into());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("UTF-8 XMP가 아닙니다: {e}"))?;
+    validate_declaration(text)?;
+    let document = roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: 50_000,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| format!("XMP XML 오류: {e}"))?;
+    let root = document.root_element();
+    let rdf = if root.has_tag_name((RDF, "RDF")) {
+        root
+    } else if root.has_tag_name((X, "xmpmeta")) {
+        let roots: Vec<_> = root
+            .children()
+            .filter(|node| node.has_tag_name((RDF, "RDF")))
+            .collect();
+        if roots.len() != 1 {
+            return Err("XMP에 RDF 문서 하나가 필요합니다.".into());
+        }
+        roots[0]
+    } else {
+        return Err("XMP/RDF 루트가 아닙니다.".into());
+    };
+    let descriptions: Vec<_> = rdf
+        .children()
+        .filter(|node| {
+            node.has_tag_name((RDF, "Description"))
+                && node.attribute((RDF, "about")).is_none_or(str::is_empty)
+        })
+        .collect();
+    let first = *descriptions
+        .first()
+        .ok_or("사진 본문의 rdf:Description이 없습니다.")?;
+    if descriptions.len() > 1
+        && descriptions
+            .iter()
+            .any(|node| node.attribute((RDF, "about")).is_none())
+    {
+        return Err("사진 주체가 없는 여러 RDF Description은 합칠 수 없습니다.".into());
+    }
+    let mut parsed = Parsed {
+        text,
+        values: BTreeMap::new(),
+        remove: Vec::new(),
+        insertion: 0,
+        close_empty: None,
+    };
+    for description in descriptions {
+        for attribute in description.attributes() {
+            if let Some(key) = owned(attribute.namespace(), attribute.name()) {
+                insert(&mut parsed.values, key, attribute.value().to_string())?;
+                parsed.remove.push(attribute.range());
+            }
+        }
+        for node in description.children().filter(|node| node.is_element()) {
+            if let Some(key) = owned(node.tag_name().namespace(), node.tag_name().name()) {
+                if node.attributes().len() > 0 || node.children().any(|child| !child.is_text()) {
+                    return Err(format!(
+                        "구조·한정자가 있는 속성은 보존을 위해 보류합니다: {key}"
+                    ));
+                }
+                let value: String = node.children().filter_map(|child| child.text()).collect();
+                insert(&mut parsed.values, key, value)?;
+                let mut range = node.range();
+                if let Some(line) = text[..range.start].rfind('\n')
+                    && text[line + 1..range.start]
+                        .bytes()
+                        .all(|b| b == b' ' || b == b'\t')
+                {
+                    range.start = line;
+                }
+                parsed.remove.push(range);
+            }
+        }
+    }
+    let range = first.range();
+    let raw = &text[range.clone()];
+    if raw.ends_with("/>") {
+        let name_end = raw[1..]
+            .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+            .ok_or("XMP 태그 이름 오류")?
+            + 1;
+        parsed.insertion = range.end - 2;
+        parsed.close_empty = Some(format!("</{}>", &raw[1..name_end]));
+    } else {
+        parsed.insertion = range.start + raw.rfind("</").ok_or("XMP 닫는 태그가 없습니다.")?;
+    }
+    Ok(parsed)
+}
+
+/// 숫자는 NaN/무한대와 잘못된 벡터를 거부한다. 유한한 범위 밖 값의 정규화는 core 계약을 따른다.
+fn read_state(parsed: &Parsed<'_>) -> Result<State, String> {
+    let mut canonical = String::from("<rdf:RDF>");
+    let mut known_edit = false;
+    for (key, value) in &parsed.values {
+        if key == "crs:Exposure2012"
+            || key
+                .strip_prefix("pdev:")
+                .is_some_and(|name| EDIT_NAMES.contains(&name))
+        {
+            let components: Vec<_> = value.split_whitespace().collect();
+            let expected = if key.starts_with("pdev:Hsl") { 3 } else { 1 };
+            if components.len() != expected
+                || components
+                    .iter()
+                    .any(|number| number.parse::<f32>().map_or(true, |v| !v.is_finite()))
+            {
+                return Err(format!("XMP 수치 오류: {key}"));
+            }
+            canonical.push_str(&format!("<{key}>{value}</{key}>"));
+            known_edit = true;
+        }
+    }
+    canonical.push_str("</rdf:RDF>");
+    let spec = if known_edit {
+        photo_core::xmp::from_xmp(&canonical).map_err(|e| e.to_string())?
+    } else {
+        EditSpec::neutral()
+    };
+    let adobe_rating = integer(&parsed.values, "xmp:Rating", -1, 5)?;
+    let own_rating = integer(&parsed.values, "pdev:Rating", 0, 5)?.unwrap_or(0);
+    let own_flag = integer(&parsed.values, "pdev:Flag", -1, 1)?.unwrap_or(0);
+    let rating = match adobe_rating {
+        Some(value) if value >= 0 => value,
+        _ => own_rating,
+    } as u8;
+    let flag = if adobe_rating == Some(-1) {
+        -1
+    } else if adobe_rating.is_some() && own_flag == -1 {
+        0
+    } else {
+        own_flag
+    } as i8;
+    let label = parsed.values.get("xmp:Label").cloned().unwrap_or_default();
+    if label.chars().count() > 256 {
+        return Err("XMP 라벨이 256문자를 넘습니다.".into());
+    }
+    Ok(State {
+        spec,
+        selection: Selection {
+            rating,
+            flag,
+            label,
+        },
+    })
+}
+
+/// 선별 정수의 의미 범위를 검사한다. 잘못된 값을 조용히 다른 선별로 바꾸지 않는다.
+fn integer(
+    values: &BTreeMap<String, String>,
+    key: &str,
+    low: i32,
+    high: i32,
+) -> Result<Option<i32>, String> {
+    values
+        .get(key)
+        .map(|value| {
+            value
+                .trim()
+                .parse::<i32>()
+                .ok()
+                .filter(|v| (low..=high).contains(v))
+                .ok_or_else(|| format!("XMP 선별 값 오류: {key}"))
+        })
+        .transpose()
+}
+
+/// 외부 XMP를 읽되 주석·접두사 재정의로 다른 값을 오인하지 않는다.
+pub fn parse(bytes: &[u8]) -> Result<State, String> {
+    read_state(&parse_document(bytes)?)
+}
+
+/// XML 문자 데이터를 인코딩한다. 생성 결과 전체를 다시 파싱해 금지 문자도 검사한다.
+fn escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// 각 새 속성에 로컬 네임스페이스를 선언해 조상의 접두사와 충돌하지 않는다.
+fn property(out: &mut String, prefix: &str, namespace: &str, name: &str, value: &str) {
+    out.push_str(&format!(
+        "\n   <{prefix}:{name} xmlns:{prefix}=\"{namespace}\">{}</{prefix}:{name}>",
+        escape(value)
+    ));
+}
+
+/// 소유 속성의 원문 범위만 바꾸고 그 밖의 모든 바이트를 그대로 둔다.
+pub fn merge(
+    baseline: Option<&[u8]>,
+    spec: &EditSpec,
+    selection: &Selection,
+) -> Result<Vec<u8>, String> {
+    if selection.rating > 5
+        || !(-1..=1).contains(&selection.flag)
+        || selection.label.chars().count() > 256
+    {
+        return Err("XMP 선별 값 범위 오류".into());
+    }
+    let empty = format!(
+        "<x:xmpmeta xmlns:x=\"{X}\"><rdf:RDF xmlns:rdf=\"{RDF}\"><rdf:Description rdf:about=\"\"/></rdf:RDF></x:xmpmeta>\n"
+    );
+    let parsed = parse_document(baseline.unwrap_or(empty.as_bytes()))?;
+    // 잘못된 기존 소유 값도 자동으로 지우지 않는다. 복구 판단을 별도로 할 수 있게 보류한다.
+    read_state(&parsed)?;
+    let own_document = photo_core::xmp::to_xmp(spec);
+    let own = parse_document(own_document.as_bytes())?;
+    let mut new = String::new();
+    for (key, value) in own.values {
+        let (prefix, name) = key.split_once(':').expect("canonical owned name");
+        property(
+            &mut new,
+            prefix,
+            if prefix == "crs" { CRS } else { NS_URI },
+            name,
+            &value,
+        );
+    }
+    property(
+        &mut new,
+        "pdev",
+        NS_URI,
+        "Rating",
+        &selection.rating.to_string(),
+    );
+    property(
+        &mut new,
+        "pdev",
+        NS_URI,
+        "Flag",
+        &selection.flag.to_string(),
+    );
+    property(
+        &mut new,
+        "xmp",
+        XMP,
+        "Rating",
+        &if selection.flag == -1 {
+            "-1".into()
+        } else {
+            selection.rating.to_string()
+        },
+    );
+    property(&mut new, "xmp", XMP, "Label", &selection.label);
+    let mut changes: Vec<(Range<usize>, String)> = parsed
+        .remove
+        .into_iter()
+        .map(|range| (range, String::new()))
+        .collect();
+    if let Some(close) = parsed.close_empty {
+        changes.push((
+            parsed.insertion..parsed.insertion + 2,
+            format!(">{new}{close}"),
+        ));
+    } else {
+        changes.push((parsed.insertion..parsed.insertion, new));
+    }
+    changes.sort_by_key(|(range, _)| range.start);
+    let mut output = String::with_capacity(parsed.text.len() + 3000);
+    let mut end = 0;
+    for (range, replacement) in changes {
+        if range.start < end {
+            return Err("XMP 교체 범위가 겹칩니다.".into());
+        }
+        output.push_str(&parsed.text[end..range.start]);
+        output.push_str(&replacement);
+        end = range.end;
+    }
+    output.push_str(&parsed.text[end..]);
+    parse(output.as_bytes())?;
+    Ok(output.into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 접두사를 자유롭게 바꾼 XMP 문서에 외부 소유 데이터를 섞는다.
+    fn external(body: &str, attributes: &str) -> String {
+        format!(
+            "<?xpacket begin='﻿'?>\n<m:xmpmeta xmlns:m='{X}'><r:RDF xmlns:r='{RDF}'><r:Description r:about='' xmlns:edit='{NS_URI}' xmlns:a='{CRS}' xmlns:meta='{XMP}' xmlns:dc='http://purl.org/dc/elements/1.1/' {attributes}>{body}</r:Description></r:RDF></m:xmpmeta><?xpacket end='w'?>"
+        )
+    }
+
+    /// 실제 URI로 읽어 접두사·CDATA·엔티티를 지원하고 주석의 가짜 값은 무시한다.
+    #[test]
+    fn namespaces_entities_cdata_and_comments_are_resolved() {
+        let input = external(
+            "<!-- pdev:ExposureEv=\"9\" --> <edit:ExposureEv><![CDATA[1.25]]></edit:ExposureEv><meta:Label>검토 &amp; 선택</meta:Label>",
+            "meta:Rating='4'",
+        );
+        let state = parse(input.as_bytes()).unwrap();
+        assert_eq!(state.spec.exposure_ev(), 1.25);
+        assert_eq!(state.selection.rating, 4);
+        assert_eq!(state.selection.label, "검토 & 선택");
+        let fake = external(
+            "<pdev:ExposureEv xmlns:pdev='urn:other'>9</pdev:ExposureEv>",
+            "a:Exposure2012='-0.5'",
+        );
+        assert_eq!(parse(fake.as_bytes()).unwrap().spec.exposure_ev(), -0.5);
+    }
+
+    /// 키워드·저작권·미지 속성·주석의 원문 바이트와 별도 RDF 주체를 보존한다.
+    #[test]
+    fn merge_preserves_unknown_data_verbatim() {
+        let unknown = "<!-- copyright 'A & B' -->\n<dc:subject><r:Bag><r:li>한글 &amp; 공백</r:li></r:Bag></dc:subject>";
+        let input = external(
+            &format!("{unknown}<edit:ExposureEv>0.25</edit:ExposureEv>"),
+            "dc:rights = '이름 &#38; 회사' a:Contrast2012='15'",
+        );
+        let other = "<r:Description r:about='urn:other' xmlns:edit='http://ns.photo-editor-dev1.local/develop/1.0/' edit:ExposureEv='7'/>";
+        let input = input.replace("</r:RDF>", &format!("{other}</r:RDF>"));
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(1.75);
+        let selection = Selection {
+            rating: 4,
+            flag: 1,
+            label: "검토 <A> & B".into(),
+        };
+        let result = merge(Some(input.as_bytes()), &spec, &selection).unwrap();
+        let text = std::str::from_utf8(&result).unwrap();
+        for preserved in [
+            unknown,
+            "dc:rights = '이름 &#38; 회사'",
+            "a:Contrast2012='15'",
+            other,
+            "<?xpacket begin='﻿'?>",
+        ] {
+            assert!(text.contains(preserved), "보존 실패: {preserved}");
+        }
+        let state = parse(&result).unwrap();
+        assert_eq!(state.spec, spec);
+        assert_eq!(state.selection, selection);
+        assert_eq!(
+            merge(Some(&result), &spec, &selection).unwrap(),
+            result,
+            "같은 저장이 공백을 계속 늘려서는 안 된다"
+        );
+    }
+
+    /// 자기 닫힘·속성 표현·접두사 충돌을 처리하면서 원래 라벨 값도 복원한다.
+    #[test]
+    fn empty_description_and_all_selection_states_round_trip() {
+        let input = format!(
+            "<r:RDF xmlns:r='{RDF}'><r:Description xmlns:pdev='urn:other' xmlns:q='{NS_URI}' q:ExposureEv='0.5' pdev:Future='keep'/></r:RDF>"
+        );
+        for rating in 0..=5 {
+            for flag in -1..=1 {
+                let selection = Selection {
+                    rating,
+                    flag,
+                    label: "빨강 'A' \"B\"".into(),
+                };
+                let bytes =
+                    merge(Some(input.as_bytes()), &EditSpec::neutral(), &selection).unwrap();
+                assert!(
+                    std::str::from_utf8(&bytes)
+                        .unwrap()
+                        .contains("pdev:Future='keep'")
+                );
+                assert_eq!(parse(&bytes).unwrap().selection, selection);
+            }
+        }
+    }
+
+    /// 손상 XML·미정의 접두사·중복 값·한정자가 있는 소유 값은 자동 교체하지 않는다.
+    #[test]
+    fn malformed_and_ambiguous_documents_are_not_rewritten() {
+        let cases = [
+            "<rdf:RDF><rdf:Description/>".into(),
+            format!(
+                "<?xml version='1.0' encoding='ISO-8859-1'?>{}",
+                external("", "")
+            ),
+            external("<edit:ExposureEv>NaN</edit:ExposureEv>", ""),
+            external(
+                "<edit:ExposureEv>1</edit:ExposureEv>",
+                "edit:ExposureEv='2'",
+            ),
+            external("<edit:ExposureEv note='keep'>1</edit:ExposureEv>", ""),
+            external("<edit:ExposureEv><!-- note -->1</edit:ExposureEv>", ""),
+            external("<edit:ExposureEv><r:Seq/></edit:ExposureEv>", ""),
+            external("", "meta:Rating='6'"),
+            external("<edit:HslRed>1 2</edit:HslRed>", ""),
+            format!(
+                "<!DOCTYPE x [<!ENTITY ev '1'>]>{}",
+                external("<edit:ExposureEv>&ev;</edit:ExposureEv>", "")
+            ),
+        ];
+        for text in cases {
+            assert!(parse(text.as_bytes()).is_err(), "읽기 허용: {text}");
+            assert!(
+                merge(
+                    Some(text.as_bytes()),
+                    &EditSpec::neutral(),
+                    &Selection::default()
+                )
+                .is_err(),
+                "교체 허용: {text}"
+            );
+        }
+    }
+
+    /// 같은 빈 사진 주체의 여러 Description에 흩어진 소유 속성은 한 번만 기록한다.
+    #[test]
+    fn multiple_descriptions_preserve_foreign_attributes() {
+        let input = format!(
+            "<r:RDF xmlns:r='{RDF}' xmlns:q='{NS_URI}'><r:Description r:about='' q:ExposureEv='1'/><r:Description r:about='' q:ContrastSlope='1.5' xmlns:z='urn:unknown' z:Keep='yes'/></r:RDF>"
+        );
+        let spec = parse(input.as_bytes()).unwrap().spec;
+        assert_eq!(spec.exposure_ev(), 1.0);
+        assert_eq!(spec.contrast(), 1.5);
+        let result = merge(Some(input.as_bytes()), &spec, &Selection::default()).unwrap();
+        assert_eq!(parse(&result).unwrap().spec, spec);
+        assert!(
+            std::str::from_utf8(&result)
+                .unwrap()
+                .contains("z:Keep='yes'")
+        );
+    }
+
+    /// 생성 후 재검증으로 문자 수와 XML 금지 문자를 외부 파일에 보내지 않는다.
+    #[test]
+    fn generated_xml_rejects_control_characters_and_size_overflow() {
+        let selection = Selection {
+            label: "bad\u{0001}label".into(),
+            ..Default::default()
+        };
+        assert!(merge(None, &EditSpec::neutral(), &selection).is_err());
+        assert!(parse(&vec![b' '; MAX_BYTES + 1]).is_err());
+        let input = external(&format!("<!--{}-->", "a".repeat(MAX_BYTES - 600)), "");
+        assert!(input.len() < MAX_BYTES);
+        assert!(
+            merge(
+                Some(input.as_bytes()),
+                &EditSpec::neutral(),
+                &Selection::default()
+            )
+            .is_err()
+        );
+    }
+}

@@ -3,6 +3,9 @@
 //! 파일 I/O와 SQLite는 photo-core 밖에 둔다. UI에서는 전용 작업 스레드가 소유한다.
 #![forbid(unsafe_code)]
 mod codec;
+mod sync;
+pub mod xmp;
+pub use sync::{RAW_EXTENSIONS, SyncReport, SyncStatus, read_sidecar};
 
 use photo_core::edit::EditSpec;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -99,6 +102,21 @@ pub struct Selection {
     pub label: String,
 }
 
+/// 소량 라이브러리 검색 조건. 문자열 검색은 파일명·경로·카메라·라벨에 적용한다.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub text: String,
+    pub rating_min: u8,
+    pub flag: Option<i8>,
+    pub label: Option<String>,
+}
+
+/// 같은 SQLite 읽기 스냅숏의 검색 결과와 전체 수.
+pub struct Page {
+    pub photos: Vec<Photo>,
+    pub total: u64,
+}
+
 /// 재시작 후 복원할 한 사진의 정본.
 #[derive(Clone, Debug)]
 pub struct Photo {
@@ -118,6 +136,8 @@ pub struct Photo {
     pub online: bool,
     /// XMP 상태: pending/synced/conflict/failed.
     pub sync_state: String,
+    /// 마지막 XMP 판독·동기화 오류. 정본 편집의 저장 실패와 구분한다.
+    pub sync_error: Option<String>,
 }
 
 /// 카탈로그 연결. 스레드 간 공유하지 않고 작업 스레드가 소유한다.
@@ -128,7 +148,7 @@ pub struct Catalog {
 const APPLICATION_ID: i64 = 1346913329;
 const SCHEMA_VERSION: i64 = 1;
 const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
-    s.rating,s.flag,s.label,l.online,x.state FROM photos p
+    s.rating,s.flag,s.label,l.online,x.state,x.last_error FROM photos p
     JOIN locations l ON l.photo_id=p.id JOIN edits e ON e.photo_id=p.id
     JOIN selections s ON s.photo_id=p.id JOIN xmp_sync x ON x.photo_id=p.id";
 
@@ -240,12 +260,7 @@ impl Catalog {
         spec: &EditSpec,
         selection: &Selection,
     ) -> Result<i64> {
-        if selection.rating > 5
-            || !(-1..=1).contains(&selection.flag)
-            || selection.label.chars().count() > 256
-        {
-            return Err(CatalogError::InvalidData("선별 값 범위 오류".into()));
-        }
+        validate_selection(selection)?;
         let next = expected_revision
             .checked_add(1)
             .filter(|_| expected_revision >= 0)
@@ -280,6 +295,19 @@ impl Catalog {
         baseline: Option<&[u8]>,
         warning: Option<&str>,
     ) -> Result<Photo> {
+        self.initialize_state(id, spec, &Selection::default(), baseline, warning)
+    }
+
+    /// 최초 XMP의 편집·선별·원문 기준을 한 트랜잭션으로 가져온다.
+    pub fn initialize_state(
+        &mut self,
+        id: &PhotoId,
+        spec: &EditSpec,
+        selection: &Selection,
+        baseline: Option<&[u8]>,
+        warning: Option<&str>,
+    ) -> Result<Photo> {
+        validate_selection(selection)?;
         if baseline.is_some_and(|bytes| bytes.len() > 1024 * 1024) {
             return Err(CatalogError::InvalidData("XMP가 1 MiB를 넘습니다.".into()));
         }
@@ -294,16 +322,21 @@ impl Catalog {
             return Err(CatalogError::Conflict);
         }
         tx.execute(
-            "UPDATE xmp_sync SET baseline=?2,state=?3,last_error=?4 WHERE photo_id=?1",
+            "UPDATE selections SET rating=?2,flag=?3,label=?4 WHERE photo_id=?1",
+            params![id.0, selection.rating, selection.flag, selection.label],
+        )?;
+        tx.execute(
+            "UPDATE xmp_sync SET baseline=?2,state=?3,last_error=?4,synced_revision=?5 WHERE photo_id=?1",
             params![
                 id.0,
                 baseline,
                 if warning.is_some() {
                     "conflict"
                 } else {
-                    "pending"
+                    "synced"
                 },
-                warning
+                warning,
+                if warning.is_none() { Some(1) } else { None }
             ],
         )?;
         tx.commit()?;
@@ -334,6 +367,43 @@ impl Catalog {
         let mut statement = self.connection.prepare(&sql)?;
         let rows = statement.query_map(params![limit.min(1000), offset], read_photo)?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 사용자 검색어는 SQL 매개변수로 전달하며 와일드카드도 문자 그대로 취급한다.
+    pub fn search(&self, filter: &Filter, offset: u32, limit: u32) -> Result<Page> {
+        if filter.rating_min > 5
+            || filter.flag.is_some_and(|flag| !(-1..=1).contains(&flag))
+            || filter.text.chars().count() > 512
+        {
+            return Err(CatalogError::InvalidData("검색 조건 범위 오류".into()));
+        }
+        let clause = " WHERE s.rating>=?1 AND (?2 IS NULL OR s.flag=?2) AND (?3 IS NULL OR s.label=?3)
+            AND (?4='' OR instr(lower(l.path),lower(?4))>0 OR instr(lower(p.make || ' ' || p.model),lower(?4))>0 OR instr(lower(s.label),lower(?4))>0)";
+        let tx = self.connection.unchecked_transaction()?;
+        let count: i64 = tx.query_row(&format!("SELECT count(*) FROM photos p JOIN locations l ON l.photo_id=p.id JOIN selections s ON s.photo_id=p.id{clause}"),
+            params![filter.rating_min, filter.flag, filter.label, filter.text], |row| row.get(0))?;
+        let photos = {
+            let mut statement = tx.prepare(&format!(
+                "{PHOTO_QUERY}{clause} ORDER BY l.path,p.id LIMIT ?5 OFFSET ?6"
+            ))?;
+            let rows = statement.query_map(
+                params![
+                    filter.rating_min,
+                    filter.flag,
+                    filter.label,
+                    filter.text,
+                    limit.min(1000),
+                    offset
+                ],
+                read_photo,
+            )?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        tx.commit()?;
+        Ok(Page {
+            photos,
+            total: count as u64,
+        })
     }
 
     /// 원본 부재 상태만 변경한다. 사진 행·편집·선별은 삭제하지 않는다.
@@ -374,6 +444,17 @@ impl Catalog {
     }
 }
 
+/// DB와 XMP 가져오기에서 같은 선별 의미 범위를 강제한다.
+fn validate_selection(selection: &Selection) -> Result<()> {
+    if selection.rating > 5
+        || !(-1..=1).contains(&selection.flag)
+        || selection.label.chars().count() > 256
+    {
+        return Err(CatalogError::InvalidData("선별 값 범위 오류".into()));
+    }
+    Ok(())
+}
+
 /// SQLite 행을 해석하며 손상된 편집을 중립으로 위장하지 않는다.
 fn read_photo(row: &rusqlite::Row<'_>) -> rusqlite::Result<Photo> {
     let payload: Vec<u8> = row.get(7)?;
@@ -398,6 +479,7 @@ fn read_photo(row: &rusqlite::Row<'_>) -> rusqlite::Result<Photo> {
         },
         online: row.get(11)?,
         sync_state: row.get(12)?,
+        sync_error: row.get(13)?,
     })
 }
 

@@ -1,9 +1,8 @@
 //! 소량 라이브러리의 작업 스레드. DB·폴더 탐색·LibRaw는 UI 스레드에서 실행하지 않는다.
-use photo_catalog::{Catalog, Photo, PhotoId, PhotoMetadata, Selection};
+use photo_catalog::{Catalog, Filter, Photo, PhotoId, PhotoMetadata, Selection, SyncReport};
 use photo_core::{edit::EditSpec, raw_frame::RawFrame};
 use std::{
     fs::{self, ReadDir},
-    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -19,7 +18,7 @@ pub const PAGE_SIZE: u32 = 100;
 pub const THUMB_EDGE: u32 = 256;
 
 /// 편집 당시 버전과 값을 함께 보낸다. UI 값을 작업 중 다시 읽지 않는다.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Save {
     pub photo: Photo,
     pub spec: EditSpec,
@@ -28,15 +27,18 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
-    Page(u32),
+    Page { offset: u32, filter: Filter },
+    Sync { id: PhotoId, revision: i64 },
     Import(PathBuf),
     Open { path: PathBuf, save: Option<Save> },
     Save(Save),
+    Shutdown(Option<Save>),
 }
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
     Page {
+        filter: Filter,
         offset: u32,
         total: u64,
         photos: Vec<Photo>,
@@ -51,9 +53,17 @@ pub enum Event {
         photo: Photo,
         frame: Arc<RawFrame>,
     },
+    Stopped,
     Saved(Photo),
+    Synced(SyncReport),
+    SyncFailed {
+        id: PhotoId,
+        revision: i64,
+        message: String,
+    },
     Thumbnail {
         id: PhotoId,
+        revision: i64,
         result: Result<Thumb, String>,
     },
     Error {
@@ -68,6 +78,7 @@ pub enum Operation {
     Edit,
     Import,
     Page,
+    Sync,
     Fatal,
 }
 
@@ -75,7 +86,10 @@ pub enum Operation {
 #[cfg_attr(not(feature = "libraw"), allow(dead_code))]
 pub enum Thumb {
     Camera(Pixels),
-    Sensor(Arc<RawFrame>),
+    Sensor {
+        frame: Arc<RawFrame>,
+        spec: EditSpec,
+    },
 }
 
 /// 한 변이 256 이하인 방향 적용 RGBA8 썸네일.
@@ -196,7 +210,9 @@ fn run(
     let mut catalog = Catalog::open(&path).map_err(|e| e.to_string())?;
     let mut scan: Option<Scan> = None;
     let mut offset = 0;
-    publish_page(&catalog, offset, output)?;
+    let mut filter = Filter::default();
+    let mut resume_sync = true;
+    publish_page(&catalog, offset, &filter, output)?;
     while !stop.load(Ordering::Relaxed) {
         let command = match commands.try_recv() {
             Ok(command) => Some(command),
@@ -204,15 +220,25 @@ fn run(
             Err(TryRecvError::Empty) => None,
         };
         if let Some(command) = command {
+            let shutdown = matches!(command, Command::Shutdown(_));
             let operation = match &command {
-                Command::Page(_) => Operation::Page,
+                Command::Page { .. } => Operation::Page,
+                Command::Sync { .. } => Operation::Sync,
                 Command::Import(_) => Operation::Import,
                 _ => Operation::Edit,
             };
             let result = match command {
-                Command::Page(page) => {
+                Command::Page {
+                    offset: page,
+                    filter: query,
+                } => {
                     offset = page;
-                    publish_page(&catalog, offset, output)
+                    filter = query;
+                    publish_page(&catalog, offset, &filter, output)
+                }
+                Command::Sync { id, revision } => {
+                    sync(&mut catalog, &id, revision, output);
+                    Ok(())
                 }
                 Command::Import(folder) => {
                     if scan.is_some() {
@@ -227,28 +253,58 @@ fn run(
                         }
                     }
                 }
-                Command::Save(save) => save_edit(&mut catalog, save).map(|p| {
-                    output.send(Event::Saved(p));
+                Command::Shutdown(save) => {
+                    if let Some(save) = save {
+                        save_edit(&mut catalog, save).map(|photo| {
+                            output.send(Event::Saved(photo.clone()));
+                            report_sync(&mut catalog, &photo, output);
+                        })
+                    } else {
+                        Ok(())
+                    }
+                }
+                Command::Save(save) => save_edit(&mut catalog, save).map(|photo| {
+                    output.send(Event::Saved(photo.clone()));
+                    report_sync(&mut catalog, &photo, output);
                 }),
                 Command::Open { path, save } => open(&mut catalog, &path, save, output),
             };
-            if let Err(error) = result {
-                output.send(Event::Error {
-                    message: error,
-                    operation,
-                });
+            match result {
+                Err(error) => {
+                    output.send(Event::Error {
+                        message: error,
+                        operation,
+                    });
+                }
+                Ok(()) if shutdown => {
+                    drop(scan);
+                    drop(catalog);
+                    output.send(Event::Stopped);
+                    return Ok(());
+                }
+                Ok(()) => {}
             }
             continue;
         }
         if let Ok(photo) = thumbs.try_recv() {
             let result = validate_source(&mut catalog, &photo)
-                .and_then(|_| thumbnail(&photo.path))
+                .and_then(|_| {
+                    thumbnail(
+                        &photo.path,
+                        if !photo.spec.is_neutral() {
+                            Some(photo.spec)
+                        } else {
+                            None
+                        },
+                    )
+                })
                 .and_then(|thumb| {
                     validate_source(&mut catalog, &photo)?;
                     Ok(thumb)
                 });
             if !output.send(Event::Thumbnail {
                 id: photo.id,
+                revision: photo.revision,
                 result,
             }) {
                 break;
@@ -277,7 +333,7 @@ fn run(
                 None => {
                     output.send(job.progress(true));
                     scan = None;
-                    publish_page(&catalog, offset, output)?;
+                    publish_page(&catalog, offset, &filter, output)?;
                     continue;
                 }
             }
@@ -285,7 +341,21 @@ fn run(
                 if !output.send(job.progress(false)) {
                     break;
                 }
-                publish_page(&catalog, offset, output)?;
+                publish_page(&catalog, offset, &filter, output)?;
+            }
+        } else if resume_sync {
+            match catalog.pending_xmp(1) {
+                Ok(photos) if !photos.is_empty() => {
+                    resume_sync = report_sync(&mut catalog, &photos[0], output);
+                }
+                Ok(_) => resume_sync = false,
+                Err(e) => {
+                    resume_sync = false;
+                    output.send(Event::Error {
+                        message: e.to_string(),
+                        operation: Operation::Sync,
+                    });
+                }
             }
         } else {
             // 짧은 유휴 대기. 입력 지연 상한은 10ms이며 RAW 호출 시간과 별개다.
@@ -296,13 +366,45 @@ fn run(
 }
 
 /// 목록 조회는 파일 접근을 수반하지 않으며 한 페이지로 제한된다.
-fn publish_page(catalog: &Catalog, offset: u32, output: &Output) -> Result<(), String> {
+fn publish_page(
+    catalog: &Catalog,
+    offset: u32,
+    filter: &Filter,
+    output: &Output,
+) -> Result<(), String> {
+    let page = catalog
+        .search(filter, offset, PAGE_SIZE)
+        .map_err(|e| e.to_string())?;
     output.send(Event::Page {
+        filter: filter.clone(),
         offset,
-        total: catalog.count().map_err(|e| e.to_string())?,
-        photos: catalog.list(offset, PAGE_SIZE).map_err(|e| e.to_string())?,
+        total: page.total,
+        photos: page.photos,
     });
     Ok(())
+}
+
+/// 명시적 재시도는 성공/충돌/실패 상태를 별도 이벤트로 전달한다.
+fn sync(catalog: &mut Catalog, id: &PhotoId, revision: i64, output: &Output) -> bool {
+    match catalog.sync_xmp(id, revision) {
+        Ok(report) => {
+            output.send(Event::Synced(report));
+            true
+        }
+        Err(error) => {
+            output.send(Event::SyncFailed {
+                id: id.clone(),
+                revision,
+                message: error.to_string(),
+            });
+            false
+        }
+    }
+}
+
+/// 정본 저장 응답과 별도로 동기화 오류를 알려 사진 전환을 취소하지 않는다.
+fn report_sync(catalog: &mut Catalog, photo: &Photo, output: &Output) -> bool {
+    sync(catalog, &photo.id, photo.revision, output)
 }
 
 /// 저장 실패는 사진 전환보다 먼저 반환해 이전 사진의 미저장 값을 유지한다.
@@ -326,7 +428,9 @@ fn open(
     output: &Output,
 ) -> Result<(), String> {
     if let Some(save) = save {
-        output.send(Event::Saved(save_edit(catalog, save)?));
+        let saved = save_edit(catalog, save)?;
+        output.send(Event::Saved(saved.clone()));
+        report_sync(catalog, &saved, output);
     }
     let photo = register(catalog, path)?;
     let frame = Arc::new(super::decode(&photo.path)?);
@@ -361,9 +465,10 @@ fn register(catalog: &mut Catalog, path: &Path) -> Result<Photo, String> {
     }
     let seed = read_sidecar(&photo.path);
     catalog
-        .initialize_edit(
+        .initialize_state(
             &photo.id,
             &seed.spec,
+            &seed.selection,
             seed.bytes.as_deref(),
             seed.warning.as_deref(),
         )
@@ -372,37 +477,34 @@ fn register(catalog: &mut Catalog, path: &Path) -> Result<Photo, String> {
 
 struct Seed {
     spec: EditSpec,
+    selection: Selection,
     bytes: Option<Vec<u8>>,
     warning: Option<String>,
 }
 
-/// 없거나 손상된 XMP는 중립으로 시작하며 외부 문서는 변경하지 않는다.
+/// 외부 XML의 구조·네임스페이스·선별 값을 검증하고 원문을 보존한다.
 fn read_sidecar(path: &Path) -> Seed {
     let mut seed = Seed {
         spec: EditSpec::neutral(),
+        selection: Selection::default(),
         bytes: None,
         warning: None,
     };
-    let result = (|| -> Result<(), String> {
-        let file = match fs::File::open(path.with_extension("xmp")) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(format!("XMP 읽기: {e}")),
-        };
-        let mut bytes = Vec::new();
-        file.take(1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() > 1024 * 1024 {
-            return Err("XMP가 1 MiB를 넘습니다. 원문을 유지합니다.".into());
+    match photo_catalog::read_sidecar(&path.with_extension("xmp")) {
+        Ok(bytes) => {
+            if let Some(bytes) = bytes.as_ref() {
+                match photo_catalog::xmp::parse(bytes) {
+                    Ok(state) => {
+                        seed.spec = state.spec;
+                        seed.selection = state.selection;
+                    }
+                    Err(error) => seed.warning = Some(error),
+                }
+            }
+            seed.bytes = bytes;
         }
-        seed.bytes = Some(bytes);
-        let text = std::str::from_utf8(seed.bytes.as_ref().expect("XMP bytes"))
-            .map_err(|e| e.to_string())?;
-        seed.spec = photo_core::xmp::from_xmp(text).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    seed.warning = result.err();
+        Err(error) => seed.warning = Some(error),
+    }
     seed
 }
 
@@ -427,11 +529,12 @@ fn metadata(_path: &Path) -> Result<PhotoMetadata, String> {
 
 /// 임베디드 JPEG를 우선하고 사용할 수 없으면 센서 폴백을 명시한다.
 #[cfg(feature = "libraw")]
-fn thumbnail(path: &Path) -> Result<Thumb, String> {
+fn thumbnail(path: &Path, edited: Option<EditSpec>) -> Result<Thumb, String> {
     use photo_raw::RawDecoder;
     let mut raw = photo_raw::LibRawFile::open(path).map_err(|e| e.to_string())?;
     let metadata = raw.metadata().map_err(|e| e.to_string())?;
-    if let Ok((bytes, info)) = raw.preview_for_width(THUMB_EDGE)
+    if edited.is_none()
+        && let Ok((bytes, info)) = raw.preview_for_width(THUMB_EDGE)
         && info.is_usable_for_grid()
         && let Ok(image) = photo_raw::preview::decode_jpeg_scaled(&bytes, THUMB_EDGE)
     {
@@ -447,13 +550,16 @@ fn thumbnail(path: &Path) -> Result<Thumb, String> {
         )));
     }
     raw.unpack()
-        .map(|frame| Thumb::Sensor(Arc::new(frame)))
+        .map(|frame| Thumb::Sensor {
+            frame: Arc::new(frame),
+            spec: edited.unwrap_or_else(EditSpec::neutral),
+        })
         .map_err(|e| e.to_string())
 }
 
 /// LibRaw 없이도 목록을 복원하되 썸네일 실패를 개별 카드에 표시한다.
 #[cfg(not(feature = "libraw"))]
-fn thumbnail(_path: &Path) -> Result<Thumb, String> {
+fn thumbnail(_path: &Path, _edited: Option<EditSpec>) -> Result<Thumb, String> {
     Err("RAW 썸네일에는 LibRaw 빌드가 필요합니다.".into())
 }
 
@@ -701,6 +807,10 @@ mod tests {
         );
         assert!(matches!(
             worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Synced(_)
+        ));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
             Event::Error {
                 operation: Operation::Edit,
                 ..
@@ -794,12 +904,12 @@ mod tests {
             let photo = register(&mut catalog, &path).unwrap();
             assert!(photo.metadata.width > 0 && !photo.metadata.model.is_empty());
             assert_eq!(register(&mut catalog, &path).unwrap().id, photo.id);
-            match thumbnail(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())) {
+            match thumbnail(&path, None).unwrap_or_else(|e| panic!("{}: {e}", path.display())) {
                 Thumb::Camera(pixels) => {
                     camera += 1;
                     assert!(pixels.width <= THUMB_EDGE && pixels.height <= THUMB_EDGE);
                 }
-                Thumb::Sensor(frame) => {
+                Thumb::Sensor { frame, .. } => {
                     sensor += 1;
                     assert!(frame.metadata.active_area.width > 0);
                 }

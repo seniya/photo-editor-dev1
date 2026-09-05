@@ -118,6 +118,7 @@ struct App {
     close_ready: bool,
     close_requested: bool,
     spec: EditSpec,
+    selection: photo_catalog::Selection,
     /// 다음 프레임에 현상을 다시 해야 하는가.
     dirty: bool,
 
@@ -150,6 +151,7 @@ impl App {
             close_ready: false,
             close_requested: false,
             spec: EditSpec::neutral(),
+            selection: photo_catalog::Selection::default(),
             dirty: false,
             path_input: initial
                 .as_ref()
@@ -197,11 +199,11 @@ impl App {
     fn pending_edit(&self) -> Option<library::Save> {
         self.current
             .as_ref()
-            .filter(|p| p.spec != self.spec)
+            .filter(|p| p.spec != self.spec || p.selection != self.selection)
             .map(|photo| library::Save {
                 photo: photo.clone(),
                 spec: self.spec,
-                selection: photo.selection.clone(),
+                selection: self.selection.clone(),
             })
     }
 
@@ -226,6 +228,19 @@ impl App {
         if self.busy {
             return;
         }
+        if after == AfterSave::Close {
+            let pending = self.pending_edit();
+            if self.worker.is_none() && pending.is_none() {
+                self.close_ready = true;
+                return;
+            }
+            if self.request(library::Command::Shutdown(pending)) {
+                self.busy = true;
+                self.after_save = AfterSave::Close;
+                self.info("저장과 진행 중인 파일 작업을 마치고 종료합니다…".into());
+            }
+            return;
+        }
         if let Some(save) = self.pending_edit() {
             if self.request(library::Command::Save(save)) {
                 self.busy = true;
@@ -243,7 +258,10 @@ impl App {
             AfterSave::None | AfterSave::Opening => {}
             AfterSave::Library => {
                 self.grid.shown = true;
-                self.request(library::Command::Page(self.grid.offset));
+                self.request(library::Command::Page {
+                    offset: self.grid.offset,
+                    filter: self.grid.filter.clone(),
+                });
             }
             AfterSave::Close => self.close_ready = true,
         }
@@ -282,7 +300,12 @@ impl App {
                 offset,
                 total,
                 photos,
-            } => self.grid.page(offset, total, photos),
+                filter,
+            } => {
+                if filter == self.grid.filter {
+                    self.grid.page(offset, total, photos);
+                }
+            }
             library::Event::Progress {
                 imported,
                 failed,
@@ -302,12 +325,60 @@ impl App {
                         .unwrap_or_default()
                 );
             }
+            library::Event::Stopped => {
+                self.busy = false;
+                self.close_ready = true;
+            }
+            library::Event::Synced(report) => {
+                let current = self
+                    .current
+                    .as_mut()
+                    .filter(|p| p.id == report.id && p.revision == report.revision);
+                if let Some(photo) = current {
+                    photo.sync_state = report.status.as_str().into();
+                    photo.sync_error = report.message.clone();
+                    if report.message.is_none() {
+                        self.info("편집과 XMP를 저장했습니다.".into());
+                    }
+                }
+                if let Some(message) = &report.message {
+                    self.fail(format!(
+                        "편집은 DB에 저장됨 · {}: {message}",
+                        report.path.display()
+                    ));
+                }
+                for photo in &mut self.grid.photos {
+                    if photo.id == report.id && photo.revision == report.revision {
+                        photo.sync_state = report.status.as_str().into();
+                        photo.sync_error = report.message.clone();
+                    }
+                }
+                if let Some(backup) = report.backup {
+                    println!("XMP 이전 원문: {}", backup.display());
+                }
+            }
+            library::Event::SyncFailed {
+                id,
+                revision,
+                message,
+            } => {
+                self.fail(format!("XMP 완료 기록 실패 · DB 편집은 보존됨: {message}"));
+                let _ = (id, revision);
+            }
             library::Event::Saved(photo) => {
+                self.grid.saved(&photo);
                 // Open 요청 앞의 저장 응답은 Opened/Error가 올 때까지 busy를 유지한다.
                 if self.current.as_ref().is_some_and(|p| p.id == photo.id) {
+                    self.selection = photo.selection.clone();
                     self.current = Some(photo);
                 }
-                if self.after_save != AfterSave::Opening {
+                if self.grid.shown {
+                    self.request(library::Command::Page {
+                        offset: self.grid.offset,
+                        filter: self.grid.filter.clone(),
+                    });
+                }
+                if !matches!(self.after_save, AfterSave::Opening | AfterSave::Close) {
                     self.busy = false;
                     let after = std::mem::replace(&mut self.after_save, AfterSave::None);
                     self.info("편집을 카탈로그에 저장했습니다. XMP 동기화 대기.".into());
@@ -327,6 +398,7 @@ impl App {
                 match result {
                     Ok(opened) => {
                         self.spec = photo.spec;
+                        self.selection = photo.selection.clone();
                         self.path_input = photo.path.to_string_lossy().into_owned();
                         let warning = photo.sync_state == "conflict";
                         self.current = Some(photo);
@@ -342,21 +414,31 @@ impl App {
                     Err(e) => self.fail(e),
                 }
             }
-            library::Event::Thumbnail { id, result } => {
-                if !self.grid.photos.iter().any(|p| p.id == id) {
+            library::Event::Thumbnail {
+                id,
+                revision,
+                result,
+            } => {
+                if !self
+                    .grid
+                    .photos
+                    .iter()
+                    .any(|p| p.id == id && p.revision == revision)
+                {
                     return;
                 }
                 let pixels = result.and_then(|thumb| match thumb {
                     library::Thumb::Camera(pixels) => Ok((pixels, true)),
-                    library::Thumb::Sensor(frame) => match (&self.ctx, &self.pipeline) {
+                    library::Thumb::Sensor { frame, spec } => match (&self.ctx, &self.pipeline) {
                         (Some(ctx), Some(pipeline)) => {
-                            render::thumbnail(ctx, pipeline, &frame).map(|pixels| (pixels, false))
+                            render::thumbnail(ctx, pipeline, &frame, &spec)
+                                .map(|pixels| (pixels, false))
                         }
                         _ => Err("GPU가 준비되지 않았습니다.".into()),
                     },
                 });
                 if let Some(live) = &self.live {
-                    self.grid.thumbnail(&live.egui_ctx, id, pixels);
+                    self.grid.thumbnail(&live.egui_ctx, id, revision, pixels);
                 }
             }
             library::Event::Error { message, operation } => {
@@ -414,26 +496,7 @@ fn normalize_path_input(raw: &str) -> PathBuf {
 /// 60도 간격의 RGB 원색과 보색이다.
 const HSL_BAND_NAMES: [&str; 6] = ["빨강", "노랑", "초록", "청록", "파랑", "자홍"];
 
-const RAW_EXTENSIONS: &[&str] = &[
-    "arw", "srf", "sr2", // Sony
-    "cr2", "cr3", "crw", // Canon
-    "nef", "nrw", // Nikon
-    "raf", // Fujifilm
-    "dng", // Adobe / Apple / Leica / DJI / Pentax
-    "orf", // OM System / Olympus
-    "rw2", "raw", // Panasonic
-    "x3f", // Sigma
-    "3fr", "fff", // Hasselblad
-    "pef", // Pentax
-    "srw", // Samsung
-    "erf", // Epson
-    "mrw", // Minolta
-    "iiq", // Phase One
-    "mos", // Leaf
-    "kdc", "dcr", // Kodak
-    "rwl", // Leica
-    "gpr", // GoPro
-];
+const RAW_EXTENSIONS: &[&str] = photo_catalog::RAW_EXTENSIONS;
 
 /// RAW를 디코딩한다. LibRaw 백엔드가 없으면 안내만 한다.
 #[cfg(feature = "libraw")]
@@ -649,6 +712,7 @@ impl App {
         let Self {
             live,
             spec,
+            selection,
             path_input,
             photo,
             status,
@@ -674,10 +738,11 @@ impl App {
                 hsl_band,
                 *busy,
                 !grid.shown,
+                selection,
             );
             if grid.shown {
                 let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy);
-                if grid_action != Action::None {
+                if !matches!(grid_action, Action::None) {
                     action = grid_action;
                 }
             }
@@ -692,12 +757,36 @@ impl App {
         if self.busy
             && !matches!(
                 action,
-                Action::None | Action::CancelImport | Action::Page(_)
+                Action::None | Action::CancelImport | Action::Page(_) | Action::Search(_)
             )
         {
             return;
         }
         match action {
+            Action::Sync => {
+                if self.pending_edit().is_some() {
+                    self.save(AfterSave::None);
+                } else if let Some(photo) = &self.current {
+                    self.request(library::Command::Sync {
+                        id: photo.id.clone(),
+                        revision: photo.revision,
+                    });
+                }
+            }
+            Action::Search(filter) => {
+                if self.request(library::Command::Page {
+                    offset: 0,
+                    filter: filter.clone(),
+                }) {
+                    self.grid.filter = filter;
+                }
+            }
+            Action::Select(save) => {
+                if self.request(library::Command::Save(*save)) {
+                    self.busy = true;
+                    self.after_save = AfterSave::None;
+                }
+            }
             Action::Library => self.save(AfterSave::Library),
             Action::Import => {
                 if let Some(folder) = rfd::FileDialog::new()
@@ -717,7 +806,10 @@ impl App {
                 self.grid.progress = "취소 요청됨 · 현재 파일 처리가 끝나면 멈춥니다.".into();
             }
             Action::Page(offset) => {
-                self.request(library::Command::Page(offset));
+                self.request(library::Command::Page {
+                    offset,
+                    filter: self.grid.filter.clone(),
+                });
             }
             Action::OpenPath(path) => {
                 let width = self.image_target_width();
@@ -1002,7 +1094,7 @@ enum AfterSave {
 }
 
 /// 사용자가 요청한 동작.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum Action {
     None,
     /// 파일 선택 대화상자를 연다.
@@ -1011,6 +1103,9 @@ enum Action {
     Changed,
     Reset,
     Save,
+    Sync,
+    Search(photo_catalog::Filter),
+    Select(Box<library::Save>),
     Library,
     Import,
     CancelImport,
@@ -1031,6 +1126,7 @@ fn ui(
     hsl_band: &mut usize,
     busy: bool,
     developing: bool,
+    selection: &mut photo_catalog::Selection,
 ) -> Action {
     let mut action = Action::None;
 
@@ -1095,7 +1191,7 @@ fn ui(
                     }
                     ui.label(egui::RichText::new("보정").strong());
 
-                    let mut changed = false;
+                    let mut changed = selection_ui(ui, selection);
                     let mut exposure = spec.exposure_ev();
                     if ui
                         .add(
@@ -1286,6 +1382,9 @@ fn ui(
                             action = Action::Save;
                         }
                     });
+                    if ui.button("XMP 동기화 재시도").clicked() {
+                        action = Action::Sync;
+                    }
                     if ui
                         .add_enabled(photo.is_some(), egui::Button::new("PNG로 내보내기"))
                         .clicked()
@@ -1337,6 +1436,29 @@ fn ui(
         });
 
     action
+}
+
+/// 별점·플래그·자유 라벨을 조작한다. 파일 접근 없이 변경 여부만 반환한다.
+fn selection_ui(ui: &mut egui::Ui, selection: &mut photo_catalog::Selection) -> bool {
+    ui.label(egui::RichText::new("선별").strong());
+    let mut changed = ui
+        .add(egui::Slider::new(&mut selection.rating, 0..=5).text("별점"))
+        .changed();
+    ui.horizontal(|ui| {
+        for (flag, label) in [(0, "미지정"), (1, "선택"), (-1, "거부")] {
+            changed |= ui
+                .selectable_value(&mut selection.flag, flag, label)
+                .changed();
+        }
+    });
+    changed |= ui
+        .add(
+            egui::TextEdit::singleline(&mut selection.label)
+                .hint_text("라벨 (최대 256문자)")
+                .char_limit(256),
+        )
+        .changed();
+    changed
 }
 
 #[cfg(test)]

@@ -139,3 +139,7 @@ IJG License (libjpeg-turbo는 추가로 BSD-3-Clause). 활성화한 빌드에서
 정확한 해결 버전은 Cargo.lock에 고정한다. rusqlite는 MIT, tempfile은 MIT 또는 Apache-2.0이며
 bundled SQLite 소스는 libsqlite3-sys에 포함된다. Windows/Linux에 같은 소스를 빌드한다.
 새 의존성을 포함한 타깃별 전체 고지와 SQLite 원문 포함은 기존 배포 전 체크리스트 대상이다.
+
+
+03-C의 XML 구조/원문 범위 검증은 roxmltree 0.21.1(MIT 또는 Apache-2.0)을 사용한다.
+정확한 버전은 Cargo.lock, 고지 원문은 해당 크레이트의 LICENSE-MIT/LICENSE-APACHE를 기준으로 한다.

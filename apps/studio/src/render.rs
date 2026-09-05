@@ -198,6 +198,7 @@ pub fn thumbnail(
     ctx: &GpuContext,
     pipeline: &DevelopPipeline,
     frame: &RawFrame,
+    spec: &EditSpec,
 ) -> Result<super::library::Pixels, String> {
     let area = frame.metadata.active_area;
     let scale = area
@@ -207,7 +208,14 @@ pub fn thumbnail(
         .max(1);
     let params = DevelopParams {
         scale,
-        ..DevelopParams::default()
+        exposure_ev: spec.exposure_ev(),
+        contrast: spec.contrast(),
+        shadows: spec.shadows(),
+        highlights: spec.highlights(),
+        highlight_headroom: spec.highlight_headroom(),
+        hsl: spec.hsl(),
+        black_point: spec.black_point(),
+        white_point: spec.white_point(),
     };
     let plan = TilePlan::build(ctx, frame, params).map_err(|e| e.to_string())?;
     let uploads = plan
@@ -247,6 +255,41 @@ pub fn thumbnail(
 mod tests {
     use super::*;
 
+    /// 편집 썸네일이 노출·색 보정을 전달하며 중립 썸네일을 재사용하지 않는다.
+    #[test]
+    fn edited_thumbnail_applies_saved_parameters() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw/DJI_FC6310.DNG");
+        if !path.is_file() {
+            eprintln!("SKIP: 편집 썸네일 코퍼스 없음");
+            return;
+        }
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let pipeline = DevelopPipeline::new(&ctx);
+        let frame = crate::decode(&path).unwrap();
+        let neutral = thumbnail(&ctx, &pipeline, &frame, &EditSpec::neutral()).unwrap();
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(-2.0);
+        spec.set_hsl_band(2, 0.1, 0.2, -0.2);
+        let edited = thumbnail(&ctx, &pipeline, &frame, &spec).unwrap();
+        assert_eq!(
+            (neutral.width, neutral.height),
+            (edited.width, edited.height)
+        );
+        let changed = neutral
+            .rgba
+            .iter()
+            .zip(&edited.rgba)
+            .filter(|(a, b)| a.abs_diff(**b) > 5)
+            .count();
+        assert!(
+            changed > neutral.rgba.len() / 10,
+            "저장된 보정이 썸네일에 반영되지 않음"
+        );
+    }
+
     /// 임베디드 JPEG가 없는 실제 CR3·3FR도 화면에 올릴 256px RGBA를 만든다.
     #[test]
     fn corpus_sensor_thumbnails_render_on_gpu() {
@@ -261,7 +304,7 @@ mod tests {
         let pipeline = DevelopPipeline::new(&ctx);
         for name in ["Canon_EOS_R5m2_CRAW.CR3", "Hasselblad_CFV-50c.3FR"] {
             let frame = crate::decode(&corpus.join(name)).unwrap();
-            let pixels = thumbnail(&ctx, &pipeline, &frame).unwrap();
+            let pixels = thumbnail(&ctx, &pipeline, &frame, &EditSpec::neutral()).unwrap();
             assert!(
                 pixels.width > 0
                     && pixels.width <= 256

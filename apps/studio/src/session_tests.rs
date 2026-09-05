@@ -111,3 +111,76 @@ fn render_dirty_does_not_mean_unsaved_edit() {
     app.spec = EditSpec::neutral();
     assert!(app.pending_edit().is_none());
 }
+
+/// 미저장 선별 값도 편집처럼 종료 시 커밋하고 XMP가 완성된 뒤 작업 스레드를 닫는다.
+#[test]
+fn close_flushes_selection_and_xmp_before_worker_stops() {
+    let (_dir, db, mut app) = fixture();
+    app.selection = Selection {
+        rating: 5,
+        flag: -1,
+        label: "선별 결과".into(),
+    };
+    let path = app.current.as_ref().unwrap().path.with_extension("xmp");
+    app.save(AfterSave::Close);
+    wait_for_edit(&mut app);
+    assert!(app.close_ready);
+    let id = &app.current.as_ref().unwrap().id;
+    let stored = Catalog::open(&db).unwrap().load(id).unwrap();
+    assert_eq!(stored.sync_state, "synced");
+    assert_eq!(stored.selection, app.selection);
+    assert_eq!(
+        photo_catalog::xmp::parse(&std::fs::read(path).unwrap())
+            .unwrap()
+            .selection,
+        app.selection
+    );
+}
+
+/// 실제 egui 텍스트 위치를 눌러 플래그 조작이 선별 상태에 반영되는지 확인한다.
+#[test]
+fn selection_controls_handle_real_pointer_input() {
+    let ctx = egui::Context::default();
+    let mut selection = Selection::default();
+    let mut output = None;
+    for _ in 0..2 {
+        output = Some(ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                selection_ui(ui, &mut selection);
+            });
+        }));
+    }
+    let point = output
+        .unwrap()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::epaint::Shape::Text(text) if text.galley.text() == "선택" => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .expect("선택 버튼 텍스트");
+    for pressed in [true, false] {
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    selection_ui(ui, &mut selection);
+                });
+            },
+        );
+    }
+    assert_eq!(selection.flag, 1);
+}

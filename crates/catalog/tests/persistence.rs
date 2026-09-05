@@ -314,3 +314,85 @@ fn oversized_xmp_seed_does_not_commit() {
     assert_eq!(catalog.load(&photo.id).unwrap().revision, 0);
     assert_eq!(catalog.count().unwrap(), 1);
 }
+
+/// 검색은 선별·카메라·한글 경로를 결합하고 와일드카드/SQL처럼 보이는 입력도 문자로 다룬다.
+#[test]
+fn search_combines_selection_and_literal_metadata_filters() {
+    use photo_catalog::Filter;
+    let (dir, _db, raw, mut catalog) = fixture();
+    let first = catalog
+        .register(
+            &raw,
+            &PhotoMetadata {
+                make: "Sony".into(),
+                model: "ILCE-1".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    catalog
+        .save(
+            &first.id,
+            0,
+            &EditSpec::neutral(),
+            &Selection {
+                rating: 4,
+                flag: 1,
+                label: "검토_100%".into(),
+            },
+        )
+        .unwrap();
+    let other = dir.path().join("다른 사진.NEF");
+    std::fs::write(&other, b"different").unwrap();
+    catalog
+        .register(
+            &other,
+            &PhotoMetadata {
+                make: "Nikon".into(),
+                model: "Z8".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let filter = Filter {
+        text: "sony".into(),
+        rating_min: 4,
+        flag: Some(1),
+        label: Some("검토_100%".into()),
+    };
+    let result = catalog.search(&filter, 0, 100).unwrap();
+    assert_eq!(result.total, 1);
+    assert_eq!(result.photos[0].id, first.id);
+    assert!(catalog.search(&filter, 1, 100).unwrap().photos.is_empty());
+    for text in ["100%", "검토_", "원본 사진"] {
+        assert_eq!(
+            catalog
+                .search(
+                    &Filter {
+                        text: text.into(),
+                        ..Default::default()
+                    },
+                    0,
+                    100
+                )
+                .unwrap()
+                .total,
+            1
+        );
+    }
+    assert_eq!(
+        catalog
+            .search(
+                &Filter {
+                    text: "' OR 1=1 --".into(),
+                    ..Default::default()
+                },
+                0,
+                100
+            )
+            .unwrap()
+            .total,
+        0
+    );
+    assert_eq!(catalog.count().unwrap(), 2);
+}

@@ -20,7 +20,9 @@ Phase 0은 기준 코퍼스의 기능·성능 검증을 마쳤고, Phase 1은 �
 E2a·E2b 및 E2c 측정 하네스를 갖췄다. **E2c 유채색 판정은 기준값 대기로 미완료**다.
 Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화면 색·출시 품질을
 완료 처리한 것은 아니다. **로드맵 03-A의 저장 계약과 최소 카탈로그 구현·Linux 검증을 마쳤다**.
-03-B의 소량 라이브러리를 studio에 연결했다. 폴더 가져오기·실제 썸네일·비동기 사진 열기·DB 저장/복원까지 구현했고 Windows 오너 시나리오는 아직 미실행이다.
+03-B의 소량 라이브러리를 studio에 연결했고 해당 Windows/Linux CI도 통과했다.
+03-C의 XMP 보존 병합·동기화·선별/기본 검색·편집 썸네일을 구현하고 Linux 검증을 마쳤다.
+Windows 실제 오너 시나리오는 아직 미실행이다.
 
 **개발은 Linux에서, 사용자 테스트(오너 테스트)는 Windows에서 진행한다.**
 오너가 실행할 명령과 재현 절차는 Windows/PowerShell 기준으로 안내한다.
@@ -47,7 +49,7 @@ Linux 개발 환경의 테스트 통과와 Windows 오너 테스트 완료는 �
 | 이미지 방향 적용 | `photo-core::orientation` | 세로 촬영 |
 | XMP 명세 변환 왕복 | `photo-core::xmp` | 왕복 후 현상 결과가 바이트 일치 |
 | 폴더 가져오기·썸네일 그리드 | `apps/studio` | 100장 페이지·가시 행, 임베디드 JPEG와 센서 폴백 |
-| 편집 DB 저장·복원 | `photo-catalog`, `studio` | 사진 전환/정상 종료 전 커밋, XMP 동기화는 대기 |
+| 편집 DB 저장·복원 | `photo-catalog`, `studio` | 전환 전 커밋·XMP 보존 병합/충돌·정상 종료 전 작업 마무리 |
 | 창에 표시하고 편집 | `apps/studio` | egui + wgpu, 우리 GPU 디바이스를 공유 |
 | PNG 내보내기 | 〃 | 전체 해상도 |
 | 합성 프레임으로 성능 측정 | `develop --synthetic` | RAW 파일 없이 잰다 |
@@ -60,7 +62,7 @@ Linux 개발 환경의 테스트 통과와 Windows 오너 테스트 완료는 �
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
 | 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | [OWNER-ACTIONS #9](OWNER-ACTIONS.md) |
-| 대량 라이브러리·선별/검색·편집 썸네일 | 소량 UI 구현, 03-C/D 확장 전 | [roadmap_03.md](roadmaps/roadmap_03.md) |
+| 대량 라이브러리·촬영정보 검색 | 선별/기본 검색·편집 썸네일 구현, 촬영정보와 03-D 확장 전 | [roadmap_03.md](roadmaps/roadmap_03.md) |
 | 로컬 보정 (브러시·그라디언트) | Phase 3 | |
 | 색 그레이딩, 곡선 UI | 의도적으로 미루었다 | [research-agenda.md](research/research-agenda.md) |
 
@@ -85,9 +87,9 @@ apps/highlightcheck  하이라이트 계조 측정 (Spearman 순위상관)
 apps/raw_dump        RAW 메타데이터 진단
 ```
 
-03-B Linux 검증: studio LibRaw·실제 Vulkan GPU·코퍼스 포함 **295개**, 기본 피처 **249개** 통과.
-카탈로그 16개·studio 25개(LibRaw 빌드)를 포함한다. fmt/clippy와 core wasm32 빌드도 통과했다.
-03-A 커밋 `dbec052`의 [CI 8개 잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33962494920)은 모두 통과했다. 03-B의 Windows 결과와 구분한다.
+03-C 1차 Linux 검증: studio LibRaw·실제 Vulkan GPU·코퍼스 포함 **315개**, 기본 피처 **268개** 통과.
+카탈로그 32개·studio 29개(LibRaw 빌드)를 포함한다. fmt/clippy와 core wasm32 빌드도 통과했다.
+03-B 커밋 `b84abbd`의 [CI 8개 잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33964003961)은 모두 통과했다. 현재 03-C 변경의 CI와 Windows 오너 판정은 별도다.
 
 ### 2.2 데이터 흐름
 
@@ -229,6 +231,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0013](adr/ADR-0013-문서-분류와-경로-규칙.md) | 문서 분류·경로 | 목표·로드맵·설계·검증·가이드·연구·검토 분리, 기존 ADR/상태 식별자 유지 |
 | [0014](adr/ADR-0014-카탈로그-저장과-복구-계약.md) | 카탈로그 저장·복구 | 별도 SQLite 크레이트, FULL 커밋, 버전 충돌, 안정 ID와 온라인 백업 |
 | [0015](adr/ADR-0015-소량-라이브러리와-비동기-사진-전환.md) | 소량 UI·사진 전환 | 제한된 작업 큐, 전환 전 DB 커밋, XMP 최초 가져오기, 방향 표시 |
+| [0016](adr/ADR-0016-XMP-원문-보존과-동기화.md) | XMP 보존과 동기화 | URI/원문 범위 파싱, 이전 문서 백업·버전 확인·중단 재시도 |
 
 ADR-0008은 결번이다.
 
@@ -266,8 +269,10 @@ ADR-0008은 결번이다.
 [로드맵 03](roadmaps/roadmap_03.md)은 DB 정본 + XMP 동기화, 03-A~E 순서와 F1~F10으로
 개정했다. 03-A의 [저장 계약과 예산](design/catalog-storage.md)을 작성하고 최소 DB API를 구현했다.
 
-현재 studio의 편집 정본은 **SQLite**다. 기존 XMP는 첫 등록 때만 가져오고 원문을 유지한다.
-외부 XMP 동기화·선별/검색·편집 반영 썸네일은 아직 없다. 판독 실패/없는 사이드카에서
+현재 studio의 편집 정본은 **SQLite**다. 기존 XMP는 첫 등록 때만 가져오고 원문 기준을 보관한다.
+외부 XMP는 구조·네임스페이스 검증 후 소유 속성만 교체하며 이전 원문을 백업한다.
+별점·플래그·라벨과 이름/경로·카메라·선별 검색, 버전별 편집 썸네일을 연결했다.
+촬영일·렌즈·ISO 메타데이터/질의 확장은 남았다. 판독 실패/없는 사이드카에서
 이전 사진 값이 이어지는 경로를 제거했고, 정상 전환·종료는 편집 커밋 응답을 기다린다.
 
 RAW 디코딩·카탈로그·폴더 탐색은 작업 스레드로 옮겼다. GPU 업로드·센서 폴백 썸네일·

@@ -1,0 +1,279 @@
+//! DB 버전·기준 원문을 확인하고 같은 폴더의 임시 파일로 XMP를 교체한다.
+use super::{Catalog, CatalogError, PHOTO_QUERY, Photo, PhotoId, Result, read_photo, xmp};
+use rusqlite::params;
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+/// RAW 임포트 필터와 같은 파일명의 사이드카 충돌 검사에 사용하는 확장자다.
+pub const RAW_EXTENSIONS: &[&str] = &[
+    "arw", "srf", "sr2", "cr2", "cr3", "crw", "nef", "nrw", "raf", "dng", "orf", "rw2", "raw",
+    "x3f", "3fr", "fff", "pef", "srw", "erf", "mrw", "iiq", "mos", "kdc", "dcr", "rwl", "gpr",
+];
+
+/// 정본 저장과 구분하는 외부 파일 동기화 결과.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncStatus {
+    Synced,
+    Conflict,
+    Failed,
+}
+impl SyncStatus {
+    /// DB에 쓰는 상태 이름.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Synced => "synced",
+            Self::Conflict => "conflict",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// 어느 편집 버전에 대한 결과인지 UI가 확인할 수 있도록 ID·버전을 포함한다.
+#[derive(Debug)]
+pub struct SyncReport {
+    pub id: PhotoId,
+    pub revision: i64,
+    pub path: PathBuf,
+    pub status: SyncStatus,
+    pub message: Option<String>,
+    pub backup: Option<PathBuf>,
+}
+
+struct Written {
+    bytes: Vec<u8>,
+    backup: Option<PathBuf>,
+}
+struct Failure {
+    status: SyncStatus,
+    message: String,
+}
+impl From<std::io::Error> for Failure {
+    /// I/O 실패는 외부 충돌과 구분하고 정본 편집을 유지한다.
+    fn from(error: std::io::Error) -> Self {
+        Self {
+            status: SyncStatus::Failed,
+            message: error.to_string(),
+        }
+    }
+}
+
+/// 최초 가져오기에서도 사용한다. 링크를 따라 쓰게 될 기준이나 무제한 문서를 만들지 않는다.
+pub fn read_sidecar(path: &Path) -> std::result::Result<Option<Vec<u8>>, String> {
+    read(path).map_err(|e| e.message)
+}
+
+/// 심볼릭 링크와 큰 문서는 자동 저장 대상에서 제외한다.
+fn read(path: &Path) -> std::result::Result<Option<Vec<u8>>, Failure> {
+    let stat = match fs::symlink_metadata(path) {
+        Ok(stat) => stat,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if stat.file_type().is_symlink() || !stat.is_file() {
+        return Err(conflict("XMP가 일반 파일이 아닙니다."));
+    }
+    let file = fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take((xmp::MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > xmp::MAX_BYTES {
+        return Err(conflict("XMP가 1 MiB를 넘습니다."));
+    }
+    Ok(Some(bytes))
+}
+
+/// 충돌은 자동 재시도나 덮어쓰기로 해결하지 않는다.
+fn conflict(message: &str) -> Failure {
+    Failure {
+        status: SyncStatus::Conflict,
+        message: message.into(),
+    }
+}
+
+/// 카탈로그 미등록 JPEG/다른 RAW까지 검사해 동명 사이드카 공유를 막는다.
+fn check_name_collision(source: &Path) -> std::result::Result<(), Failure> {
+    let parent = source
+        .parent()
+        .ok_or_else(|| conflict("원본 폴더가 없습니다."))?;
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| conflict("원본 이름 오류"))?;
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        if entry.path() == source {
+            continue;
+        }
+        #[cfg(windows)]
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&source.file_name().unwrap_or_default().to_string_lossy())
+        {
+            continue;
+        }
+        let path = entry.path();
+        let same_stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|other| other.eq_ignore_ascii_case(stem));
+        let photo = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| {
+                RAW_EXTENSIONS
+                    .iter()
+                    .chain(["jpg", "jpeg"].iter())
+                    .any(|known| known.eq_ignore_ascii_case(ext))
+            });
+        if same_stem && photo && !entry.file_type()?.is_dir() {
+            return Err(conflict(
+                "같은 이름의 RAW/JPEG가 XMP를 공유합니다. 자동 동기화를 보류합니다.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 새 파일은 noclobber, 기존 파일은 원문 백업 뒤 원자적 이름 교체를 사용한다.
+fn write(photo: &Photo, baseline: Option<&[u8]>) -> std::result::Result<Written, Failure> {
+    check_name_collision(&photo.path)?;
+    let destination = photo.path.with_extension("xmp");
+    let generated =
+        xmp::merge(baseline, &photo.spec, &photo.selection).map_err(|e| conflict(&e))?;
+    let current = read(&destination)?;
+    // 파일 교체 후 DB 완료 기록 전에 중단된 경우 같은 생성 결과임을 확인하고 복구한다.
+    if current.as_deref() == Some(generated.as_slice()) {
+        return Ok(Written {
+            bytes: generated,
+            backup: None,
+        });
+    }
+    if current.as_deref() != baseline {
+        return Err(conflict(
+            "외부 XMP가 기준 문서와 다릅니다. 두 편집을 보존했습니다.",
+        ));
+    }
+    if current.is_some() && fs::metadata(&destination)?.permissions().readonly() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "XMP가 읽기 전용입니다.",
+        )
+        .into());
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| conflict("XMP 폴더가 없습니다."))?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".photo-xmp-")
+        .tempfile_in(parent)?;
+    temp.write_all(&generated)?;
+    temp.as_file().sync_all()?;
+    let mut backup = None;
+    if let Some(bytes) = current.as_ref() {
+        let mut previous = tempfile::Builder::new()
+            .prefix(&format!(
+                ".photo-xmp-{}-r{}-previous-",
+                photo.id.as_str(),
+                photo.revision
+            ))
+            .suffix(".xmp")
+            .tempfile_in(parent)?;
+        previous.write_all(bytes)?;
+        previous.as_file().sync_all()?;
+        // 기존 XMP의 파일 권한은 교체본에도 유지한다.
+        temp.as_file()
+            .set_permissions(fs::metadata(&destination)?.permissions())?;
+        let (file, path) = previous.keep().map_err(|e| e.error)?;
+        drop(file);
+        backup = Some(path);
+    }
+    // 임시 파일/백업을 준비하는 사이 외부 문서가 바뀌었는지 다시 확인한다.
+    if read(&destination)?.as_deref() != baseline {
+        return Err(conflict("저장 준비 중 XMP가 변경되었습니다."));
+    }
+    let file = if baseline.is_none() {
+        temp.persist_noclobber(&destination).map_err(|e| e.error)?
+    } else {
+        temp.persist(&destination).map_err(|e| e.error)?
+    };
+    file.sync_all()?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
+    Ok(Written {
+        bytes: generated,
+        backup,
+    })
+}
+
+impl Catalog {
+    /// 단일 DB 쓰기 트랜잭션 안에서 편집 버전을 확인하고 완료 상태를 갱신한다.
+    /// 파일 교체 뒤 DB 커밋 전 중단은 다음 동기화에서 생성 바이트를 비교해 복구한다.
+    pub fn sync_xmp(&mut self, id: &PhotoId, revision: i64) -> Result<SyncReport> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let photo = tx.query_row(
+            &format!("{PHOTO_QUERY} WHERE p.id=?1"),
+            [id.as_str()],
+            read_photo,
+        )?;
+        if photo.revision != revision {
+            return Err(CatalogError::Conflict);
+        }
+        let (baseline, size, stamp): (Option<Vec<u8>>, i64, String) = tx.query_row(
+            "SELECT x.baseline,l.byte_size,l.modified_stamp FROM xmp_sync x JOIN locations l ON l.photo_id=x.photo_id WHERE x.photo_id=?1",
+            [id.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let result = source_unchanged(&photo.path, size, &stamp)
+            .and_then(|_| write(&photo, baseline.as_deref()));
+        let (status, message, backup) = match result {
+            Ok(written) => {
+                tx.execute("UPDATE xmp_sync SET state='synced',synced_revision=?2,baseline=?3,last_error=NULL WHERE photo_id=?1",
+                    params![id.as_str(), revision, written.bytes])?;
+                (SyncStatus::Synced, None, written.backup)
+            }
+            Err(error) => {
+                tx.execute(
+                    "UPDATE xmp_sync SET state=?2,last_error=?3 WHERE photo_id=?1",
+                    params![id.as_str(), error.status.as_str(), error.message],
+                )?;
+                (error.status, Some(error.message), None)
+            }
+        };
+        tx.commit()?;
+        Ok(SyncReport {
+            id: id.clone(),
+            revision,
+            path: photo.path.with_extension("xmp"),
+            status,
+            message,
+            backup,
+        })
+    }
+
+    /// 재시작 후 미완료 동기화만 소량 재개하며 충돌/실패를 무한 재시도하지 않는다.
+    pub fn pending_xmp(&self, limit: u32) -> Result<Vec<Photo>> {
+        let mut statement = self.connection.prepare(&format!(
+            "{PHOTO_QUERY} WHERE x.state='pending' AND e.revision>0 ORDER BY p.id LIMIT ?1"
+        ))?;
+        let rows = statement.query_map([limit.min(16)], read_photo)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+}
+
+/// 원본이 교체되었거나 분리된 상태에서는 원래 편집의 XMP를 새 파일 옆에 쓰지 않는다.
+fn source_unchanged(path: &Path, size: i64, stamp: &str) -> std::result::Result<(), Failure> {
+    let stat = fs::metadata(path)?;
+    let modified = match stat.modified()?.duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos().to_string(),
+        Err(error) => format!("-{}", error.duration().as_nanos()),
+    };
+    if !stat.is_file() || stat.len() != size as u64 || modified != stamp {
+        return Err(conflict("원본 변경이 감지되어 XMP 동기화를 보류합니다."));
+    }
+    Ok(())
+}

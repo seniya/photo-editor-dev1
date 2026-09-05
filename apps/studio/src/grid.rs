@@ -3,10 +3,15 @@ use super::{
     Action,
     library::{PAGE_SIZE, Pixels, Worker},
 };
-use photo_catalog::{Photo, PhotoId};
-use std::collections::{HashMap, HashSet};
+use photo_catalog::{Filter, Photo, PhotoId};
+use std::collections::HashMap;
 
 /// 페이지 안의 썸네일만 유지한다. 최악의 RGBA8 텍스처 합계는 25 MiB다.
+struct CachedThumb {
+    revision: i64,
+    pixels: Result<(egui::TextureHandle, bool), String>,
+}
+
 pub struct Grid {
     pub shown: bool,
     pub photos: Vec<Photo>,
@@ -14,8 +19,10 @@ pub struct Grid {
     pub total: u64,
     pub importing: bool,
     pub progress: String,
-    textures: HashMap<PhotoId, Result<(egui::TextureHandle, bool), String>>,
-    requested: HashSet<PhotoId>,
+    pub filter: Filter,
+    query: Filter,
+    textures: HashMap<PhotoId, CachedThumb>,
+    requested: HashMap<PhotoId, i64>,
 }
 impl Default for Grid {
     /// 시작 화면은 DB 목록이며 사진은 선택했을 때만 센서 디코딩한다.
@@ -28,7 +35,9 @@ impl Default for Grid {
             importing: false,
             progress: String::new(),
             textures: HashMap::new(),
-            requested: HashSet::new(),
+            requested: HashMap::new(),
+            filter: Filter::default(),
+            query: Filter::default(),
         }
     }
 }
@@ -37,10 +46,23 @@ impl Grid {
     pub fn page(&mut self, offset: u32, total: u64, photos: Vec<Photo>) {
         self.offset = offset;
         self.total = total;
-        let ids: HashSet<_> = photos.iter().map(|p| p.id.clone()).collect();
-        self.textures.retain(|id, _| ids.contains(id));
-        self.requested.retain(|id| ids.contains(id));
+        let ids: HashMap<_, _> = photos.iter().map(|p| (p.id.clone(), p.revision)).collect();
+        self.textures
+            .retain(|id, thumb| ids.get(id) == Some(&thumb.revision));
+        self.requested
+            .retain(|id, revision| ids.get(id) == Some(revision));
         self.photos = photos;
+    }
+
+    /// 저장한 사진의 버전만 갱신하고 그 사진의 오래된 썸네일을 폐기한다.
+    pub fn saved(&mut self, photo: &Photo) {
+        if let Some(row) = self.photos.iter_mut().find(|row| row.id == photo.id) {
+            if row.revision != photo.revision {
+                self.textures.remove(&photo.id);
+                self.requested.remove(&photo.id);
+            }
+            *row = photo.clone();
+        }
     }
 
     /// 이미 다른 페이지로 이동했다면 오래된 작업 결과를 GPU에 올리지 않는다.
@@ -48,10 +70,17 @@ impl Grid {
         &mut self,
         ctx: &egui::Context,
         id: PhotoId,
+        revision: i64,
         pixels: Result<(Pixels, bool), String>,
     ) {
-        self.requested.remove(&id);
-        if !self.photos.iter().any(|p| p.id == id) {
+        if self.requested.get(&id) == Some(&revision) {
+            self.requested.remove(&id);
+        }
+        if !self
+            .photos
+            .iter()
+            .any(|p| p.id == id && p.revision == revision)
+        {
             return;
         }
         let result = pixels.map(|(pixels, camera)| {
@@ -64,7 +93,13 @@ impl Grid {
                 camera,
             )
         });
-        self.textures.insert(id, result);
+        self.textures.insert(
+            id,
+            CachedThumb {
+                revision,
+                pixels: result,
+            },
+        );
     }
 
     /// 보이는 카드만 요청하고 입력을 동기 디코딩으로 막지 않는다.
@@ -72,9 +107,17 @@ impl Grid {
         let mut action = Action::None;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("라이브러리");
+            ui.horizontal_wrapped(|ui| {
+                let input = ui.add(egui::TextEdit::singleline(&mut self.query.text).hint_text("이름·카메라·라벨 검색"));
+                ui.add(egui::Slider::new(&mut self.query.rating_min, 0..=5).text("최소 별점"));
+                egui::ComboBox::from_id_salt("flag-filter").selected_text(match self.query.flag { Some(-1) => "거부", Some(1) => "선택", Some(_) => "미지정", None => "모든 플래그" }).show_ui(ui, |ui| {
+                    for (value, name) in [(None, "모든 플래그"), (Some(0), "미지정"), (Some(1), "선택"), (Some(-1), "거부")] { ui.selectable_value(&mut self.query.flag, value, name); }
+                });
+                if ui.button("검색 적용").clicked() || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) { action = Action::Search(self.query.clone()); }
+            });
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(!self.importing, egui::Button::new("폴더 가져오기…"))
+                    .add_enabled(!self.importing && !busy, egui::Button::new("폴더 가져오기…"))
                     .clicked()
                 {
                     action = Action::Import;
@@ -102,7 +145,7 @@ impl Grid {
             if !self.progress.is_empty() {
                 ui.label(&self.progress);
             }
-            ui.label("카메라 프리뷰와 중립 현상 썸네일은 저장된 보정을 아직 반영하지 않습니다.");
+            ui.label("보정한 사진은 현재 현상 썸네일로 표시합니다. 카메라 프리뷰는 카메라의 색 처리가 포함됩니다.");
             ui.separator();
             if self.photos.is_empty() {
                 ui.label("폴더를 가져오거나 RAW 파일을 열어 시작하세요.");
@@ -112,25 +155,25 @@ impl Grid {
                 .id_salt("library-grid")
                 .show_rows(
                     ui,
-                    220.0,
+                    250.0,
                     self.photos.len().div_ceil(columns),
                     |ui, rows| {
                         for row in rows {
                             ui.horizontal(|ui| {
                                 for photo in self.photos.iter().skip(row * columns).take(columns) {
                                     if !self.textures.contains_key(&photo.id)
-                                        && !self.requested.contains(&photo.id)
+                                        && !self.requested.contains_key(&photo.id)
                                         && let Some(worker) = worker
                                         && worker.thumbnail(photo.clone())
                                     {
-                                        self.requested.insert(photo.id.clone());
+                                        self.requested.insert(photo.id.clone(), photo.revision);
                                     }
                                     ui.allocate_ui_with_layout(
-                                        egui::vec2(190.0, 216.0),
+                                        egui::vec2(190.0, 246.0),
                                         egui::Layout::top_down(egui::Align::Center),
                                         |ui| {
                                             ui.set_max_width(190.0);
-                                            let response = match self.textures.get(&photo.id) {
+                                            let response = match self.textures.get(&photo.id).map(|thumb| &thumb.pixels) {
                                                 Some(Ok((texture, camera))) => {
                                                     let image = egui::Image::from_texture(texture)
                                                         .fit_to_exact_size(egui::vec2(
@@ -143,7 +186,7 @@ impl Grid {
                                                     ui.small(if *camera {
                                                         "카메라 프리뷰"
                                                     } else {
-                                                        "중립 현상"
+                                                        "현재 현상"
                                                     });
                                                     response
                                                 }
@@ -185,6 +228,19 @@ impl Grid {
                                                 photo.metadata.width,
                                                 photo.metadata.height
                                             ));
+                                            ui.horizontal(|ui| {
+                                                if ui.add_enabled(!busy, egui::Button::new(format!("★ {}", photo.selection.rating))).clicked() {
+                                                    let mut selection = photo.selection.clone(); selection.rating = (selection.rating + 1) % 6;
+                                                    action = Action::Select(Box::new(library_save(photo, selection)));
+                                                }
+                                                if ui.add_enabled(!busy, egui::Button::new(match photo.selection.flag { -1 => "거부", 1 => "선택", _ => "미지정" })).clicked() {
+                                                    let mut selection = photo.selection.clone(); selection.flag = match selection.flag { 0 => 1, 1 => -1, _ => 0 };
+                                                    action = Action::Select(Box::new(library_save(photo, selection)));
+                                                }
+                                            });
+                                            if matches!(photo.sync_state.as_str(), "conflict" | "failed") {
+                                                ui.small("XMP 동기화 확인 필요").on_hover_text(photo.sync_error.as_deref().unwrap_or(""));
+                                            }
                                             if !photo.spec.is_neutral() {
                                                 ui.small("저장된 보정 있음");
                                             }
@@ -197,6 +253,15 @@ impl Grid {
                 );
         });
         action
+    }
+}
+
+/// 현상 화면을 열지 않고 선별 값을 바꾸는 요청 스냅숏을 만든다.
+fn library_save(photo: &Photo, selection: photo_catalog::Selection) -> super::library::Save {
+    super::library::Save {
+        photo: photo.clone(),
+        spec: photo.spec,
+        selection,
     }
 }
 
@@ -228,6 +293,7 @@ mod tests {
         grid.thumbnail(
             &ctx,
             id.clone(),
+            photos[0].revision,
             Ok((
                 Pixels {
                     width: 1,
@@ -240,8 +306,28 @@ mod tests {
         assert_eq!(grid.textures.len(), 1);
         grid.page(100, 101, photos[100..].to_vec());
         assert!(grid.textures.is_empty());
-        grid.thumbnail(&ctx, id, Err("late result".into()));
+        grid.thumbnail(&ctx, id, photos[0].revision, Err("late result".into()));
         assert!(grid.textures.is_empty());
+    }
+
+    /// 이전 편집의 늦은 썸네일이 새 편집의 텍스처나 요청을 지우지 못한다.
+    #[test]
+    fn old_thumbnail_revision_cannot_replace_new_edit() {
+        let (_dir, photos) = photos();
+        let mut grid = Grid::default();
+        let mut newer = photos[0].clone();
+        newer.revision += 1;
+        grid.page(0, 1, vec![newer.clone()]);
+        grid.requested.insert(newer.id.clone(), newer.revision);
+        let ctx = egui::Context::default();
+        grid.thumbnail(
+            &ctx,
+            newer.id.clone(),
+            photos[0].revision,
+            Err("stale".into()),
+        );
+        assert!(grid.textures.is_empty());
+        assert_eq!(grid.requested.get(&newer.id), Some(&newer.revision));
     }
 
     /// 그리기 명령 안의 파일명 수를 세어 숨겨진 행까지 구성하지 않았는지 확인한다.
@@ -263,6 +349,7 @@ mod tests {
         grid.thumbnail(
             &ctx,
             photos[0].id.clone(),
+            photos[0].revision,
             Ok((
                 Pixels {
                     width: 2,
