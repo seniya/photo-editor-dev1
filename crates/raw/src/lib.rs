@@ -340,3 +340,62 @@ mod vendored_build_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod corpus_script_tests {
+    use std::path::{Path, PathBuf};
+
+    fn repo_root() -> Option<PathBuf> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.parent()?;
+        root.join("scripts/fetch-corpus.sh")
+            .is_file()
+            .then(|| root.to_path_buf())
+    }
+
+    /// `(이름, SHA256)` 쌍을 뽑는다. 두 스크립트의 표기가 달라 각각 뽑는다.
+    fn pairs_from(text: &str, name_marker: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let Some(i) = line.find(name_marker) else {
+                continue;
+            };
+            let rest = &line[i + name_marker.len()..];
+            // 이름은 다음 구분자까지다.
+            let name: String = rest
+                .chars()
+                .take_while(|c| !matches!(c, '|' | '\'' | '"'))
+                .collect();
+            let Some(j) = line.rfind(|c: char| c.is_ascii_hexdigit()) else {
+                continue;
+            };
+            let start = j + 1;
+            if start < 64 {
+                continue;
+            }
+            let sha: String = line[start - 64..start].to_string();
+            if sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit()) {
+                out.push((name, sha));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// bash와 PowerShell 코퍼스 스크립트가 **같은 파일과 같은 체크섬**을 써야 한다.
+    ///
+    /// 개발은 Linux에서 하고 실행은 Windows에서도 한다. 두 목록이 어긋나면 한쪽
+    /// 환경에서만 재현되는 결과가 나오고, 그것을 알아채기까지 오래 걸린다 —
+    /// 체크섬이 다르면 더 나쁘다. 같은 이름의 다른 파일을 보게 된다.
+    #[test]
+    fn corpus_scripts_agree() {
+        let Some(root) = repo_root() else { return };
+        let sh = std::fs::read_to_string(root.join("scripts/fetch-corpus.sh")).expect("sh");
+        let ps1 = std::fs::read_to_string(root.join("scripts/fetch-corpus.ps1")).expect("ps1");
+
+        let a = pairs_from(&sh, "  \"");
+        let b = pairs_from(&ps1, "Name = '");
+
+        assert!(!a.is_empty(), "bash 목록을 읽지 못했다");
+        assert_eq!(a, b, "두 코퍼스 스크립트의 파일 목록이나 체크섬이 다르다");
+    }
+}
