@@ -48,7 +48,14 @@ pub use libraw_backend::{BuildInfo, LibRawFile, ThumbnailEntry};
 /// "I/O 오류"는 같은 의미다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeError {
-    /// 파일을 열거나 읽을 수 없다 (경로 오류, 권한 부족, I/O 오류).
+    /// 경로에 파일이 없다.
+    ///
+    /// `Unreadable`과 나누는 이유는 사용자가 취할 행동이 다르기 때문이다. 파일이
+    /// 없으면 경로를 고치거나 파일을 내려받아야 하고, 읽을 수 없으면 권한이나
+    /// 매체를 봐야 한다. 실제로 코퍼스를 내려받지 못한 사용자가 "파일을 읽을 수
+    /// 없습니다"를 보고 디코더 문제로 오해한 적이 있다.
+    NotFound,
+    /// 파일이 있으나 열거나 읽을 수 없다 (권한 부족, I/O 오류, 파일이 아닌 경로).
     Unreadable,
     /// 파일 형식을 인식하지 못했다.
     UnsupportedFormat,
@@ -110,6 +117,7 @@ impl std::fmt::Display for DecodeError {
     /// 사용자에게 보여줄 수 있는 수준의 설명을 낸다.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let msg = match self {
+            Self::NotFound => "그 경로에 파일이 없습니다",
             Self::Unreadable => "파일을 읽을 수 없습니다",
             Self::UnsupportedFormat => "지원하지 않는 파일 형식입니다",
             Self::UnsupportedCamera => "지원하지 않는 카메라 모델입니다",
@@ -205,6 +213,7 @@ mod tests {
     #[test]
     fn errors_have_display_messages() {
         for err in [
+            DecodeError::NotFound,
             DecodeError::Unreadable,
             DecodeError::UnsupportedFormat,
             DecodeError::UnsupportedCamera,

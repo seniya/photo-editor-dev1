@@ -191,16 +191,35 @@ CI가 매 커밋 검증한다(ADR-0006 §3.6). 남은 질문은 "하드웨어 D3
 
 ### 측정 방법
 
-```bash
+Windows에는 Vulkan과 D3D12가 함께 있고 **자동 선택이 Vulkan을 잡는 경우가 있다.**
+2026-09-05 RTX 5080 실기에서 실제로 그렇게 나왔다. 백엔드를 지정하지 않으면 D3D12를
+잰다고 믿으면서 Vulkan을 재게 되므로, 반드시 `WGPU_BACKEND`로 못박는다.
+
+**RAW 파일은 필요하지 않다.** `--synthetic`으로 크기만 주면 합성 베이어 프레임을
+만들어 같은 경로를 태운다. 실제 파일과의 오차는 코퍼스 4종 대조에서 −1.1% ~ +9.6%이며,
+어긋나는 쪽은 안전한 방향이다([phase0-benchmark §10](./plan/phase0-benchmark.md)).
+코퍼스를 받아 두셨다면 실제 파일 경로를 대신 넣어도 된다.
+
+```powershell
 cargo build -p develop --features libraw --release
-.\target\release\develop.exe <RAW 파일> -o out.png --max-width 1600 --bench 50
+
+# D3D12 — 출시 환경. 이것이 판정의 근거다.
+$env:WGPU_BACKEND = "dx12"
+.\target\release\develop.exe --synthetic 8660x5784 --max-width 1600 --bench 50
+
+# Vulkan — 같은 기계의 비교값. 백엔드 편차(R3)를 수치로 남긴다.
+$env:WGPU_BACKEND = "vulkan"
+.\target\release\develop.exe --synthetic 8660x5784 --max-width 1600 --bench 50
+
+Remove-Item Env:\WGPU_BACKEND
 ```
 
-출력의 `GPU` 줄과 `게이트 판정` 줄을 그대로 알려주면 된다. 어댑터가 소프트웨어면 코드가
-스스로 판정을 무효로 표시하므로, 잘못된 환경의 값이 판정에 섞이지 않는다.
+`8660x5784`는 Sony ILCE-1의 50.1MP다. 60MP급까지 보려면 `9520x6336`을 함께 재면 된다.
 
-LibRaw 빌드가 부담이면 `--features libraw` 없이도 `photo-gpu` 테스트로 정확성은
-확인되지만, **성능 측정에는 RAW 디코딩이 필요하다.**
+출력의 `GPU` 줄과 `게이트 판정` 줄을 그대로 알려주면 된다. **`GPU` 줄에 `Dx12`가
+찍혔는지 먼저 확인한다** — 거기가 `Vulkan`이면 그 값은 D3D12 판정에 쓸 수 없다.
+어댑터가 소프트웨어면 코드가 스스로 판정을 무효로 표시하므로, 잘못된 환경의 값이
+판정에 섞이지는 않는다.
 
 ### 왜 필요한가
 
@@ -217,7 +236,7 @@ CI에서 Windows 빌드와 테스트는 이미 매 커밋 검증되고 있다. �
 - Windows 10 또는 11 x64 머신 1대 (GPU 탑재)
 - 측정 시점: Phase 0 W5
 
-빌드와 측정은 스크립트로 제공할 예정이므로, 실행만 해 주면 된다.
+RAW 파일도 코퍼스 내려받기도 필요하지 않다(위 `--synthetic`). LibRaw 빌드만 하면 된다.
 
 ### 완료 기준
 

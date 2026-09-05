@@ -271,6 +271,12 @@ impl LibRawFile {
         // 있어(실측: X3F 지원을 켠 빌드에서 `Corrupted` 반환), 사용자에게 "파일이
         // 손상되었습니다"라는 잘못된 메시지가 나간다. 파일 부재는 손상이 아니므로
         // 여기서 확정적으로 구분한다.
+        //
+        // 부재와 "있지만 파일이 아님"도 나눈다. 앞은 경로를 고치거나 파일을 받아야
+        // 하는 상황이고 뒤는 그렇지 않아, 사용자가 취할 다음 행동이 갈린다.
+        if !path.exists() {
+            return Err(DecodeError::NotFound);
+        }
         if !path.is_file() {
             return Err(DecodeError::Unreadable);
         }
@@ -782,18 +788,21 @@ mod tests {
         );
     }
 
-    /// 존재하지 않는 경로는 Unreadable로 보고되어야 한다.
+    /// 존재하지 않는 경로는 NotFound로 보고되어야 한다.
     ///
     /// LibRaw에 그대로 넘기면 파서를 거치며 `Corrupted`로 보고될 수 있는데, 그러면
     /// 사용자에게 "파일이 손상되었습니다"라는 틀린 메시지가 나간다. 파일 부재와
     /// 손상은 사용자가 취할 행동이 다르므로 반드시 구분해야 한다.
+    ///
+    /// `Unreadable`과도 구분한다. 파일을 내려받지 못한 사용자가 "파일을 읽을 수
+    /// 없습니다"를 보고 디코더 결함으로 오해한 실제 사례가 있었다.
     #[test]
-    fn missing_file_is_unreadable() {
+    fn missing_file_is_not_found() {
         let err = LibRawFile::open(Path::new("/nonexistent/definitely-not-a-raw.cr3")).unwrap_err();
-        assert_eq!(err, DecodeError::Unreadable);
+        assert_eq!(err, DecodeError::NotFound);
     }
 
-    /// 디렉터리를 넘겨도 손상이 아니라 읽을 수 없음으로 보고해야 한다.
+    /// 디렉터리는 존재하므로 부재가 아니라 읽을 수 없음으로 보고해야 한다.
     #[test]
     fn directory_is_unreadable() {
         let err = LibRawFile::open(&std::env::temp_dir()).unwrap_err();

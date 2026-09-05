@@ -13,7 +13,20 @@
 //!         [--shadows <-1~1>] [--highlights <-1~1>] [--headroom <1~4>]
 //!         [--max-width <픽셀>] [--bench <n>] [--save-xmp] [--load-xmp <파일>]
 //!         [--fast-preview] [--preview]
+//! develop --synthetic <가로>x<세로> [--bench <n>] ...
 //! ```
+//!
+//! ## 파일 없이 재기 — `--synthetic`
+//!
+//! 성능 측정에는 RAW 파일의 **내용**이 필요하지 않다. 필요한 것은 정해진 크기의
+//! CFA 프레임뿐이고, 파이프라인 비용은 그 크기와 패턴 종류로 결정된다. 그래서
+//! `--synthetic 6000x4000`처럼 크기만 주면 합성 베이어 프레임을 만들어 같은
+//! 경로를 그대로 태울 수 있다.
+//!
+//! 이 통로를 둔 이유는 **측정을 다른 사람에게 맡길 수 있게** 하기 위해서다.
+//! Windows D3D12 수치가 Phase 1 Go 판정을 막고 있는데(OWNER-ACTIONS 4번),
+//! 650MB짜리 코퍼스를 먼저 내려받아야만 잴 수 있다면 그 의존이 곧 지연이 된다.
+//! 실제로 코퍼스 호스트가 멈춰 측정이 막힌 적이 있다.
 
 #![cfg_attr(not(feature = "libraw"), allow(unused))]
 
@@ -25,7 +38,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[cfg(feature = "libraw")]
-use photo_core::raw_frame::RawFrame;
+use photo_core::raw_frame::{
+    ActiveArea, BlackLevel, CfaColor, CfaPattern, ColorCalibration, RawFrame, RawMetadata,
+};
 #[cfg(feature = "libraw")]
 use photo_gpu::context::AdapterClass;
 #[cfg(feature = "libraw")]
@@ -90,6 +105,11 @@ struct Args {
     display_target: Option<u32>,
     /// 지정하면 현상을 이 횟수만큼 반복해 지연 분포를 측정한다.
     bench_iterations: Option<u32>,
+    /// RAW 파일 대신 이 크기의 합성 베이어 프레임을 쓴다 (가로, 세로).
+    ///
+    /// 성능 측정 전용이다. 색이나 화질을 볼 수는 없다 — 만들어 넣는 값이 실제
+    /// 장면이 아니기 때문이다. 대신 **파일 없이 잴 수 있다.**
+    synthetic: Option<(u32, u32)>,
     /// 현상 후 편집 명세를 XMP 사이드카로 저장한다.
     save_xmp: bool,
     /// 센서를 디코딩하지 않고 임베디드 프리뷰만 꺼내 저장한다.
@@ -125,6 +145,7 @@ fn parse_args() -> Result<Args, String> {
     let mut max_width = None;
     let mut display_target = None;
     let mut bench_iterations = None;
+    let mut synthetic: Option<(u32, u32)> = None;
     let mut fast_preview = false;
     let mut preview = false;
     let mut save_xmp = false;
@@ -230,6 +251,12 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| "반복 횟수를 숫자로 해석할 수 없습니다".to_string())?,
                 );
             }
+            "--synthetic" => {
+                let spec = it
+                    .next()
+                    .ok_or("--synthetic 다음에 <가로>x<세로>가 필요합니다")?;
+                synthetic = Some(parse_size(&spec)?);
+            }
             other if other.starts_with('-') => {
                 return Err(format!("알 수 없는 옵션: {other}"));
             }
@@ -242,7 +269,24 @@ fn parse_args() -> Result<Args, String> {
         }
     }
 
-    let input = input.ok_or("입력 RAW 파일이 필요합니다")?;
+    // 합성 프레임은 파일을 읽지 않으므로 입력 경로가 없다. 둘을 함께 주면 어느
+    // 쪽을 재는지 읽는 사람이 알 수 없으므로 거부한다.
+    if synthetic.is_some() && input.is_some() {
+        return Err("--synthetic과 입력 파일은 함께 쓸 수 없습니다".to_string());
+    }
+    if synthetic.is_some() && (fast_preview || preview) {
+        return Err(
+            "--synthetic에는 임베디드 프리뷰가 없습니다 (--fast-preview/--preview 불가)"
+                .to_string(),
+        );
+    }
+    let input = match (input, synthetic) {
+        (Some(p), _) => p,
+        // 합성일 때도 경로 자리를 채워 두면 출력 이름과 로그 형식을 한 갈래로
+        // 유지할 수 있다. 파일 시스템에 닿지 않는 이름이다.
+        (None, Some((w, h))) => PathBuf::from(format!("synthetic-{w}x{h}")),
+        (None, None) => return Err("입력 RAW 파일이 필요합니다".to_string()),
+    };
     // 출력 경로를 주지 않으면 입력 이름에 .png를 붙인다.
     let output = output.unwrap_or_else(|| input.with_extension("png"));
 
@@ -260,11 +304,147 @@ fn parse_args() -> Result<Args, String> {
         max_width,
         display_target,
         bench_iterations,
+        synthetic,
         fast_preview,
         preview,
         save_xmp,
         load_xmp,
     })
+}
+
+/// `<가로>x<세로>` 형식의 크기를 해석한다.
+#[cfg(feature = "libraw")]
+fn parse_size(spec: &str) -> Result<(u32, u32), String> {
+    let (w, h) = spec
+        .split_once('x')
+        .or_else(|| spec.split_once('X'))
+        .ok_or_else(|| format!("크기는 <가로>x<세로> 형식이어야 합니다: {spec}"))?;
+    let width: u32 = w
+        .trim()
+        .parse()
+        .map_err(|_| format!("가로를 숫자로 해석할 수 없습니다: {w}"))?;
+    let height: u32 = h
+        .trim()
+        .parse()
+        .map_err(|_| format!("세로를 숫자로 해석할 수 없습니다: {h}"))?;
+    if width < 16 || height < 16 {
+        return Err("합성 프레임은 최소 16x16이어야 합니다".to_string());
+    }
+    // 상한을 두는 이유는 오타 한 번(60000x40000)으로 수십 GB를 할당하지 않기
+    // 위해서다. 현존 최대 센서가 1억 화소대이므로 2억은 충분히 넉넉하다.
+    const MAX_PIXELS: u64 = 200_000_000;
+    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err(format!(
+            "합성 프레임이 너무 큽니다 (상한 {}MP)",
+            MAX_PIXELS / 1_000_000
+        ));
+    }
+    // 베이어는 2x2 주기이므로 짝수로 맞춘다. 홀수 폭은 마지막 열의 CFA 위상이
+    // 다음 행 첫 열과 이어지지 않아, 재려는 것과 다른 비용을 재게 된다.
+    Ok((width & !1, height & !1))
+}
+
+/// 위치로만 결정되는 의사 난수를 만든다 (0 ~ `amplitude`).
+///
+/// 난수를 섞는 이유는 **분기 발산** 때문이다. 데모자이킹은 이웃의 기울기를 보고
+/// 보간 방향을 고르는데, 값이 규칙적이면 한 워프 안의 픽셀이 대부분 같은 방향을
+/// 골라 실제 사진보다 빠르게 끝난다. 규칙적인 무늬만으로 만든 프레임은 같은
+/// 크기의 실제 파일보다 약 17% 빨랐다(GTX 1070, Canon 5D Mark IV 30.4MP 대조).
+///
+/// 반대로 순수 잡음만 넣으면 발산이 최대가 되어 이번에는 비관적인 값이 나온다.
+/// 그래서 매끄러운 성분 위에 적당한 진폭의 잡음을 얹는다 — 실제 사진이 가진
+/// 구조와 센서 잡음의 조합에 가깝다.
+///
+/// 씨앗을 쓰지 않고 좌표만으로 정하는 것은 **재현성** 때문이다. 같은 크기를 주면
+/// 언제 어느 기계에서 돌려도 같은 프레임이 나와야 수치를 비교할 수 있다.
+#[cfg(feature = "libraw")]
+fn pixel_noise(x: u32, y: u32, amplitude: u32) -> u32 {
+    if amplitude == 0 {
+        return 0;
+    }
+    // 곱셈 해시. 두 좌표를 서로 다른 큰 홀수로 섞어 상관을 없앤다.
+    let mut h = x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(2_246_822_519);
+    h ^= h >> 15;
+    h = h.wrapping_mul(2_246_822_519);
+    h ^= h >> 13;
+    h % amplitude
+}
+
+/// 성능 측정용 합성 베이어 프레임을 만든다.
+///
+/// 값은 실제 장면이 아니지만 **비용 구조는 같다.** 파이프라인의 비용을 가르는 것은
+/// 픽셀 수와 CFA 종류, 그리고 분기가 얼마나 갈라지는지이지 피사체가 아니기 때문이다.
+/// 그래서 평탄한 그라디언트와 미세 격자를 함께 넣어, 데모자이킹이 평탄부와 경계를
+/// 모두 지나가게 한다.
+///
+/// 화질 판정에는 쓸 수 없다. 기준이 될 참값이 없기 때문이다 — 그쪽은
+/// `qualitycheck`가 별도의 합성 장면과 참값으로 다룬다.
+#[cfg(feature = "libraw")]
+fn synthetic_frame(width: u32, height: u32) -> RawFrame {
+    // 14비트 센서를 가정한다. 요즘 보급기의 가장 흔한 형태다.
+    const BLACK: u32 = 512;
+    const WHITE: u32 = 16_383;
+    let span = WHITE - BLACK;
+    // 노이즈 진폭. 실측으로 정한 값이며 근거는 [`pixel_noise`]에 있다.
+    const NOISE_DIVISOR: u32 = 16;
+
+    let w = width as usize;
+    let h = height as usize;
+    let mut data = vec![0u16; w * h];
+    for y in 0..height {
+        for x in 0..width {
+            let ramp = (u64::from(x + y) * u64::from(span)) / u64::from(width + height);
+            // 2픽셀 주기의 격자. 데모자이킹이 실제로 이웃을 비교하게 만든다.
+            let detail = if (x / 2 + y / 2) % 2 == 0 {
+                span / 8
+            } else {
+                0
+            };
+            // RGGB에서 초록은 (x+y)가 홀수인 자리다. 주광에서 초록이 밝으므로
+            // 그렇게 둔다 — 화이트밸런스 단계가 항등이 아닌 값을 다루게 된다.
+            let tint = if x % 2 != y % 2 { span / 6 } else { 0 };
+            let noise = pixel_noise(x, y, span / NOISE_DIVISOR);
+            let value = BLACK + (ramp as u32 + detail + tint + noise).min(span);
+            data[y as usize * w + x as usize] = value as u16;
+        }
+    }
+
+    let metadata = RawMetadata {
+        make: "합성".to_string(),
+        model: format!("Bayer RGGB {width}x{height}"),
+        orientation: photo_core::orientation::Orientation::NORMAL,
+        sensor_width: width,
+        sensor_height: height,
+        active_area: ActiveArea {
+            left: 0,
+            top: 0,
+            width,
+            height,
+        },
+        cfa: CfaPattern::Bayer([
+            CfaColor::Red,
+            CfaColor::Green,
+            CfaColor::Green,
+            CfaColor::Blue,
+        ]),
+        colors: 3,
+        black_level: BlackLevel::uniform(BLACK, [0; 4]),
+        white_level: WHITE,
+        color: ColorCalibration {
+            // 주광에 가까운 배수를 준다. 항등으로 두면 화이트밸런스 곱셈이
+            // 최적화로 사라질 여지가 생겨 재는 값이 실제보다 낙관적이 된다.
+            camera_multipliers: [2.0, 1.0, 1.5, 1.0],
+            reference_multipliers: [2.0, 1.0, 1.5, 1.0],
+            rgb_from_camera: [
+                1.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0,
+            ],
+        },
+        thumbnail: None,
+    };
+
+    RawFrame::new(metadata, data, width).expect("합성 프레임은 항상 정합한다")
 }
 
 /// 현상 결과를 PNG로 저장한다.
@@ -641,7 +821,7 @@ fn main() -> ExitCode {
         Err(msg) => {
             eprintln!("오류: {msg}\n");
             eprintln!(
-                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--shadows <-1~1>] [--highlights <-1~1>] [--max-width <픽셀>] [--display-target <픽셀>] [--hsl-saturation <-1~1>]\n         [--black-point <0~0.5>] [--white-point <0.1~2>]\n         [--bench <n>] [--save-xmp] [--load-xmp <파일>] [--fast-preview] [--preview]"
+                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--shadows <-1~1>] [--highlights <-1~1>] [--max-width <픽셀>] [--display-target <픽셀>] [--hsl-saturation <-1~1>]\n         [--black-point <0~0.5>] [--white-point <0.1~2>]\n         [--bench <n>] [--save-xmp] [--load-xmp <파일>] [--fast-preview] [--preview]\n\n       파일 없이 성능만 재려면:\n         develop --synthetic <가로>x<세로> --bench <n>"
             );
             return ExitCode::FAILURE;
         }
@@ -695,10 +875,17 @@ fn main() -> ExitCode {
     let decode_start = Instant::now();
     let decoded = std::thread::scope(|scope| {
         scope.spawn(|| ctx.warm_up());
-        let mut file = LibRawFile::open(&args.input)
-            .map_err(|e| format!("{}: 열기 실패 — {e}", args.input.display()))?;
-        file.unpack()
-            .map_err(|e| format!("{}: 언팩 실패 — {e}", args.input.display()))
+        match args.synthetic {
+            // 합성 경로는 파일을 읽지 않는다. 워밍업을 겹치는 이유는 같다 —
+            // 프레임을 만드는 동안 드라이버의 일회성 비용을 흘려보낸다.
+            Some((w, h)) => Ok(synthetic_frame(w, h)),
+            None => {
+                let mut file = LibRawFile::open(&args.input)
+                    .map_err(|e| format!("{}: 열기 실패 — {e}", args.input.display()))?;
+                file.unpack()
+                    .map_err(|e| format!("{}: 언팩 실패 — {e}", args.input.display()))
+            }
+        }
     });
     let frame = match decoded {
         Ok(f) => f,
@@ -943,4 +1130,65 @@ fn main() -> ExitCode {
     );
 
     ExitCode::SUCCESS
+}
+
+#[cfg(all(test, feature = "libraw"))]
+mod tests {
+    use super::*;
+
+    /// 크기 문자열의 정상 형태들.
+    #[test]
+    fn parses_size_forms() {
+        assert_eq!(parse_size("6000x4000"), Ok((6000, 4000)));
+        assert_eq!(parse_size("6000X4000"), Ok((6000, 4000)));
+        assert_eq!(parse_size(" 6000 x 4000 "), Ok((6000, 4000)));
+    }
+
+    /// 홀수 크기는 짝수로 내림해야 한다.
+    ///
+    /// 베이어는 2x2 주기이므로, 홀수 폭이면 마지막 열의 CFA 위상이 다음 행 첫 열과
+    /// 이어지지 않는다. 그러면 재려던 것과 다른 비용을 재게 된다.
+    #[test]
+    fn rounds_odd_size_down_to_even() {
+        assert_eq!(parse_size("6001x4001"), Ok((6000, 4000)));
+    }
+
+    /// 형식이 틀리거나 범위를 벗어나면 거부해야 한다.
+    #[test]
+    fn rejects_bad_size() {
+        assert!(parse_size("6000").is_err());
+        assert!(parse_size("6000x").is_err());
+        assert!(parse_size("axb").is_err());
+        assert!(parse_size("8x8").is_err(), "최소 크기 미만");
+        // 오타 한 번으로 수십 GB를 할당하지 않도록 상한이 있어야 한다.
+        assert!(parse_size("60000x40000").is_err(), "상한 초과");
+    }
+
+    /// 같은 크기는 언제나 같은 프레임을 만들어야 한다.
+    ///
+    /// 재현되지 않으면 서로 다른 기계에서 잰 수치를 비교할 수 없다.
+    #[test]
+    fn synthetic_frame_is_deterministic() {
+        let a = synthetic_frame(64, 32);
+        let b = synthetic_frame(64, 32);
+        assert_eq!(a.data(), b.data());
+    }
+
+    /// 합성 값은 블랙과 화이트 사이에 있어야 한다.
+    ///
+    /// 전부 포화되거나 전부 검으면 파이프라인의 여러 단계가 일찍 끝나, 실제보다
+    /// 낙관적인 수치가 나온다.
+    #[test]
+    fn synthetic_values_stay_in_range() {
+        let frame = synthetic_frame(128, 128);
+        let meta = &frame.metadata;
+        let black = meta.black_level.global as u16;
+        let white = meta.white_level as u16;
+        assert!(frame.data().iter().all(|&v| v >= black && v <= white));
+        // 평탄하지 않아야 한다 — 데모자이킹이 실제로 이웃을 비교하게 만들려면
+        // 값에 폭이 있어야 한다.
+        let min = *frame.data().iter().min().expect("비어 있지 않다");
+        let max = *frame.data().iter().max().expect("비어 있지 않다");
+        assert!(max - min > (white - black) / 4, "값의 폭이 너무 좁다");
+    }
 }

@@ -11,6 +11,12 @@ publish.workspace = true
 photo-core.workspace = true
 # 헤드리스 GPU 컨텍스트와 셰이더 실행. 창(surface)을 쓰지 않으므로 윈도잉
 # 라이브러리는 필요하지 않다 — ADR-0005의 오프스크린 전략.
-wgpu = { version = "27", default-features = false, features = ["wgsl", "vulkan", "gles", "dx12", "metal"] }
+#
+# "std"를 반드시 함께 켠다. default-features를 끄면 이것도 꺼지는데, 그러면
+# wgpu-types의 환경 변수 조회가 통째로 no-op이 되어 `WGPU_BACKEND`가 **조용히**
+# 무시된다. 오류도 경고도 없이 무시되므로, 측정하는 사람은 백엔드를 바꿨다고
+# 믿으면서 계속 같은 백엔드를 재게 된다. Windows에서 D3D12와 Vulkan을 갈라 재야
+# 하는 우리에게는 그 침묵이 곧 잘못된 성능 판정으로 이어진다.
+wgpu = { version = "27", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "dx12", "metal"] }
 # wgpu의 비동기 API를 동기 코드에서 쓰기 위한 최소 executor.
 pollster = "0.4"

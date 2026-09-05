@@ -34,7 +34,10 @@ impl fmt::Display for GpuError {
     /// 사용자에게 보여줄 수 있는 수준의 설명을 낸다.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoAdapter => f.write_str("사용 가능한 GPU 어댑터가 없습니다"),
+            Self::NoAdapter => f.write_str(concat!(
+                "사용 가능한 GPU 어댑터가 없습니다 ",
+                "(WGPU_BACKEND를 설정했다면 그 백엔드가 이 기계에 없는 것일 수 있습니다)",
+            )),
             Self::DeviceUnavailable(msg) => write!(f, "GPU 디바이스를 만들 수 없습니다: {msg}"),
             Self::ExceedsLimits {
                 what,
@@ -103,9 +106,25 @@ impl GpuContext {
     /// 하드웨어 GPU를 우선하고, 없으면 소프트웨어 렌더러로 되돌아간다. 되돌아간
     /// 경우 [`Self::class`]가 [`AdapterClass::Software`]가 되므로 호출 측이 성능
     /// 수치의 유효성을 판단할 수 있다.
+    ///
+    /// # 백엔드 고르기
+    ///
+    /// 기본값은 플랫폼이 제공하는 백엔드 전체이며, 그중 하드웨어 어댑터가 먼저
+    /// 잡힌다. `WGPU_BACKEND` 환경 변수로 좁힐 수 있다(`dx12`, `vulkan`, `metal`,
+    /// `gl`, 쉼표로 여러 개).
+    ///
+    /// 이 통로가 필요한 이유는 **측정**이다. Windows에는 Vulkan과 D3D12가 함께
+    /// 있어 자동 선택이 Vulkan을 잡을 수 있는데, 우리가 Windows에서 배포할 때
+    /// 실제로 타는 경로는 D3D12다. 두 백엔드를 같은 기계에서 따로 재 볼 수 없으면
+    /// 성능 게이트 판정의 근거가 되지 못한다.
     pub fn new() -> Result<Self, GpuError> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let adapters = instance.enumerate_adapters(wgpu::Backends::all());
+        // from_env_or_default는 WGPU_BACKEND를 읽는다. default()는 읽지 않으므로
+        // 환경 변수가 조용히 무시된다 — 측정자가 백엔드를 바꿨다고 착각하기 쉬운
+        // 형태라 반드시 이쪽을 써야 한다.
+        let descriptor = wgpu::InstanceDescriptor::from_env_or_default();
+        let backends = descriptor.backends;
+        let instance = wgpu::Instance::new(&descriptor);
+        let adapters = instance.enumerate_adapters(backends);
         if adapters.is_empty() {
             return Err(GpuError::NoAdapter);
         }
