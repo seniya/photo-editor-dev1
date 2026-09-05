@@ -87,7 +87,7 @@ pub struct PrThumbItem {
 /// `libraw_shim.h`의 `pr_raw_metadata`와 레이아웃이 일치해야 하는 구조체.
 ///
 /// 필드 순서·타입을 바꿀 때는 헤더와 함께 수정해야 한다. 불일치는 컴파일 오류가
-/// 아니라 잘못된 값으로 나타나므로, 아래 `layout_matches_header` 테스트가 크기를
+/// 아니라 잘못된 값으로 나타나므로, 아래 `metadata_layout_matches_c_header` 테스트가 크기를
 /// 검사한다.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -167,6 +167,22 @@ pub struct PrRawMetadata {
     pub thumb_length: c_uint,
     /// 썸네일 형식 (1 = JPEG).
     pub thumb_format: c_int,
+    /// 보고 ISO. 0은 미보고다.
+    pub iso_speed: f32,
+    /// 셔터 시간(초).
+    pub shutter_seconds: f32,
+    /// 조리개 f-number.
+    pub aperture: f32,
+    /// 초점거리(mm).
+    pub focal_length_mm: f32,
+    /// 렌즈 이름.
+    pub lens: [c_char; 128],
+    /// EXIF 촬영시각 ASCII 원문.
+    pub datetime_original: [c_char; 64],
+    /// EXIF 촬영 오프셋 ASCII 원문.
+    pub offset_original: [c_char; 32],
+    /// seen/read error/duplicate conflict 비트.
+    pub capture_flags: c_uint,
 }
 
 /// 심의 불투명 핸들.
@@ -185,6 +201,10 @@ unsafe extern "C" {
 
     /// 핸들을 해제한다. 널은 무시된다.
     pub fn pr_close(proc: *mut PrProcessor);
+
+    /// C 컴파일러가 사용한 메타데이터 크기. 테스트에서 실제 ABI와 대조한다.
+    #[cfg(test)]
+    pub fn pr_metadata_size() -> c_uint;
 
     /// 파싱된 메타데이터를 복사한다.
     pub fn pr_metadata(proc: *const PrProcessor, out: *mut PrRawMetadata) -> i32;
@@ -249,7 +269,7 @@ mod tests {
     /// 감지한다. 정확한 값을 하드코딩하지 않는 이유는 컴파일러의 정렬 규칙에
     /// 의존하지 않기 위함이며, 대신 필드 합계와의 일치를 확인한다.
     #[test]
-    fn metadata_layout_is_plausible() {
+    fn metadata_layout_matches_c_header() {
         let size = std::mem::size_of::<PrRawMetadata>();
 
         // 필드 크기 합계: make(64) + model(64) + u32*7(28) + filters(4) + cdesc(8)
@@ -257,7 +277,7 @@ mod tests {
         // + cblack(16) + maximum(4) + cam_mul(16) + pre_mul(16) + rgb_cam(48)
         // + black_pattern_rows(4) + cols(4) + black_pattern(144) + truncated(4)
         // + dng_black(4) + dng_cblack(16) + dng_whitelevel(16) + is_dng(4)
-        // + thumb 4개(16)
+        // + thumb 4개(16) + 촬영 숫자(16) + lens(128) + 날짜(64) + 오프셋(32) + flags(4)
         let field_bytes = 64
             + 64
             + 28
@@ -281,8 +301,19 @@ mod tests {
             + 16
             + 16
             + 4
-            + 16;
-        assert_eq!(field_bytes, 532, "필드 합계 계산이 바뀌었다");
+            + 16
+            + 16
+            + 128
+            + 64
+            + 32
+            + 4;
+        // SAFETY: 인자 없는 진단 함수이며 메모리를 참조하거나 변경하지 않는다.
+        assert_eq!(
+            size,
+            unsafe { pr_metadata_size() } as usize,
+            "Rust/C ABI 크기 불일치"
+        );
+        assert_eq!(field_bytes, 776, "필드 합계 계산이 바뀌었다");
 
         // 정렬 패딩이 붙어도 합계보다 작아질 수는 없다.
         assert!(

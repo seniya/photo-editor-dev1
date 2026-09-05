@@ -713,6 +713,7 @@ impl App {
             live,
             spec,
             selection,
+            current,
             path_input,
             photo,
             status,
@@ -739,6 +740,7 @@ impl App {
                 *busy,
                 !grid.shown,
                 selection,
+                current.as_ref().and_then(|p| p.metadata.capture.as_ref()),
             );
             if grid.shown {
                 let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy);
@@ -1127,6 +1129,7 @@ fn ui(
     busy: bool,
     developing: bool,
     selection: &mut photo_catalog::Selection,
+    capture: Option<&photo_core::capture::CaptureMetadata>,
 ) -> Action {
     let mut action = Action::None;
 
@@ -1396,6 +1399,7 @@ fn ui(
                     if let Some(p) = photo {
                         let meta = &p.frame.metadata;
                         ui.label(format!("{} {}", meta.make, meta.model));
+                        ui.label(capture_text(capture));
                         ui.label(format!(
                             "{} x {} ({:.1} MP)",
                             meta.active_area.width,
@@ -1459,6 +1463,47 @@ fn selection_ui(ui: &mut egui::Ui, selection: &mut photo_catalog::Selection) -> 
         )
         .changed();
     changed
+}
+
+/// 미수집·미보고·오류와 시간대 미상을 구별하는 공통 촬영정보 표시다.
+fn capture_text(capture: Option<&photo_core::capture::CaptureMetadata>) -> String {
+    let Some(capture) = capture else {
+        return "촬영정보 미수집 · 폴더 재가져오기로 수집".into();
+    };
+    let time = capture
+        .time
+        .local
+        .as_deref()
+        .unwrap_or("촬영시각 미보고/오류");
+    let offset = if capture.time.offset_minutes.is_some() {
+        capture
+            .time
+            .offset_original
+            .as_deref()
+            .unwrap_or("시간대 미상")
+    } else {
+        "시간대 미상"
+    };
+    let mut text = format!("{time} ({offset})");
+    for (label, value, unit) in [
+        ("ISO", capture.iso, ""),
+        ("셔터", capture.exposure_seconds, "초"),
+        ("조리개 f/", capture.aperture, ""),
+        ("초점거리", capture.focal_length_mm, "mm"),
+    ] {
+        text.push_str(&match value {
+            Some(value) => format!("\n{label} {value}{unit}"),
+            None => format!("\n{label} 미보고"),
+        });
+    }
+    text.push_str(&format!(
+        "\n렌즈 {}",
+        capture.lens.as_deref().unwrap_or("미보고")
+    ));
+    for error in capture.errors.iter().chain(&capture.time.errors) {
+        text.push_str(&format!("\n오류: {error}"));
+    }
+    text
 }
 
 #[cfg(test)]

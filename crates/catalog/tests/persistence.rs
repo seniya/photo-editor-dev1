@@ -225,7 +225,7 @@ fn disk_database_uses_wal_and_versioned_schema() {
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        1
+        2
     );
 }
 
@@ -359,6 +359,7 @@ fn search_combines_selection_and_literal_metadata_filters() {
         rating_min: 4,
         flag: Some(1),
         label: Some("검토_100%".into()),
+        ..Default::default()
     };
     let result = catalog.search(&filter, 0, 100).unwrap();
     assert_eq!(result.total, 1);
@@ -395,4 +396,197 @@ fn search_combines_selection_and_literal_metadata_filters() {
         0
     );
     assert_eq!(catalog.count().unwrap(), 2);
+}
+
+/// 촬영정보 없는 v1 파일을 현재 저장 API의 실제 편집 데이터로 구성한다.
+fn legacy_fixture() -> (tempfile::TempDir, PathBuf, photo_catalog::Photo) {
+    let (dir, db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    catalog
+        .initialize_state(
+            &photo.id,
+            &edited(),
+            &Selection {
+                rating: 4,
+                flag: 1,
+                label: "이행 보존".into(),
+            },
+            Some(b"<original/>"),
+            None,
+        )
+        .unwrap();
+    let photo = catalog.load(&photo.id).unwrap();
+    drop(catalog);
+    let legacy = dir.path().join("legacy.sqlite");
+    let connection = Connection::open(&legacy).unwrap();
+    connection
+        .execute_batch(include_str!("../src/schema.sql"))
+        .unwrap();
+    connection
+        .execute("ATTACH DATABASE ?1 AS seed", [db.to_str().unwrap()])
+        .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO photos SELECT id,make,model,width,height FROM seed.photos;
+        INSERT INTO locations SELECT * FROM seed.locations;
+        INSERT INTO edits SELECT * FROM seed.edits;
+        INSERT INTO selections SELECT * FROM seed.selections;
+        INSERT INTO xmp_sync SELECT * FROM seed.xmp_sync;",
+        )
+        .unwrap();
+    drop(connection);
+    (dir, legacy, photo)
+}
+
+/// v1 이행은 원문 백업·ID·편집·선별·XMP 기준을 보존하고 다음 열기에서는 반복하지 않는다.
+#[test]
+fn migration_backs_up_v1_and_preserves_work() {
+    let (_dir, db, before) = legacy_fixture();
+    let catalog = Catalog::open(&db).unwrap();
+    let backup = catalog.migration_backup().unwrap().to_path_buf();
+    let old = Connection::open(&backup).unwrap();
+    assert_eq!(
+        old.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let loaded = catalog.load(&before.id).unwrap();
+    assert_eq!(loaded.spec, before.spec);
+    assert_eq!(loaded.selection, before.selection);
+    assert_eq!(loaded.revision, before.revision);
+    assert_eq!(loaded.sync_state, before.sync_state);
+    assert!(loaded.metadata.capture.is_none());
+    let connection = Connection::open(&db).unwrap();
+    let baseline: Vec<u8> = connection
+        .query_row("SELECT baseline FROM xmp_sync", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(baseline, b"<original/>");
+    drop(catalog);
+    assert!(Catalog::open(&db).unwrap().migration_backup().is_none());
+}
+
+/// 중간 DDL 실패를 주입하면 이미 실행한 열 추가까지 롤백하고 복구용 v1 백업을 남긴다.
+#[test]
+fn failed_migration_rolls_back_and_keeps_backup() {
+    let (dir, db, before) = legacy_fixture();
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute_batch("ALTER TABLE photos ADD COLUMN iso REAL;")
+        .unwrap();
+    assert!(Catalog::open(&db).is_err());
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(
+        connection
+            .prepare("SELECT capture_read FROM photos")
+            .is_err()
+    );
+    let id: String = connection
+        .query_row("SELECT id FROM photos", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(id, before.id.as_str());
+    assert!(std::fs::read_dir(dir.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".photo-catalog-before-v2-")
+    }));
+}
+
+/// 날짜는 UTC 환산이 아닌 카메라 현지 날짜이며 누락 값은 제한된 검색에 섞이지 않는다.
+#[test]
+fn capture_round_trip_and_combined_search() {
+    use photo_catalog::Filter;
+    use photo_core::capture::{CaptureMetadata, CaptureTime};
+    let (dir, db, raw, mut catalog) = fixture();
+    let capture = CaptureMetadata::from_reported(
+        [800.0, 0.008, 2.8, 35.0],
+        "한글 Prime 35",
+        CaptureTime::from_exif(Some("2024:02:29 00:15:00"), Some("+09:00"), 3),
+    );
+    let photo = catalog
+        .register(
+            &raw,
+            &PhotoMetadata {
+                capture: Some(capture.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let other = dir.path().join("미보고.ARW");
+    std::fs::write(&other, b"other").unwrap();
+    catalog
+        .register(
+            &other,
+            &PhotoMetadata {
+                capture: Some(CaptureMetadata::default()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    drop(catalog);
+    let catalog = Catalog::open(&db).unwrap();
+    assert_eq!(
+        catalog.load(&photo.id).unwrap().metadata.capture,
+        Some(capture)
+    );
+    let mut filter = Filter {
+        date_from: "2024-02-29".into(),
+        date_to: "2024-02-29".into(),
+        iso_min: 800,
+        iso_max: 800,
+        lens: "prime".into(),
+        ..Default::default()
+    };
+    let page = catalog.search(&filter, 0, 100).unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.photos[0].id, photo.id);
+    filter.date_from = "2024-02-28".into();
+    filter.date_to = "2024-02-28".into();
+    assert_eq!(catalog.search(&filter, 0, 100).unwrap().total, 0);
+    filter.date_from = "2023-02-29".into();
+    assert!(catalog.search(&filter, 0, 100).is_err());
+    assert_eq!(catalog.search(&Filter::default(), 0, 100).unwrap().total, 2);
+}
+
+/// 모순된 파생 시각이나 비유한 숫자가 DB 검색에 침투하지 못한다.
+#[test]
+fn invalid_capture_does_not_replace_existing_metadata() {
+    use photo_core::capture::CaptureMetadata;
+    let (_dir, _db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    let mut capture = CaptureMetadata {
+        iso: Some(f32::INFINITY),
+        ..Default::default()
+    };
+    assert!(
+        catalog
+            .register(
+                &raw,
+                &PhotoMetadata {
+                    capture: Some(capture.clone()),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+    );
+    capture.iso = Some(100.0);
+    capture.time.local = Some("2024-01-01T00:00:00".into());
+    assert!(
+        catalog
+            .register(
+                &raw,
+                &PhotoMetadata {
+                    capture: Some(capture),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+    );
+    assert!(catalog.load(&photo.id).unwrap().metadata.capture.is_none());
 }

@@ -379,6 +379,34 @@ impl LibRawFile {
         })
     }
 
+    /// 촬영 값을 언팩 없이 읽고 원문 시각을 보존한다. LibRaw timestamp를 UTC로 해석하지 않는다.
+    pub fn capture_metadata(&self) -> Result<photo_core::capture::CaptureMetadata, DecodeError> {
+        // SAFETY: C 심은 전체 구조체를 초기화하고 현재 핸들의 값을 복사한다.
+        let mut metadata: ffi::PrRawMetadata = unsafe { std::mem::zeroed() };
+        // SAFETY: self.handle은 열려 있고 metadata는 구조체 크기만큼 쓰기 가능하다.
+        let result = unsafe { ffi::pr_metadata(self.handle, &mut metadata) };
+        if result != ffi::PR_OK {
+            return Err(map_error(result));
+        }
+        let original = c_array_to_string(&metadata.datetime_original);
+        let offset = c_array_to_string(&metadata.offset_original);
+        let time = photo_core::capture::CaptureTime::from_exif(
+            (metadata.capture_flags & 1 != 0).then_some(original.as_str()),
+            (metadata.capture_flags & 2 != 0).then_some(offset.as_str()),
+            metadata.capture_flags,
+        );
+        Ok(photo_core::capture::CaptureMetadata::from_reported(
+            [
+                metadata.iso_speed,
+                metadata.shutter_seconds,
+                metadata.aperture,
+                metadata.focal_length_mm,
+            ],
+            &c_array_to_string(&metadata.lens),
+            time,
+        ))
+    }
+
     /// 임베디드 썸네일을 꺼내 바이트와 확정된 정보를 함께 반환한다.
     ///
     /// 그리드 표시 전용이다. 풀 디코딩을 하지 않으므로 수만 장의 그리드를 빠르게

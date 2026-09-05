@@ -119,6 +119,15 @@ typedef struct pr_raw_metadata {
     uint32_t thumb_height;
     uint32_t thumb_length; /**< 썸네일 바이트 길이. */
     int32_t thumb_format;  /**< LibRaw_thumbnail_formats 값. 1 = JPEG. */
+    /* 촬영 정보. timestamp는 OS/TZ의 mktime 영향을 받으므로 넘기지 않는다. */
+    float iso_speed;
+    float shutter_seconds;
+    float aperture;
+    float focal_length_mm;
+    char lens[128];
+    char datetime_original[64];
+    char offset_original[32];
+    uint32_t capture_flags; /**< seen=1/2, read error=4/8, duplicate conflict=16/32. */
 } pr_raw_metadata;
 
 /**
@@ -165,6 +174,9 @@ void pr_close(pr_processor *proc);
  * 라이브러리 그리드에서 수만 장의 메타데이터만 빠르게 읽는 경로를 위해서다.
  */
 int32_t pr_metadata(const pr_processor *proc, pr_raw_metadata *out);
+
+/** Rust/C 메타데이터 ABI 일치 검사에 사용하는 실제 구조체 크기다. */
+uint32_t pr_metadata_size(void);
 
 /**
  * 센서 원시 데이터를 메모리로 언팩한다.

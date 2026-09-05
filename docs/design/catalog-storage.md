@@ -15,9 +15,9 @@ DB가 편집과 선별의 정본이다. `save(photo_id, expected_revision, spec,
 WAL + synchronous=FULL을 사용하며, OS·드라이브가 동기화 요청을 준수하는 범위에서
 커밋 내구성을 기대한다. 실제 전원 차단 검증과 저장 실패 주입은 구분한다.
 
-DB 스키마는 application_id와 user_version으로 구분한다. 빈 DB만 v1로 초기화하며 다른 앱·
-미래 버전은 거부한다. 이후 스키마 이행은 먼저 백업하고 하나의 트랜잭션으로 진행한다.
-현재는 v1 생성만 구현했으며 존재하지 않는 이전 제품 스키마의 이행을 구현했다고 하지 않는다.
+DB 스키마는 application_id와 user_version으로 구분한다. 빈 DB는 v2로 초기화하며 다른 앱·
+미래 버전은 거부한다. v1은 같은 폴더에 온라인 백업을 만든 뒤 하나의 트랜잭션에서 v2로 이행한다.
+실패하면 DDL까지 롤백하며 백업은 남긴다. [ADR-0017](../adr/ADR-0017-촬영정보와-카탈로그-v2-이행.md)을 따른다.
 
 ## 사진 식별과 원본 경로
 
@@ -37,7 +37,8 @@ DB 스키마는 application_id와 user_version으로 구분한다. 빈 DB만 v1�
 `photos`는 ID·기본 메타데이터, `locations`는 경로·온라인 상태·변경 감지값,
 `edits`는 버전·편집 payload, `selections`는 별점·플래그·라벨,
 `xmp_sync`는 상태·동기화 버전·기준 문서·실패 이유를 가진다.
-정확한 v1 스키마는 `crates/catalog/src/schema.sql`이다.
+기초 v1 스키마는 `crates/catalog/src/schema.sql`, v2 촬영정보 확장은 `crates/catalog/src/migrations/0002_capture.sql`이다.
+미수집과 미보고를 구분하고 촬영 현지 시각·원문 오프셋·ISO·렌즈 등을 저장한다. 날짜 범위는 UTC 환산 없이 카메라 현지 날짜로 검색한다.
 
 편집 payload는 PED1 헤더 + 25개 f32 little-endian 값이다. XMP 소수점 6자리와 별개로
 기존 편집 비트를 정확히 보존한다. 길이·버전·유한성·범위를 검사하고 잘못된 값은 오류로

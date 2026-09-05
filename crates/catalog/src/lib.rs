@@ -7,7 +7,10 @@ mod sync;
 pub mod xmp;
 pub use sync::{RAW_EXTENSIONS, SyncReport, SyncStatus, read_sidecar};
 
-use photo_core::edit::EditSpec;
+use photo_core::{
+    capture::{CaptureMetadata, CaptureTime},
+    edit::EditSpec,
+};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{
     fmt,
@@ -78,7 +81,7 @@ impl PhotoId {
     }
 }
 
-/// 임포트에서 확보한 최소 메타데이터. 촬영 정보 확장은 03-B/C에서 수행한다.
+/// 임포트에서 확보한 카메라·촬영 메타데이터.
 #[derive(Clone, Debug, Default)]
 pub struct PhotoMetadata {
     /// 카메라 제조사.
@@ -89,6 +92,8 @@ pub struct PhotoMetadata {
     pub width: u32,
     /// 원본 유효 높이. 아직 읽지 않았으면 0.
     pub height: u32,
+    /// None은 아직 미수집, Some 안의 None 값은 수집했으나 해당 필드 미보고다.
+    pub capture: Option<CaptureMetadata>,
 }
 
 /// 선별 값. 별점과 선택/거부는 서로 다른 의미다.
@@ -109,6 +114,14 @@ pub struct Filter {
     pub rating_min: u8,
     pub flag: Option<i8>,
     pub label: Option<String>,
+    /// 카메라 현지 날짜 포함 범위. 빈 값은 제한하지 않는다.
+    pub date_from: String,
+    pub date_to: String,
+    /// ISO 포함 범위. 0은 제한하지 않는다.
+    pub iso_min: u32,
+    pub iso_max: u32,
+    /// 렌즈 이름의 문자 검색. 빈 값은 제한하지 않는다.
+    pub lens: String,
 }
 
 /// 같은 SQLite 읽기 스냅숏의 검색 결과와 전체 수.
@@ -143,17 +156,19 @@ pub struct Photo {
 /// 카탈로그 연결. 스레드 간 공유하지 않고 작업 스레드가 소유한다.
 pub struct Catalog {
     connection: Connection,
+    migration_backup: Option<PathBuf>,
 }
 
 const APPLICATION_ID: i64 = 1346913329;
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
-    s.rating,s.flag,s.label,l.online,x.state,x.last_error FROM photos p
+    s.rating,s.flag,s.label,l.online,x.state,x.last_error,
+    p.capture_read,p.iso,p.exposure_seconds,p.aperture,p.focal_length_mm,p.lens,p.shot_original,p.offset_original,p.capture_flags,p.capture_errors FROM photos p
     JOIN locations l ON l.photo_id=p.id JOIN edits e ON e.photo_id=p.id
     JOIN selections s ON s.photo_id=p.id JOIN xmp_sync x ON x.photo_id=p.id";
 
 impl Catalog {
-    /// DB를 열거나 빈 파일을 v1로 초기화한다. 알 수 없는 DB는 변경하지 않는다.
+    /// DB를 열거나 v2로 초기화한다. v1은 백업 후 이행하며 알 수 없는 DB는 변경하지 않는다.
     pub fn open(path: &Path) -> Result<Self> {
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_millis(250))?;
@@ -163,7 +178,7 @@ impl Catalog {
         let tables: i64 =
             connection.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
         let empty = application == 0 && version == 0 && tables == 0;
-        if !empty && (application != APPLICATION_ID || version != SCHEMA_VERSION) {
+        if !empty && (application != APPLICATION_ID || !matches!(version, 1 | SCHEMA_VERSION)) {
             return Err(CatalogError::UnsupportedDatabase);
         }
         connection.pragma_update(None, "foreign_keys", "ON")?;
@@ -178,13 +193,47 @@ impl Catalog {
         if empty {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(include_str!("schema.sql"))?;
+            tx.execute_batch(include_str!("migrations/0002_capture.sql"))?;
             tx.commit()?;
         }
-        Ok(Self { connection })
+        let mut catalog = Self {
+            connection,
+            migration_backup: None,
+        };
+        if !empty && version == 1 {
+            let suffix: String =
+                catalog
+                    .connection
+                    .query_row("SELECT lower(hex(randomblob(8)))", [], |r| r.get(0))?;
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let backup = parent.join(format!(".photo-catalog-before-v2-{suffix}.sqlite"));
+            catalog.backup(&backup)?;
+            let tx = catalog
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if current == 1 {
+                tx.execute_batch(include_str!("migrations/0002_capture.sql"))?;
+            } else if current != SCHEMA_VERSION {
+                return Err(CatalogError::UnsupportedDatabase);
+            }
+            tx.commit()?;
+            catalog.migration_backup = Some(backup);
+        }
+        Ok(catalog)
+    }
+
+    /// 이번 열기에서 스키마 이행 전에 만든 백업 위치. 기존 파일은 덮어쓰지 않는다.
+    pub fn migration_backup(&self) -> Option<&Path> {
+        self.migration_backup.as_deref()
     }
 
     /// 기존 원본을 등록한다. 같은 정규 경로 재등록은 편집·선별 값을 초기화하지 않는다.
     pub fn register(&mut self, path: &Path, metadata: &PhotoMetadata) -> Result<Photo> {
+        validate_capture(metadata.capture.as_ref())?;
         let path = std::fs::canonicalize(path)?;
         let path_text = path
             .to_str()
@@ -243,6 +292,13 @@ impl Catalog {
                 metadata.width,
                 metadata.height
             ],
+        )?;
+        let capture = metadata.capture.clone().unwrap_or_default();
+        tx.execute(
+            "UPDATE photos SET capture_read=?2,iso=?3,exposure_seconds=?4,aperture=?5,focal_length_mm=?6,lens=?7,shot_original=?8,offset_original=?9,shot_local=?10,shot_offset_minutes=?11,capture_flags=?12,capture_errors=?13 WHERE id=?1",
+            params![id, metadata.capture.is_some(), capture.iso, capture.exposure_seconds, capture.aperture,
+                capture.focal_length_mm, capture.lens, capture.time.original, capture.time.offset_original,
+                capture.time.local, capture.time.offset_minutes, capture.time.source_flags, capture.errors.join("\n")],
         )?;
         tx.execute(
             "UPDATE locations SET online=1,byte_size=?2 WHERE photo_id=?1",
@@ -377,14 +433,33 @@ impl Catalog {
         {
             return Err(CatalogError::InvalidData("검색 조건 범위 오류".into()));
         }
+        for date in [&filter.date_from, &filter.date_to] {
+            if !date.is_empty() && !photo_core::capture::valid_date(date) {
+                return Err(CatalogError::InvalidData(
+                    "날짜는 YYYY-MM-DD 형식이어야 합니다.".into(),
+                ));
+            }
+        }
+        if (!filter.date_from.is_empty()
+            && !filter.date_to.is_empty()
+            && filter.date_from > filter.date_to)
+            || (filter.iso_max != 0 && filter.iso_min > filter.iso_max)
+        {
+            return Err(CatalogError::InvalidData(
+                "검색 범위의 시작이 끝보다 큽니다.".into(),
+            ));
+        }
         let clause = " WHERE s.rating>=?1 AND (?2 IS NULL OR s.flag=?2) AND (?3 IS NULL OR s.label=?3)
-            AND (?4='' OR instr(lower(l.path),lower(?4))>0 OR instr(lower(p.make || ' ' || p.model),lower(?4))>0 OR instr(lower(s.label),lower(?4))>0)";
+            AND (?4='' OR instr(lower(l.path),lower(?4))>0 OR instr(lower(p.make || ' ' || p.model),lower(?4))>0 OR instr(lower(s.label),lower(?4))>0)
+            AND (?5='' OR p.shot_local>=?5 || 'T00:00:00') AND (?6='' OR p.shot_local<=?6 || 'T23:59:59')
+            AND (?7=0 OR p.iso>=?7) AND (?8=0 OR p.iso<=?8)
+            AND (?9='' OR instr(lower(p.lens),lower(?9))>0)";
         let tx = self.connection.unchecked_transaction()?;
         let count: i64 = tx.query_row(&format!("SELECT count(*) FROM photos p JOIN locations l ON l.photo_id=p.id JOIN selections s ON s.photo_id=p.id{clause}"),
-            params![filter.rating_min, filter.flag, filter.label, filter.text], |row| row.get(0))?;
+            params![filter.rating_min, filter.flag, filter.label, filter.text, filter.date_from, filter.date_to, filter.iso_min, filter.iso_max, filter.lens], |row| row.get(0))?;
         let photos = {
             let mut statement = tx.prepare(&format!(
-                "{PHOTO_QUERY}{clause} ORDER BY l.path,p.id LIMIT ?5 OFFSET ?6"
+                "{PHOTO_QUERY}{clause} ORDER BY l.path,p.id LIMIT ?10 OFFSET ?11"
             ))?;
             let rows = statement.query_map(
                 params![
@@ -392,6 +467,11 @@ impl Catalog {
                     filter.flag,
                     filter.label,
                     filter.text,
+                    filter.date_from,
+                    filter.date_to,
+                    filter.iso_min,
+                    filter.iso_max,
+                    filter.lens,
                     limit.min(1000),
                     offset
                 ],
@@ -444,6 +524,77 @@ impl Catalog {
     }
 }
 
+/// 파생 촬영시각과 유한한 측정 값만 DB 검색 열에 저장한다.
+fn validate_capture(capture: Option<&CaptureMetadata>) -> Result<()> {
+    let Some(capture) = capture else {
+        return Ok(());
+    };
+    if [
+        capture.iso,
+        capture.exposure_seconds,
+        capture.aperture,
+        capture.focal_length_mm,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|v| !v.is_finite() || v <= 0.0)
+        || capture.lens.as_ref().is_some_and(|s| s.len() > 1024)
+        || capture
+            .time
+            .original
+            .as_ref()
+            .is_some_and(|s| s.len() > 256)
+        || capture
+            .time
+            .offset_original
+            .as_ref()
+            .is_some_and(|s| s.len() > 64)
+        || capture
+            .errors
+            .iter()
+            .any(|e| e.contains(['\n', '\r']) || e.is_empty())
+        || capture.errors.iter().map(String::len).sum::<usize>() > 8192
+    {
+        return Err(CatalogError::InvalidData(
+            "촬영 메타데이터 값 범위 오류".into(),
+        ));
+    }
+    let time = CaptureTime::from_exif(
+        capture.time.original.as_deref(),
+        capture.time.offset_original.as_deref(),
+        capture.time.source_flags,
+    );
+    if time != capture.time {
+        return Err(CatalogError::InvalidData(
+            "촬영시각 원문과 파생 값이 다릅니다.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 수집 여부와 누락 값을 구별해 중립 촬영 모델로 복원한다.
+fn read_capture(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<CaptureMetadata>> {
+    if !row.get::<_, bool>(14)? {
+        return Ok(None);
+    }
+    let original: Option<String> = row.get(20)?;
+    let offset: Option<String> = row.get(21)?;
+    let errors: String = row.get(23)?;
+    Ok(Some(CaptureMetadata {
+        iso: row.get(15)?,
+        exposure_seconds: row.get(16)?,
+        aperture: row.get(17)?,
+        focal_length_mm: row.get(18)?,
+        lens: row.get(19)?,
+        time: CaptureTime::from_exif(original.as_deref(), offset.as_deref(), row.get(22)?),
+        errors: if errors.is_empty() {
+            Vec::new()
+        } else {
+            errors.lines().map(str::to_owned).collect()
+        },
+    }))
+}
+
 /// DB와 XMP 가져오기에서 같은 선별 의미 범위를 강제한다.
 fn validate_selection(selection: &Selection) -> Result<()> {
     if selection.rating > 5
@@ -469,6 +620,7 @@ fn read_photo(row: &rusqlite::Row<'_>) -> rusqlite::Result<Photo> {
             model: row.get(3)?,
             width: row.get(4)?,
             height: row.get(5)?,
+            capture: read_capture(row)?,
         },
         revision: row.get(6)?,
         spec,

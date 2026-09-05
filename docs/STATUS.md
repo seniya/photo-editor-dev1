@@ -21,7 +21,8 @@ E2a·E2b 및 E2c 측정 하네스를 갖췄다. **E2c 유채색 판정은 기준
 Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화면 색·출시 품질을
 완료 처리한 것은 아니다. **로드맵 03-A의 저장 계약과 최소 카탈로그 구현·Linux 검증을 마쳤다**.
 03-B의 소량 라이브러리를 studio에 연결했고 해당 Windows/Linux CI도 통과했다.
-03-C의 XMP 보존 병합·동기화·선별/기본 검색·편집 썸네일을 구현하고 Linux 검증을 마쳤다.
+03-C의 XMP 보존 동기화·선별/검색·편집 썸네일과 촬영정보 추출·DB v2 이행을 구현했다.
+촬영일·렌즈·ISO 검색까지 Linux 검증을 마쳤으며 다음 구현은 03-D 캐시·대량 확장이다.
 Windows 실제 오너 시나리오는 아직 미실행이다.
 
 **개발은 Linux에서, 사용자 테스트(오너 테스트)는 Windows에서 진행한다.**
@@ -49,6 +50,7 @@ Linux 개발 환경의 테스트 통과와 Windows 오너 테스트 완료는 �
 | 이미지 방향 적용 | `photo-core::orientation` | 세로 촬영 |
 | XMP 명세 변환 왕복 | `photo-core::xmp` | 왕복 후 현상 결과가 바이트 일치 |
 | 폴더 가져오기·썸네일 그리드 | `apps/studio` | 100장 페이지·가시 행, 임베디드 JPEG와 센서 폴백 |
+| 촬영정보·선별 검색 | `photo-catalog`, `studio` | 현지 날짜·ISO·렌즈·별점/플래그, 미수집/미보고 구분 |
 | 편집 DB 저장·복원 | `photo-catalog`, `studio` | 전환 전 커밋·XMP 보존 병합/충돌·정상 종료 전 작업 마무리 |
 | 창에 표시하고 편집 | `apps/studio` | egui + wgpu, 우리 GPU 디바이스를 공유 |
 | PNG 내보내기 | 〃 | 전체 해상도 |
@@ -62,7 +64,7 @@ Linux 개발 환경의 테스트 통과와 Windows 오너 테스트 완료는 �
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
 | 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | [OWNER-ACTIONS #9](OWNER-ACTIONS.md) |
-| 대량 라이브러리·촬영정보 검색 | 선별/기본 검색·편집 썸네일 구현, 촬영정보와 03-D 확장 전 | [roadmap_03.md](roadmaps/roadmap_03.md) |
+| 대량 라이브러리 | 촬영정보 검색까지 구현, 03-D 캐시·1만 장 확장 전 | [roadmap_03.md](roadmaps/roadmap_03.md) |
 | 로컬 보정 (브러시·그라디언트) | Phase 3 | |
 | 색 그레이딩, 곡선 UI | 의도적으로 미루었다 | [research-agenda.md](research/research-agenda.md) |
 
@@ -87,9 +89,11 @@ apps/highlightcheck  하이라이트 계조 측정 (Spearman 순위상관)
 apps/raw_dump        RAW 메타데이터 진단
 ```
 
-03-C 1차 Linux 검증: studio LibRaw·실제 Vulkan GPU·코퍼스 포함 **315개**, 기본 피처 **268개** 통과.
-카탈로그 32개·studio 29개(LibRaw 빌드)를 포함한다. fmt/clippy와 core wasm32 빌드도 통과했다.
-03-B 커밋 `b84abbd`의 [CI 8개 잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33964003961)은 모두 통과했다. 현재 03-C 변경의 CI와 Windows 오너 판정은 별도다.
+03-C 촬영정보 확장 Linux 검증: LibRaw·실제 Vulkan GPU 포함 워크스페이스 **324개** 통과 후
+검색 버튼 테스트를 추가해 studio **30개**를 재검증했다(구성상 합계 325개). 기본 피처 전체 **276개** 통과.
+카탈로그 36개를 포함한다. fmt/clippy, core wasm32, studio release 빌드도 검증했다.
+03-C 저장/선별 커밋 `2960eca`의 [CI 8개 잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33966031934)은 모두 통과했다.
+촬영정보 추가 변경의 CI와 Windows 오너 판정은 별도다. [촬영정보 코퍼스·TZ 근거](validation/capture-metadata.md).
 
 ### 2.2 데이터 흐름
 
@@ -232,6 +236,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0014](adr/ADR-0014-카탈로그-저장과-복구-계약.md) | 카탈로그 저장·복구 | 별도 SQLite 크레이트, FULL 커밋, 버전 충돌, 안정 ID와 온라인 백업 |
 | [0015](adr/ADR-0015-소량-라이브러리와-비동기-사진-전환.md) | 소량 UI·사진 전환 | 제한된 작업 큐, 전환 전 DB 커밋, XMP 최초 가져오기, 방향 표시 |
 | [0016](adr/ADR-0016-XMP-원문-보존과-동기화.md) | XMP 보존과 동기화 | URI/원문 범위 파싱, 이전 문서 백업·버전 확인·중단 재시도 |
+| [0017](adr/ADR-0017-촬영정보와-카탈로그-v2-이행.md) | 촬영정보·DB v2 | EXIF 원문 시각/오프셋, 현지 날짜 검색, 백업 후 이행 |
 
 ADR-0008은 결번이다.
 
@@ -272,7 +277,7 @@ ADR-0008은 결번이다.
 현재 studio의 편집 정본은 **SQLite**다. 기존 XMP는 첫 등록 때만 가져오고 원문 기준을 보관한다.
 외부 XMP는 구조·네임스페이스 검증 후 소유 속성만 교체하며 이전 원문을 백업한다.
 별점·플래그·라벨과 이름/경로·카메라·선별 검색, 버전별 편집 썸네일을 연결했다.
-촬영일·렌즈·ISO 메타데이터/질의 확장은 남았다. 판독 실패/없는 사이드카에서
+촬영일·렌즈·ISO 메타데이터/질의와 기존 v1 DB의 백업 후 v2 이행도 연결했다. 판독 실패/없는 사이드카에서
 이전 사진 값이 이어지는 경로를 제거했고, 정상 전환·종료는 편집 커밋 응답을 기다린다.
 
 RAW 디코딩·카탈로그·폴더 탐색은 작업 스레드로 옮겼다. GPU 업로드·센서 폴백 썸네일·

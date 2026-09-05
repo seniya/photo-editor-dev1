@@ -462,6 +462,7 @@ cargo run -p colorcheck --release -- "현상된.png" --chart assets/charts/canon
 03-B의 소량 가져오기·실제 썸네일·현상 연결·DB 편집 저장 구현이 준비되었다.
 [Windows 실행·8단계 시나리오](guides/run-studio.md#6-03-b-windows-소량-오너-시나리오)를 제공한다.
 03-C의 XMP/선별/편집 썸네일 [추가 시나리오](guides/run-studio.md#7-03-c-저장선별-추가-오너-시나리오)도 준비했다.
+[촬영정보·기존 DB 이행 시나리오](guides/run-studio.md#8-03-c-촬영정보와-기존-db-이행)도 준비했다.
 현재 결과는 **미실행**이며 Linux 자동 테스트 통과와 구분한다. 시험용 ZIP은 아직 없고
 같은 문서의 소스 빌드로 재현한다.
 

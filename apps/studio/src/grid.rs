@@ -115,6 +115,18 @@ impl Grid {
                 });
                 if ui.button("검색 적용").clicked() || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) { action = Action::Search(self.query.clone()); }
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("촬영일(카메라 현지)");
+                ui.add(egui::TextEdit::singleline(&mut self.query.date_from).desired_width(95.0).hint_text("YYYY-MM-DD"));
+                ui.label("~");
+                ui.add(egui::TextEdit::singleline(&mut self.query.date_to).desired_width(95.0).hint_text("YYYY-MM-DD"));
+                ui.label("ISO");
+                ui.add(egui::DragValue::new(&mut self.query.iso_min).range(0..=u32::MAX));
+                ui.label("~");
+                ui.add(egui::DragValue::new(&mut self.query.iso_max).range(0..=u32::MAX));
+                ui.label("0: 제한 없음");
+                ui.add(egui::TextEdit::singleline(&mut self.query.lens).desired_width(130.0).hint_text("렌즈 이름"));
+            });
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(!self.importing && !busy, egui::Button::new("폴더 가져오기…"))
@@ -155,7 +167,7 @@ impl Grid {
                 .id_salt("library-grid")
                 .show_rows(
                     ui,
-                    250.0,
+                    280.0,
                     self.photos.len().div_ceil(columns),
                     |ui, rows| {
                         for row in rows {
@@ -169,7 +181,7 @@ impl Grid {
                                         self.requested.insert(photo.id.clone(), photo.revision);
                                     }
                                     ui.allocate_ui_with_layout(
-                                        egui::vec2(190.0, 246.0),
+                                        egui::vec2(190.0, 276.0),
                                         egui::Layout::top_down(egui::Align::Center),
                                         |ui| {
                                             ui.set_max_width(190.0);
@@ -222,6 +234,8 @@ impl Grid {
                                                 .truncate(),
                                             )
                                             .on_hover_text(photo.path.display().to_string());
+                                            let capture = super::capture_text(photo.metadata.capture.as_ref());
+                                            ui.add(egui::Label::new(capture.lines().next().unwrap_or_default()).truncate()).on_hover_text(capture);
                                             ui.small(format!(
                                                 "{} · {}×{}",
                                                 photo.metadata.model,
@@ -380,5 +394,67 @@ mod tests {
                 .sum();
         }
         assert!(count > 0 && count < 30, "구성한 카드 수: {count}");
+    }
+    /// 실제 검색 버튼 클릭이 촬영정보와 기존 선별 조건을 함께 전달한다.
+    #[test]
+    fn search_button_submits_capture_and_selection_filters() {
+        let mut grid = Grid {
+            query: Filter {
+                date_from: "2024-02-29".into(),
+                iso_min: 400,
+                lens: "Prime".into(),
+                rating_min: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let expected = grid.query.clone();
+        let ctx = egui::Context::default();
+        let mut position = None;
+        for _ in 0..2 {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    grid.ui(ctx, None, false);
+                },
+            );
+            position = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == "검색 적용" => {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                _ => None,
+            });
+        }
+        let pos = position.expect("실제 검색 버튼 텍스트");
+        let mut action = Action::None;
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    action = grid.ui(ctx, None, false);
+                },
+            );
+        }
+        let Action::Search(actual) = action else {
+            panic!("검색 동작 누락: {action:?}");
+        };
+        assert_eq!(actual, expected);
     }
 }

@@ -208,6 +208,9 @@ fn run(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let mut catalog = Catalog::open(&path).map_err(|e| e.to_string())?;
+    if let Some(backup) = catalog.migration_backup() {
+        println!("카탈로그 이행 전 백업: {}", backup.display());
+    }
     let mut scan: Option<Scan> = None;
     let mut offset = 0;
     let mut filter = Filter::default();
@@ -518,6 +521,7 @@ fn metadata(path: &Path) -> Result<PhotoMetadata, String> {
         model: meta.model,
         width: meta.active_area.width,
         height: meta.active_area.height,
+        capture: Some(raw.capture_metadata().map_err(|e| e.to_string())?),
     })
 }
 
@@ -903,6 +907,7 @@ mod tests {
             };
             let photo = register(&mut catalog, &path).unwrap();
             assert!(photo.metadata.width > 0 && !photo.metadata.model.is_empty());
+            assert!(photo.metadata.capture.as_ref().unwrap().iso.is_some());
             assert_eq!(register(&mut catalog, &path).unwrap().id, photo.id);
             match thumbnail(&path, None).unwrap_or_else(|e| panic!("{}: {e}", path.display())) {
                 Thumb::Camera(pixels) => {

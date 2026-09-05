@@ -26,6 +26,9 @@ struct pr_processor {
     LibRaw raw;
     bool unpacked = false;
     bool thumb_unpacked = false;
+    char datetime_original[64] = {};
+    char offset_original[32] = {};
+    uint32_t capture_flags = 0;
 };
 
 namespace {
@@ -92,10 +95,30 @@ void copy_str(char *dst, size_t dst_size, const char *src) {
     dst[n] = '\0';
 }
 
+/** EXIF 시각 ASCII를 mktime 전에 보관한다. LibRaw가 콜백 뒤 스트림 위치를 복원한다. */
+void capture_exif(void *context, int tag, int type, int len, unsigned int, void *input, INT64) {
+    if (!context || !input || (tag != 0x9003 && tag != 0x9011)) return;
+    auto *proc = static_cast<pr_processor *>(context);
+    const bool date = tag == 0x9003;
+    char *dst = date ? proc->datetime_original : proc->offset_original;
+    const size_t capacity = date ? sizeof(proc->datetime_original) : sizeof(proc->offset_original);
+    const uint32_t seen = date ? 1u : 2u, error = date ? 4u : 8u, conflict = date ? 16u : 32u;
+    const bool previously_seen = (proc->capture_flags & seen) != 0;
+    proc->capture_flags |= seen;
+    if (type != 2 || len <= 0 || static_cast<size_t>(len) >= capacity) { proc->capture_flags |= error; return; }
+    char value[64] = {};
+    auto *stream = static_cast<LibRaw_abstract_datastream *>(input);
+    if (stream->read(value, 1, static_cast<size_t>(len)) != len) { proc->capture_flags |= error; return; }
+    if (value[len - 1] != '\0' || std::memchr(value, '\0', static_cast<size_t>(len - 1))) { proc->capture_flags |= error; }
+    if (previously_seen && std::strcmp(dst, value) != 0) { proc->capture_flags |= conflict; return; }
+    std::memcpy(dst, value, static_cast<size_t>(len));
+}
+
 } // namespace
 
 extern "C" {
 
+/** RAW를 열고 EXIF 원문 수집 콜백을 연결한다. */
 pr_processor *pr_open(const char *path, int32_t *err) {
     // 호출 측이 err를 무시할 수 있으므로 널 검사를 한다.
     auto set_err = [err](int32_t code) {
@@ -115,6 +138,7 @@ pr_processor *pr_open(const char *path, int32_t *err) {
         return nullptr;
     }
 
+    proc->raw.set_exifparser_handler(capture_exif, proc);
     int rc;
 #ifdef _WIN32
     // Windows에서 비ASCII 경로를 열려면 와이드 문자 API가 필요하다. 출시 타겟이
@@ -147,6 +171,10 @@ void pr_close(pr_processor *proc) {
     delete proc;
 }
 
+/** 실제 C ABI 구조체 크기를 반환한다. */
+uint32_t pr_metadata_size(void) { return static_cast<uint32_t>(sizeof(pr_raw_metadata)); }
+
+/** 정규화 카메라 정보·캘리브레이션·변환 전 촬영 정보를 C ABI로 복사한다. */
 int32_t pr_metadata(const pr_processor *proc, pr_raw_metadata *out) {
     if (proc == nullptr || out == nullptr) {
         return PR_ERR_INTERNAL;
@@ -241,6 +269,14 @@ int32_t pr_metadata(const pr_processor *proc, pr_raw_metadata *out) {
     out->thumb_height = d.thumbnail.theight;
     out->thumb_length = d.thumbnail.tlength;
     out->thumb_format = static_cast<int32_t>(d.thumbnail.tformat);
+    out->iso_speed = d.other.iso_speed;
+    out->shutter_seconds = d.other.shutter;
+    out->aperture = d.other.aperture;
+    out->focal_length_mm = d.other.focal_len;
+    copy_str(out->lens, sizeof(out->lens), d.lens.Lens);
+    copy_str(out->datetime_original, sizeof(out->datetime_original), proc->datetime_original);
+    copy_str(out->offset_original, sizeof(out->offset_original), proc->offset_original);
+    out->capture_flags = proc->capture_flags;
 
     return PR_OK;
 }

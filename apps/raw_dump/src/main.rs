@@ -234,6 +234,27 @@ fn dump_one(path: &Path) -> bool {
     println!("  모델       : {}", meta.model);
     println!("  색 채널 수 : {}", meta.colors);
 
+    if let Ok(capture) = file.capture_metadata() {
+        println!("\n[촬영 정보]");
+        println!(
+            "  ISO/셔터/f/초점거리: {:?} / {:?}초 / {:?} / {:?}mm",
+            capture.iso, capture.exposure_seconds, capture.aperture, capture.focal_length_mm
+        );
+        println!("  렌즈       : {:?}", capture.lens);
+        println!(
+            "  EXIF 원문  : {:?} / {:?}",
+            capture.time.original, capture.time.offset_original
+        );
+        println!(
+            "  현지 시각  : {:?} (오프셋 {:?}분)",
+            capture.time.local, capture.time.offset_minutes
+        );
+        println!(
+            "  메타 오류  : {:?} {:?}",
+            capture.errors, capture.time.errors
+        );
+    }
+
     println!("\n[치수]");
     // 방향을 함께 보고한다. 이것이 적용되지 않으면 세로 사진이 누워 나오므로,
 
