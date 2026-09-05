@@ -47,6 +47,50 @@ $Samples = @(
 
 function Say($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 
+# PowerShell 5.1은 기본 보안 프로토콜이 TLS 1.0이라 요즘 서버와 협상에 실패한다.
+# .NET이 아는 프로토콜 중 TLS 1.2 이상만 켠다.
+$tls = [Net.SecurityProtocolType]::Tls12
+foreach ($n in 'Tls13') {
+    if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains $n) {
+        $tls = $tls -bor [Net.SecurityProtocolType]::$n
+    }
+}
+[Net.ServicePointManager]::SecurityProtocol = $tls
+
+# Invoke-WebRequest가 실패하면 curl.exe로 한 번 더 시도한다.
+# (Windows 10 1803 이상에 기본 포함. 프록시·TLS 처리 경로가 달라 자주 이쪽이 성공한다.)
+function Get-File($uri, $out) {
+    $prev = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        try {
+            Invoke-WebRequest -Uri $uri -OutFile $out -UseBasicParsing -TimeoutSec 900
+            return
+        } catch {
+            Write-Host "    Invoke-WebRequest 실패: $($_.Exception.Message)" -ForegroundColor DarkYellow
+        }
+    } finally { $ProgressPreference = $prev }
+
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if (-not $curl) { throw "내려받기에 실패했고 curl.exe도 없습니다: $uri" }
+
+    Write-Host '    curl.exe로 다시 시도합니다' -ForegroundColor DarkYellow
+    & $curl.Source -fLsS --connect-timeout 30 --max-time 1800 -o $out $uri
+    if ($LASTEXITCODE -ne 0) {
+        if (Test-Path $out) { Remove-Item $out -Force }
+        throw @"
+$uri 를 내려받지 못했습니다 (curl 종료 코드 $LASTEXITCODE).
+
+raw.pixls.us 서버 자체가 멈춰 있을 수 있습니다. 다음으로 구분하세요.
+  curl.exe -sSI https://pixls.us/       # 모체 사이트 - 이게 되면 인터넷은 정상
+  curl.exe -sSI https://raw.pixls.us/   # 이게 안 되면 서버 장애이니 나중에 다시
+
+X-Trans 화질(E3)을 지금 봐야 한다면 내려받지 않고도 됩니다.
+docs/E3-육안-판정.md 의 1장을 보세요 - 판정용 크롭이 저장소에 들어 있습니다.
+"@
+    }
+}
+
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 
 $done = 0
@@ -67,10 +111,7 @@ foreach ($s in $Samples) {
     }
 
     Say "내려받기: $($s.Name)"
-    $prev = $ProgressPreference
-    $ProgressPreference = 'SilentlyContinue'
-    try { Invoke-WebRequest -Uri "$Base/$($s.Path)" -OutFile $out }
-    finally { $ProgressPreference = $prev }
+    Get-File "$Base/$($s.Path)" $out
 
     $have = (Get-FileHash -Algorithm SHA256 -Path $out).Hash.ToLower()
     if ($have -ne $s.Sha256) {
