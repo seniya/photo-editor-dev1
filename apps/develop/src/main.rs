@@ -71,6 +71,11 @@ struct Args {
     highlights: f32,
     /// 화이트 레벨을 넘는 밝기를 담을 여유. 1.0이면 여유 없음.
     highlight_headroom: f32,
+    /// 모든 색상 밴드의 채도를 한꺼번에 조절한다 (−1 ~ 1).
+    ///
+    /// 밴드별 조절은 UI의 일이고, 여기서는 **색상 밴드 경로의 비용을 재기 위한**
+    /// 최소 수단이다. 0이 아니면 셰이더가 그 단계를 실행한다.
+    hsl_saturation: f32,
     /// 출력 폭 상한. 초과하면 GPU에서 정수 배수로 축소해 처리한다.
     max_width: Option<u32>,
     /// 화면 표시용 배율 정책으로 이 폭의 창을 채운다.
@@ -110,6 +115,7 @@ fn parse_args() -> Result<Args, String> {
     let mut shadows = 0.0f32;
     let mut highlights = 0.0f32;
     let mut highlight_headroom = 1.0f32;
+    let mut hsl_saturation = 0.0f32;
     let mut max_width = None;
     let mut display_target = None;
     let mut bench_iterations = None;
@@ -163,6 +169,13 @@ fn parse_args() -> Result<Args, String> {
                     .ok_or("--headroom 다음에 값이 필요합니다 (1 ~ 4)")?
                     .parse()
                     .map_err(|_| "여유 값을 숫자로 해석할 수 없습니다".to_string())?;
+            }
+            "--hsl-saturation" => {
+                hsl_saturation = it
+                    .next()
+                    .ok_or("--hsl-saturation 다음에 값이 필요합니다 (−1 ~ 1)")?
+                    .parse()
+                    .map_err(|_| "채도 값을 숫자로 해석할 수 없습니다".to_string())?;
             }
             "--max-width" => {
                 max_width = Some(
@@ -221,6 +234,7 @@ fn parse_args() -> Result<Args, String> {
         shadows,
         highlights,
         highlight_headroom,
+        hsl_saturation,
         max_width,
         display_target,
         bench_iterations,
@@ -605,7 +619,7 @@ fn main() -> ExitCode {
         Err(msg) => {
             eprintln!("오류: {msg}\n");
             eprintln!(
-                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--shadows <-1~1>] [--highlights <-1~1>] [--max-width <픽셀>] [--display-target <픽셀>]\n         [--bench <n>] [--save-xmp] [--load-xmp <파일>] [--fast-preview] [--preview]"
+                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--shadows <-1~1>] [--highlights <-1~1>] [--max-width <픽셀>] [--display-target <픽셀>] [--hsl-saturation <-1~1>]\n         [--bench <n>] [--save-xmp] [--load-xmp <파일>] [--fast-preview] [--preview]"
             );
             return ExitCode::FAILURE;
         }
@@ -728,6 +742,9 @@ fn main() -> ExitCode {
     spec.set_shadows(args.shadows);
     spec.set_highlights(args.highlights);
     spec.set_highlight_headroom(args.highlight_headroom);
+    for band in 0..photo_core::edit::HSL_BANDS {
+        spec.set_hsl_band(band, 0.0, args.hsl_saturation, 0.0);
+    }
 
     if let Some(path) = &args.load_xmp {
         match std::fs::read_to_string(path)
@@ -759,6 +776,7 @@ fn main() -> ExitCode {
         highlights: spec.highlights(),
         highlight_headroom: spec.highlight_headroom(),
         scale,
+        hsl: spec.hsl(),
     };
 
     println!(

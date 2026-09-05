@@ -247,6 +247,7 @@ fn exposure_doubles_linear_value() {
                 scale: 1,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             tile,
         )
@@ -263,6 +264,7 @@ fn exposure_doubles_linear_value() {
                 scale: 1,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             tile,
         )
@@ -507,6 +509,7 @@ fn scale_produces_decimated_output() {
                 scale: 4,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             Tile {
                 x: 0,
@@ -565,6 +568,7 @@ fn reused_targets_reflect_parameter_changes() {
         scale: 1,
 
         highlight_headroom: 1.0,
+        hsl: [[0.0; 3]; 6],
     };
     let upload = pipeline.upload(ctx, &f, tile, 1).expect("센서 업로드");
     let targets = pipeline
@@ -638,6 +642,7 @@ fn batched_tiles_match_individual_rendering() {
         scale: 1,
 
         highlight_headroom: 1.0,
+        hsl: [[0.0; 3]; 6],
     };
 
     let uploads: Vec<_> = tiles
@@ -703,6 +708,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
                 scale: 1,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             tile,
         )
@@ -721,6 +727,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
                     scale: 1,
 
                     highlight_headroom: 1.0,
+                    hsl: [[0.0; 3]; 6],
                 },
                 tile,
             )
@@ -774,6 +781,7 @@ fn contrast_preserves_neutrality() {
                         scale: 1,
 
                         highlight_headroom: 1.0,
+                        hsl: [[0.0; 3]; 6],
                     },
                     tile,
                 )
@@ -831,6 +839,7 @@ fn contrast_preserves_tonal_order() {
                         scale: 1,
 
                         highlight_headroom: 1.0,
+                        hsl: [[0.0; 3]; 6],
                     },
                     tile,
                 )
@@ -886,6 +895,7 @@ fn white_stays_white_across_contrast() {
                     scale: 1,
 
                     highlight_headroom: 1.0,
+                    hsl: [[0.0; 3]; 6],
                 },
                 tile,
             )
@@ -945,6 +955,7 @@ fn highlight_desaturates_instead_of_shifting_hue() {
                     scale: 1,
 
                     highlight_headroom: 1.0,
+                    hsl: [[0.0; 3]; 6],
                 },
                 tile,
             )
@@ -1011,6 +1022,7 @@ fn directional_demosaic_reconstructs_one_dimensional_pattern() {
                 scale: 1,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             tile,
         )
@@ -1089,6 +1101,7 @@ fn chroma_does_not_bleed_across_color_edge() {
                 scale: 1,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             tile,
         )
@@ -1167,6 +1180,7 @@ fn separated_channels_pass_through_without_demosaic() {
                 scale: 1,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             tile,
         )
@@ -1234,6 +1248,7 @@ fn region_adjustments_never_invert_tonal_order() {
                             scale: 1,
 
                             highlight_headroom: 1.0,
+                            hsl: [[0.0; 3]; 6],
                         },
                         tile,
                     )
@@ -1291,6 +1306,7 @@ fn region_adjustments_preserve_black_and_white() {
                             scale: 1,
 
                             highlight_headroom: 1.0,
+                            hsl: [[0.0; 3]; 6],
                         },
                         tile,
                     )
@@ -1346,6 +1362,7 @@ fn region_adjustments_preserve_neutrality() {
                         scale: 1,
 
                         highlight_headroom: 1.0,
+                        hsl: [[0.0; 3]; 6],
                     },
                     tile,
                 )
@@ -1400,6 +1417,7 @@ fn shadow_lift_affects_dark_tones_more() {
                     scale: 1,
 
                     highlight_headroom: 1.0,
+                    hsl: [[0.0; 3]; 6],
                 },
                 tile,
             )
@@ -1489,6 +1507,7 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
                 scale: 1,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             tile,
         )
@@ -1585,6 +1604,7 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
                 scale: 1,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             tile,
         )
@@ -1774,6 +1794,7 @@ fn xtrans_reconstructs_one_dimensional_pattern() {
                 scale: 1,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             tile,
         )
@@ -1830,6 +1851,7 @@ fn xtrans_uniform_sensor_stays_neutral() {
                 scale: 1,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             Tile {
                 x: 0,
@@ -1891,6 +1913,7 @@ fn xtrans_nyquist_pattern_collapses_toward_neutral() {
                 scale: 1,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             },
             Tile {
                 x: 0,
@@ -1968,6 +1991,7 @@ fn neutral_headroom_changes_nothing() {
         highlights: 0.0,
         highlight_headroom: 1.0,
         scale: 1,
+        hsl: [[0.0; 3]; 6],
     };
 
     let a = pipeline.render_tile(ctx, &frame, base, tile).expect("현상");
@@ -2025,6 +2049,7 @@ fn headroom_preserves_channel_ratios() {
         highlights: 0.0,
         highlight_headroom: headroom,
         scale: 1,
+        hsl: [[0.0; 3]; 6],
     };
 
     // 여유를 넣으면 전체가 어두워지지만 **비율은 유지되어야** 한다.
@@ -2103,6 +2128,7 @@ fn headroom_never_inverts_tonal_order() {
                     highlights: 0.0,
                     highlight_headroom: headroom,
                     scale: 1,
+                    hsl: [[0.0; 3]; 6],
                 },
                 Tile {
                     x: 0,
@@ -2195,6 +2221,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                 highlights: 0.0,
                 highlight_headroom: 1.0,
                 scale: 1,
+                hsl: [[0.0; 3]; 6],
             },
             tile,
         )
@@ -2223,6 +2250,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                     highlights,
                     highlight_headroom: 1.0,
                     scale: 1,
+                    hsl: [[0.0; 3]; 6],
                 },
                 tile,
             )
@@ -2245,4 +2273,300 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
             );
         }
     }
+}
+
+/// 색상 밴드 조절이 모두 0이면 **한 비트도** 바꾸지 않아야 한다.
+///
+/// 색상 회전을 Cb·Cr 평면의 회전으로, 채도를 그 벡터의 배율로 잡았기 때문에 0에서
+/// 정확히 항등 행렬이 된다. RGB→HSL→RGB 왕복이었다면 부동소수 오차가 남았을 것이다.
+///
+/// 셰이더는 그 위에 `hsl_active == 0`이면 즉시 돌아가는 경로를 두어 화소마다 여섯
+/// 밴드를 도는 비용도 없앤다.
+#[test]
+fn neutral_hsl_changes_nothing() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 32u32;
+    let h = 32u32;
+    let white = 1000u32;
+    let data: Vec<u16> = (0..(w * h))
+        .map(|i| ((i * 997) % (white + 1)) as u16)
+        .collect();
+    let frame = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), white);
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let base = DevelopParams {
+        hsl: [[0.0; 3]; 6],
+        ..DevelopParams::default()
+    };
+
+    let a = pipeline.render_tile(ctx, &frame, base, tile).expect("현상");
+    // NaN이 섞여 들어와도 0으로 취급되어 결과가 같아야 한다.
+    let with_nan = DevelopParams {
+        hsl: [[f32::NAN, 0.0, 0.0]; 6],
+        ..base
+    };
+    let b = pipeline
+        .render_tile(ctx, &frame, with_nan, tile)
+        .expect("현상");
+    assert_eq!(a, b, "NaN이 결과를 바꿨다");
+}
+
+/// 채도 조절은 **휘도를 유지하면서** 색만 진하게/옅게 해야 한다.
+#[test]
+fn hsl_saturation_scales_chroma_and_keeps_luminance() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16u32;
+    let h = 16u32;
+    let white = 1000u32;
+    // 유채색 입력. 색역 안에 머무르게 잡아 색역 맞춤이 끼지 않게 한다.
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for _ in 0..(w * h) {
+        data.extend_from_slice(&[600u16, 400, 250]);
+    }
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), white);
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.colors = 3;
+    let f = RawFrame::new_interleaved(metadata, data, w * 3, 3).expect("3채널 프레임");
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let center = ((8 * w + 8) * 4) as usize;
+
+    let lin = |v: u8| {
+        let c = f32::from(v) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    // 휘도와 채도(Cb·Cr 벡터의 길이)를 잰다.
+    let measure = |out: &[u8]| {
+        let (r, g, b) = (lin(out[center]), lin(out[center + 1]), lin(out[center + 2]));
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let cb = (b - y) / 1.8556;
+        let cr = (r - y) / 1.5748;
+        (y, (cb * cb + cr * cr).sqrt())
+    };
+    let render = |sat: f32| {
+        pipeline
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    hsl: [[0.0, sat, 0.0]; 6],
+                    ..DevelopParams::default()
+                },
+                tile,
+            )
+            .expect("현상")
+    };
+
+    let (y0, c0) = measure(&render(0.0));
+    let (y_up, c_up) = measure(&render(0.5));
+    let (y_dn, c_dn) = measure(&render(-0.8));
+
+    assert!(c_up > c0 * 1.3, "채도가 오르지 않았다: {c0} → {c_up}");
+    assert!(c_dn < c0 * 0.4, "채도가 내리지 않았다: {c0} → {c_dn}");
+    // 휘도는 유지되어야 한다. 8비트 양자화 때문에 완전히 같지는 않다.
+    assert!(
+        (y_up - y0).abs() < 0.01 && (y_dn - y0).abs() < 0.01,
+        "휘도가 움직였다: {y0} → {y_up} / {y_dn}"
+    );
+}
+
+/// 채도를 −1로 내리면 무채색이 되어야 한다.
+#[test]
+fn hsl_saturation_minus_one_makes_neutral() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16u32;
+    let h = 16u32;
+    let white = 1000u32;
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for _ in 0..(w * h) {
+        data.extend_from_slice(&[700u16, 400, 200]);
+    }
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), white);
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.colors = 3;
+    let f = RawFrame::new_interleaved(metadata, data, w * 3, 3).expect("3채널 프레임");
+
+    let out = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                hsl: [[0.0, -1.0, 0.0]; 6],
+                ..DevelopParams::default()
+            },
+            Tile {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+        )
+        .expect("현상");
+    let center = ((8 * w + 8) * 4) as usize;
+    let (r, g, b) = (out[center], out[center + 1], out[center + 2]);
+    assert!(
+        r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2,
+        "무채색이 되지 않았다: {r},{g},{b}"
+    );
+}
+
+/// 무채색 화소는 어떤 색상 조절에도 움직이지 않아야 한다.
+///
+/// 채도가 0이면 색상이 정의되지 않는다. 그런 화소에 회전을 걸면 수치 잡음이 색으로
+/// 증폭된다 — 회색 하늘에 색 얼룩이 생기는 종류의 결함이다.
+#[test]
+fn hsl_leaves_achromatic_pixels_alone() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16u32;
+    let h = 16u32;
+    let white = 1000u32;
+    // 세 채널이 정확히 같은 무채색.
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for _ in 0..(w * h) {
+        data.extend_from_slice(&[500u16, 500, 500]);
+    }
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), white);
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.colors = 3;
+    let f = RawFrame::new_interleaved(metadata, data, w * 3, 3).expect("3채널 프레임");
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    let base = pipeline
+        .render_tile(ctx, &f, DevelopParams::default(), tile)
+        .expect("현상");
+    // 색상 회전과 채도를 크게 걸어도 무채색은 그대로여야 한다.
+    let moved = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                hsl: [[0.25, 1.0, 0.0]; 6],
+                ..DevelopParams::default()
+            },
+            tile,
+        )
+        .expect("현상");
+    assert_eq!(base, moved, "무채색 화소가 색상 조절에 움직였다");
+}
+
+/// 여섯 밴드에 **같은 값**을 주면 색상과 무관하게 같은 배율이 걸려야 한다.
+///
+/// 이것이 밴드 가중치가 **합이 1인 분할**임을 확인하는 방법이다. 폭이나 간격이
+/// 어긋나면 밴드 사이에서 가중치 합이 1보다 작거나 커져, 같은 값을 주었는데도
+/// 색상에 따라 효과가 달라진다 — 무지개 띠 같은 인공물로 나타난다.
+#[test]
+fn hsl_uniform_bands_apply_evenly_across_hues() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 64u32;
+    let h = 8u32;
+    let white = 1000u32;
+
+    // 가로로 색상이 한 바퀴 도는 띠. 채도와 밝기는 일정하게 둔다.
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for _ in 0..h {
+        for x in 0..w {
+            let hue = x as f32 / w as f32 * std::f32::consts::TAU;
+            // 중심 0.5, 진폭 0.25로 세 채널을 120도씩 어긋나게 흔든다.
+            let ch = |phase: f32| ((0.5 + 0.25 * (hue + phase).sin()) * white as f32) as u16;
+            data.extend_from_slice(&[
+                ch(0.0),
+                ch(std::f32::consts::TAU / 3.0),
+                ch(2.0 * std::f32::consts::TAU / 3.0),
+            ]);
+        }
+    }
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), white);
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.colors = 3;
+    let f = RawFrame::new_interleaved(metadata, data, w * 3, 3).expect("3채널 프레임");
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    let render = |hsl: [[f32; 3]; 6]| {
+        pipeline
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    hsl,
+                    ..DevelopParams::default()
+                },
+                tile,
+            )
+            .expect("현상")
+    };
+
+    let base = render([[0.0; 3]; 6]);
+    let boosted = render([[0.0, 0.4, 0.0]; 6]);
+
+    let lin = |v: u8| {
+        let c = f32::from(v) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    // 색상마다 채도 배율을 재고, 그 배율이 색상에 따라 흔들리지 않는지 본다.
+    let y = 4u32;
+    let mut ratios = Vec::new();
+    for x in 0..w {
+        let i = ((y * w + x) * 4) as usize;
+        let chroma = |out: &[u8]| {
+            let (r, g, b) = (lin(out[i]), lin(out[i + 1]), lin(out[i + 2]));
+            let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let cb = (b - l) / 1.8556;
+            let cr = (r - l) / 1.5748;
+            (cb * cb + cr * cr).sqrt()
+        };
+        let c0 = chroma(&base);
+        if c0 < 0.02 {
+            continue; // 무채색에 가까운 지점은 배율이 불안정하다
+        }
+        ratios.push(chroma(&boosted) / c0);
+    }
+
+    assert!(ratios.len() > 40, "표본이 부족하다: {}", ratios.len());
+    let min = ratios.iter().cloned().fold(f32::INFINITY, f32::min);
+    let max = ratios.iter().cloned().fold(0.0f32, f32::max);
+    // 가중치 합이 1이면 배율이 어디서나 1.4다. 8비트 양자화만큼의 흔들림은 허용한다.
+    assert!(
+        (max - min) < 0.12,
+        "색상에 따라 채도 배율이 달라진다 (가중치 합이 1이 아니다): {min} ~ {max}"
+    );
+    assert!(
+        min > 1.25 && max < 1.55,
+        "배율이 의도(1.4)와 다르다: {min} ~ {max}"
+    );
 }

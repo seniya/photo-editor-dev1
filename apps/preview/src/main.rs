@@ -216,6 +216,7 @@ mod app {
                 scale,
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             };
             let plan = TilePlan::build(&self.ctx, &self.frame, params)
                 .map_err(|e| format!("타일 계획 실패: {e}"))?;
@@ -330,6 +331,7 @@ mod app {
                 scale: state.plan.scale(),
 
                 highlight_headroom: 1.0,
+                hsl: [[0.0; 3]; 6],
             };
 
             let frame_start = Instant::now();

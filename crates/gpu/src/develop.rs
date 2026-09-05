@@ -95,6 +95,14 @@ pub struct DevelopParams {
     /// 1.0 미만은 1.0으로 보정한다 — 그 아래는 화이트를 1보다 크게 만들려는 요청이며
     /// 의미가 없다.
     pub highlight_headroom: f32,
+    /// 색상 밴드별 조절. `[색상 회전, 채도, 휘도]`가 여섯 밴드분이다.
+    ///
+    /// 밴드는 60도 간격으로 적(0°) · 황 · 녹 · 청록 · 청 · 자홍 순이다. 모두 0이면
+    /// **정확히 항등**이며 셰이더가 그 단계를 통째로 건너뛴다.
+    ///
+    /// 색상 회전은 **회전 수**다 — 1.0이 한 바퀴다. 채도와 휘도는 배율의 증분이라
+    /// 0이 1배를 뜻한다.
+    pub hsl: [[f32; 3]; 6],
     /// 출력 한 픽셀이 건너뛰는 센서 픽셀 수. 1이면 원본 해상도.
     ///
     /// 다중 해상도 파이프라인의 계층을 고르는 값이다. 화면 표시용 Preview는 보통
@@ -111,6 +119,7 @@ impl Default for DevelopParams {
             shadows: 0.0,
             highlights: 0.0,
             highlight_headroom: 1.0,
+            hsl: [[0.0; 3]; 6],
             scale: 1,
         }
     }
@@ -132,6 +141,29 @@ impl DevelopParams {
         } else {
             1.0
         }
+    }
+
+    /// 색상 밴드 조절이 실제로 걸려 있는가.
+    ///
+    /// 하나라도 0이 아니면 참이다. 모두 0이면 대수적으로 항등이므로 셰이더가 그
+    /// 단계를 건너뛰게 해 화소마다 여섯 밴드를 도는 비용을 없앤다.
+    fn hsl_is_active(&self) -> bool {
+        self.hsl
+            .iter()
+            .flatten()
+            .any(|v| v.is_finite() && *v != 0.0)
+    }
+
+    /// 셰이더가 읽을 형태로 옮긴다. 네 번째 성분은 정렬용 여백이다.
+    fn hsl_rows(&self) -> [[f32; 4]; 6] {
+        let mut out = [[0.0f32; 4]; 6];
+        for (dst, src) in out.iter_mut().zip(&self.hsl) {
+            for (d, s) in dst.iter_mut().zip(src) {
+                // NaN이 셰이더로 들어가면 그 화소가 통째로 사라진다.
+                *d = if s.is_finite() { *s } else { 0.0 };
+            }
+        }
+        out
     }
 
     /// 실제로 쓸 하이라이트 여유. 1.0 미만과 NaN을 1.0으로 보정한다.
@@ -207,13 +239,27 @@ struct ShaderParams {
     highlights: f32,
     /// 화이트 레벨을 넘는 밝기를 담을 여유. 1.0이면 여유 없음(항등).
     highlight_headroom: f32,
+    /// 색상 밴드 조절이 걸려 있는가. 0이면 셰이더가 그 단계를 건너뛴다.
+    hsl_active: u32,
+    /// `hsl` 배열을 16바이트 경계로 밀어 주는 여백.
+    ///
+    /// 여기까지가 188바이트다. WGSL의 `array<vec4<f32>, 6>`은 16바이트 정렬을
+    /// 요구하므로 배열이 192에서 시작해야 한다. Rust의 `#[repr(C)]`는 최대 정렬이
+    /// 4라 이 패딩을 자동으로 넣어 주지 않으므로 직접 적는다 — 없으면 셰이더가
+    /// 4바이트 어긋난 곳을 읽고 **오류 없이 색이 틀어진다.**
+    _pad3: u32,
+    /// 색상 밴드별 (색상 회전, 채도, 휘도, 여백).
+    ///
+    /// 유니폼 배열의 원소는 16바이트 경계에 놓여야 하므로 `[f32; 3]`이 아니라 4다.
+    hsl: [[f32; 4]; 6],
     // WGSL 유니폼 구조체는 전체 크기가 16바이트의 배수여야 한다. Rust의
     // `#[repr(C)]`는 최대 정렬이 4라 그렇게 맞춰 주지 않으므로 직접 채운다.
     //
     // `contrast`·`channels`가 원래 패딩에서 8바이트를 가져갔고, `shadows`·`highlights`가
     // 8바이트를 더 쓴다. 그래서 전체 크기가 176 → 192바이트로 한 블록 늘어난다.
-    // `highlight_headroom`은 남은 패딩에서 4바이트를 가져가므로 크기가 그대로다.
-    _pad2: [u32; 2],
+    // `highlight_headroom`과 `hsl_active`가 남은 패딩 8바이트를 모두 가져갔고,
+    // `hsl`이 96바이트를 더한다. 192 + 96 = 288로 16의 배수다.
+    _pad2: [u32; 0],
 }
 
 /// 구조체를 바이트 슬라이스로 본다.
@@ -453,7 +499,10 @@ fn build_shader_params(
         shadows: params.shadows.clamp(-1.0, 1.0),
         highlights: params.highlights.clamp(-1.0, 1.0),
         highlight_headroom: params.effective_headroom(),
-        _pad2: [0; 2],
+        hsl_active: u32::from(params.hsl_is_active()),
+        _pad3: 0,
+        hsl: params.hsl_rows(),
+        _pad2: [],
     }
 }
 
@@ -1241,11 +1290,12 @@ mod tests {
     fn shader_params_layout_is_aligned() {
         let size = size_of::<ShaderParams>();
         assert_eq!(size % 16, 0, "유니폼 구조체는 16바이트 배수여야 한다");
-        // vec2 * 4(32) + vec2(8) + f32*2(8) + vec4*4(64) + f32(4) + u32(4)
-        // vec2*4(32) + vec2(8) + f32*2(8) + vec4*4(64) + f32(4) + u32(4) + pad(8)
-        // + vec4(16) + vec2*2(16) + u32(4) + pad(12) = 176
-        assert_eq!(size % 16, 0, "유니폼 구조체는 16바이트 배수여야 한다");
-        assert_eq!(size, 192, "필드 구성이 바뀌었다 — 셰이더와 함께 확인할 것");
+        // 스칼라·벡터 부분이 192바이트, 색상 밴드 배열(vec4 × 6)이 96바이트다.
+        // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
+        assert_eq!(
+            size, 288,
+            "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
+        );
     }
 
     /// 타일 픽셀 수 계산이 u32 곱셈 오버플로 없이 이루어져야 한다.

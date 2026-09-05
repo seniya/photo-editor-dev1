@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use photo_core::edit::{
     CONTRAST_MAX, CONTRAST_MIN, EXPOSURE_EV_MAX, EditSpec, HEADROOM_MAX, HEADROOM_NEUTRAL,
-    REGION_ADJUST_LIMIT,
+    HSL_GAIN_LIMIT, HSL_HUE_LIMIT, REGION_ADJUST_LIMIT,
 };
 use photo_gpu::context::AdapterClass;
 use photo_gpu::{BlitPipeline, DevelopPipeline, GpuContext, choose_surface_setup};
@@ -112,6 +112,9 @@ struct App {
     path_input: String,
     /// 상태 줄에 보여줄 메시지.
     status: String,
+    /// UI에서 선택한 색상 밴드. 여섯 밴드 슬라이더를 한꺼번에 두면 패널이 넘치므로
+    /// 하나를 골라 조절한다.
+    hsl_band: usize,
     /// 마지막 상태가 오류인가. 오류는 눈에 띄게 보여야 한다 — 작은 회색 글씨로 두면
     /// 사용자에게는 "버튼이 아무 일도 하지 않는 것"으로 보인다.
     status_is_error: bool,
@@ -135,6 +138,7 @@ impl App {
                 Some(p) => format!("{} 을 엽니다…", p.display()),
                 None => "RAW 파일을 창에 끌어다 놓거나 경로를 입력하세요.".to_string(),
             },
+            hsl_band: 0,
             status_is_error: false,
             fatal: None,
         }
@@ -232,6 +236,10 @@ fn normalize_path_input(raw: &str) -> PathBuf {
 ///
 /// LibRaw가 다루는 것 중 흔한 것들이다. 목록에 없는 확장자도 "모든 파일"로 고를 수
 /// 있으므로, 여기 없다고 지원하지 않는 것은 아니다.
+/// 색상 밴드 이름. `photo_core::edit::HSL_BANDS`와 순서가 같아야 한다 —
+/// 60도 간격의 RGB 원색과 보색이다.
+const HSL_BAND_NAMES: [&str; 6] = ["빨강", "노랑", "초록", "청록", "파랑", "자홍"];
+
 const RAW_EXTENSIONS: &[&str] = &[
     "arw", "srf", "sr2", // Sony
     "cr2", "cr3", "crw", // Canon
@@ -444,6 +452,7 @@ impl App {
             photo,
             status,
             status_is_error,
+            hsl_band,
             ..
         } = self;
         let live = live.as_mut()?;
@@ -458,6 +467,7 @@ impl App {
                 photo.as_ref(),
                 status,
                 *status_is_error,
+                hsl_band,
             );
         });
         live.egui_state
@@ -757,6 +767,7 @@ fn ui(
     photo: Option<&OpenPhoto>,
     status: &str,
     status_is_error: bool,
+    hsl_band: &mut usize,
 ) -> Action {
     let mut action = Action::None;
 
@@ -873,6 +884,73 @@ fn ui(
             ui.label(
                 egui::RichText::new(
                     "여유 1.0은 끔. 올리면 포화 영역의 디테일이 살지만 화이트가 회색이 된다.",
+                )
+                .small()
+                .weak(),
+            );
+
+            ui.separator();
+            ui.label(egui::RichText::new("색상 밴드").strong());
+
+            // 밴드를 하나 골라 조절한다. 여섯 밴드 × 세 값을 한꺼번에 두면 패널이
+            // 넘치고, 사용자도 한 번에 한 색을 다룬다.
+            ui.horizontal_wrapped(|ui| {
+                for (i, name) in HSL_BAND_NAMES.iter().enumerate() {
+                    // 값이 걸린 밴드는 이름 앞에 점을 붙여 한눈에 보이게 한다.
+                    let touched = spec.hsl()[i].iter().any(|v| *v != 0.0);
+                    let label = if touched {
+                        format!("• {name}")
+                    } else {
+                        (*name).to_string()
+                    };
+                    ui.selectable_value(hsl_band, i, label);
+                }
+            });
+
+            let band = (*hsl_band).min(HSL_BAND_NAMES.len() - 1);
+            let current = spec.hsl()[band];
+            let mut hue = current[0];
+            let mut sat = current[1];
+            let mut lum = current[2];
+            let mut band_changed = false;
+
+            if ui
+                .add(
+                    egui::Slider::new(&mut hue, -HSL_HUE_LIMIT..=HSL_HUE_LIMIT)
+                        .text("색상")
+                        .fixed_decimals(3),
+                )
+                .changed()
+            {
+                band_changed = true;
+            }
+            if ui
+                .add(
+                    egui::Slider::new(&mut sat, -HSL_GAIN_LIMIT..=HSL_GAIN_LIMIT)
+                        .text("채도")
+                        .fixed_decimals(2),
+                )
+                .changed()
+            {
+                band_changed = true;
+            }
+            if ui
+                .add(
+                    egui::Slider::new(&mut lum, -HSL_GAIN_LIMIT..=HSL_GAIN_LIMIT)
+                        .text("휘도")
+                        .fixed_decimals(2),
+                )
+                .changed()
+            {
+                band_changed = true;
+            }
+            if band_changed {
+                spec.set_hsl_band(band, hue, sat, lum);
+                changed = true;
+            }
+            ui.label(
+                egui::RichText::new(
+                    "색상은 회전 수입니다. 0.25가 90도이며 무채색은 움직이지 않습니다.",
                 )
                 .small()
                 .weak(),

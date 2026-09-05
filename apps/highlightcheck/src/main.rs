@@ -198,6 +198,7 @@ fn run() -> Result<(), String> {
                     highlights,
                     highlight_headroom: headroom,
                     scale: 1,
+                    hsl: [[0.0; 3]; 6],
                 },
                 Tile {
                     x: 0,

@@ -87,6 +87,7 @@ impl OpenPhoto {
             shadows: spec.shadows(),
             highlights: spec.highlights(),
             highlight_headroom: spec.highlight_headroom(),
+            hsl: spec.hsl(),
             scale: self.plan.scale(),
         }
     }
@@ -136,6 +137,7 @@ pub fn export_png(
         shadows: spec.shadows(),
         highlights: spec.highlights(),
         highlight_headroom: spec.highlight_headroom(),
+        hsl: spec.hsl(),
         scale: 1,
     };
     let plan = TilePlan::build(ctx, &photo.frame, params).map_err(|e| format!("타일 계획: {e}"))?;

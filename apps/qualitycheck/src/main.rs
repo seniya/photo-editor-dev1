@@ -263,6 +263,7 @@ fn run() -> Result<(), String> {
         scale: 1,
 
         highlight_headroom: 1.0,
+        hsl: [[0.0; 3]; 6],
     };
 
     for (cfa_name, cfa) in [("Bayer RGGB", rggb()), ("X-Trans 6x6", xtrans())] {

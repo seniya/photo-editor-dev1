@@ -95,6 +95,20 @@ struct Params {
     // 자세한 설명은 [`apply_highlight_headroom`]에 있다. `_pad2`가 있던 자리를
     // 쓰므로 구조체 크기가 바뀌지 않는다.
     highlight_headroom: f32,
+
+    // 색상 밴드 조절이 걸려 있는가. 0이면 [`apply_hsl`]이 즉시 돌아간다.
+    //
+    // 값이 모두 0이면 대수적으로도 항등이지만, 화소마다 여섯 밴드를 도는 비용은
+    // 남는다. 대부분의 사진에서 이 조절을 쓰지 않으므로 미리 걸러 낸다.
+    hsl_active: u32,
+
+    // 색상 밴드별 조절. `xyz`가 각각 색상 회전(회전 수) · 채도 · 휘도이고 `w`는 정렬용
+    // 여백이다. 유니폼 배열의 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4다.
+    //
+    // **구조체 끝에 둔다.** 배열의 정렬 때문에 앞에 두면 그 앞뒤로 패딩이 생기고,
+    // Rust 쪽 `#[repr(C)]`는 최대 정렬이 4라 같은 패딩을 자동으로 넣어 주지 않는다.
+    // 끝에 두면 패딩 위치가 한 곳(`_pad3`)으로 모여 맞추기 쉽다.
+    hsl: array<vec4<f32>, 6>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -816,6 +830,9 @@ fn demosaic(row: u32, col: u32) -> vec3<f32> {
 /// Rec.709 휘도 가중치. 선형 sRGB에서 휘도를 뽑는 표준 계수다.
 const LUMA_709: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 
+/// 원주율. WGSL에 내장 상수가 없다.
+const PI: f32 = 3.14159265;
+
 /// 톤 곡선의 회전축이 되는 선형값 — 중간 회색(18% 반사율)이다.
 const TONE_PIVOT: f32 = 0.18;
 
@@ -970,6 +987,108 @@ fn apply_tone(rgb: vec3<f32>, contrast: f32) -> vec3<f32> {
 ///
 /// 이 처리는 톤 설정과 무관하게 **항상** 적용된다. 잘라내기가 틀린 처리이므로 되돌릴
 /// 이유가 없다.
+/// 색상 밴드 수. RGB 원색과 보색 여섯 곳에 하나씩 둔다.
+///
+/// 60도 간격으로 고르게 놓으면 **가중치의 합이 정확히 1**이 되는 올림 코사인
+/// 창을 쓸 수 있다(±60도 폭). 밴드마다 폭이 다르면 합이 1이 아니어서 파라미터를
+/// 모두 같게 두어도 색이 미묘하게 변한다.
+///
+/// 순서: 적(0°) · 황(60°) · 녹(120°) · 청록(180°) · 청(240°) · 자홍(300°)
+const HSL_BANDS: u32 = 6u;
+
+/// Rec.709의 Cb·Cr 계수. 색상 회전과 채도 조절을 **선형 변환**으로 표현하기 위한 것이다.
+///
+/// 왜 이 공간인가. RGB를 HSL로 바꿨다 되돌리면 부동소수 왕복 오차가 남아 **중립
+/// 파라미터에서도 결과가 미세하게 바뀐다.** Cb·Cr 평면에서는 색상 회전이 회전 행렬,
+/// 채도가 배율이므로 0에서 **정확히 항등 행렬**이 된다 — 근사가 아니다.
+const CB_SCALE: f32 = 1.8556;
+const CR_SCALE: f32 = 1.5748;
+
+/// 색상 밴드 가중치. 밴드 중심에서 1, ±60도에서 0이 되는 올림 코사인이다.
+///
+/// 여섯 밴드의 가중치를 모두 더하면 **어느 색상에서나 정확히 1**이다. 그래서
+/// 파라미터가 모두 같으면 밴드 경계에서 값이 튀지 않는다.
+fn hsl_band_weight(hue_turns: f32, band: u32) -> f32 {
+    let center = f32(band) / f32(HSL_BANDS);
+    // 색상은 원형이다. 가장 가까운 방향의 거리를 쓴다.
+    var d = hue_turns - center;
+    d = d - round(d);
+    let x = abs(d) * f32(HSL_BANDS);
+    // x는 밴드 간격 단위의 거리다. 1을 넘으면 이 밴드의 영향 밖이다.
+    if x >= 1.0 {
+        return 0.0;
+    }
+    return 0.5 * (1.0 + cos(PI * x));
+}
+
+/// 색상·채도·휘도를 밴드별로 조절한다.
+///
+/// ## 형태
+///
+/// 세 조절 모두 **0에서 정확히 항등**이 되도록 잡았다.
+///
+/// - **색상**: Cb·Cr 평면에서 회전. 0도 회전은 항등 행렬이다
+/// - **채도**: Cb·Cr 벡터의 배율. 1배는 항등이다
+/// - **휘도**: Y의 배율. 1배는 항등이다
+///
+/// 밴드 가중치로 섞은 뒤 한 번에 적용한다. 밴드마다 따로 적용하면 순서에 따라 결과가
+/// 달라진다.
+///
+/// ## 무채색은 건드리지 않는다
+///
+/// 채도가 0이면 색상이 정의되지 않는다. 그런 화소에 색상 회전을 걸면 수치 잡음이
+/// 색으로 증폭된다. 채도에 비례한 가중을 곱해 무채색 근처에서 자연히 0이 되게 한다.
+fn apply_hsl(rgb: vec3<f32>) -> vec3<f32> {
+    if params.hsl_active == 0u {
+        return rgb;
+    }
+
+    let y = dot(rgb, LUMA_709);
+    let cb = (rgb.b - y) / CB_SCALE;
+    let cr = (rgb.r - y) / CR_SCALE;
+
+    let chroma = sqrt(cb * cb + cr * cr);
+    // 무채색에 가까우면 손대지 않는다. 0.001은 8비트로 4분의 1계조 아래다.
+    if chroma < 0.001 {
+        return rgb;
+    }
+
+    // 색상을 회전 수(0~1)로 잡는다. atan2의 결과를 그대로 쓰면 밴드 중심을 도 단위로
+    // 적어야 해서 읽기 어렵다.
+    let hue_turns = atan2(cr, cb) / (2.0 * PI);
+
+    var hue_shift = 0.0;
+    var sat_gain = 0.0;
+    var lum_gain = 0.0;
+    for (var b = 0u; b < HSL_BANDS; b = b + 1u) {
+        let w = hsl_band_weight(hue_turns, b);
+        if w <= 0.0 {
+            continue;
+        }
+        let p = params.hsl[b].xyz;
+        hue_shift = hue_shift + w * p.x;
+        sat_gain = sat_gain + w * p.y;
+        lum_gain = lum_gain + w * p.z;
+    }
+
+    // 회전. 0에서 정확히 항등이다.
+    let angle = hue_shift * 2.0 * PI;
+    let c = cos(angle);
+    let s = sin(angle);
+    let cb2 = cb * c - cr * s;
+    let cr2 = cb * s + cr * c;
+
+    let sat = max(0.0, 1.0 + sat_gain);
+    let y2 = y * max(0.0, 1.0 + lum_gain);
+
+    // Cb·Cr에서 RGB로 되돌린다. 녹색은 휘도 정의에서 유도한다 — 따로 저장하지 않으므로
+    // 왕복이 대수적으로 닫힌다.
+    let r = y2 + CR_SCALE * cr2 * sat;
+    let b_ = y2 + CB_SCALE * cb2 * sat;
+    let g = (y2 - LUMA_709.r * r - LUMA_709.b * b_) / LUMA_709.g;
+    return vec3<f32>(r, g, b_);
+}
+
 /// 화이트 레벨을 넘는 밝기를 표현 범위 안으로 눌러 담는다.
 ///
 /// ## 왜 필요한가
@@ -1104,6 +1223,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // 톤 곡선. 노출 뒤, 감마 앞이다 — 곡선은 **선형 공간의 장면 값**에 걸어야 하고,
     // 감마를 먼저 적용하면 곡선의 축(중간 회색)이 엉뚱한 곳에 놓인다.
     srgb_linear = apply_tone(srgb_linear, params.contrast);
+
+    // 색상·채도·휘도 조절. 톤 곡선 **뒤**다 — 밝기가 정해진 뒤에 색을 다루어야
+    // 밴드 가중치가 의도한 색에 걸린다. 채도를 올리면 색역 밖으로 나갈 수 있고
+    // 그것은 뒤의 색역 맞춤이 처리한다.
+    srgb_linear = apply_hsl(srgb_linear);
 
     // 화이트 레벨을 넘는 밝기를 표현 범위로 눌러 담는다. 색역 맞춤 **앞**이어야 한다 —
     // 색역 맞춤은 목표 휘도를 0~1로 자르므로, 1을 넘는 휘도가 먼저 정리되어야 혼합

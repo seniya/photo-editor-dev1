@@ -112,6 +112,9 @@ pub fn to_xmp(spec: &EditSpec) -> String {
     let shadows = format!("{:.6}", spec.shadows());
     let highlights = format!("{:.6}", spec.highlights());
     let headroom = format!("{:.6}", spec.highlight_headroom());
+    // 색상 밴드는 한 줄에 하나씩, 밴드 이름을 태그에 넣는다. 사람이 열어 볼 수 있는
+    // 파일이므로 `Hsl0`보다 `HslRed`가 낫다.
+    let hsl = hsl_elements(spec);
 
     format!(
         r#"<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
@@ -134,6 +137,10 @@ pub fn to_xmp(spec: &EditSpec) -> String {
    <{NS_PREFIX}:Shadows>{shadows}</{NS_PREFIX}:Shadows>
    <{NS_PREFIX}:Highlights>{highlights}</{NS_PREFIX}:Highlights>
    <{NS_PREFIX}:HighlightHeadroom>{headroom}</{NS_PREFIX}:HighlightHeadroom>
+   <!-- 색상 밴드별 조절. 값은 `색상회전 채도 휘도` 세 수다. 색상 회전은 회전 수이며
+        1.0이 한 바퀴다. Adobe의 HSL 태그는 밴드 구성과 단위가 다르므로 그쪽에는
+        기록하지 않는다 — §2.1의 원칙을 따른다. -->
+{hsl}
   </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>
@@ -141,6 +148,27 @@ pub fn to_xmp(spec: &EditSpec) -> String {
 "#
     )
 }
+
+/// 색상 밴드 여섯 줄을 만든다.
+///
+/// 밴드 이름을 태그에 넣는 이유는 사이드카가 **사람이 열어 볼 수 있는 파일**이기
+/// 때문이다. 번호만 있으면 어느 색인지 알 수 없다.
+fn hsl_elements(spec: &EditSpec) -> String {
+    let bands = spec.hsl();
+    let mut out = String::new();
+    for (name, v) in HSL_BAND_TAGS.iter().zip(&bands) {
+        out.push_str(&format!(
+            "   <{NS_PREFIX}:Hsl{name}>{:.6} {:.6} {:.6}</{NS_PREFIX}:Hsl{name}>\n",
+            v[0], v[1], v[2]
+        ));
+    }
+    // 마지막 줄바꿈은 템플릿이 넣는다.
+    out.pop();
+    out
+}
+
+/// 색상 밴드의 태그 이름. 60도 간격의 RGB 원색과 보색이다.
+const HSL_BAND_TAGS: [&str; 6] = ["Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"];
 
 /// XMP 문서에서 편집 명세를 읽는다.
 ///
@@ -194,6 +222,28 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
     let headroom_name = format!("{NS_PREFIX}:HighlightHeadroom");
     if let Some(raw) = find_property(text, &headroom_name) {
         spec.set_highlight_headroom(parse_number(&headroom_name, &raw)?);
+        found = true;
+    }
+
+    for (band, name) in HSL_BAND_TAGS.iter().enumerate() {
+        let tag = format!("{NS_PREFIX}:Hsl{name}");
+        let Some(raw) = find_property(text, &tag) else {
+            continue;
+        };
+        // 세 수가 공백으로 붙어 있다. 개수가 다르면 파일이 손상된 것이므로 거부한다.
+        let parts: Vec<&str> = raw.split_whitespace().collect();
+        if parts.len() != 3 {
+            return Err(XmpError::InvalidValue {
+                property: tag,
+                value: raw,
+            });
+        }
+        spec.set_hsl_band(
+            band,
+            parse_number(&tag, parts[0])?,
+            parse_number(&tag, parts[1])?,
+            parse_number(&tag, parts[2])?,
+        );
         found = true;
     }
 
@@ -276,6 +326,8 @@ mod tests {
         spec.set_shadows(0.35);
         spec.set_highlights(-0.62);
         spec.set_highlight_headroom(1.41);
+        spec.set_hsl_band(0, 0.05, -0.3, 0.2);
+        spec.set_hsl_band(4, -0.1, 0.6, -0.15);
 
         let restored = from_xmp(&to_xmp(&spec)).expect("읽기");
         assert!(
@@ -296,6 +348,7 @@ mod tests {
             restored.shadows(),
             spec.shadows()
         );
+        assert_eq!(restored.hsl(), spec.hsl(), "색상 밴드가 왕복하지 않았다");
         assert!(
             (restored.highlight_headroom() - spec.highlight_headroom()).abs() < 1e-5,
             "여유가 왕복하지 않았다: {} vs {}",

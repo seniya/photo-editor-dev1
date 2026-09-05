@@ -35,6 +35,18 @@ pub const CONTRAST_NEUTRAL: f32 = 1.0;
 /// 계조가 뒤집힐 수 있다.
 pub const REGION_ADJUST_LIMIT: f32 = 1.0;
 
+/// 색상 밴드 수. 60도 간격으로 RGB 원색과 보색에 하나씩이다.
+pub const HSL_BANDS: usize = 6;
+
+/// 색상 회전의 절댓값 상한 (회전 수). 0.25는 90도다.
+///
+/// 그 이상 돌리면 색이 다른 밴드로 넘어가 조절의 의미가 사라진다 — 붉은 것을 파랗게
+/// 만드는 것은 색 보정이 아니라 다른 작업이다.
+pub const HSL_HUE_LIMIT: f32 = 0.25;
+
+/// 채도·휘도 조절의 절댓값 상한. 1.0이면 두 배 또는 0배다.
+pub const HSL_GAIN_LIMIT: f32 = 1.0;
+
 /// 하이라이트 여유의 중립값. 이 값에서 여유 처리가 항등이 된다.
 ///
 /// `f(y) = y(1 + y/H²)/(1 + y)`에서 `H = 1`이면 `f(y) = y`로 **대수적으로 정확히
@@ -63,6 +75,15 @@ pub struct EditSpec {
     shadows: f32,
     /// 하이라이트 보정 (−1 ~ +1). 0이 중립이다.
     highlights: f32,
+    /// 색상 밴드별 조절. `[색상 회전, 채도, 휘도]`가 여섯 밴드분이다.
+    ///
+    /// 밴드는 60도 간격으로 적 · 황 · 녹 · 청록 · 청 · 자홍 순이다. 60도로 고르게
+    /// 두는 이유는 가중치의 합이 정확히 1이 되는 창을 쓸 수 있기 때문이다 — 폭이
+    /// 다르면 모든 밴드를 같은 값으로 두어도 색이 미묘하게 변한다.
+    ///
+    /// 색상 회전은 **회전 수**다(1.0이 한 바퀴). 채도와 휘도는 배율의 증분이라 0이
+    /// 1배를 뜻한다. 모두 0이면 정확히 항등이다.
+    hsl: [[f32; 3]; HSL_BANDS],
     /// 화이트 레벨을 넘는 밝기를 담을 여유. 1.0이 중립(여유 없음)이다.
     ///
     /// **왜 별도의 값인가.** `highlights`는 이미 표현 범위 안에 있는 밝은 부분을
@@ -85,6 +106,7 @@ impl EditSpec {
             contrast: CONTRAST_NEUTRAL,
             shadows: 0.0,
             highlights: 0.0,
+            hsl: [[0.0; 3]; HSL_BANDS],
             highlight_headroom: HEADROOM_NEUTRAL,
         }
     }
@@ -133,6 +155,30 @@ impl EditSpec {
         self.highlights
     }
 
+    /// 색상 밴드별 조절.
+    pub fn hsl(&self) -> [[f32; 3]; HSL_BANDS] {
+        self.hsl
+    }
+
+    /// 한 밴드의 조절을 설정한다.
+    ///
+    /// 색상 회전은 [`HSL_HUE_LIMIT`], 채도·휘도는 [`HSL_GAIN_LIMIT`]으로 클램프하고
+    /// `NaN`은 무시한다. 밴드 번호가 범위를 벗어나면 아무 일도 하지 않는다.
+    pub fn set_hsl_band(&mut self, band: usize, hue: f32, saturation: f32, luminance: f32) {
+        let Some(slot) = self.hsl.get_mut(band) else {
+            return;
+        };
+        if hue.is_finite() {
+            slot[0] = hue.clamp(-HSL_HUE_LIMIT, HSL_HUE_LIMIT);
+        }
+        if saturation.is_finite() {
+            slot[1] = saturation.clamp(-HSL_GAIN_LIMIT, HSL_GAIN_LIMIT);
+        }
+        if luminance.is_finite() {
+            slot[2] = luminance.clamp(-HSL_GAIN_LIMIT, HSL_GAIN_LIMIT);
+        }
+    }
+
     /// 하이라이트 여유. 1.0이면 여유 없음(중립)이다.
     pub fn highlight_headroom(&self) -> f32 {
         self.highlight_headroom
@@ -176,6 +222,7 @@ impl EditSpec {
             && self.shadows == 0.0
             && self.highlights == 0.0
             && self.highlight_headroom == HEADROOM_NEUTRAL
+            && self.hsl.iter().flatten().all(|v| *v == 0.0)
     }
 }
 
