@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-05 · 브랜치 `dev`
+> 기준일: 2026-09-06 · 브랜치 `dev`
 > 상위: [project.md](product/project.md) · 결정 기록: [docs/adr/](adr) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 이 문서 하나만 읽으면 **지금 무엇이 서 있고 무엇이 열려 있는지** 알 수 있게 하는 것이
@@ -360,6 +360,12 @@ Windows에서 백엔드를 고르려면 `$env:WGPU_BACKEND = "dx12"`. 자세한 
 ---
 
 ## 8. 이 프로젝트가 일하는 방식
+
+2026-09-06부터 [작업 시간·검증 범위](guides/development-timing.md)를 적용한다.
+시간은 state에 기록하며 문서·주석 변경의 로컬 코드 테스트는 생략한다.
+작은 기능 수정은 관련 검사부터, 저장·GPU·동시성 등은 영향 범위에 맞춰 검증한다.
+CI는 유지하며 [첫 시간 조사](validation/development-timing.md)의 10분 56초는 CI 한 표본이다.
+순수 모델 추론 비율은 미측정이다. [ADR-0020](adr/ADR-0020-개발-시간-기록과-검증-범위.md).
 
 문서에 반복해서 나타나는 규칙을 명시해 둔다.
 

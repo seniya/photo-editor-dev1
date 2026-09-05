@@ -42,6 +42,7 @@ docs/
 | 다음 개발 순서 | [roadmap_03](roadmaps/roadmap_03.md) | 03-A 저장 계약 → 작은 사용 흐름 → 영속성 → 대량 확장 → 실패 복구 |
 | 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
 | 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
+| 개발 시간·검증 생략 기준 | [운영 안내](guides/development-timing.md), [첫 측정](validation/development-timing.md) | 시간은 기존 state에 기록, CI와 실제 대기 구분 |
 | 실패·보류·재개 조건 | [research-agenda](research/research-agenda.md) | 부정적 결과와 보류 이유를 보존 |
 | 실제 지원과 측정 조건 | 아래 측정 문서 | 샘플·OS·파이프라인·측정 구간을 함께 확인 |
 | 배포 의무 준비 | [third-party-notices](legal/third-party-notices.md) | 아직 초안. 전체 배포 고지·법률 검토 완료가 아님 |
