@@ -47,6 +47,20 @@ pub const HSL_HUE_LIMIT: f32 = 0.25;
 /// 채도·휘도 조절의 절댓값 상한. 1.0이면 두 배 또는 0배다.
 pub const HSL_GAIN_LIMIT: f32 = 1.0;
 
+/// 블랙 포인트의 상한 (선형).
+///
+/// 0.5는 중간 회색보다 훨씬 밝다. 그 이상을 검정으로 보내면 사진의 절반 이상이
+/// 사라지므로 조절이 아니라 파괴다.
+pub const BLACK_POINT_MAX: f32 = 0.5;
+
+/// 화이트 포인트의 하한과 상한 (선형).
+///
+/// 하한 0.1 아래는 거의 모든 것이 흰색으로 잘린다. 상한 2.0은 화이트 레벨의 두 배까지
+/// 담아 하이라이트를 눌러 내리는 쓰임이다.
+pub const WHITE_POINT_MIN: f32 = 0.1;
+/// 화이트 포인트의 상한. [`WHITE_POINT_MIN`] 참고.
+pub const WHITE_POINT_MAX: f32 = 2.0;
+
 /// 하이라이트 여유의 중립값. 이 값에서 여유 처리가 항등이 된다.
 ///
 /// `f(y) = y(1 + y/H²)/(1 + y)`에서 `H = 1`이면 `f(y) = y`로 **대수적으로 정확히
@@ -84,6 +98,13 @@ pub struct EditSpec {
     /// 색상 회전은 **회전 수**다(1.0이 한 바퀴). 채도와 휘도는 배율의 증분이라 0이
     /// 1배를 뜻한다. 모두 0이면 정확히 항등이다.
     hsl: [[f32; 3]; HSL_BANDS],
+    /// 입력의 어느 밝기를 검정으로 볼지 (선형). 0이 중립이다.
+    ///
+    /// 이보다 어두운 것은 **검정으로 잘린다.** 톤 곡선이 계조를 재배치하는 것과 달리
+    /// 이쪽은 범위를 잘라내며, 잘린 정보는 돌아오지 않는다.
+    black_point: f32,
+    /// 입력의 어느 밝기를 흰색으로 볼지 (선형). 1.0이 중립이다.
+    white_point: f32,
     /// 화이트 레벨을 넘는 밝기를 담을 여유. 1.0이 중립(여유 없음)이다.
     ///
     /// **왜 별도의 값인가.** `highlights`는 이미 표현 범위 안에 있는 밝은 부분을
@@ -107,6 +128,8 @@ impl EditSpec {
             shadows: 0.0,
             highlights: 0.0,
             hsl: [[0.0; 3]; HSL_BANDS],
+            black_point: 0.0,
+            white_point: 1.0,
             highlight_headroom: HEADROOM_NEUTRAL,
         }
     }
@@ -179,6 +202,45 @@ impl EditSpec {
         }
     }
 
+    /// 블랙 포인트.
+    pub fn black_point(&self) -> f32 {
+        self.black_point
+    }
+
+    /// 화이트 포인트.
+    pub fn white_point(&self) -> f32 {
+        self.white_point
+    }
+
+    /// 블랙 포인트를 설정한다.
+    ///
+    /// 0~[`BLACK_POINT_MAX`]로 클램프하고 `NaN`은 무시한다. 화이트보다 높아지면
+    /// 계조가 반전되므로 **화이트를 함께 밀어 올린다** — 두 값 중 하나만 검사하면
+    /// 순서에 따라 뒤집힌 상태가 만들어진다.
+    pub fn set_black_point(&mut self, value: f32) {
+        if value.is_nan() {
+            return;
+        }
+        self.black_point = value.clamp(0.0, BLACK_POINT_MAX);
+        if self.white_point <= self.black_point {
+            self.white_point = (self.black_point + 0.05).min(WHITE_POINT_MAX);
+        }
+    }
+
+    /// 화이트 포인트를 설정한다.
+    ///
+    /// [`WHITE_POINT_MIN`]~[`WHITE_POINT_MAX`]로 클램프하고 `NaN`은 무시한다.
+    /// 블랙보다 낮아지면 블랙을 함께 내린다.
+    pub fn set_white_point(&mut self, value: f32) {
+        if value.is_nan() {
+            return;
+        }
+        self.white_point = value.clamp(WHITE_POINT_MIN, WHITE_POINT_MAX);
+        if self.black_point >= self.white_point {
+            self.black_point = (self.white_point - 0.05).max(0.0);
+        }
+    }
+
     /// 하이라이트 여유. 1.0이면 여유 없음(중립)이다.
     pub fn highlight_headroom(&self) -> f32 {
         self.highlight_headroom
@@ -223,6 +285,8 @@ impl EditSpec {
             && self.highlights == 0.0
             && self.highlight_headroom == HEADROOM_NEUTRAL
             && self.hsl.iter().flatten().all(|v| *v == 0.0)
+            && self.black_point == 0.0
+            && self.white_point == 1.0
     }
 }
 
@@ -236,6 +300,100 @@ impl Default for EditSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 블랙·화이트 포인트는 기본이 중립이어야 한다.
+    #[test]
+    fn levels_are_neutral_by_default() {
+        let spec = EditSpec::neutral();
+        assert_eq!(spec.black_point(), 0.0);
+        assert_eq!(spec.white_point(), 1.0);
+        assert!(spec.is_neutral());
+    }
+
+    /// 블랙을 화이트 위로 올리면 **화이트가 밀려 올라가야** 한다.
+    ///
+    /// 두 값이 뒤집히면 `(y − black) / (white − black)`의 분모가 음수가 되어 계조가
+    /// 반전된다. 한쪽만 검사하면 설정 순서에 따라 뒤집힌 상태가 만들어진다.
+    #[test]
+    fn raising_black_pushes_white_up() {
+        let mut spec = EditSpec::neutral();
+        spec.set_white_point(0.3);
+        spec.set_black_point(0.5);
+        assert!(
+            spec.white_point() > spec.black_point(),
+            "뒤집혔다: {} / {}",
+            spec.black_point(),
+            spec.white_point()
+        );
+    }
+
+    /// 화이트를 블랙 아래로 내리면 **블랙이 밀려 내려가야** 한다.
+    #[test]
+    fn lowering_white_pushes_black_down() {
+        let mut spec = EditSpec::neutral();
+        spec.set_black_point(0.4);
+        spec.set_white_point(0.2);
+        assert!(
+            spec.white_point() > spec.black_point(),
+            "뒤집혔다: {} / {}",
+            spec.black_point(),
+            spec.white_point()
+        );
+    }
+
+    /// 범위를 벗어난 값은 클램프하고 `NaN`은 무시해야 한다.
+    #[test]
+    fn levels_clamp_and_ignore_nan() {
+        let mut spec = EditSpec::neutral();
+        spec.set_black_point(10.0);
+        assert_eq!(spec.black_point(), BLACK_POINT_MAX);
+        spec.set_white_point(-5.0);
+        assert_eq!(spec.white_point(), WHITE_POINT_MIN);
+        spec.set_white_point(100.0);
+        assert_eq!(spec.white_point(), WHITE_POINT_MAX);
+
+        let before = (spec.black_point(), spec.white_point());
+        spec.set_black_point(f32::NAN);
+        spec.set_white_point(f32::NAN);
+        assert_eq!((spec.black_point(), spec.white_point()), before);
+    }
+
+    /// 색상 밴드는 기본이 중립이어야 한다.
+    #[test]
+    fn hsl_is_neutral_by_default() {
+        let spec = EditSpec::neutral();
+        assert_eq!(spec.hsl(), [[0.0; 3]; HSL_BANDS]);
+        assert!(spec.is_neutral());
+    }
+
+    /// 밴드 하나만 건드려도 중립이 아니어야 한다.
+    #[test]
+    fn touching_one_hsl_band_breaks_neutrality() {
+        let mut spec = EditSpec::neutral();
+        spec.set_hsl_band(3, 0.0, 0.2, 0.0);
+        assert!(!spec.is_neutral());
+        assert_eq!(spec.hsl()[3][1], 0.2);
+        // 다른 밴드는 그대로여야 한다.
+        assert_eq!(spec.hsl()[0], [0.0; 3]);
+    }
+
+    /// 범위 밖 밴드 번호는 아무 일도 하지 않아야 한다.
+    #[test]
+    fn out_of_range_hsl_band_is_ignored() {
+        let mut spec = EditSpec::neutral();
+        spec.set_hsl_band(HSL_BANDS, 0.1, 0.1, 0.1);
+        assert!(spec.is_neutral());
+    }
+
+    /// 색상 회전과 이득은 각자의 상한으로 클램프해야 한다.
+    #[test]
+    fn hsl_clamps_to_its_limits() {
+        let mut spec = EditSpec::neutral();
+        spec.set_hsl_band(0, 10.0, 10.0, -10.0);
+        assert_eq!(spec.hsl()[0][0], HSL_HUE_LIMIT);
+        assert_eq!(spec.hsl()[0][1], HSL_GAIN_LIMIT);
+        assert_eq!(spec.hsl()[0][2], -HSL_GAIN_LIMIT);
+    }
 
     /// 여유는 기본이 중립이어야 한다.
     ///

@@ -115,6 +115,8 @@ pub fn to_xmp(spec: &EditSpec) -> String {
     // 색상 밴드는 한 줄에 하나씩, 밴드 이름을 태그에 넣는다. 사람이 열어 볼 수 있는
     // 파일이므로 `Hsl0`보다 `HslRed`가 낫다.
     let hsl = hsl_elements(spec);
+    let black_point = format!("{:.6}", spec.black_point());
+    let white_point = format!("{:.6}", spec.white_point());
 
     format!(
         r#"<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
@@ -137,6 +139,10 @@ pub fn to_xmp(spec: &EditSpec) -> String {
    <{NS_PREFIX}:Shadows>{shadows}</{NS_PREFIX}:Shadows>
    <{NS_PREFIX}:Highlights>{highlights}</{NS_PREFIX}:Highlights>
    <{NS_PREFIX}:HighlightHeadroom>{headroom}</{NS_PREFIX}:HighlightHeadroom>
+   <!-- 블랙·화이트 포인트는 선형 공간의 값이다. Adobe의 Blacks2012/Whites2012는
+        -100~100의 다른 정의이므로 그쪽에는 기록하지 않는다. -->
+   <{NS_PREFIX}:BlackPoint>{black_point}</{NS_PREFIX}:BlackPoint>
+   <{NS_PREFIX}:WhitePoint>{white_point}</{NS_PREFIX}:WhitePoint>
    <!-- 색상 밴드별 조절. 값은 `색상회전 채도 휘도` 세 수다. 색상 회전은 회전 수이며
         1.0이 한 바퀴다. Adobe의 HSL 태그는 밴드 구성과 단위가 다르므로 그쪽에는
         기록하지 않는다 — §2.1의 원칙을 따른다. -->
@@ -222,6 +228,20 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
     let headroom_name = format!("{NS_PREFIX}:HighlightHeadroom");
     if let Some(raw) = find_property(text, &headroom_name) {
         spec.set_highlight_headroom(parse_number(&headroom_name, &raw)?);
+        found = true;
+    }
+
+    // 화이트를 먼저 읽는다. 설정자가 서로를 밀어내므로 순서가 결과를 바꾼다 —
+    // 블랙을 먼저 읽으면 기본 화이트(1.0)와 비교되어 밀리지 않지만, 반대는
+    // 낮은 화이트가 블랙을 끌어내릴 수 있다.
+    let white_name = format!("{NS_PREFIX}:WhitePoint");
+    if let Some(raw) = find_property(text, &white_name) {
+        spec.set_white_point(parse_number(&white_name, &raw)?);
+        found = true;
+    }
+    let black_name = format!("{NS_PREFIX}:BlackPoint");
+    if let Some(raw) = find_property(text, &black_name) {
+        spec.set_black_point(parse_number(&black_name, &raw)?);
         found = true;
     }
 
@@ -328,6 +348,8 @@ mod tests {
         spec.set_highlight_headroom(1.41);
         spec.set_hsl_band(0, 0.05, -0.3, 0.2);
         spec.set_hsl_band(4, -0.1, 0.6, -0.15);
+        spec.set_black_point(0.08);
+        spec.set_white_point(0.85);
 
         let restored = from_xmp(&to_xmp(&spec)).expect("읽기");
         assert!(

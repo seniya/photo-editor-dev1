@@ -88,6 +88,8 @@ impl OpenPhoto {
             highlights: spec.highlights(),
             highlight_headroom: spec.highlight_headroom(),
             hsl: spec.hsl(),
+            black_point: spec.black_point(),
+            white_point: spec.white_point(),
             scale: self.plan.scale(),
         }
     }
@@ -138,6 +140,8 @@ pub fn export_png(
         highlights: spec.highlights(),
         highlight_headroom: spec.highlight_headroom(),
         hsl: spec.hsl(),
+        black_point: spec.black_point(),
+        white_point: spec.white_point(),
         scale: 1,
     };
     let plan = TilePlan::build(ctx, &photo.frame, params).map_err(|e| format!("타일 계획: {e}"))?;

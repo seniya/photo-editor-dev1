@@ -35,8 +35,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use photo_core::edit::{
-    CONTRAST_MAX, CONTRAST_MIN, EXPOSURE_EV_MAX, EditSpec, HEADROOM_MAX, HEADROOM_NEUTRAL,
-    HSL_GAIN_LIMIT, HSL_HUE_LIMIT, REGION_ADJUST_LIMIT,
+    BLACK_POINT_MAX, CONTRAST_MAX, CONTRAST_MIN, EXPOSURE_EV_MAX, EditSpec, HEADROOM_MAX,
+    HEADROOM_NEUTRAL, HSL_GAIN_LIMIT, HSL_HUE_LIMIT, REGION_ADJUST_LIMIT, WHITE_POINT_MAX,
+    WHITE_POINT_MIN,
 };
 use photo_gpu::context::AdapterClass;
 use photo_gpu::{BlitPipeline, DevelopPipeline, GpuContext, choose_surface_setup};
@@ -884,6 +885,38 @@ fn ui(
             ui.label(
                 egui::RichText::new(
                     "여유 1.0은 끔. 올리면 포화 영역의 디테일이 살지만 화이트가 회색이 된다.",
+                )
+                .small()
+                .weak(),
+            );
+
+            let mut black = spec.black_point();
+            if ui
+                .add(
+                    egui::Slider::new(&mut black, 0.0..=BLACK_POINT_MAX)
+                        .text("블랙 포인트")
+                        .fixed_decimals(3),
+                )
+                .changed()
+            {
+                spec.set_black_point(black);
+                changed = true;
+            }
+            let mut white = spec.white_point();
+            if ui
+                .add(
+                    egui::Slider::new(&mut white, WHITE_POINT_MIN..=WHITE_POINT_MAX)
+                        .text("화이트 포인트")
+                        .fixed_decimals(3),
+                )
+                .changed()
+            {
+                spec.set_white_point(white);
+                changed = true;
+            }
+            ui.label(
+                egui::RichText::new(
+                    "범위 밖은 검정·흰색으로 잘립니다. 잘린 정보는 돌아오지 않습니다.",
                 )
                 .small()
                 .weak(),

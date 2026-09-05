@@ -103,6 +103,10 @@ pub struct DevelopParams {
     /// 색상 회전은 **회전 수**다 — 1.0이 한 바퀴다. 채도와 휘도는 배율의 증분이라
     /// 0이 1배를 뜻한다.
     pub hsl: [[f32; 3]; 6],
+    /// 입력의 어느 밝기를 검정으로 볼지 (선형). **0이 중립**이다.
+    pub black_point: f32,
+    /// 입력의 어느 밝기를 흰색으로 볼지 (선형). **1이 중립**이다.
+    pub white_point: f32,
     /// 출력 한 픽셀이 건너뛰는 센서 픽셀 수. 1이면 원본 해상도.
     ///
     /// 다중 해상도 파이프라인의 계층을 고르는 값이다. 화면 표시용 Preview는 보통
@@ -120,6 +124,8 @@ impl Default for DevelopParams {
             highlights: 0.0,
             highlight_headroom: 1.0,
             hsl: [[0.0; 3]; 6],
+            black_point: 0.0,
+            white_point: 1.0,
             scale: 1,
         }
     }
@@ -164,6 +170,28 @@ impl DevelopParams {
             }
         }
         out
+    }
+
+    /// 실제로 쓸 블랙 포인트. 비정상 값은 0으로 되돌린다.
+    fn effective_black_point(&self) -> f32 {
+        if self.black_point.is_finite() {
+            self.black_point.max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// 실제로 쓸 화이트 포인트.
+    ///
+    /// 블랙보다 낮으면 범위가 뒤집혀 계조가 반전된다. 그런 요청은 무시하고 중립으로
+    /// 되돌린다 — 셰이더에도 방어가 있지만 값의 의미를 여기서 정한다.
+    fn effective_white_point(&self) -> f32 {
+        let black = self.effective_black_point();
+        if self.white_point.is_finite() && self.white_point > black {
+            self.white_point
+        } else {
+            1.0f32.max(black + 1e-3)
+        }
     }
 
     /// 실제로 쓸 하이라이트 여유. 1.0 미만과 NaN을 1.0으로 보정한다.
@@ -241,13 +269,17 @@ struct ShaderParams {
     highlight_headroom: f32,
     /// 색상 밴드 조절이 걸려 있는가. 0이면 셰이더가 그 단계를 건너뛴다.
     hsl_active: u32,
+    /// 입력의 어느 밝기를 검정으로 볼지 (선형). 0이 중립이다.
+    black_point: f32,
+    /// 입력의 어느 밝기를 흰색으로 볼지 (선형). 1이 중립이다.
+    white_point: f32,
     /// `hsl` 배열을 16바이트 경계로 밀어 주는 여백.
     ///
-    /// 여기까지가 188바이트다. WGSL의 `array<vec4<f32>, 6>`은 16바이트 정렬을
-    /// 요구하므로 배열이 192에서 시작해야 한다. Rust의 `#[repr(C)]`는 최대 정렬이
+    /// 여기까지가 196바이트다. WGSL의 `array<vec4<f32>, 6>`은 16바이트 정렬을
+    /// 요구하므로 배열이 208에서 시작해야 한다. Rust의 `#[repr(C)]`는 최대 정렬이
     /// 4라 이 패딩을 자동으로 넣어 주지 않으므로 직접 적는다 — 없으면 셰이더가
-    /// 4바이트 어긋난 곳을 읽고 **오류 없이 색이 틀어진다.**
-    _pad3: u32,
+    /// 어긋난 곳을 읽고 **오류 없이 색이 틀어진다.**
+    _pad3: [u32; 3],
     /// 색상 밴드별 (색상 회전, 채도, 휘도, 여백).
     ///
     /// 유니폼 배열의 원소는 16바이트 경계에 놓여야 하므로 `[f32; 3]`이 아니라 4다.
@@ -500,7 +532,9 @@ fn build_shader_params(
         highlights: params.highlights.clamp(-1.0, 1.0),
         highlight_headroom: params.effective_headroom(),
         hsl_active: u32::from(params.hsl_is_active()),
-        _pad3: 0,
+        black_point: params.effective_black_point(),
+        white_point: params.effective_white_point(),
+        _pad3: [0; 3],
         hsl: params.hsl_rows(),
         _pad2: [],
     }
@@ -1290,10 +1324,10 @@ mod tests {
     fn shader_params_layout_is_aligned() {
         let size = size_of::<ShaderParams>();
         assert_eq!(size % 16, 0, "유니폼 구조체는 16바이트 배수여야 한다");
-        // 스칼라·벡터 부분이 192바이트, 색상 밴드 배열(vec4 × 6)이 96바이트다.
+        // 스칼라·벡터 부분이 208바이트, 색상 밴드 배열(vec4 × 6)이 96바이트다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 288,
+            size, 304,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

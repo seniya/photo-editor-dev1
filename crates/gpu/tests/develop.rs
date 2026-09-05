@@ -248,6 +248,8 @@ fn exposure_doubles_linear_value() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             tile,
         )
@@ -265,6 +267,8 @@ fn exposure_doubles_linear_value() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             tile,
         )
@@ -510,6 +514,8 @@ fn scale_produces_decimated_output() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             Tile {
                 x: 0,
@@ -569,6 +575,8 @@ fn reused_targets_reflect_parameter_changes() {
 
         highlight_headroom: 1.0,
         hsl: [[0.0; 3]; 6],
+        black_point: 0.0,
+        white_point: 1.0,
     };
     let upload = pipeline.upload(ctx, &f, tile, 1).expect("센서 업로드");
     let targets = pipeline
@@ -643,6 +651,8 @@ fn batched_tiles_match_individual_rendering() {
 
         highlight_headroom: 1.0,
         hsl: [[0.0; 3]; 6],
+        black_point: 0.0,
+        white_point: 1.0,
     };
 
     let uploads: Vec<_> = tiles
@@ -709,6 +719,8 @@ fn non_positive_contrast_is_coerced_to_identity() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             tile,
         )
@@ -728,6 +740,8 @@ fn non_positive_contrast_is_coerced_to_identity() {
 
                     highlight_headroom: 1.0,
                     hsl: [[0.0; 3]; 6],
+                    black_point: 0.0,
+                    white_point: 1.0,
                 },
                 tile,
             )
@@ -782,6 +796,8 @@ fn contrast_preserves_neutrality() {
 
                         highlight_headroom: 1.0,
                         hsl: [[0.0; 3]; 6],
+                        black_point: 0.0,
+                        white_point: 1.0,
                     },
                     tile,
                 )
@@ -840,6 +856,8 @@ fn contrast_preserves_tonal_order() {
 
                         highlight_headroom: 1.0,
                         hsl: [[0.0; 3]; 6],
+                        black_point: 0.0,
+                        white_point: 1.0,
                     },
                     tile,
                 )
@@ -896,6 +914,8 @@ fn white_stays_white_across_contrast() {
 
                     highlight_headroom: 1.0,
                     hsl: [[0.0; 3]; 6],
+                    black_point: 0.0,
+                    white_point: 1.0,
                 },
                 tile,
             )
@@ -956,6 +976,8 @@ fn highlight_desaturates_instead_of_shifting_hue() {
 
                     highlight_headroom: 1.0,
                     hsl: [[0.0; 3]; 6],
+                    black_point: 0.0,
+                    white_point: 1.0,
                 },
                 tile,
             )
@@ -1023,6 +1045,8 @@ fn directional_demosaic_reconstructs_one_dimensional_pattern() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             tile,
         )
@@ -1102,6 +1126,8 @@ fn chroma_does_not_bleed_across_color_edge() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             tile,
         )
@@ -1181,6 +1207,8 @@ fn separated_channels_pass_through_without_demosaic() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             tile,
         )
@@ -1249,6 +1277,8 @@ fn region_adjustments_never_invert_tonal_order() {
 
                             highlight_headroom: 1.0,
                             hsl: [[0.0; 3]; 6],
+                            black_point: 0.0,
+                            white_point: 1.0,
                         },
                         tile,
                     )
@@ -1307,6 +1337,8 @@ fn region_adjustments_preserve_black_and_white() {
 
                             highlight_headroom: 1.0,
                             hsl: [[0.0; 3]; 6],
+                            black_point: 0.0,
+                            white_point: 1.0,
                         },
                         tile,
                     )
@@ -1363,6 +1395,8 @@ fn region_adjustments_preserve_neutrality() {
 
                         highlight_headroom: 1.0,
                         hsl: [[0.0; 3]; 6],
+                        black_point: 0.0,
+                        white_point: 1.0,
                     },
                     tile,
                 )
@@ -1418,6 +1452,8 @@ fn shadow_lift_affects_dark_tones_more() {
 
                     highlight_headroom: 1.0,
                     hsl: [[0.0; 3]; 6],
+                    black_point: 0.0,
+                    white_point: 1.0,
                 },
                 tile,
             )
@@ -1508,6 +1544,8 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             tile,
         )
@@ -1605,6 +1643,8 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             tile,
         )
@@ -1795,6 +1835,8 @@ fn xtrans_reconstructs_one_dimensional_pattern() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             tile,
         )
@@ -1852,6 +1894,8 @@ fn xtrans_uniform_sensor_stays_neutral() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             Tile {
                 x: 0,
@@ -1914,6 +1958,8 @@ fn xtrans_nyquist_pattern_collapses_toward_neutral() {
 
                 highlight_headroom: 1.0,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             Tile {
                 x: 0,
@@ -1992,6 +2038,8 @@ fn neutral_headroom_changes_nothing() {
         highlight_headroom: 1.0,
         scale: 1,
         hsl: [[0.0; 3]; 6],
+        black_point: 0.0,
+        white_point: 1.0,
     };
 
     let a = pipeline.render_tile(ctx, &frame, base, tile).expect("현상");
@@ -2050,6 +2098,8 @@ fn headroom_preserves_channel_ratios() {
         highlight_headroom: headroom,
         scale: 1,
         hsl: [[0.0; 3]; 6],
+        black_point: 0.0,
+        white_point: 1.0,
     };
 
     // 여유를 넣으면 전체가 어두워지지만 **비율은 유지되어야** 한다.
@@ -2129,6 +2179,8 @@ fn headroom_never_inverts_tonal_order() {
                     highlight_headroom: headroom,
                     scale: 1,
                     hsl: [[0.0; 3]; 6],
+                    black_point: 0.0,
+                    white_point: 1.0,
                 },
                 Tile {
                     x: 0,
@@ -2222,6 +2274,8 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                 highlight_headroom: 1.0,
                 scale: 1,
                 hsl: [[0.0; 3]; 6],
+                black_point: 0.0,
+                white_point: 1.0,
             },
             tile,
         )
@@ -2251,6 +2305,8 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                     highlight_headroom: 1.0,
                     scale: 1,
                     hsl: [[0.0; 3]; 6],
+                    black_point: 0.0,
+                    white_point: 1.0,
                 },
                 tile,
             )
@@ -2568,5 +2624,254 @@ fn hsl_uniform_bands_apply_evenly_across_hues() {
     assert!(
         min > 1.25 && max < 1.55,
         "배율이 의도(1.4)와 다르다: {min} ~ {max}"
+    );
+}
+
+/// 블랙·화이트 포인트가 중립(0, 1)이면 **한 비트도** 바꾸지 않아야 한다.
+///
+/// `(y − 0) / (1 − 0) = y`로 대수적으로 항등이다. 나눗셈이 1로 나누는 것이 되므로
+/// 근사가 아니다.
+#[test]
+fn neutral_levels_change_nothing() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 32u32;
+    let h = 32u32;
+    let white = 1000u32;
+    let data: Vec<u16> = (0..(w * h))
+        .map(|i| ((i * 997) % (white + 1)) as u16)
+        .collect();
+    let frame = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), white);
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+
+    let a = pipeline
+        .render_tile(ctx, &frame, DevelopParams::default(), tile)
+        .expect("현상");
+    let b = pipeline
+        .render_tile(
+            ctx,
+            &frame,
+            DevelopParams {
+                black_point: 0.0,
+                white_point: 1.0,
+                ..DevelopParams::default()
+            },
+            tile,
+        )
+        .expect("현상");
+    assert_eq!(a, b);
+}
+
+/// 블랙 포인트보다 어두운 것은 **검정으로 잘려야** 한다.
+///
+/// 색역 맞춤이 색상을 유지하려고 회색을 섞어 되살리면 잘라내려던 의도와 반대가 된다.
+/// 그래서 레벨 단계에서 0으로 눌러 둔다.
+#[test]
+fn black_point_clips_to_black() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 64u32;
+    let h = 4u32;
+    let white = 1000u32;
+    // 가로로 0부터 화이트까지 오르는 무채색 램프.
+    let mut data = Vec::with_capacity((w * h) as usize);
+    for _ in 0..h {
+        for x in 0..w {
+            data.push((x * white / (w - 1)) as u16);
+        }
+    }
+    let frame = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), white);
+    let out = pipeline
+        .render_tile(
+            ctx,
+            &frame,
+            DevelopParams {
+                // 선형 0.25 아래는 검정으로.
+                black_point: 0.25,
+                ..DevelopParams::default()
+            },
+            Tile {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+        )
+        .expect("현상");
+
+    let y = 2u32;
+    let at = |x: u32| out[((y * w + x) * 4 + 1) as usize];
+    // 램프의 4분의 1 지점(선형 0.25) 아래는 모두 0이어야 한다.
+    let cut = w / 4;
+    for x in 0..cut.saturating_sub(1) {
+        assert_eq!(at(x), 0, "x={x}에서 검정으로 잘리지 않았다: {}", at(x));
+    }
+    // 그 위는 살아 있어야 한다.
+    assert!(at(w - 1) > 200, "밝은 쪽이 사라졌다: {}", at(w - 1));
+}
+
+/// 화이트 포인트를 낮추면 그보다 밝은 것이 **흰색으로** 가야 한다.
+#[test]
+fn white_point_lifts_to_white() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 64u32;
+    let h = 4u32;
+    let white = 1000u32;
+    let mut data = Vec::with_capacity((w * h) as usize);
+    for _ in 0..h {
+        for x in 0..w {
+            data.push((x * white / (w - 1)) as u16);
+        }
+    }
+    let frame = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), white);
+    let out = pipeline
+        .render_tile(
+            ctx,
+            &frame,
+            DevelopParams {
+                white_point: 0.5,
+                ..DevelopParams::default()
+            },
+            Tile {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+        )
+        .expect("현상");
+    let y = 2u32;
+    let at = |x: u32| out[((y * w + x) * 4 + 1) as usize];
+    // 절반 지점(선형 0.5) 위는 모두 흰색이어야 한다.
+    for x in (w / 2 + 2)..w {
+        assert_eq!(at(x), 255, "x={x}에서 흰색이 되지 않았다: {}", at(x));
+    }
+}
+
+/// 레벨 조절이 계조를 뒤집지 않아야 한다.
+#[test]
+fn levels_never_invert_tonal_order() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 64u32;
+    let h = 4u32;
+    let white = 1000u32;
+    let mut data = Vec::with_capacity((w * h) as usize);
+    for _ in 0..h {
+        for x in 0..w {
+            data.push((x * white / (w - 1)) as u16);
+        }
+    }
+    let frame = frame(w, h, data, BlackLevel::uniform(0, [0; 4]), white);
+
+    for (black, white_pt) in [(0.0f32, 1.0f32), (0.2, 0.8), (0.4, 2.0), (0.0, 0.3)] {
+        let out = pipeline
+            .render_tile(
+                ctx,
+                &frame,
+                DevelopParams {
+                    black_point: black,
+                    white_point: white_pt,
+                    ..DevelopParams::default()
+                },
+                Tile {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+            )
+            .expect("현상");
+        let y = 2u32;
+        for x in 1..w {
+            let prev = out[((y * w + x - 1) * 4 + 1) as usize];
+            let cur = out[((y * w + x) * 4 + 1) as usize];
+            assert!(
+                cur >= prev,
+                "블랙 {black} 화이트 {white_pt}, x={x}에서 뒤집혔다: {prev} → {cur}"
+            );
+        }
+    }
+}
+
+/// 레벨 조절은 유채색의 채널 비율을 유지해야 한다.
+///
+/// 채널마다 따로 걸면 채널이 서로 다른 시점에 잘려 색상이 틀어진다.
+#[test]
+fn levels_preserve_channel_ratios() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+
+    let w = 16u32;
+    let h = 16u32;
+    let white = 1000u32;
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    for _ in 0..(w * h) {
+        data.extend_from_slice(&[700u16, 400, 200]);
+    }
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), white);
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.colors = 3;
+    let f = RawFrame::new_interleaved(metadata, data, w * 3, 3).expect("3채널 프레임");
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let center = ((8 * w + 8) * 4) as usize;
+    let lin = |v: u8| {
+        let c = f32::from(v) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let ratios = |out: &[u8]| {
+        let g = lin(out[center + 1]);
+        (lin(out[center]) / g, lin(out[center + 2]) / g)
+    };
+
+    let base = pipeline
+        .render_tile(ctx, &f, DevelopParams::default(), tile)
+        .expect("현상");
+    let leveled = pipeline
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                black_point: 0.05,
+                white_point: 0.7,
+                ..DevelopParams::default()
+            },
+            tile,
+        )
+        .expect("현상");
+
+    let (rg0, bg0) = ratios(&base);
+    let (rg1, bg1) = ratios(&leveled);
+    assert!(
+        (rg0 - rg1).abs() < 0.03,
+        "적/녹 비율이 바뀌었다: {rg0} → {rg1}"
+    );
+    assert!(
+        (bg0 - bg1).abs() < 0.03,
+        "청/녹 비율이 바뀌었다: {bg0} → {bg1}"
+    );
+    assert_ne!(
+        base[center + 1],
+        leveled[center + 1],
+        "레벨이 밝기를 바꾸지 않았다 — 검사가 무의미하다"
     );
 }

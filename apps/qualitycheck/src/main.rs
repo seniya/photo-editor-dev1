@@ -264,6 +264,8 @@ fn run() -> Result<(), String> {
 
         highlight_headroom: 1.0,
         hsl: [[0.0; 3]; 6],
+        black_point: 0.0,
+        white_point: 1.0,
     };
 
     for (cfa_name, cfa) in [("Bayer RGGB", rggb()), ("X-Trans 6x6", xtrans())] {

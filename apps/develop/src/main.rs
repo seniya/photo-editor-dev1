@@ -76,6 +76,10 @@ struct Args {
     /// 밴드별 조절은 UI의 일이고, 여기서는 **색상 밴드 경로의 비용을 재기 위한**
     /// 최소 수단이다. 0이 아니면 셰이더가 그 단계를 실행한다.
     hsl_saturation: f32,
+    /// 입력의 어느 밝기를 검정으로 볼지 (선형). 0이 중립.
+    black_point: f32,
+    /// 입력의 어느 밝기를 흰색으로 볼지 (선형). 1이 중립.
+    white_point: f32,
     /// 출력 폭 상한. 초과하면 GPU에서 정수 배수로 축소해 처리한다.
     max_width: Option<u32>,
     /// 화면 표시용 배율 정책으로 이 폭의 창을 채운다.
@@ -116,6 +120,8 @@ fn parse_args() -> Result<Args, String> {
     let mut highlights = 0.0f32;
     let mut highlight_headroom = 1.0f32;
     let mut hsl_saturation = 0.0f32;
+    let mut black_point = 0.0f32;
+    let mut white_point = 1.0f32;
     let mut max_width = None;
     let mut display_target = None;
     let mut bench_iterations = None;
@@ -177,6 +183,20 @@ fn parse_args() -> Result<Args, String> {
                     .parse()
                     .map_err(|_| "채도 값을 숫자로 해석할 수 없습니다".to_string())?;
             }
+            "--black-point" => {
+                black_point = it
+                    .next()
+                    .ok_or("--black-point 다음에 값이 필요합니다 (0 ~ 0.5)")?
+                    .parse()
+                    .map_err(|_| "블랙 포인트를 숫자로 해석할 수 없습니다".to_string())?;
+            }
+            "--white-point" => {
+                white_point = it
+                    .next()
+                    .ok_or("--white-point 다음에 값이 필요합니다 (0.1 ~ 2)")?
+                    .parse()
+                    .map_err(|_| "화이트 포인트를 숫자로 해석할 수 없습니다".to_string())?;
+            }
             "--max-width" => {
                 max_width = Some(
                     it.next()
@@ -235,6 +255,8 @@ fn parse_args() -> Result<Args, String> {
         highlights,
         highlight_headroom,
         hsl_saturation,
+        black_point,
+        white_point,
         max_width,
         display_target,
         bench_iterations,
@@ -619,7 +641,7 @@ fn main() -> ExitCode {
         Err(msg) => {
             eprintln!("오류: {msg}\n");
             eprintln!(
-                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--shadows <-1~1>] [--highlights <-1~1>] [--max-width <픽셀>] [--display-target <픽셀>] [--hsl-saturation <-1~1>]\n         [--bench <n>] [--save-xmp] [--load-xmp <파일>] [--fast-preview] [--preview]"
+                "사용법: develop <RAW 파일> [-o 출력.png] [--exposure <EV>] [--contrast <기울기>]\n         [--shadows <-1~1>] [--highlights <-1~1>] [--max-width <픽셀>] [--display-target <픽셀>] [--hsl-saturation <-1~1>]\n         [--black-point <0~0.5>] [--white-point <0.1~2>]\n         [--bench <n>] [--save-xmp] [--load-xmp <파일>] [--fast-preview] [--preview]"
             );
             return ExitCode::FAILURE;
         }
@@ -745,6 +767,9 @@ fn main() -> ExitCode {
     for band in 0..photo_core::edit::HSL_BANDS {
         spec.set_hsl_band(band, 0.0, args.hsl_saturation, 0.0);
     }
+    // 화이트를 먼저 설정한다. 두 설정자가 서로를 밀어내므로 순서가 결과를 바꾼다.
+    spec.set_white_point(args.white_point);
+    spec.set_black_point(args.black_point);
 
     if let Some(path) = &args.load_xmp {
         match std::fs::read_to_string(path)
@@ -777,6 +802,8 @@ fn main() -> ExitCode {
         highlight_headroom: spec.highlight_headroom(),
         scale,
         hsl: spec.hsl(),
+        black_point: spec.black_point(),
+        white_point: spec.white_point(),
     };
 
     println!(
