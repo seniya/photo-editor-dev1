@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
 };
@@ -18,6 +18,19 @@ use photo_core::orientation::Orientation;
 
 pub const PAGE_SIZE: u32 = 100;
 pub const THUMB_EDGE: u32 = 256;
+
+/// 요청 세대는 파일 작업 전후와 UI 업로드 전에 검사한다.
+pub struct ImageRequest {
+    pub photo: Photo,
+    pub generation: u64,
+}
+
+/// UI와 작업 스레드가 공유하는 폐기 세대. DB 저장 요청에는 적용하지 않는다.
+#[derive(Default)]
+struct ImageEpochs {
+    thumbnails: AtomicU64,
+    preview: AtomicU64,
+}
 
 /// 편집 당시 버전과 값을 함께 보낸다. UI 값을 작업 중 다시 읽지 않는다.
 #[derive(Clone, Debug)]
@@ -33,6 +46,7 @@ pub enum Command {
     Sync { id: PhotoId, revision: i64 },
     Import(PathBuf),
     Prepare,
+    Preview(ImageRequest),
     Open { path: PathBuf, save: Option<Save> },
     Save(Save),
     Shutdown(Option<Save>),
@@ -71,7 +85,12 @@ pub enum Event {
         revision: i64,
         message: String,
     },
+    Preview {
+        request: ImageRequest,
+        result: Result<CachedImage, String>,
+    },
     Thumbnail {
+        generation: u64,
         id: PhotoId,
         revision: i64,
         result: Result<CachedImage, String>,
@@ -115,7 +134,8 @@ pub struct Pixels {
 /// UI가 소유하는 비차단 작업 창구. 취소는 큐를 기다리지 않는다.
 pub struct Worker {
     commands: SyncSender<Command>,
-    thumbnails: SyncSender<Photo>,
+    thumbnails: SyncSender<ImageRequest>,
+    epochs: Arc<ImageEpochs>,
     pub events: Receiver<Event>,
     cancel: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -128,11 +148,21 @@ impl Worker {
         let (tx, events) = mpsc::sync_channel(2);
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
+        let epochs = Arc::new(ImageEpochs::default());
+        let worker_epochs = epochs.clone();
         let worker_cancel = cancel.clone();
         let worker_stop = stop.clone();
         std::thread::spawn(move || {
             let output = Output { tx, wake };
-            if let Err(e) = run(path, rx, thumbs, &worker_cancel, &worker_stop, &output) {
+            if let Err(e) = run(
+                path,
+                rx,
+                thumbs,
+                &worker_cancel,
+                &worker_stop,
+                &worker_epochs,
+                &output,
+            ) {
                 output.send(Event::Error {
                     message: e,
                     operation: Operation::Fatal,
@@ -142,6 +172,7 @@ impl Worker {
         Self {
             commands,
             thumbnails,
+            epochs,
             events,
             cancel,
             stop,
@@ -160,7 +191,38 @@ impl Worker {
 
     /// 보이는 썸네일 요청만 받는다. 큐가 차면 다음 UI 프레임에서 다시 시도한다.
     pub fn thumbnail(&self, photo: Photo) -> bool {
-        self.thumbnails.try_send(photo).is_ok()
+        self.thumbnails
+            .try_send(ImageRequest {
+                photo,
+                generation: self.thumbnail_generation(),
+            })
+            .is_ok()
+    }
+
+    /// 가시 범위가 바뀌면 큐의 이전 요청과 이미 도착한 결과를 무효화한다.
+    pub fn invalidate_thumbnails(&self) {
+        self.epochs.thumbnails.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 현재 가시 범위의 결과만 UI에 적용하도록 세대를 읽는다.
+    pub fn thumbnail_generation(&self) -> u64 {
+        self.epochs.thumbnails.load(Ordering::Relaxed)
+    }
+
+    /// 최신 큰 프리뷰만 요청한다. 큐가 차면 오류를 표시하고 UI에서 다시 요청할 수 있다.
+    pub fn preview(&self, photo: Photo) -> Result<u64, String> {
+        let generation = self
+            .epochs
+            .preview
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        self.request(Command::Preview(ImageRequest { photo, generation }))?;
+        Ok(generation)
+    }
+
+    /// 닫힌 프리뷰의 대기 요청과 늦은 결과를 무효화한다.
+    pub fn cancel_preview(&self) {
+        self.epochs.preview.fetch_add(1, Ordering::Relaxed);
     }
 
     /// 현재 LibRaw 호출 이후 다음 파일을 시작하지 않도록 한다.
@@ -209,12 +271,14 @@ pub fn catalog_path() -> Result<PathBuf, String> {
 }
 
 /// 제어 요청을 썸네일·다음 파일보다 먼저 실행한다. 한 번에 디코더 하나만 사용한다.
+#[allow(clippy::too_many_arguments)]
 fn run(
     path: PathBuf,
     commands: Receiver<Command>,
-    thumbs: Receiver<Photo>,
+    thumbs: Receiver<ImageRequest>,
     cancel: &AtomicBool,
     stop: &AtomicBool,
+    epochs: &ImageEpochs,
     output: &Output,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -233,6 +297,13 @@ fn run(
             None
         }
     };
+    let mut preview_path = path.as_os_str().to_os_string();
+    preview_path.push(".preview-cache.sqlite");
+    let mut previews = Cache::open_preview(Path::new(&preview_path))
+        .map_err(|error| {
+            eprintln!("큰 프리뷰 캐시 비활성: {error}");
+        })
+        .ok();
     let mut renderer = super::render::ThumbnailRenderer::default();
     let mut scan: Option<Scan> = None;
     let mut preparation: Option<Preparation> = None;
@@ -253,6 +324,7 @@ fn run(
                 Command::Sync { .. } => Operation::Sync,
                 Command::Import(_) => Operation::Import,
                 Command::Prepare => Operation::Prepare,
+                Command::Preview(_) => Operation::Page,
                 _ => Operation::Edit,
             };
             let result = match command {
@@ -311,6 +383,33 @@ fn run(
                     output.send(Event::Saved(photo.clone()));
                     report_sync(&mut catalog, &photo, output);
                 }),
+                Command::Preview(request) => {
+                    if request.generation == epochs.preview.load(Ordering::Relaxed) {
+                        // 요청 스냅숏 대신 DB의 현재 편집을 확인한다. 오래된 편집 요청은 표시하지 않는다.
+                        let result = catalog
+                            .load(&request.photo.id)
+                            .map_err(|e| e.to_string())
+                            .and_then(|photo| {
+                                if photo.revision != request.photo.revision {
+                                    return Err(
+                                        "사진의 편집이 변경되었습니다. 미리보기를 다시 여세요."
+                                            .into(),
+                                    );
+                                }
+                                prepare_image(
+                                    &mut catalog,
+                                    &mut previews,
+                                    &mut renderer,
+                                    &photo,
+                                    photo_catalog::cache::PREVIEW_EDGE,
+                                )
+                            });
+                        if request.generation == epochs.preview.load(Ordering::Relaxed) {
+                            output.send(Event::Preview { request, result });
+                        }
+                    }
+                    Ok(())
+                }
                 Command::Open { path, save } => open(&mut catalog, &path, save, output),
             };
             match result {
@@ -324,6 +423,7 @@ fn run(
                     drop(scan);
                     drop(catalog);
                     drop(cache);
+                    drop(previews);
                     drop(renderer);
                     output.send(Event::Stopped);
                     return Ok(());
@@ -332,9 +432,21 @@ fn run(
             }
             continue;
         }
-        if let Ok(photo) = thumbs.try_recv() {
+        if let Ok(request) = thumbs.try_recv() {
+            if request.generation != epochs.thumbnails.load(Ordering::Relaxed) {
+                // 오래된 요청으로 꽉 찼던 큐에 새 가시 요청을 다시 넣을 기회를 준다.
+                (output.wake)();
+                continue;
+            }
+            let photo = request.photo;
             let result = prepare_thumbnail(&mut catalog, &mut cache, &mut renderer, &photo);
+            if request.generation != epochs.thumbnails.load(Ordering::Relaxed) {
+                // 오래된 요청으로 꽉 찼던 큐에 새 가시 요청을 다시 넣을 기회를 준다.
+                (output.wake)();
+                continue;
+            }
             if !output.send(Event::Thumbnail {
+                generation: request.generation,
                 id: photo.id,
                 revision: photo.revision,
                 result,
@@ -521,8 +633,27 @@ fn prepare_thumbnail(
     renderer: &mut super::render::ThumbnailRenderer,
     photo: &Photo,
 ) -> Result<CachedImage, String> {
-    let (thumb, key) = cached_thumbnail(catalog, cache, photo);
-    let image = renderer.finish(thumb?)?;
+    prepare_image(catalog, cache, renderer, photo, THUMB_EDGE)
+}
+
+/// 썸네일과 큰 프리뷰는 같은 원본/편집 검증을 사용하되 캐시와 출력 크기를 분리한다.
+fn prepare_image(
+    catalog: &mut Catalog,
+    cache: &mut Option<Cache>,
+    renderer: &mut super::render::ThumbnailRenderer,
+    photo: &Photo,
+    edge: u32,
+) -> Result<CachedImage, String> {
+    let (thumb, key) = if edge == THUMB_EDGE {
+        cached_thumbnail(catalog, cache, photo)
+    } else {
+        cached_image(catalog, cache, photo, edge)
+    };
+    let image = if edge == THUMB_EDGE {
+        renderer.finish(thumb?)?
+    } else {
+        renderer.finish_sized(thumb?, edge)?
+    };
     validate_source(catalog, photo)?;
     if let (Some(store), Some(key)) = (cache.as_mut(), key)
         && let Err(error) = store.put(&key, &image)
@@ -539,11 +670,25 @@ fn cached_thumbnail(
     cache: &mut Option<Cache>,
     photo: &Photo,
 ) -> (Result<Thumb, String>, Option<CacheKey>) {
+    cached_image(catalog, cache, photo, THUMB_EDGE)
+}
+
+/// 요청 크기를 키와 디코딩에 전달하며 캐시 hit에는 디코더/GPU가 필요 없다.
+fn cached_image(
+    catalog: &mut Catalog,
+    cache: &mut Option<Cache>,
+    photo: &Photo,
+    edge: u32,
+) -> (Result<Thumb, String>, Option<CacheKey>) {
     if let Err(error) = validate_source(catalog, photo) {
         return (Err(error), None);
     }
     let key = if cache.is_some() {
-        CacheKey::for_photo(photo).ok()
+        if edge == THUMB_EDGE {
+            CacheKey::for_photo(photo).ok()
+        } else {
+            CacheKey::for_preview(photo).ok()
+        }
     } else {
         None
     };
@@ -562,10 +707,12 @@ fn cached_thumbnail(
             }
         }
     }
-    let result = thumbnail(
-        &photo.path,
-        (!photo.spec.is_neutral()).then_some(photo.spec),
-    )
+    let edited = (!photo.spec.is_neutral()).then_some(photo.spec);
+    let result = if edge == THUMB_EDGE {
+        thumbnail(&photo.path, edited)
+    } else {
+        image(&photo.path, edited, edge)
+    }
     .and_then(|thumb| {
         validate_source(catalog, photo)?;
         Ok(thumb)
@@ -664,15 +811,21 @@ fn metadata(_path: &Path) -> Result<PhotoMetadata, String> {
 /// 임베디드 JPEG를 우선하고 사용할 수 없으면 센서 폴백을 명시한다.
 #[cfg(feature = "libraw")]
 fn thumbnail(path: &Path, edited: Option<EditSpec>) -> Result<Thumb, String> {
+    image(path, edited, THUMB_EDGE)
+}
+
+/// 요구한 긴 변에 맞는 JPEG를 선택하고 보정 사진은 센서 현상으로 보낸다.
+#[cfg(feature = "libraw")]
+fn image(path: &Path, edited: Option<EditSpec>, edge: u32) -> Result<Thumb, String> {
     use photo_raw::RawDecoder;
     let mut raw = photo_raw::LibRawFile::open(path).map_err(|e| e.to_string())?;
     let metadata = raw.metadata().map_err(|e| e.to_string())?;
     if edited.is_none()
-        && let Ok((bytes, info)) = raw.preview_for_width(THUMB_EDGE)
+        && let Ok((bytes, info)) = raw.preview_for_width(edge)
         && info.is_usable_for_grid()
-        && let Ok(image) = photo_raw::preview::decode_jpeg_scaled(&bytes, THUMB_EDGE)
+        && let Ok(image) = photo_raw::preview::decode_jpeg_scaled(&bytes, edge)
     {
-        return Ok(Thumb::Camera(shrink_rgb(
+        return Ok(Thumb::Camera(shrink_rgb_to(
             image.width,
             image.height,
             &image.rgb,
@@ -681,6 +834,7 @@ fn thumbnail(path: &Path, edited: Option<EditSpec>) -> Result<Thumb, String> {
                 (metadata.sensor_width, metadata.sensor_height),
                 (image.width, image.height),
             ),
+            edge,
         )));
     }
     raw.unpack()
@@ -695,6 +849,12 @@ fn thumbnail(path: &Path, edited: Option<EditSpec>) -> Result<Thumb, String> {
 #[cfg(not(feature = "libraw"))]
 fn thumbnail(_path: &Path, _edited: Option<EditSpec>) -> Result<Thumb, String> {
     Err("RAW 썸네일에는 LibRaw 빌드가 필요합니다.".into())
+}
+
+/// 캐시 miss인 큰 프리뷰에는 LibRaw 빌드가 필요하다.
+#[cfg(not(feature = "libraw"))]
+fn image(path: &Path, edited: Option<EditSpec>, _edge: u32) -> Result<Thumb, String> {
+    thumbnail(path, edited)
 }
 
 /// CLI와 같은 종횡비 휴리스틱으로 이미 세로인 JPEG의 이중 회전을 피한다.
@@ -712,14 +872,26 @@ fn preview_orientation(
 }
 
 /// 작업 결과의 메모리를 제한하고 방향을 마지막에 적용한다.
-#[cfg(any(feature = "libraw", test))]
+#[cfg(test)]
 fn shrink_rgb(
     source_width: u32,
     source_height: u32,
     rgb: &[u8],
     orientation: Orientation,
 ) -> Pixels {
-    let divisor = source_width.max(source_height).div_ceil(THUMB_EDGE).max(1);
+    shrink_rgb_to(source_width, source_height, rgb, orientation, THUMB_EDGE)
+}
+
+/// 최대 출력 크기로 축소한 뒤 방향을 한 번 적용한다.
+#[cfg(any(feature = "libraw", test))]
+fn shrink_rgb_to(
+    source_width: u32,
+    source_height: u32,
+    rgb: &[u8],
+    orientation: Orientation,
+    edge: u32,
+) -> Pixels {
+    let divisor = source_width.max(source_height).div_ceil(edge).max(1);
     let (width, height) = (
         (source_width / divisor).max(1),
         (source_height / divisor).max(1),
@@ -1147,6 +1319,149 @@ mod tests {
         );
         assert!(!catalog.load(&photo.id).unwrap().online);
     }
+    /// 대기 중 가시 범위가 교체되면 오래된 파일은 접근하지 않고 새 요청만 처리한다.
+    #[test]
+    fn stale_queued_thumbnail_never_touches_source() {
+        use std::sync::Barrier;
+        use std::time::Duration;
+        let (dir, db, photo) = fixture();
+        let mut catalog = Catalog::open(&db).unwrap();
+        let old_path = dir.path().join("old.ARW");
+        fs::write(&old_path, b"raw").unwrap();
+        let old = catalog
+            .register(&old_path, &PhotoMetadata::default())
+            .unwrap();
+        fs::remove_file(&old_path).unwrap();
+        let gate = Arc::new(Barrier::new(2));
+        let worker_gate = gate.clone();
+        let first = AtomicBool::new(true);
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let worker = Worker::start(
+            db.clone(),
+            Arc::new(move || {
+                if first.swap(false, Ordering::Relaxed) {
+                    ready_tx.send(()).unwrap();
+                    worker_gate.wait();
+                }
+            }),
+        );
+        ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(worker.thumbnail(old.clone()));
+        worker.preview(old.clone()).unwrap();
+        worker.cancel_preview();
+        worker.invalidate_thumbnails();
+        assert!(worker.thumbnail(photo.clone()));
+        gate.wait();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Event::Page { .. }
+        ));
+        match worker.events.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Event::Thumbnail { id, generation, .. } => {
+                assert_eq!(id, photo.id);
+                assert_eq!(generation, worker.thumbnail_generation());
+            }
+            _ => panic!("새 가시 요청만 응답해야 함"),
+        }
+        assert!(
+            catalog.load(&old.id).unwrap().online,
+            "오래된 요청이 원본을 조회함"
+        );
+        worker.request(Command::Shutdown(None)).unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Event::Stopped
+        ));
+    }
+
+    /// 큰 프리뷰는 재실행 후 디코더 없이 읽고 편집 버전이 바뀌면 재사용하지 않는다.
+    #[test]
+    fn large_preview_worker_reopens_cache_without_decoder() {
+        use std::time::Duration;
+        let (_dir, db, photo) = fixture();
+        let mut path = db.as_os_str().to_os_string();
+        path.push(".preview-cache.sqlite");
+        let image = CachedImage {
+            width: 1600,
+            height: 900,
+            rgba: vec![123; 1600 * 900 * 4],
+            camera: false,
+        };
+        let mut cache = Cache::open_preview(Path::new(&path)).unwrap();
+        cache
+            .put(&CacheKey::for_preview(&photo).unwrap(), &image)
+            .unwrap();
+        drop(cache);
+        let worker = Worker::start(db.clone(), Arc::new(|| {}));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Event::Page { .. }
+        ));
+        let generation = worker.preview(photo.clone()).unwrap();
+        match worker.events.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Event::Preview { request, result } => {
+                assert_eq!(request.generation, generation);
+                assert_eq!(result.unwrap(), image);
+            }
+            _ => panic!("큰 프리뷰 응답 누락"),
+        }
+        worker.request(Command::Shutdown(None)).unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Event::Stopped
+        ));
+        let mut catalog = Catalog::open(&db).unwrap();
+        let mut cache = Some(Cache::open_preview(Path::new(&path)).unwrap());
+        let mut renderer = super::super::render::ThumbnailRenderer::default();
+        let mut stale = photo;
+        stale.revision += 1;
+        assert!(prepare_image(&mut catalog, &mut cache, &mut renderer, &stale, 1600).is_err());
+    }
+
+    /// 실제 JPEG·센서·보정 경로 모두 큰 결과를 만들고 디스크 재사용 시 픽셀이 같다.
+    #[cfg(feature = "libraw")]
+    #[test]
+    fn corpus_large_preview_routes_and_saved_edits() {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw");
+        if !corpus.join("DJI_FC6310.DNG").is_file()
+            || !corpus.join("Canon_EOS_R5m2_CRAW.CR3").is_file()
+        {
+            eprintln!("SKIP: 큰 프리뷰 코퍼스 없음");
+            return;
+        }
+        let Some(_ctx) = photo_gpu::GpuContext::for_tests() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        let mut cache = Some(Cache::open_preview(&dir.path().join("preview.sqlite")).unwrap());
+        let mut renderer = super::super::render::ThumbnailRenderer::default();
+        for (name, camera) in [("DJI_FC6310.DNG", true), ("Canon_EOS_R5m2_CRAW.CR3", false)] {
+            let photo = catalog
+                .register(&corpus.join(name), &PhotoMetadata::default())
+                .unwrap();
+            let original =
+                prepare_image(&mut catalog, &mut cache, &mut renderer, &photo, 1600).unwrap();
+            assert_eq!(original.camera, camera);
+            assert!(original.width.max(original.height) > 256);
+            assert!(original.width.max(original.height) <= 1600);
+            assert_eq!(
+                prepare_image(&mut catalog, &mut cache, &mut renderer, &photo, 1600).unwrap(),
+                original
+            );
+            let mut spec = photo.spec;
+            spec.set_exposure_ev(-2.0);
+            catalog
+                .save(&photo.id, photo.revision, &spec, &photo.selection)
+                .unwrap();
+            let edited = catalog.load(&photo.id).unwrap();
+            let changed =
+                prepare_image(&mut catalog, &mut cache, &mut renderer, &edited, 1600).unwrap();
+            assert!(!changed.camera);
+            assert_ne!(changed.rgba, original.rgba);
+        }
+    }
+
     /// 전체 준비는 한 페이지의 ID만 보관하고 처리 직전 최신 편집을 읽는다.
     #[test]
     fn preparation_pages_are_bounded_and_load_latest_edits() {

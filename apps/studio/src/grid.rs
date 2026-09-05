@@ -12,6 +12,15 @@ struct CachedThumb {
     pixels: Result<(egui::TextureHandle, bool), String>,
 }
 
+/// 열린 프리뷰 한 장만 CPU/GPU에 보관한다.
+struct Preview {
+    id: PhotoId,
+    revision: i64,
+    generation: u64,
+    title: String,
+    image: Option<Result<(egui::TextureHandle, bool), String>>,
+}
+
 pub struct Grid {
     pub shown: bool,
     pub photos: Vec<Photo>,
@@ -26,6 +35,8 @@ pub struct Grid {
     query: Filter,
     textures: HashMap<PhotoId, CachedThumb>,
     requested: HashMap<PhotoId, i64>,
+    visible: Vec<(PhotoId, i64)>,
+    preview: Option<Preview>,
 }
 impl Default for Grid {
     /// 시작 화면은 DB 목록이며 사진은 선택했을 때만 센서 디코딩한다.
@@ -42,6 +53,8 @@ impl Default for Grid {
             progress: String::new(),
             textures: HashMap::new(),
             requested: HashMap::new(),
+            visible: Vec::new(),
+            preview: None,
             filter: Filter::default(),
             query: Filter::default(),
         }
@@ -62,6 +75,13 @@ impl Grid {
 
     /// 저장한 사진의 버전만 갱신하고 그 사진의 오래된 썸네일을 폐기한다.
     pub fn saved(&mut self, photo: &Photo) {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.id == photo.id && p.revision != photo.revision)
+        {
+            self.preview = None;
+        }
         if let Some(row) = self.photos.iter_mut().find(|row| row.id == photo.id) {
             if row.revision != photo.revision {
                 self.textures.remove(&photo.id);
@@ -111,6 +131,8 @@ impl Grid {
     /// 보이는 카드만 요청하고 입력을 동기 디코딩으로 막지 않는다.
     pub fn ui(&mut self, ctx: &egui::Context, worker: Option<&Worker>, busy: bool) -> Action {
         let mut action = Action::None;
+        let mut visible = Vec::new();
+        let mut preview_photo = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("라이브러리");
             ui.horizontal_wrapped(|ui| {
@@ -184,13 +206,7 @@ impl Grid {
                         for row in rows {
                             ui.horizontal(|ui| {
                                 for photo in self.photos.iter().skip(row * columns).take(columns) {
-                                    if !self.textures.contains_key(&photo.id)
-                                        && !self.requested.contains_key(&photo.id)
-                                        && let Some(worker) = worker
-                                        && worker.thumbnail(photo.clone())
-                                    {
-                                        self.requested.insert(photo.id.clone(), photo.revision);
-                                    }
+                                    visible.push((photo.id.clone(), photo.revision));
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(190.0, 276.0),
                                         egui::Layout::top_down(egui::Align::Center),
@@ -254,6 +270,9 @@ impl Grid {
                                                 photo.metadata.height
                                             ));
                                             ui.horizontal(|ui| {
+                                                if ui.add_enabled(!busy, egui::Button::new("미리보기")).clicked() {
+                                                    preview_photo = Some(photo.clone());
+                                                }
                                                 if ui.add_enabled(!busy, egui::Button::new(format!("★ {}", photo.selection.rating))).clicked() {
                                                     let mut selection = photo.selection.clone(); selection.rating = (selection.rating + 1) % 6;
                                                     action = Action::Select(Box::new(library_save(photo, selection)));
@@ -277,7 +296,126 @@ impl Grid {
                     },
                 );
         });
+        self.set_visible(visible, worker);
+        if let Some(worker) = worker {
+            for photo in &self.photos {
+                if self.visible.contains(&(photo.id.clone(), photo.revision))
+                    && !self.textures.contains_key(&photo.id)
+                    && !self.requested.contains_key(&photo.id)
+                    && worker.thumbnail(photo.clone())
+                {
+                    self.requested.insert(photo.id.clone(), photo.revision);
+                }
+            }
+        }
+        if let (Some(photo), Some(worker)) = (preview_photo, worker) {
+            self.open_preview(photo, worker);
+        }
+        self.preview_ui(ctx, worker);
         action
+    }
+
+    /// 가시 ID/편집 버전 변화만 새 세대로 만든다. 같은 프레임의 중복 요청을 피한다.
+    fn set_visible(&mut self, visible: Vec<(PhotoId, i64)>, worker: Option<&Worker>) {
+        if self.visible != visible {
+            if let Some(worker) = worker {
+                worker.invalidate_thumbnails();
+            }
+            self.requested.clear();
+            self.visible = visible;
+        }
+    }
+
+    /// 현상 화면으로 전환하면 숨겨진 그리드와 프리뷰 요청을 취소한다.
+    pub fn suspend(&mut self, worker: Option<&Worker>) {
+        self.set_visible(Vec::new(), worker);
+        if self.preview.take().is_some()
+            && let Some(worker) = worker
+        {
+            worker.cancel_preview();
+        }
+    }
+
+    /// 새 요청은 이전 프리뷰 텍스처를 즉시 해제하고 준비/오류 상태를 표시한다.
+    fn open_preview(&mut self, photo: Photo, worker: &Worker) {
+        let result = worker.preview(photo.clone());
+        self.preview = Some(Preview {
+            id: photo.id,
+            revision: photo.revision,
+            generation: result.as_ref().copied().unwrap_or(0),
+            title: photo
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            image: result.err().map(Err),
+        });
+    }
+
+    /// 닫히거나 교체된 요청은 큰 텍스처를 업로드하기 전에 버린다.
+    pub fn preview_result(
+        &mut self,
+        ctx: &egui::Context,
+        request: super::library::ImageRequest,
+        result: Result<photo_catalog::cache::Image, String>,
+    ) {
+        let Some(preview) = self.preview.as_mut().filter(|p| {
+            p.id == request.photo.id
+                && p.revision == request.photo.revision
+                && p.generation == request.generation
+        }) else {
+            return;
+        };
+        preview.image = Some(result.map(|image| {
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(
+                [image.width as usize, image.height as usize],
+                &image.rgba,
+            );
+            (
+                ctx.load_texture("library-preview", pixels, egui::TextureOptions::LINEAR),
+                image.camera,
+            )
+        }));
+    }
+
+    /// 종횡비를 유지하는 읽기 전용 프리뷰. 편집 화면/내보내기와 별도다.
+    fn preview_ui(&mut self, ctx: &egui::Context, worker: Option<&Worker>) {
+        let Some(preview) = &self.preview else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new(format!("미리보기 · {}", preview.title))
+            .id(egui::Id::new("library-preview-window"))
+            .open(&mut open)
+            .default_size(egui::vec2(900.0, 650.0))
+            .show(ctx, |ui| match &preview.image {
+                None => {
+                    ui.spinner();
+                    ui.label("미리보기 준비 중…");
+                }
+                Some(Err(error)) => {
+                    ui.label(error);
+                }
+                Some(Ok((texture, camera))) => {
+                    ui.label(if *camera {
+                        "카메라 프리뷰"
+                    } else {
+                        "저장된 보정 결과"
+                    });
+                    ui.add(
+                        egui::Image::from_texture(texture)
+                            .max_size(ui.available_size())
+                            .shrink_to_fit(),
+                    );
+                }
+            });
+        if !open {
+            self.preview = None;
+            if let Some(worker) = worker {
+                worker.cancel_preview();
+            }
+        }
     }
 }
 
@@ -353,6 +491,60 @@ mod tests {
         );
         assert!(grid.textures.is_empty());
         assert_eq!(grid.requested.get(&newer.id), Some(&newer.revision));
+    }
+
+    /// 교체·닫힌 큰 프리뷰와 이전 편집 결과는 GPU 텍스처로 업로드하지 않는다.
+    #[test]
+    fn late_preview_cannot_replace_current_or_closed_view() {
+        let (_dir, photos) = photos();
+        let photo = photos[0].clone();
+        let mut grid = Grid {
+            preview: Some(Preview {
+                id: photo.id.clone(),
+                revision: photo.revision,
+                generation: 2,
+                title: "test".into(),
+                image: None,
+            }),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        grid.preview_result(
+            &ctx,
+            super::super::library::ImageRequest {
+                photo: photo.clone(),
+                generation: 1,
+            },
+            Err("stale".into()),
+        );
+        assert!(grid.preview.as_ref().unwrap().image.is_none());
+        grid.preview_result(
+            &ctx,
+            super::super::library::ImageRequest {
+                photo: photo.clone(),
+                generation: 2,
+            },
+            Ok(photo_catalog::cache::Image {
+                width: 2,
+                height: 1,
+                rgba: vec![100; 8],
+                camera: true,
+            }),
+        );
+        assert!(matches!(grid.preview.as_ref().unwrap().image, Some(Ok(_))));
+        let mut newer = photo.clone();
+        newer.revision += 1;
+        grid.saved(&newer);
+        assert!(grid.preview.is_none());
+        grid.preview_result(
+            &ctx,
+            super::super::library::ImageRequest {
+                photo,
+                generation: 2,
+            },
+            Err("closed".into()),
+        );
+        assert!(grid.preview.is_none());
     }
 
     /// 그리기 명령 안의 파일명 수를 세어 숨겨진 행까지 구성하지 않았는지 확인한다.

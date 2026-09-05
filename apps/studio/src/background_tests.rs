@@ -59,6 +59,7 @@ fn background_sensor_thumbnail_while_developing() {
                     id,
                     revision,
                     result,
+                    ..
                 }) => {
                     assert_eq!(id, photo.id);
                     assert_eq!(revision, photo.revision);

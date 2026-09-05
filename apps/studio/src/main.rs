@@ -431,11 +431,24 @@ impl App {
                     Err(e) => self.fail(e),
                 }
             }
+            library::Event::Preview { request, result } => {
+                if let Some(live) = &self.live {
+                    self.grid.preview_result(&live.egui_ctx, request, result);
+                }
+            }
             library::Event::Thumbnail {
+                generation,
                 id,
                 revision,
                 result,
             } => {
+                if self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.thumbnail_generation() != generation)
+                {
+                    return;
+                }
                 if !self
                     .grid
                     .photos
@@ -749,6 +762,9 @@ impl App {
         } = self;
         let live = live.as_mut()?;
 
+        if !grid.shown {
+            grid.suspend(worker.as_ref());
+        }
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {

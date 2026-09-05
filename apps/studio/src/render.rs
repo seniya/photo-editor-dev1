@@ -204,6 +204,15 @@ impl ThumbnailRenderer {
         &mut self,
         thumb: super::library::Thumb,
     ) -> Result<photo_catalog::cache::Image, String> {
+        self.finish_sized(thumb, super::library::THUMB_EDGE)
+    }
+
+    /// 요청한 크기로 현상하며 작업 디바이스를 재사용한다.
+    pub fn finish_sized(
+        &mut self,
+        thumb: super::library::Thumb,
+        edge: u32,
+    ) -> Result<photo_catalog::cache::Image, String> {
         let (pixels, camera) = match thumb {
             super::library::Thumb::Cached(image) => return Ok(image),
             super::library::Thumb::Camera(pixels) => (pixels, true),
@@ -216,7 +225,7 @@ impl ThumbnailRenderer {
                     self.gpu = Some((ctx, pipeline));
                 }
                 let (ctx, pipeline) = self.gpu.as_ref().expect("초기화한 썸네일 GPU");
-                (thumbnail(ctx, pipeline, &frame, &spec)?, false)
+                (preview(ctx, pipeline, &frame, &spec, edge)?, false)
             }
         };
         Ok(photo_catalog::cache::Image {
@@ -229,18 +238,34 @@ impl ThumbnailRenderer {
 }
 
 /// 임베디드 JPEG가 없는 사진을 256px 이하로 현상한다. 호출자가 해당 디바이스의 직렬 실행을 보장한다.
+#[cfg(test)]
 pub fn thumbnail(
     ctx: &GpuContext,
     pipeline: &DevelopPipeline,
     frame: &RawFrame,
     spec: &EditSpec,
 ) -> Result<super::library::Pixels, String> {
+    preview(ctx, pipeline, frame, spec, super::library::THUMB_EDGE)
+}
+
+/// 썸네일과 큰 프리뷰의 동일한 현상 경로. 출력은 지정한 긴 변 이하다.
+pub fn preview(
+    ctx: &GpuContext,
+    pipeline: &DevelopPipeline,
+    frame: &RawFrame,
+    spec: &EditSpec,
+    edge: u32,
+) -> Result<super::library::Pixels, String> {
+    if ![
+        super::library::THUMB_EDGE,
+        photo_catalog::cache::PREVIEW_EDGE,
+    ]
+    .contains(&edge)
+    {
+        return Err("프리뷰 크기 범위 오류".into());
+    }
     let area = frame.metadata.active_area;
-    let scale = area
-        .width
-        .max(area.height)
-        .div_ceil(super::library::THUMB_EDGE)
-        .max(1);
+    let scale = area.width.max(area.height).div_ceil(edge).max(1);
     let params = DevelopParams {
         scale,
         exposure_ev: spec.exposure_ev(),

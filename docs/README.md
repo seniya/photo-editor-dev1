@@ -51,7 +51,7 @@ docs/
 현재 채택한 방향은 [ADR-0012](adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md)의
 **DB 정본 + XMP 동기화**와 단계별 Windows 오너 검증이다. 현재 studio는 소량 라이브러리와 SQLite 편집 저장을 제공한다.
 03-C에서 XMP 보존 동기화·선별/기본 검색·편집 썸네일을 연결했고 촬영정보 추출·검색과 DB v2 이행까지 구현했다. [저장 계약](design/catalog-storage.md)을 참고한다.
-03-D는 [디스크 캐시와 1만 행 질의](validation/library-benchmark.md)와 [백그라운드 전체 준비](validation/background-thumbnail.md)까지 진행했다. 전체 화면·자원 판정은 남았다.
+03-D는 [디스크 캐시와 1만 행 질의](validation/library-benchmark.md)와 [백그라운드 전체 준비](validation/background-thumbnail.md)까지 진행했다. 1600px 큰 프리뷰·별도 캐시와 가시 요청 폐기도 연결했다. 전체 화면·자원 판정은 남았다.
 C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책은 여전히 미완료다.
 
 검증 근거와 관련 설계 문서는 다음과 같이 나뉜다.
