@@ -164,6 +164,9 @@ jobs:
           if ($out -notmatch '카메라 1274종') {
             throw "카메라 수가 1274가 아닙니다. 소스 목록이나 USE_X3FTOOLS 정의를 확인하세요."
           }
+          # raw_dump은 인자가 없으면 사용법을 내고 1로 끝난다. pwsh는 스크립트 끝의
+          # $LASTEXITCODE를 스텝의 결과로 삼으므로 명시적으로 성공을 알린다.
+          exit 0
         shell: pwsh
 
   # GPU 파이프라인 실행 테스트.
