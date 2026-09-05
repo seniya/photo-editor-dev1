@@ -112,6 +112,9 @@ struct App {
     path_input: String,
     /// 상태 줄에 보여줄 메시지.
     status: String,
+    /// 마지막 상태가 오류인가. 오류는 눈에 띄게 보여야 한다 — 작은 회색 글씨로 두면
+    /// 사용자에게는 "버튼이 아무 일도 하지 않는 것"으로 보인다.
+    status_is_error: bool,
     fatal: Option<String>,
 }
 
@@ -132,8 +135,21 @@ impl App {
                 Some(p) => format!("{} 을 엽니다…", p.display()),
                 None => "RAW 파일을 창에 끌어다 놓거나 경로를 입력하세요.".to_string(),
             },
+            status_is_error: false,
             fatal: None,
         }
+    }
+
+    /// 정상 상태 메시지를 설정한다.
+    fn info(&mut self, msg: String) {
+        self.status = msg;
+        self.status_is_error = false;
+    }
+
+    /// 오류 상태 메시지를 설정한다.
+    fn fail(&mut self, msg: String) {
+        self.status = msg;
+        self.status_is_error = true;
     }
 
     /// RAW를 열어 표시 자원을 만든다.
@@ -141,12 +157,18 @@ impl App {
         let (Some(ctx), Some(pipeline)) = (&self.ctx, &self.pipeline) else {
             return;
         };
+        // 파일이 없으면 디코더에 넘기기 전에 분명히 알린다. 디코더의 오류 메시지는
+        // "지원하지 않는 파일 형식"처럼 원인을 오해하게 만들 수 있다.
+        if !path.is_file() {
+            self.fail(format!("파일이 없습니다: {}", path.display()));
+            return;
+        }
         match decode(&path) {
             Ok(frame) => {
                 let make = OpenPhoto::build(ctx, pipeline, path.clone(), frame, target_width);
                 match make {
                     Ok(photo) => {
-                        self.status = format!(
+                        let mut msg = format!(
                             "{} {} · {}x{} (배율 1/{})",
                             photo.frame.metadata.make,
                             photo.frame.metadata.model,
@@ -161,21 +183,75 @@ impl App {
                             match photo_core::xmp::from_xmp(&text) {
                                 Ok(spec) => {
                                     self.spec = spec;
-                                    self.status.push_str(" · 사이드카를 읽었습니다");
+                                    msg.push_str(" · 사이드카를 읽었습니다");
                                 }
-                                Err(e) => self.status.push_str(&format!(" · 사이드카 무시({e})")),
+                                Err(e) => msg.push_str(&format!(" · 사이드카 무시({e})")),
                             }
                         }
+                        self.info(msg);
                         self.photo = Some(photo);
                         self.dirty = true;
                     }
-                    Err(e) => self.status = format!("자원 생성 실패: {e}"),
+                    Err(e) => self.fail(format!("자원 생성 실패: {e}")),
                 }
             }
-            Err(e) => self.status = format!("열기 실패: {e}"),
+            // 디코더의 메시지 앞에 경로를 붙인다. 어느 파일에서 난 오류인지가
+            // 메시지 자체보다 중요할 때가 있다.
+            Err(e) => self.fail(format!("{}: {e}", path.display())),
         }
     }
 }
+
+/// 사용자가 입력한 경로를 실제 경로로 다듬는다.
+///
+/// **따옴표를 벗기는 것이 핵심이다.** Windows 탐색기의 "경로로 복사"는 경로를
+/// `"C:\\사진\\a.ARW"` 처럼 큰따옴표로 감싸 준다. 그대로 열면 따옴표까지 파일 이름의
+/// 일부가 되어 반드시 실패한다 — 그런데 실패 메시지가 눈에 띄지 않으면 사용자에게는
+/// **"열기 버튼이 동작하지 않는다"** 로 보인다. 실제로 그 보고를 받았다.
+///
+/// 앞뒤 공백도 벗긴다. 붙여넣기에 줄바꿈이나 공백이 딸려오는 일이 흔하다.
+fn normalize_path_input(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    // 큰따옴표와 작은따옴표 모두 다룬다. 한쪽만 있는 경우는 건드리지 않는다 —
+    // 파일 이름에 따옴표가 들어갈 수도 있기 때문이다.
+    let unquoted = if trimmed.len() >= 2 {
+        let first = trimmed.chars().next().unwrap_or(' ');
+        let last = trimmed.chars().next_back().unwrap_or(' ');
+        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    PathBuf::from(unquoted)
+}
+
+/// 파일 선택 대화상자가 보여줄 RAW 확장자.
+///
+/// LibRaw가 다루는 것 중 흔한 것들이다. 목록에 없는 확장자도 "모든 파일"로 고를 수
+/// 있으므로, 여기 없다고 지원하지 않는 것은 아니다.
+const RAW_EXTENSIONS: &[&str] = &[
+    "arw", "srf", "sr2", // Sony
+    "cr2", "cr3", "crw", // Canon
+    "nef", "nrw", // Nikon
+    "raf", // Fujifilm
+    "dng", // Adobe / Apple / Leica / DJI / Pentax
+    "orf", // OM System / Olympus
+    "rw2", "raw", // Panasonic
+    "x3f", // Sigma
+    "3fr", "fff", // Hasselblad
+    "pef", // Pentax
+    "srw", // Samsung
+    "erf", // Epson
+    "mrw", // Minolta
+    "iiq", // Phase One
+    "mos", // Leaf
+    "kdc", "dcr", // Kodak
+    "rwl", // Leica
+    "gpr", // GoPro
+];
 
 /// RAW를 디코딩한다. LibRaw 백엔드가 없으면 안내만 한다.
 #[cfg(feature = "libraw")]
@@ -200,7 +276,7 @@ impl ApplicationHandler for App {
                 self.live = Some(live);
                 // 인자로 받은 파일을 연다. 창이 생긴 뒤여야 목표 폭을 알 수 있다.
                 if !self.path_input.is_empty() {
-                    let path = PathBuf::from(self.path_input.clone());
+                    let path = normalize_path_input(&self.path_input);
                     let w = self.image_target_width();
                     self.open(path, w);
                 }
@@ -367,6 +443,7 @@ impl App {
             path_input,
             photo,
             status,
+            status_is_error,
             ..
         } = self;
         let live = live.as_mut()?;
@@ -374,7 +451,14 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            action = ui(ui_ctx, spec, path_input, photo.as_ref(), status);
+            action = ui(
+                ui_ctx,
+                spec,
+                path_input,
+                photo.as_ref(),
+                status,
+                *status_is_error,
+            );
         });
         live.egui_state
             .handle_platform_output(&live.window, output.platform_output.clone());
@@ -390,9 +474,10 @@ impl App {
                 self.spec = EditSpec::neutral();
                 self.dirty = true;
             }
+            Action::Browse => self.browse(),
             Action::Open => {
                 let width = self.image_target_width();
-                let path = PathBuf::from(self.path_input.clone());
+                let path = normalize_path_input(&self.path_input);
                 self.open(path, width);
             }
             Action::SaveXmp => self.save_xmp(),
@@ -400,15 +485,41 @@ impl App {
         }
     }
 
+    /// 파일 선택 대화상자를 열고, 고르면 바로 연다.
+    ///
+    /// 경로를 손으로 입력하게만 두면 Windows에서 특히 불편하다 — 탐색기의
+    /// "경로로 복사"가 따옴표를 붙여 주기 때문에 붙여넣기가 그대로는 실패한다.
+    fn browse(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("RAW 파일 열기")
+            .add_filter("RAW 파일", RAW_EXTENSIONS)
+            .add_filter("모든 파일", &["*"]);
+        // 마지막으로 연 폴더에서 시작한다.
+        if let Some(dir) = self
+            .photo
+            .as_ref()
+            .and_then(|p| p.path.parent())
+            .filter(|d| d.is_dir())
+        {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.pick_file() else {
+            return; // 취소는 오류가 아니다.
+        };
+        self.path_input = path.to_string_lossy().into_owned();
+        let width = self.image_target_width();
+        self.open(path, width);
+    }
+
     /// 편집 명세를 사이드카로 저장한다.
     fn save_xmp(&mut self) {
         let Some(photo) = &self.photo else { return };
         let dest = photo.sidecar_path();
         let text = photo_core::xmp::to_xmp(&self.spec);
-        self.status = match std::fs::write(&dest, text) {
-            Ok(()) => format!("사이드카 저장: {}", dest.display()),
-            Err(e) => format!("사이드카 저장 실패: {e}"),
-        };
+        match std::fs::write(&dest, text) {
+            Ok(()) => self.info(format!("사이드카 저장: {}", dest.display())),
+            Err(e) => self.fail(format!("사이드카 저장 실패: {e}")),
+        }
     }
 
     /// 전체 해상도로 현상해 PNG로 내보낸다.
@@ -419,14 +530,15 @@ impl App {
         };
         let dest = photo.path.with_extension("png");
         let start = std::time::Instant::now();
-        self.status = match render::export_png(ctx, pipeline, photo, &self.spec, &dest) {
-            Ok((w, h)) => format!(
+        let result = render::export_png(ctx, pipeline, photo, &self.spec, &dest);
+        match result {
+            Ok((w, h)) => self.info(format!(
                 "내보냄: {} ({w}x{h}, {:.0}ms)",
                 dest.display(),
                 start.elapsed().as_secs_f64() * 1000.0
-            ),
-            Err(e) => format!("내보내기 실패: {e}"),
-        };
+            )),
+            Err(e) => self.fail(format!("내보내기 실패: {e}")),
+        }
     }
 
     /// 창 크기가 크게 바뀌었으면 표시 자원을 다시 만든다.
@@ -472,6 +584,7 @@ impl App {
             live,
             photo,
             status,
+            status_is_error,
             ..
         } = self;
         let (Some(ctx), Some(live)) = (ctx.as_ref(), live.as_mut()) else {
@@ -491,6 +604,7 @@ impl App {
             }
             Err(e) => {
                 *status = format!("서피스 획득 실패: {e:?}");
+                *status_is_error = true;
                 return;
             }
         };
@@ -625,6 +739,8 @@ fn clear(ctx: &GpuContext, view: &wgpu::TextureView) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     None,
+    /// 파일 선택 대화상자를 연다.
+    Browse,
     Open,
     Changed,
     Reset,
@@ -633,12 +749,14 @@ enum Action {
 }
 
 /// UI를 구성하고 요청된 동작을 반환한다.
+#[allow(clippy::too_many_arguments)]
 fn ui(
     ctx: &egui::Context,
     spec: &mut EditSpec,
     path_input: &mut String,
     photo: Option<&OpenPhoto>,
     status: &str,
+    status_is_error: bool,
 ) -> Action {
     let mut action = Action::None;
 
@@ -657,10 +775,31 @@ fn ui(
                     .desired_width(f32::INFINITY)
                     .hint_text("경로를 입력하거나 파일을 끌어다 놓으세요"),
             );
-            if (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                || ui.button("열기").clicked()
-            {
+            ui.horizontal(|ui| {
+                if ui.button("찾아보기…").clicked() {
+                    action = Action::Browse;
+                }
+                if ui.button("열기").clicked() {
+                    action = Action::Open;
+                }
+            });
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 action = Action::Open;
+            }
+            ui.label(
+                egui::RichText::new("탐색기에서 파일을 끌어다 놓아도 됩니다.")
+                    .small()
+                    .weak(),
+            );
+
+            // 오류는 **조작한 자리 바로 아래**에 보여준다. 패널 맨 아래에만 두면
+            // 시선에서 멀어 "버튼이 아무 일도 하지 않는 것"으로 읽힌다.
+            if status_is_error {
+                ui.add_space(4.0);
+                ui.colored_label(
+                    egui::Color32::from_rgb(240, 120, 110),
+                    egui::RichText::new(status).strong(),
+                );
             }
 
             ui.separator();
@@ -793,9 +932,101 @@ fn ui(
 
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(status).small());
+                // 오류는 위쪽(조작한 자리)에 이미 보여주었다. 여기서는 정상 메시지만
+                // 담당한다 — 같은 문구를 두 곳에 내면 시선이 갈린다.
+                if !status_is_error {
+                    ui.label(egui::RichText::new(status).small());
+                }
             });
         });
 
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 큰따옴표로 감싼 경로를 벗겨야 한다.
+    ///
+    /// Windows 탐색기의 "경로로 복사"가 이 형태를 준다. 벗기지 않으면 반드시 실패하고,
+    /// 실패 메시지가 눈에 띄지 않으면 **"열기 버튼이 동작하지 않는다"** 로 보인다.
+    #[test]
+    fn strips_surrounding_double_quotes() {
+        assert_eq!(
+            normalize_path_input("\"C:\\사진\\a.ARW\""),
+            PathBuf::from("C:\\사진\\a.ARW")
+        );
+    }
+
+    /// 작은따옴표도 벗긴다. 일부 셸이 이 형태로 복사해 준다.
+    #[test]
+    fn strips_surrounding_single_quotes() {
+        assert_eq!(
+            normalize_path_input("'/home/me/a.arw'"),
+            PathBuf::from("/home/me/a.arw")
+        );
+    }
+
+    /// 앞뒤 공백과 줄바꿈을 벗긴다. 붙여넣기에 딸려오는 일이 흔하다.
+    #[test]
+    fn strips_whitespace() {
+        assert_eq!(
+            normalize_path_input("  /home/me/a.arw\n"),
+            PathBuf::from("/home/me/a.arw")
+        );
+        assert_eq!(
+            normalize_path_input("\t \"/home/me/a.arw\" "),
+            PathBuf::from("/home/me/a.arw")
+        );
+    }
+
+    /// 한쪽만 따옴표면 건드리지 않는다.
+    ///
+    /// 파일 이름에 따옴표가 들어갈 수 있다. 짝이 맞을 때만 벗기는 것이 안전하다.
+    #[test]
+    fn leaves_unbalanced_quotes_alone() {
+        assert_eq!(
+            normalize_path_input("\"/home/me/a.arw"),
+            PathBuf::from("\"/home/me/a.arw")
+        );
+        assert_eq!(
+            normalize_path_input("/home/me/it's.arw"),
+            PathBuf::from("/home/me/it's.arw")
+        );
+    }
+
+    /// 평범한 경로는 그대로 둔다.
+    #[test]
+    fn leaves_plain_paths_alone() {
+        assert_eq!(
+            normalize_path_input("C:\\photos\\a.ARW"),
+            PathBuf::from("C:\\photos\\a.ARW")
+        );
+        assert_eq!(normalize_path_input(""), PathBuf::from(""));
+    }
+
+    /// 소니 ARW가 파일 선택 대화상자의 필터에 있어야 한다.
+    ///
+    /// 목록에 없어도 "모든 파일"로 열 수 있지만, 대화상자에서 보이지 않으면
+    /// **지원하지 않는다고 오해하게 된다** — 실제로 그 문의를 받았다.
+    #[test]
+    fn dialog_filter_covers_common_brands() {
+        for ext in [
+            "arw", "cr2", "cr3", "nef", "raf", "dng", "orf", "rw2", "x3f", "3fr",
+        ] {
+            assert!(
+                RAW_EXTENSIONS.contains(&ext),
+                "{ext}가 파일 선택 필터에 없다"
+            );
+        }
+    }
+
+    /// 확장자는 소문자여야 한다. 대화상자 필터가 대소문자를 구분하는 구현이 있다.
+    #[test]
+    fn extensions_are_lowercase() {
+        for ext in RAW_EXTENSIONS {
+            assert_eq!(*ext, ext.to_lowercase(), "{ext}");
+        }
+    }
 }
