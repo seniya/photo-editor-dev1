@@ -4,6 +4,9 @@
 - **일자**: 2026-09-03
 - **관련 문서**: [ADR-0001](./ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) · [roadmap_01.md](../plan/roadmap_01.md) W4·W5 · [OWNER-ACTIONS #1](../OWNER-ACTIONS.md#1-nvidia-드라이버-복구)
 
+> **2026-09-05 적용 범위 정리**: GPU 미작동 우회 기간은 종료됐다. 타일링·헤드리스 검증은 유지하고 제품 UI는 ADR-0011의 studio다. 개별 타일 크기 제한이 총 업로드/상주량의 센서 크기 독립성을 뜻하지 않으며, 당시 병목·수치와 현재 전체 UI 성능은 구분한다.
+> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: [roadmap_03](../plan/roadmap_03.md).
+
 ---
 
 ## 1. 배경 (Context)

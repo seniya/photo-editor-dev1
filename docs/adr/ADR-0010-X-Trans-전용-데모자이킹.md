@@ -4,6 +4,9 @@
 - **일자**: 2026-09-04
 - **관련 문서**: [roadmap_02 §3.2](../plan/roadmap_02.md) (C3) · [demosaic-quality.md](../plan/demosaic-quality.md) · [phase0-benchmark §5](../plan/phase0-benchmark.md) · [ADR-0009](./ADR-0009-베이어-방향성-데모자이킹.md)
 
+> **2026-09-05 적용 범위 정리**: 전용 경로는 유지한다. E3는 2026-09-05 Fujifilm X-T50 두 크롭에 대한 오너 판정으로 통과했다. 다른 카메라·장면·고감도까지 검증한 것은 아니며 위색·화질 후속은 연구 과제에서 추적한다.
+> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: [roadmap_03](../plan/roadmap_03.md).
+
 ---
 
 ## 1. 배경 (Context)

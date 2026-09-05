@@ -4,6 +4,9 @@
 - **일자**: 2026-09-03
 - **관련 문서**: [roadmap_01.md](../plan/roadmap_01.md) W6 · [phase0-benchmark.md](../plan/phase0-benchmark.md) · [camera-matrix.md](../plan/camera-matrix.md) · [ADR-0001](./ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) ~ [ADR-0005](./ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)
 
+> **2026-09-05 적용 범위 정리**: 당시 조건부 Go 판정과 측정값을 보존한다. C1은 Windows 통과 보고 후 수치 미기록이다. 현재 CI는 GPU 존재만 강제하여 Dx12 강제/확인이 추가로 필요하다. Tauri 선행 과제는 ADR-0011로 해소됐고 Phase 2 진행은 ADR-0012를 따른다. 엔진 구간과 전체 UI, 50~51MP 코퍼스와 60MP 목표를 구분한다.
+> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: [roadmap_03](../plan/roadmap_03.md).
+
 ---
 
 ## 1. 배경 (Context)

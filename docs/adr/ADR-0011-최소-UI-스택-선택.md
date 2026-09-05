@@ -4,6 +4,9 @@
 - **일자**: 2026-09-04
 - **관련 문서**: [roadmap_02 §5](../plan/roadmap_02.md) (G1) · [ADR-0001](./ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) · [ADR-0003](./ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) · [OWNER-ACTIONS #8](../OWNER-ACTIONS.md)
 
+> **2026-09-05 적용 범위 정리**: egui는 현재 최소 UI이며 ADR-0012에 따라 Phase 2에서도 유지한다. Tauri로 바꿀 일정은 확정하지 않는다. 아래 패키지·버전 비교·성능은 당시 선택 근거이고, 현재 버전은 Cargo.lock과 STATUS.md를 따른다. Windows 소스 직접 컴파일도 현재 지원한다.
+> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: [roadmap_03](../plan/roadmap_03.md).
+
 ---
 
 ## 1. 배경 (Context)

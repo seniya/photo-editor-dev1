@@ -1,12 +1,14 @@
 # 서드파티 고지 (Third-Party Notices) — 초안
 
-> 상태: **초안** · 최종 갱신: 2026-09-02 · 근거: [ADR-0003](../adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)
+> 상태: **초안** · 최종 갱신: 2026-09-05 · 근거: [ADR-0003](../adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)
 >
 > 이 문서는 배포물에 포함될 고지문의 원본이다. 앱 내 라이선스 화면과 배포 패키지의
 > 고지 파일은 이 내용을 반영해야 한다. 의존성이 추가·변경될 때마다 갱신한다.
 >
-> ⚠️ 아직 제품에 LibRaw를 실제로 링크하지 않았다(W2 예정). 지금은 준수해야 할 항목을
-> 미리 확정해 두는 문서이며, 배포 시점에 실제 빌드 구성과 일치하는지 재확인해야 한다.
+> `libraw` 피처를 켠 앱은 이미 LibRaw를 링크한다. 아래는 배포 고지 **초안**이며,
+> 전체 전이 의존성의 라이선스 원문·저작권 고지 수집과 실제 배포물 대조는 미완료다.
+> 문서 정리는 법률 검토나 배포 준비 완료 판정을 대체하지 않는다.
+> 미완료 조치는 [OWNER-ACTIONS #5·#6](../OWNER-ACTIONS.md)에 유지한다.
 
 ---
 
@@ -32,7 +34,7 @@ CDDL-1.0 제3.1조에 따라, 본 제품에 포함된 LibRaw의 소스 코드를
 
 LibRaw는 RAW 파일에서 다음을 추출하는 용도로만 사용한다.
 
-- 메타데이터 (카메라 모델, CFA 패턴, EXIF, 프리뷰 목록)
+- 메타데이터 (카메라 모델, CFA 패턴, 프리뷰 목록. 촬영일·ISO·렌즈 등 EXIF 중립 모델 확장은 Phase 2 예정)
 - 임베디드 썸네일 JPEG
 - 센서 원시 데이터 및 캘리브레이션 정보 (black/white level, 화이트밸런스 계수, 컬러 매트릭스)
 
@@ -52,7 +54,11 @@ LibRaw는 RAW 파일에서 다음을 추출하는 용도로만 사용한다.
 | OpenMP | 비활성 | 후처리 미사용으로 불필요 |
 | LCMS | 비활성 | 색 관리는 자체 파이프라인이 담당 |
 
-활성 의존성: zlib, libjpeg (또는 libjpeg-turbo) — 압축 DNG 디코딩에 필요.
+선택 기능은 빌드 경로마다 다르다. 현재 Linux autotools 산출물은
+`capabilities=0x50`(zlib + X3F), 소스 직접 컴파일 구성(Windows 기본 경로)은
+`0x10`(X3F)이며 둘 다 libjpeg가 없다. Linux에서는 설치된 개발 패키지에 따라
+configure 결과가 달라질 수 있다. 실제 배포 산출물에서 다시 확인한다.
+Rust의 `jpeg-decoder`로 임베디드 JPEG을 읽는 것과 LibRaw의 libjpeg 기능은 별개다.
 
 ---
 
@@ -90,20 +96,26 @@ Licensed under the MIT license.
 
 ### 3.1 zlib
 
-zlib License. 압축 DNG의 deflate 해제에 사용.
+zlib License. 활성화한 빌드에서 압축 DNG의 deflate 해제에 사용.
 `(배포 시 실제 사용 버전과 저작권 문구를 원문에서 확인해 기재)`
 
 ### 3.2 libjpeg / libjpeg-turbo
 
-IJG License (libjpeg-turbo는 추가로 BSD-3-Clause). 손실 압축 DNG 디코딩에 사용.
+IJG License (libjpeg-turbo는 추가로 BSD-3-Clause). 활성화한 빌드에서 손실 압축 DNG 디코딩에 사용. 현재 확인한 두 빌드 구성에서는 비활성이다.
 `(배포 시 실제 사용 버전과 저작권 문구를 원문에서 확인해 기재)`
 
 ---
 
 ## 4. Rust 크레이트
 
-`(W2 이후 확정. `cargo about` 또는 `cargo deny` 등으로 의존성 라이선스를 수집해 기재한다.
-현재 워크스페이스는 외부 크레이트 의존성이 없다.)`
+이미 외부 크레이트를 사용한다. 주요 직접 의존성은 `wgpu` 27, `pollster` 0.4,
+`egui`/`egui-wgpu`/`egui-winit` 0.33, `winit` 0.30, `png` 0.18, `rfd` 0.15,
+`jpeg-decoder` 0.3 및 빌드 의존성 `cc` 1.2다. 이는 버전 요구 범위이며 정확한
+해결 버전은 `Cargo.lock`, 활성 피처는 각 `Cargo.toml`을 기준으로 한다.
+
+이 목록은 완전한 배포 고지가 아니다. 배포 타깃·피처별 전이 의존성까지 수집하고
+각 라이선스 원문·저작권 문구를 포함해야 한다. 기존 계획의 `cargo about` 또는
+`cargo deny` 활용은 아직 수행하지 않았다.
 
 ---
 

@@ -2,9 +2,12 @@
 
 > 작성일: 2026-09-02 · 최종 갱신: 2026-09-03 · 상위 문서: [project.md](./project.md) · 상태: **Phase 0 완료 — 조건부 Go ([ADR-0006](../adr/ADR-0006-Phase-1-착수-판정.md))**
 > 대상 기간: 6주 (W1~W6) · 목적: **본 개발 착수 여부를 판단할 근거를 만든다**
-> 진행 상황: **W1~W6 완료** — ADR-0001~0006, 코퍼스 11개 브랜드 13개 파일, 테스트 81개.
+> 진행 상황: **W1~W6 종료 기록** — 당시 테스트 81개. 이후 구현·검증은 STATUS.md 참고.
 > 2026-09-03 오너가 NVIDIA 드라이버를 복구해 **하드웨어 GPU에서 성능 게이트 3개를 모두 통과**했고(최악 p95 2.50ms, 목표의 1/6), 기능 판정까지 마쳐 **조건부 Go**를 결정했다.
-> R1·R4·R7·R8 해소, R2 현실화(Nikon HE), R3 축소(D3D12 정확성은 CI 검증). 남은 조건은 **Windows 하드웨어 D3D12 성능 측정** 하나다 (ADR-0001 D4-4).
+> 현재 이월: C1은 Windows 통과 보고 후 수치 미기록, 손실 DNG·지원 범위 검증은 계속 추적한다.
+> **아래 주차별 작업·수치·리스크는 Phase 0의 누적 기록**이다. 당시의 미완료와 다음 계획을
+> 지금의 상태로 읽지 않는다. 후속 결정은 ADR-0011·0012, 현재 계획은 roadmap_03.md가 우선한다.
+> 특히 2.50ms는 엔진 구간, 최초 열기는 50~51MP 코퍼스이며 60MP 실파일·전체 UI와 구분한다.
 
 ---
 
@@ -68,7 +71,7 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 
 - [x] 1차 개발 OS 확정 (project.md 미결정 #2) → **[ADR-0001](../adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md)** 완료
 - [x] 기준 벤치마크 머신 사양 문서화 → `BENCH-A` (ADR-0001 §2 D3)
-- [~] **[블로커] NVIDIA 드라이버 복구** — **불가 확정**. 개발 머신이 외부 시스템이라 재부팅·MOK 등록을 수행할 수 없다. 소프트웨어 렌더링으로 우회 ([ADR-0005](../adr/ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md))
+- [x] **NVIDIA 드라이버 복구** — 초기에는 에이전트가 처리할 수 없어 소프트웨어 렌더링으로 우회했고, 2026-09-03 오너 조치로 해소됐다 (ADR-0005, OWNER-ACTIONS #1)
 - [x] Rust 툴체인 설치 (rustup, 1.98.0 stable) 및 `rust-toolchain.toml` 버전 고정
 - [x] 저장소 구조 확정 → **[ADR-0002](../adr/ADR-0002-저장소-및-크레이트-구조.md)** 완료
   ```
@@ -101,7 +104,7 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 - [x] `LibRaw::capabilities()` 검증을 빌드 스크립트에 내장 — 금지 컴포넌트 활성 시 빌드 실패
 - [x] LibRaw 0.22.2 정적 빌드 성공 — `capabilities=0x40`(ZLIB만), 지원 카메라 1258종
 - [ ] `libjpeg-dev` 설치 후 재빌드 — 현재 `JPEG=off`로 **손실 압축 DNG 디코딩 불가**. 절차: [OWNER-ACTIONS #2](../OWNER-ACTIONS.md#2-libjpeg-개발-패키지-설치)
-- [ ] 빌드 스크립트를 CI에 편입
+- [x] 빌드 스크립트를 CI에 편입 — 현재 `libraw-backend` 잡에 포함
 - [x] LibRaw FFI 바인딩 최소 구현 → **좁은 C ABI 심(shim) 채택** ([ADR-0004](../adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md)). bindgen보다 나은 이유: `dcraw_process` 미노출을 구조로 강제, LibRaw 버전 변화를 한 파일에 가둠, libclang 의존성 제거
 - [x] `RawDecoder` trait 정의 + `LibRawFile` 백엔드 구현 (ADR-0004)
 - [x] `RawFrame` 중립 데이터 모델 **확정** — `RawMetadata`/`ActiveArea`/`CfaPattern`/`BlackLevel`/`ColorCalibration`/`ThumbnailFormat`. 실측 기반으로 필드 결정
@@ -228,11 +231,11 @@ Panasonic RW2, OM ORF, Leica DNG, DJI DNG, Hasselblad 3FR). 실행 테스트 8�
 | # | 리스크 | 영향 | 대응 |
 |---|---|---|---|
 | ~~R1~~ | ~~LibRaw CDDL 조건이 상용 배포에 부적합으로 판명~~ | ~~치명~~ → **해소** | ADR-0003으로 검증 완료 — CDDL-1.0은 파일 단위 카피레프트여서 정적 링크 + 독점 배포 가능. 잔여 과제는 소스 호스팅·고지 이행과 배포 전 변호사 검토 |
-| R2 | CR3 / Nikon HE 등 최신 포맷 미지원 | **높음 (현실화)** | **Nikon HE/HE* 디코딩 불가 확인** — LibRaw가 압축을 못 푼다(태그 인식만). CR3는 센서 디코딩은 되나 프리뷰가 H.265라 그리드 경로 별도 필요. 선택지와 대응은 [camera-matrix.md §3](./camera-matrix.md) |
+| R2 | CR3 / Nikon HE 등 최신 포맷 미지원 | **높음 (현실화)** | **Nikon HE/HE* 디코딩 불가 확인** — LibRaw가 압축을 못 푼다(태그 인식만). CR3 샘플은 센서 디코딩 가능. 당시 H.265로 분류했으나 현재 코덱·추출 재확인 대상이며 CLI 폴백은 구현됨. 선택지와 대응은 [camera-matrix.md §3](./camera-matrix.md) |
 | R10 | 빌드 구성 실수로 라이선스 오염 (RawSpeed v1/v3=LGPL, DNGSDK/GPRSDK 활성화) | 중간 → **통제됨** | `scripts/build-libraw.sh`가 빌드 후 `LibRaw::capabilities()`를 검사해 위반 시 빌드 실패. 추가로 단위 테스트(`no_license_forbidden_components_are_linked`)와 CI 잡(`libraw-backend`)이 이중으로 검증 |
 | R11 | Nikon HE 미지원으로 Z8/Z9 사용자층 이탈 | **높음** | Phase 1 착수 시 대응 방침 결정. 선택지: 미지원 명시 / rawler 실험적 지원 채택(단 LGPL-2.1 재검토 필요) / TicoRAW 상용 라이선스 |
 | R3 | wgpu 백엔드별 동작·성능 편차 (Metal vs D3D12 vs Vulkan) | **높음↑** | 개발은 Linux/Vulkan, 출시는 Windows/D3D12로 불일치(ADR-0001). W1부터 CI에 Windows 포함, W5에 실기 D3D12 측정 필수화. Metal은 Phase 0 범위 외 공백으로 명시 |
-| ~~R4~~ | ~~60MP × 32bit float 메모리 폭증~~ | ~~중간~~ → **구조로 해소** | 타일링이 W4부터 필수 구조가 되었다. 업로드 크기가 타일에 비례하므로 센서 크기와 무관하다. 실기에서 재확인 필요 |
+| ~~R4~~ | ~~60MP × 32bit float 메모리 폭증~~ | ~~중간~~ → **구조로 해소** | 타일링이 W4부터 필수 구조가 되었다. 한 타일 전송은 제한되지만 총 전송·상주량은 원본 영역에도 의존한다. 당시 측정은 성능 문서 참고 |
 | R5 | Tauri WebView ↔ GPU 서피스 합성 병목 | 중간 → **절반 해소** | Phase 0 말미에 디스플레이가 살아나 **wgpu 서피스 경로를 구현·검증했다** — `apps/preview`가 실제 창에 표시하고, 블릿 결과가 파이프라인 출력과 픽셀 일치한다(테스트로 고정, CI의 D3D12 포함). 서피스 획득은 0.01ms로 병목이 아니다. 남은 것은 **WebView 합성**이며 전제 패키지가 필요하다([OWNER-ACTIONS #8](../OWNER-ACTIONS.md)). 폴백(네이티브 창)이 이미 동작하는 형태로 존재한다 |
 | ~~R6~~ | ~~스파이크 코드가 그대로 제품 코드가 되어버림~~ | ~~중간~~ → **해소** | `/apps/spike`를 폐기 전제로 격리한 것이 실제로 작동했다. Phase 1 구조가 자리 잡은 뒤 2026-09-03에 제거했고 제품 코드에 스며든 부분이 없었다 |
 | ~~R7~~ | ~~RAW 테스트 샘플 확보/저작권 문제~~ | ~~낮음~~ → **해소** | raw.pixls.us의 CC0 샘플 사용. 파일은 미커밋, `manifest.toml`로 체크섬 관리 |
@@ -255,14 +258,9 @@ Panasonic RW2, OM ORF, Leica DNG, DJI DNG, Hasselblad 3FR). 실행 테스트 8�
 
 ---
 
-## 7. 즉시 착수 순서
+## 7. 다음 단계와 잔여 검증
 
-1. ~~1차 개발 OS 결정 → ADR-0001~~ ✅ **완료**
-2. ~~NVIDIA 드라이버 복구~~ ✅ **완료** (2026-09-03, 오너 직접 조치)
-3. ~~Rust 툴체인 + 저장소 스캐폴딩 + CI~~ ✅ **완료**
-4. ~~LibRaw 라이선스 원문 검토~~ ✅ **완료** (ADR-0003)
-5. ~~RAW 테스트 코퍼스 수집~~ ✅ **완료** (11개 브랜드 13개 파일)
-6. ~~GPU 파이프라인 구현 + 계측 하네스~~ ✅ **완료** (ADR-0005)
-7. ~~하드웨어 GPU 성능 판정~~ ✅ **완료** — 게이트 3개 통과 ([phase0-benchmark.md](./phase0-benchmark.md))
-8. ~~**W6 기능 판정**~~ ✅ **완료** — [ADR-0006](../adr/ADR-0006-Phase-1-착수-판정.md) (조건부 Go)
-9. **Windows 실기 D3D12 측정** — Go 판정의 마지막 필수 조건 ([OWNER-ACTIONS #4](../OWNER-ACTIONS.md))
+Phase 1 주요 구현은 [roadmap_02](roadmap_02.md)에, 현재 다음 개발은
+[roadmap_03](roadmap_03.md)에 있다. C1은 통과 보고의 수치 증빙을 보완한다.
+60MP 실파일 최초 열기, Windows 전체 UI, 추가 GPU 하한, 손실 DNG, 지원 범위는
+[STATUS](../STATUS.md)와 [오너 조치](../OWNER-ACTIONS.md)에서 별도로 추적한다.

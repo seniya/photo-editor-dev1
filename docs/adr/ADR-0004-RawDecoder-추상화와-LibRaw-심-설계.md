@@ -4,6 +4,9 @@
 - **일자**: 2026-09-03
 - **관련 문서**: [project.md](../plan/project.md) §5 · [roadmap_01.md](../plan/roadmap_01.md) W2 · [ADR-0003](./ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) · [camera-matrix.md](../plan/camera-matrix.md)
 
+> **2026-09-05 적용 범위 정리**: 좁은 심·추출 경계는 유지한다. CFA 외 입력과 방향 처리는 이후 구현됐다. CR3의 H.265 설명은 당시 분류이며 코덱/추출 재확인 대상으로 추적한다. D6은 센서 캘리브레이션 확정 시점을 뜻하며 라이브러리용 기본 메타데이터를 읽을 때까지 센서 unpack을 강제하지 않는다.
+> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: [roadmap_03](../plan/roadmap_03.md).
+
 ---
 
 ## 1. 배경 (Context)
