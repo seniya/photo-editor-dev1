@@ -2,7 +2,7 @@
 
 > 검토일: 2026-09-05 · 기준 코드: `9522954` · 상태: **검토 의견 수용됨**
 > 아래 본문은 수용 전 검토 기록이다. 이후 채택한 방향은 ADR-0012, 현재 실행 계획은 roadmap_03.md에 반영했다. 본문의 미정·권고 표현은 검토 당시를 뜻한다.
-> 기준: [제품 목표](project.md), [01](roadmap_01.md), [02](roadmap_02.md), [03](roadmap_03.md)
+> 기준: [제품 목표](../product/project.md), [01](../roadmaps/roadmap_01.md), [02](../roadmaps/roadmap_02.md), [03](../roadmaps/roadmap_03.md)
 > 결정 제안: [ADR-0012](../adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md)
 
 ## 1. 판단

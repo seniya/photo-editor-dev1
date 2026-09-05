@@ -1,7 +1,7 @@
 # 하이라이트 디테일 — 측정과 진단
 
-> 최종 갱신: 2026-09-05 · 관련: [roadmap_02 §3.3](./roadmap_02.md) (B2) · [ADR-0007](../adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md) · 도구: `apps/highlightcheck`
-> 자매 문서: [demosaic-quality.md](./demosaic-quality.md) · [color-accuracy.md](./color-accuracy.md) — 같은 발상을 다른 축에 적용한 것
+> 최종 갱신: 2026-09-05 · 관련: [roadmap_02 §3.3](../roadmaps/roadmap_02.md) (B2) · [ADR-0007](../adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md) · 도구: `apps/highlightcheck`
+> 자매 문서: [demosaic-quality.md](demosaic-quality.md) · [color-accuracy.md](color-accuracy.md) — 같은 발상을 다른 축에 적용한 것
 
 > 적용 범위: 합성 중성 입력의 밝기 순서와 지정한 출력 조건을 검증했다. “렌더링 범위 문제”라는
 > 결론은 이 실험에 해당하며, 모든 실제 장면의 포화 채널 색 복원이 해결됐다는 뜻이 아니다.

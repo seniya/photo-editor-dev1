@@ -47,12 +47,12 @@
 
 | 목표 | 성공 기준 |
 |---|---|
-| 현상 품질 | 제조사 기준값 대비 유채색 평균 CIE76 ΔE*ab < 3을 목표로 검증. 중성·계조·장면별 화질은 별도 판정 ([색 기준](color-accuracy.md)) |
+| 현상 품질 | 제조사 기준값 대비 유채색 평균 CIE76 ΔE*ab < 3을 목표로 검증. 중성·계조·장면별 화질은 별도 판정 ([색 기준](../validation/color-accuracy.md)) |
 | 반응성 | Windows에서 입력→프리뷰 응답성을 검증. 엔진 p95 < 16ms와 전체 UI 프레임/입력 지연을 별도 계측 |
 | 최초 열기 | 60MP RAW 열기 < 1.5s 목표. 현재 근거는 50~51MP 코퍼스의 CLI 경로이며 60MP 실파일·Windows 화면 표시는 별도 검증 |
 | 대형 라이브러리 | Phase 2: 1만 장 질의 p95 < 100ms, UI 프레임 p95 < 16ms. 베타 확장: 5만 장 질의 p95 < 200ms·스크롤 60fps |
 | 낮은 진입장벽 | 신규 사용자가 임포트→보정→내보내기를 10분 내 튜토리얼 없이 완주 |
-| 데이터 주권 | 원본 보존, DB 저장·복구, XMP 병기·재구축. 타 도구와의 보정 의미/렌더 일치는 [지원 범위](xmp-compatibility.md)로 제한 |
+| 데이터 주권 | 원본 보존, DB 저장·복구, XMP 병기·재구축. 타 도구와의 보정 의미/렌더 일치는 [지원 범위](../design/xmp-compatibility.md)로 제한 |
 
 v1 완료 시나리오: **Windows에서 한 촬영분을 가져와 선별·보정하고 선택한 여러 장을
 내보낸다. 종료하거나 원본 디스크가 잠시 빠져도 저장된 작업을 이어간다.**
@@ -125,7 +125,7 @@ RAW 디코딩 → 블랙/화이트 레벨 → WB → 데모자이킹 → 색공�
 RAW 파일 → LibRaw(추출기 역할만) → RawFrame(중립 데이터 모델) → wgpu → 자체 현상 엔진
 ```
 
-> LibRaw 0.22.2는 채택했다. 지원 범위는 [카메라 매트릭스](camera-matrix.md)의 실제 코퍼스로 한정하며, 배포 고지·소스 제공·기존 법무 검토는 별도 미완료 과제다.
+> LibRaw 0.22.2는 채택했다. 지원 범위는 [카메라 매트릭스](../validation/camera-matrix.md)의 실제 코퍼스로 한정하며, 배포 고지·소스 제공·기존 법무 검토는 별도 미완료 과제다.
 
 ---
 
@@ -175,7 +175,7 @@ Phase 3에서는 WB 조절·확대/팬·히스토그램·자르기/수평·undo/
 - LibRaw를 **CDDL-1.0**으로 수령 — 정적 링크 + 독점 상용 배포 가능. 선택 컴포넌트(RawSpeed/demosaic packs/DNG SDK/GPR SDK/OpenMP/LCMS) 전부 비활성 (ADR-0003)
 - LibRaw는 **좁은 C ABI 심**을 통해서만 접근 — `dcraw_process()`가 심 헤더에 없어 호출 경로 자체가 존재하지 않는다 (ADR-0004)
 - GPU 현상은 오프스크린·타일 단위이며 studio가 같은 GPU 디바이스로 표시한다. 총 업로드·상주량은 타일 수와 센서 영역에도 의존한다
-- Phase 0 코퍼스 기준 엔진 p95 2.50ms·50~51MP 열기 약 0.87~0.97s·GPU 메모리 약 0.35GB를 기록했다. 측정 범위는 [성능 문서](phase0-benchmark.md), 최신 보정 경로는 [STATUS](../STATUS.md) 참고
+- Phase 0 코퍼스 기준 엔진 p95 2.50ms·50~51MP 열기 약 0.87~0.97s·GPU 메모리 약 0.35GB를 기록했다. 측정 범위는 [성능 문서](../validation/phase0-benchmark.md), 최신 보정 경로는 [STATUS](../STATUS.md) 참고
 - **과거 Phase 1 착수는 조건부 Go**였다(ADR-0006). 현재 주요 구현은 종료됐고 C1 수치 확보를 이월하며 Phase 2를 진행한다(ADR-0012)
 - 현상 비용은 출력 픽셀 수의 영향을 크게 받지만 CFA 종류·배율·보정·자원 관리에 따라 달라진다. Phase 0의 약 1.1ms/MP를 현재 전체 UI의 상수로 사용하지 않는다
 - Phase 2는 DB 정본 + XMP 동기화, 소량 작업 완주 후 1만 장 확장을 따른다 (ADR-0012)
@@ -187,8 +187,8 @@ Phase 3에서는 WB 조절·확대/팬·히스토그램·자르기/수평·undo/
 | ~~2~~ | ~~1차 개발 OS~~ | **확정** → Linux Mint 22.3 (Ubuntu 24.04 기반), 기준 머신 `BENCH-A` ([ADR-0001](../adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md)) |
 | 3 | 팀 구성 · 기간 · 예산 | 미확인 — **Phase 0 범위 밖.** 별도 트랙 (roadmap_01 W6) |
 | 4 | 수익 모델 | 영구 라이선스 권고, 확정 아님 — **Phase 0 범위 밖.** 별도 트랙 |
-| ~~5~~ | ~~RAW 디코더 최종 채택~~ | **확정 → LibRaw 0.22.2 채택** — 라이선스(CDDL-1.0, ADR-0003)·호환성([camera-matrix.md](./camera-matrix.md)) 검증 완료. 단 **Nikon HE 미지원**이 확인되어 지원 범위 공표 전 오너 대응 방침 결정 필요 |
-| 6 | 제품명 / 브랜딩 | 미확인 — **Phase 0 범위 밖.** 별도 트랙. ⚠️ **XMP 네임스페이스 URI가 여기에 묶여 있다** — 배포 후 변경에는 이전 URI 호환이 필요하므로 출시 전 확정 ([xmp-compatibility.md §3.1](./xmp-compatibility.md)) |
+| ~~5~~ | ~~RAW 디코더 최종 채택~~ | **확정 → LibRaw 0.22.2 채택** — 라이선스(CDDL-1.0, ADR-0003)·호환성([camera-matrix.md](../validation/camera-matrix.md)) 검증 완료. 단 **Nikon HE 미지원**이 확인되어 지원 범위 공표 전 오너 대응 방침 결정 필요 |
+| 6 | 제품명 / 브랜딩 | 미확인 — **Phase 0 범위 밖.** 별도 트랙. ⚠️ **XMP 네임스페이스 URI가 여기에 묶여 있다** — 배포 후 변경에는 이전 URI 호환이 필요하므로 출시 전 확정 ([xmp-compatibility.md §3.1](../design/xmp-compatibility.md)) |
 
 ---
 
@@ -198,7 +198,7 @@ Phase 3에서는 WB 조절·확대/팬·히스토그램·자르기/수평·undo/
 |---|---|
 | [문서 안내](../README.md) | 현재 사실·결정·역사 기록의 읽는 순서 |
 | [STATUS](../STATUS.md) | 구현 및 검증의 현재 사실 |
-| [로드맵 03](roadmap_03.md) | 다음 실행 계획과 완료 기준 |
-| [연구 과제](research-agenda.md) | 실패·보류·미검증 과제 |
+| [로드맵 03](../roadmaps/roadmap_03.md) | 다음 실행 계획과 완료 기준 |
+| [연구 과제](../research/research-agenda.md) | 실패·보류·미검증 과제 |
 | [오너 조치](../OWNER-ACTIONS.md) | Windows 테스트·하드웨어·외부 결정 |
-| [실행 안내](../RUN.md) | Windows 오너 테스트와 Linux 개발 명령 |
+| [실행 안내](../guides/run-studio.md) | Windows 오너 테스트와 Linux 개발 명령 |

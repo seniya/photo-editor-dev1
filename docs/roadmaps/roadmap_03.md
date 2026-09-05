@@ -1,7 +1,7 @@
 # Roadmap 03 — Phase 2: 라이브러리 (Library)
 
 > 작성: 2026-09-05 · 개정: 2026-09-05 · 상태: **계획 확정, 구현 미착수**
-> 상위: [project.md](project.md) · 선행: [roadmap_02.md](roadmap_02.md)
+> 상위: [project.md](../product/project.md) · 선행: [roadmap_02.md](roadmap_02.md)
 > 결정: [ADR-0012](../adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md)
 > 목표: **사진을 가져와 선별·현상·저장하고, 다시 실행해 이어서 작업한다. 이를 1만 장으로 확장한다.**
 
@@ -193,4 +193,4 @@ Windows 오너 테스트는 [OWNER-ACTIONS #10](../OWNER-ACTIONS.md#10-windows-�
 | 넓은 작업 색공간·그레이딩 | 연구 과제의 재검토 조건 충족 시 |
 
 색 정확도 E2c, Windows 표시 색 관리, 지원 카메라 확대는 별도 검증 축으로 진행한다.
-이들을 F1~F10 통과로 대체하지 않는다. 다음 단계와 출시까지의 목표는 [project.md §7](project.md)에 있다.
+이들을 F1~F10 통과로 대체하지 않는다. 다음 단계와 출시까지의 목표는 [project.md §7](../product/project.md)에 있다.

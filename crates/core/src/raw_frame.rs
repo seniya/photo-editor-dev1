@@ -123,7 +123,7 @@ impl BlackPattern {
     /// 이를 구별하면 소비자가 위치별 조회를 건너뛸 수 있다. 조회 자체는 싸 보이지만
     /// 데모자이킹이 출력 화소마다 이웃을 스무 번 넘게 읽고 그 표본마다 부르기 때문에
     /// 실측에서 렌더링이 1.5~1.7배 느려졌다
-    /// ([phase0-benchmark §5.4](../../../docs/plan/phase0-benchmark.md)).
+    /// ([phase0-benchmark §5.4](../../../docs/validation/phase0-benchmark.md)).
     ///
     /// 빈 패턴은 [`Self::new`]가 거부하므로 여기서 `None`이 되는 경우는 값이 실제로
     /// 다를 때뿐이다.

@@ -2,18 +2,47 @@
 
 > 최종 갱신: 2026-09-05 · 개발 Linux / 오너 테스트 Windows
 
+문서는 역할별로 분류한다. 제품 목표, 실행 계획, 설계 설명, 검증 근거를 각각 찾을 수
+있도록 구성했으며, 현재 상태와 오너 작업은 세션 진입점으로 최상위에 둔다.
+
+```text
+docs/
+├── README.md             문서 안내와 분류 규칙
+├── STATUS.md             지금의 구현·검증 상태
+├── OWNER-ACTIONS.md      오너가 처리할 작업
+├── product/              제품 목표·범위·성공 기준
+│   └── project.md
+├── roadmaps/             단계별 개발 계획과 진행 이력
+│   └── roadmap_01.md ~ roadmap_03.md
+├── design/               설계 원리·형식·호환성 설명
+│   ├── working-color-space.md
+│   └── xmp-compatibility.md
+├── adr/                  채택한 결정·대안·결과
+├── validation/           지원 범위·성능·색·화질 검증
+│   └── e3-visual-review.md 등
+├── guides/               실행·개발·테스트 절차
+│   └── run-studio.md
+├── research/             실패·보류 과제와 재개 조건
+│   └── research-agenda.md
+├── reviews/              날짜별 검토·점검 보고서
+├── legal/                라이선스·배포 고지
+├── state/                날짜_시간별 작업 기록과 다음 할 일
+└── images/               문서가 참조하는 이미지
+    └── e3/
+```
+
 세션을 시작할 때 [현재 기술 상태](STATUS.md)와 [오너 작업의 미완료 항목](OWNER-ACTIONS.md)을
 먼저 확인한다. 문서의 “계획 채택”, “구현 완료”, “검증 통과”는 서로 다른 상태다.
 
 | 알고 싶은 것 | 기준 문서 | 읽는 방식 |
 |---|---|---|
 | 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
-| 제품 목표와 완료 모습 | [project](plan/project.md) | 목표를 현재 구현으로 해석하지 않음 |
+| 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
 | 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_03](plan/roadmap_03.md) | 03-A 저장 계약 → 작은 사용 흐름 → 영속성 → 대량 확장 → 실패 복구 |
-| 이전 단계 진행 이력 | [roadmap_01](plan/roadmap_01.md), [roadmap_02](plan/roadmap_02.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
-| 실행·Windows 테스트 | [RUN](RUN.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
-| 실패·보류·재개 조건 | [research-agenda](plan/research-agenda.md) | 부정적 결과와 보류 이유를 보존 |
+| 다음 개발 순서 | [roadmap_03](roadmaps/roadmap_03.md) | 03-A 저장 계약 → 작은 사용 흐름 → 영속성 → 대량 확장 → 실패 복구 |
+| 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
+| 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
+| 실패·보류·재개 조건 | [research-agenda](research/research-agenda.md) | 부정적 결과와 보류 이유를 보존 |
 | 실제 지원과 측정 조건 | 아래 측정 문서 | 샘플·OS·파이프라인·측정 구간을 함께 확인 |
 | 배포 의무 준비 | [third-party-notices](legal/third-party-notices.md) | 아직 초안. 전체 배포 고지·법률 검토 완료가 아님 |
 | 특정 시점의 작업 내용 | `state/날짜_시간.md` | 당시 기록. 현재 사실을 찾는 첫 문서로 사용하지 않음 |
@@ -23,23 +52,39 @@
 저장하며 로드맵 03 구현은 미착수다. C1의 Windows 수치, E2c의 공식 기준값,
 Nikon HE의 제품 지원 정책은 여전히 미완료다.
 
-측정 문서는 다음과 같이 나뉜다.
+검증 근거와 관련 설계 문서는 다음과 같이 나뉜다.
 
 | 문서 | 근거의 범위 |
 |---|---|
-| [camera-matrix](plan/camera-matrix.md) | 코퍼스 13개 파일의 메타데이터·임베디드 프리뷰·센서 경로 |
-| [phase0-benchmark](plan/phase0-benchmark.md) | 날짜·조건별 GPU 현상·열기·메모리 측정 |
-| [open-time](plan/open-time.md) | CLI 디코딩·프리뷰 준비 경로. 전체 UI/임포트 시간과 별도 |
-| [color-accuracy](plan/color-accuracy.md) | 차트·설정별 E2a/b 기록, E2c 미판정 |
-| [demosaic-quality](plan/demosaic-quality.md) | 합성 입력의 알고리즘 비교와 한계 |
-| [E3 육안 판정](E3-육안-판정.md) | Fuji 한 샘플의 두 크롭을 본 오너 판정 |
-| [highlight-detail](plan/highlight-detail.md) | 합성 중성 입력의 밝기 순위와 하이라이트 여유 |
-| [working-color-space](plan/working-color-space.md) | 톤 단계 불변성, HSL 도입 후 sRGB 기준 유지 판단 |
-| [xmp-compatibility](plan/xmp-compatibility.md) | 현재 왕복 필드·파서·저장의 한계와 향후 보존 계약 |
+| [camera-matrix](validation/camera-matrix.md) | 코퍼스 13개 파일의 메타데이터·임베디드 프리뷰·센서 경로 |
+| [phase0-benchmark](validation/phase0-benchmark.md) | 날짜·조건별 GPU 현상·열기·메모리 측정 |
+| [open-time](validation/open-time.md) | CLI 디코딩·프리뷰 준비 경로. 전체 UI/임포트 시간과 별도 |
+| [color-accuracy](validation/color-accuracy.md) | 차트·설정별 E2a/b 기록, E2c 미판정 |
+| [demosaic-quality](validation/demosaic-quality.md) | 합성 입력의 알고리즘 비교와 한계 |
+| [E3 육안 판정](validation/e3-visual-review.md) | Fuji 한 샘플의 두 크롭을 본 오너 판정 |
+| [highlight-detail](validation/highlight-detail.md) | 합성 중성 입력의 밝기 순위와 하이라이트 여유 |
+| [working-color-space](design/working-color-space.md) | 톤 단계 불변성, HSL 도입 후 sRGB 기준 유지 판단 |
+| [xmp-compatibility](design/xmp-compatibility.md) | 현재 왕복 필드·파서·저장의 한계와 향후 보존 계약 |
 
 문서가 어긋나면 목표·결정·실제 구현·실험 시점을 먼저 구분한다. 현재 상태 설명이 코드와
 다르면 코드를 확인해 STATUS를 고치고, 결정을 바꾸는 일은 ADR에 남긴다. 날짜가 붙은
 실험 수치와 과거 `state/` 기록을 최신 값으로 덮어쓰지 않는다.
 
-[방향성 검토](plan/roadmap-review-20260905.md)는 수용 전 문제와 제안의 기록이다.
-수용 후 반영 내용과 남은 검증은 [2026-09-05 문서 정합성 점검](plan/documentation-audit-20260905.md)에 있다.
+[방향성 검토](reviews/20260905-roadmap-review.md)는 수용 전 문제와 제안의 기록이다.
+수용 후 반영 내용과 남은 검증은 [2026-09-05 문서 정합성 점검](reviews/20260905-documentation-audit.md)에 있다.
+
+새 문서를 추가할 때는 주된 목적에 따라 폴더를 고른다. `design/`은 동작 원리와 계약,
+`adr/`은 왜 그 결정을 내렸는지, `validation/`은 무엇을 어떻게 검증했는지를 기록한다.
+`research/`는 살아 있는 과제 목록이고 `reviews/`는 특정 날짜에 수행한 검토 결과다.
+
+파일명은 일반 문서에 영어 소문자와 하이픈을 사용한다. 로드맵의 `roadmap_XX.md`,
+기존 ADR의 번호·제목, 상태 기록의 `YYYYMMDD_HHMMSS.md`는 식별과 이력 유지를 위해
+계속 사용한다. 날짜별 검토 보고서는 `YYYYMMDD-topic.md`로 작성한다.
+ADR 번호와 로드맵 번호는 서로 다른 체계이므로 파일 이동으로 다시 매기지 않는다.
+
+문서 링크는 해당 파일 기준 상대 경로를 쓰고, 저장소에서 직접 실행하는 명령의 경로는
+저장소 루트 기준을 유지한다. 이동할 때는 이미지 링크·코드 주석·스크립트 안내·AGENTS.md도
+갱신한다. 과거 상태 기록의 판단과 수치는 보존하되 탐색용 경로 참조는 새 위치로 갱신한다.
+이전 커밋에서의 실제 파일 위치는 Git 이력으로 확인한다.
+
+분류 결정과 검토한 대안은 [ADR-0013](adr/ADR-0013-문서-분류와-경로-규칙.md)에 있다.

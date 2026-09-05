@@ -611,7 +611,7 @@ impl LibRawFile {
     ///
     /// `pr_raw_image()`가 NULL을 주는 경우 중 **처리 가능한** 경로다. 코퍼스에서
     /// Apple linear DNG가 4채널, Sigma Foveon이 3채널로 디코딩된다
-    /// ([camera-matrix.md §3.3](../../../docs/plan/camera-matrix.md)).
+    /// ([camera-matrix.md §3.3](../../../docs/validation/camera-matrix.md)).
     ///
     /// 처리할 수 없는 레이아웃이면 어떤 레이아웃이었는지 담아 오류를 낸다. **"미지원"과
     /// "별도 경로 필요"를 구분하는 것이 중요하다** — 전자는 포기이고 후자는 할 일이다.

@@ -1,6 +1,6 @@
 # 작업 색공간 — 지금은 필요하지 않다는 결론과 그 근거
 
-> 최종 갱신: 2026-09-05 · 관련: [roadmap_02 §3.3](./roadmap_02.md) (B3) · [ADR-0007](../adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md) · [color-accuracy.md](./color-accuracy.md)
+> 최종 갱신: 2026-09-05 · 관련: [roadmap_02 §3.3](../roadmaps/roadmap_02.md) (B3) · [ADR-0007](../adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md) · [color-accuracy.md](../validation/color-accuracy.md)
 
 ---
 

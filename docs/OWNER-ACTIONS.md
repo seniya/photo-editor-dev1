@@ -14,7 +14,7 @@
 | ~~[1](#1-nvidia-드라이버-복구)~~ | ~~NVIDIA 드라이버 복구~~ | ✅ **완료** (2026-09-03) | — 해소됨. 성능 게이트 3개 통과 |
 | [2](#2-libjpeg-개발-패키지-설치) | libjpeg 개발 패키지 설치 | 🟡 보통 | 손실 압축 DNG 검증 (W3 잔여) |
 | [3](#3-측정용-gpu-환경-확보) | 측정용 GPU 환경 확보 | 🟢 **하향** | 내장그래픽 하한 확인만 남음 (중급 GPU 측정 완료) |
-| ~~[E3](E3-육안-판정.md)~~ | ~~데모자이킹 육안 판정 (X-Trans)~~ | ✅ **통과** (2026-09-05) | — 해소됨. 오너 판정 "괜찮다" |
+| ~~[E3](validation/e3-visual-review.md)~~ | ~~데모자이킹 육안 판정 (X-Trans)~~ | ✅ **통과** (2026-09-05) | — 해소됨. 오너 판정 "괜찮다" |
 | [4](#4-windows-실기-측정-환경) | Windows D3D12 측정 기록 | 🟡 수치 확보 | C1: 통과 보고는 받았으나 백엔드·수치 증빙 미기록 |
 | [5](#5-libraw-소스-공개-호스팅) | LibRaw 소스 공개 호스팅 | 🟢 첫 배포 전 | CDDL 3.1 이행 |
 | [6](#6-상용-배포-전-변호사-검토) | 상용 배포 전 변호사 검토 | 🟢 상용 배포 전 | 상용 출시 |
@@ -37,7 +37,7 @@
 >
 > **당시 Linux 코퍼스 조건에서 세 지표를 판정했다.** 엔진 시간과 전체 UI 지연을
 > 구분하며, 아래 열기는 실제 50~51MP 파일의 값으로 60MP 실파일 검증은 남아 있다.
-> 결과는 [phase0-benchmark.md](./plan/phase0-benchmark.md)에 있다.
+> 결과는 [phase0-benchmark.md](validation/phase0-benchmark.md)에 있다.
 >
 > | 지표 | 목표 | 실측 (최악값) | 판정 |
 > |---|---|---|---|
@@ -77,7 +77,7 @@ nvidia-smi                                     # GPU / 드라이버 버전 확�
 vulkaninfo --summary | grep -i deviceName      # llvmpipe만 나오면 실패
 ```
 
-관련 문서: [ADR-0001 부록 A](./adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md), [ADR-0005](./adr/ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)
+관련 문서: [ADR-0001 부록 A](adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md), [ADR-0005](adr/ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)
 
 ---
 
@@ -89,7 +89,7 @@ vulkaninfo --summary | grep -i deviceName      # llvmpipe만 나오면 실패
 
 기록된 Linux autotools 설치본은 libjpeg 없이 빌드되어 있어(`capabilities=0x50`, zlib + X3F, `JPEG=off`) **손실 압축 DNG를 디코딩할 수 없다.** 이는 Phase 0 W3의 필수 검증 케이스 중 하나다.
 
-라이선스 문제는 없다 — libjpeg는 IJG/BSD 계열로 허용적이며, [ADR-0003 D5](./adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)에서 이미 "활성" 대상으로 승인했다. 단지 개발 머신에 패키지가 없었을 뿐이다.
+라이선스 문제는 없다 — libjpeg는 IJG/BSD 계열로 허용적이며, [ADR-0003 D5](adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)에서 이미 "활성" 대상으로 승인했다. 단지 개발 머신에 패키지가 없었을 뿐이다.
 
 ### 조치 방법
 
@@ -128,7 +128,7 @@ LibRaw 0.22.2-Release / capabilities=0x000000d0 / cameras=1274
 - W3의 "압축 DNG" 필수 케이스 검증
 - 손실 압축 DNG를 쓰는 카메라/앱 지원 범위 확정
 
-관련 문서: [camera-matrix.md §3.4](./plan/camera-matrix.md)
+관련 문서: [camera-matrix.md §3.4](validation/camera-matrix.md)
 
 ---
 
@@ -178,7 +178,7 @@ Remove-Item Env:\WGPU_BACKEND
 각 환경의 사양(CPU/GPU/RAM/OS/드라이버 버전)을 알려주면 `BENCH-B`, `BENCH-C`로 명명해
 문서에 고정한다.
 
-관련 문서: [ADR-0001 §2 D3](./adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md), [phase0-benchmark.md §10](./plan/phase0-benchmark.md)
+관련 문서: [ADR-0001 §2 D3](adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md), [phase0-benchmark.md §10](validation/phase0-benchmark.md)
 
 ---
 
@@ -204,7 +204,7 @@ Windows에는 Vulkan과 D3D12가 함께 있고 **자동 선택이 Vulkan을 잡�
 
 **RAW 파일은 필요하지 않다.** `--synthetic`으로 크기만 주면 합성 베이어 프레임을
 만들어 같은 경로를 태운다. 실제 파일과의 오차는 코퍼스 4종 대조에서 −1.1% ~ +9.6%이며,
-일부는 실제보다 약간 빠르고 일부는 느리다([phase0-benchmark §10](./plan/phase0-benchmark.md)).
+일부는 실제보다 약간 빠르고 일부는 느리다([phase0-benchmark §10](validation/phase0-benchmark.md)).
 코퍼스를 받아 두셨다면 실제 파일 경로를 대신 넣어도 된다.
 
 ```powershell
@@ -230,7 +230,7 @@ Remove-Item Env:\WGPU_BACKEND
 
 ### 왜 필요한가
 
-이 프로젝트는 **Linux에서 개발하고 Windows로 출시**한다([ADR-0001](./adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md)). 그래픽 백엔드가 개발 환경에서는 Vulkan, 출시 환경에서는 D3D12로 달라진다.
+이 프로젝트는 **Linux에서 개발하고 Windows로 출시**한다([ADR-0001](adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md)). 그래픽 백엔드가 개발 환경에서는 Vulkan, 출시 환경에서는 D3D12로 달라진다.
 
 wgpu가 둘을 추상화하지만 **백엔드별 동작·성능 편차는 실측 없이 알 수 없다.** 이것이 roadmap_01의 R3 리스크이며, ADR-0001 D4-4는 이렇게 정했다.
 
@@ -258,7 +258,7 @@ Windows 머신에서 벤치마크 스크립트를 실행하고 결과를 공유.
 
 ### 왜 필요한가
 
-LibRaw를 **CDDL-1.0** 조건으로 사용하기로 했고([ADR-0003](./adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)), 이 라이선스 제3.1조는 다음을 요구한다.
+LibRaw를 **CDDL-1.0** 조건으로 사용하기로 했고([ADR-0003](adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)), 이 라이선스 제3.1조는 다음을 요구한다.
 
 > 실행 형태로 배포한 Covered Software는 Source Code 형태로도 입수 가능해야 하며, 수령자에게 그 입수 방법을 알려야 한다.
 
@@ -289,7 +289,7 @@ SHA256: de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa
 
 첫 배포(베타 포함) 전. 지금 당장은 급하지 않다.
 
-관련 문서: [third-party-notices.md](./legal/third-party-notices.md)
+관련 문서: [third-party-notices.md](legal/third-party-notices.md)
 
 ---
 
@@ -299,7 +299,7 @@ SHA256: de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa
 
 ### 왜 필요한가
 
-[ADR-0003](./adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)은 CDDL-1.0 원문을 직접 읽고 내린 **엔지니어링 판단이며 법률 자문이 아니다.** 결론(정적 링크 + 독점 상용 배포 가능)은 조문 근거가 명확하지만, 상용 판매를 시작하기 전에는 전문가 확인을 받는 것이 옳다.
+[ADR-0003](adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)은 CDDL-1.0 원문을 직접 읽고 내린 **엔지니어링 판단이며 법률 자문이 아니다.** 결론(정적 링크 + 독점 상용 배포 가능)은 조문 근거가 명확하지만, 상용 판매를 시작하기 전에는 전문가 확인을 받는 것이 옳다.
 
 ### 검토받을 항목
 
@@ -310,7 +310,7 @@ SHA256: de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa
 | 보증 관련 문구 | LibRaw 측이 보증을 제공하는 것처럼 오인시키면 안 된다 (CDDL 3.4) |
 | 서드파티 고지의 완전성 | dcraw, DCB/FBDD, X3F, Adobe DNG SDK 표시 의무 |
 
-검토 요청 시 [ADR-0003](./adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)과 [third-party-notices.md](./legal/third-party-notices.md)를 함께 제출하면 사실관계 확인 시간을 줄일 수 있다.
+검토 요청 시 [ADR-0003](adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)과 [third-party-notices.md](legal/third-party-notices.md)를 함께 제출하면 사실관계 확인 시간을 줄일 수 있다.
 
 ### 시점
 
@@ -344,7 +344,7 @@ HE는 intoPIX사의 TicoRAW 기반으로 알려져 있어, 오픈소스 디코�
 
 ### 개발 측 준비 상태
 
-`RawDecoder` 트레이트 추상화([ADR-0004](./adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md))가 이미 있어 **여러 백엔드를 동시에 두는 것 자체는 가능**하다. 방침만 정해지면 구현할 수 있다.
+`RawDecoder` 트레이트 추상화([ADR-0004](adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md))가 이미 있어 **여러 백엔드를 동시에 두는 것 자체는 가능**하다. 방침만 정해지면 구현할 수 있다.
 
 ### 오너가 결정할 것
 
@@ -357,7 +357,7 @@ HE는 intoPIX사의 TicoRAW 기반으로 알려져 있어, 오픈소스 디코�
 원래 Phase 1 착수 때 결정할 항목이었으나 아직 미정이다. Nikon 지원 범위를 외부에
 공표하기 전에 정하며, 새 HE 디코더 도입을 라이브러리 개발 전체의 선행 조건으로 두지 않는다.
 
-관련 문서: [camera-matrix.md §3.1](./plan/camera-matrix.md), [roadmap_02.md §3.1](./plan/roadmap_02.md)
+관련 문서: [camera-matrix.md §3.1](validation/camera-matrix.md), [roadmap_02.md §3.1](roadmaps/roadmap_02.md)
 
 ---
 
@@ -383,7 +383,7 @@ Tauri가 필요한 구체적인 요구를 확인하고 도입을 결정할 때 �
 
 ### 왜 필요한가
 
-Phase 1의 관문은 색 정확도다([roadmap_02 §2](./plan/roadmap_02.md)). 그것을 측정하는
+Phase 1의 관문은 색 정확도다([roadmap_02 §2](roadmaps/roadmap_02.md)). 그것을 측정하는
 하네스(`apps/colorcheck`)는 만들어 두었고, 코퍼스의 Canon 5D Mark IV 촬영본에
 **Datacolor SpyderCHECKR** 차트가 담겨 있어 48개 패치를 모두 샘플링할 수 있다.
 
@@ -453,7 +453,7 @@ cargo run -p colorcheck --release -- "현상된.png" --chart assets/charts/canon
 확보하지 못하면 **E2c는 미판정으로 유지**한다. Phase 2 개발은 가능하지만 E2a/E2b만으로
 유채색 정확도 통과를 선언하지 않는다. 출시 주장의 범위는 별도로 판정한다.
 
-관련 문서: [roadmap_02 §2.1](./plan/roadmap_02.md)
+관련 문서: [roadmap_02 §2.1](roadmaps/roadmap_02.md)
 
 ---
 

@@ -1007,7 +1007,7 @@ fn highlight_desaturates_instead_of_shifting_hue() {
 ///
 /// 거리 가중 평균은 두 방향을 함께 섞으므로 이 경우에도 흐려진다. 실측에서 무채색
 /// 주파수 스윕의 PSNR이 15.4dB였는데 방향성 경로에서 **완전일치**가 되었다
-/// (docs/plan/demosaic-quality.md §6).
+/// (docs/validation/demosaic-quality.md §6).
 #[test]
 fn directional_demosaic_reconstructs_one_dimensional_pattern() {
     let Some(ctx) = context() else { return };

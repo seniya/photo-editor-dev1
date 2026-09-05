@@ -64,7 +64,7 @@ pub struct DevelopParams {
     /// 기본값을 1.0으로 두는 이유는 그것이 **색채측정적으로 옳은 상태**이기 때문이다.
     /// 18% 회색이 sRGB 중간 회색으로 정확히 가고, 그 이상의 곡선은 정확도가 아니라
     /// 제품의 "룩"에 대한 선택이다. 기본 룩은 별도로 측정해 정한다
-    /// (roadmap_02 B1, docs/plan/color-accuracy.md).
+    /// (roadmap_02 B1, docs/validation/color-accuracy.md).
     ///
     /// **주의**: 1.0이 톤 곡선을 항등으로 만들지만, 그것이 "출력이 이전과 같다"는 뜻은
     /// 아니다. 범위를 넘는 색을 색상을 유지한 채 되돌리는 처리(셰이더의 `fit_to_gamut`)는
@@ -455,7 +455,7 @@ impl DevelopTargets {
 /// 2x2는 네 칸 모두 511, Fujifilm X-T50의 6x6은 서른여섯 칸 모두 1020), 접지 않으면
 /// 데모자이킹이 표본마다 나머지 연산 두 번과 스토리지 읽기 한 번을 치른다. 실측에서
 /// 렌더링이 1.5~1.7배 느려졌다([phase0-benchmark
-/// §5.4](../../../docs/plan/phase0-benchmark.md)).
+/// §5.4](../../../docs/validation/phase0-benchmark.md)).
 ///
 /// 접을 때 쓸 스칼라 값은 [`effective_black_scalar`]가 정한다 — `global`을 쓰면
 /// 안 되는 이유가 거기 있다.

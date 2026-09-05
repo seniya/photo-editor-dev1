@@ -1,7 +1,7 @@
 # studio 실행과 오너 테스트
 
 > 최종 갱신: 2026-09-05 · 개발: **Linux** · 오너 테스트: **Windows / PowerShell**
-> 현재 범위: 단일 RAW 편집 UI · [현재 상태](STATUS.md) · [ADR-0011](adr/ADR-0011-최소-UI-스택-선택.md)
+> 현재 범위: 단일 RAW 편집 UI · [현재 상태](../STATUS.md) · [ADR-0011](../adr/ADR-0011-최소-UI-스택-선택.md)
 
 ## 1. Windows에서 실행하기
 
@@ -30,7 +30,7 @@ cargo run --release -p studio --features libraw -- "C:\사진\sample.ARW"
 ```
 
 코퍼스 파일은 Git에 포함되지 않는다. 필요하면 `scripts\fetch-corpus.ps1`로 받는다.
-다운로드가 실패했을 때의 기록과 대안은 [OWNER-ACTIONS](OWNER-ACTIONS.md)에 있다.
+다운로드가 실패했을 때의 기록과 대안은 [OWNER-ACTIONS](../OWNER-ACTIONS.md)에 있다.
 
 ## 2. 현재 할 수 있는 것
 
@@ -50,12 +50,12 @@ cargo run --release -p studio --features libraw -- "C:\사진\sample.ARW"
 현재 XMP 저장은 문서를 새로 생성해 덮어쓴다. 외부 도구의 알 수 없는 필드 보존,
 충돌 처리, 원자적 저장·복구는 아직 구현되지 않았다. 다음 사진에 사이드카가 없거나
 손상된 경우 이전 편집 값이 남을 가능성도 코드 검토에서 발견했다.
-[로드맵 03](plan/roadmap_03.md)의 저장·사진 전환 검증 대상으로 기록했다.
+[로드맵 03](../roadmaps/roadmap_03.md)의 저장·사진 전환 검증 대상으로 기록했다.
 DB 정본 + XMP 동기화는 채택한 **다음 구현 정책**이며 현재는 XMP만 사용한다.
 
 하이라이트 여유는 센서에 남아 있는 밝기 차이를 표시하는 기능이다. 예를 들어 노출을
 올린 뒤 여유를 늘려 차이를 확인할 수 있지만, 모든 장면에서 하늘색이나 소실된 채널을
-복원한다는 보장은 아니다. [실험 조건과 한계](plan/highlight-detail.md)를 참고한다.
+복원한다는 보장은 아니다. [실험 조건과 한계](../validation/highlight-detail.md)를 참고한다.
 
 아직 없는 주요 기능은 카탈로그·그리드, WB 조절 UI, 크롭·회전 UI, 확대 탐색,
 히스토그램, undo/redo, JPEG·일괄 내보내기, 로컬 보정·브러시다.
@@ -77,7 +77,7 @@ DB 정본 + XMP 동기화는 채택한 **다음 구현 정책**이며 현재는 
 CI의 `gpu-d3d12` 이름만으로 D3D12 강제를 보장할 수도 없다. 현재 설정은 GPU 존재를
 강제하며 백엔드 강제·로그 검증은 로드맵 03에서 보강한다.
 
-[카메라 매트릭스](plan/camera-matrix.md)는 실제 샘플별 지원 범위를 기록한다.
+[카메라 매트릭스](../validation/camera-matrix.md)는 실제 샘플별 지원 범위를 기록한다.
 LibRaw가 인식하는 모든 형식을 studio가 현상할 수 있다고 보장하지 않는다.
 Nikon Z8 HE 샘플은 메타데이터와 CLI 임베디드 프리뷰를 읽지만 센서 현상이 불가능해
 현재 studio에서는 편집할 수 없다. 같은 코퍼스의 Z8 무손실 압축 샘플은 현상된다.
@@ -95,7 +95,7 @@ cargo run -p studio --features libraw -- "/path/to/sample.ARW"
 
 스크립트는 `vendor/`에 빌드하므로 시스템 설치 권한이 필요 없다. C++ 컴파일러와
 스크립트가 요구하는 빌드 도구는 준비되어 있어야 한다. 한글이 □로 보이면 CJK 폰트를
-확인한다. Linux 패키지 설치가 필요하면 [오너 작업 목록](OWNER-ACTIONS.md)에 기록한다.
+확인한다. Linux 패키지 설치가 필요하면 [오너 작업 목록](../OWNER-ACTIONS.md)에 기록한다.
 Windows에서는 시스템 한글 폰트를 사용하며, 누락 시 시작 로그를 확인한다.
 
 고치면서 실행할 때는 `--release`를 생략할 수 있다. Linux의 과거 재빌드 측정은
@@ -109,7 +109,7 @@ Windows에서는 시스템 한글 폰트를 사용하며, 누락 시 시작 로�
 
 이는 OS 자체의 제약이 아니라 **빌드 경로의 차이**다. Linux 패키지를 설치해도 Windows
 구성은 바뀌지 않는다. 압축 DNG의 지원 범위와 배포 고지는 실제 산출물 기준으로 확인한다.
-[서드파티 고지](legal/third-party-notices.md)는 아직 초안이다.
+[서드파티 고지](../legal/third-party-notices.md)는 아직 초안이다.
 
 ## 5. 실행 문제 확인
 
@@ -127,4 +127,4 @@ Windows에서 Vulkan을 비교하려면 `$env:WGPU_BACKEND = "vulkan"`로 바꾸
 확인한다. 자동 선택으로 되돌리려면 `Remove-Item Env:\WGPU_BACKEND`를 실행한다.
 지정한 백엔드가 없으면 어댑터 선택이 실패할 수 있다.
 
-다음 오너 테스트의 단계별 항목은 [OWNER-ACTIONS #10](OWNER-ACTIONS.md#10-windows-단계별-오너-테스트)에 있다.
+다음 오너 테스트의 단계별 항목은 [OWNER-ACTIONS #10](../OWNER-ACTIONS.md#10-windows-단계별-오너-테스트)에 있다.

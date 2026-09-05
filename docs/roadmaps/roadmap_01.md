@@ -1,6 +1,6 @@
 # Roadmap 01 — Phase 0: 기반 검증 (Foundation Spike)
 
-> 작성일: 2026-09-02 · 최종 갱신: 2026-09-03 · 상위 문서: [project.md](./project.md) · 상태: **Phase 0 완료 — 조건부 Go ([ADR-0006](../adr/ADR-0006-Phase-1-착수-판정.md))**
+> 작성일: 2026-09-02 · 최종 갱신: 2026-09-03 · 상위 문서: [project.md](../product/project.md) · 상태: **Phase 0 완료 — 조건부 Go ([ADR-0006](../adr/ADR-0006-Phase-1-착수-판정.md))**
 > 대상 기간: 6주 (W1~W6) · 목적: **본 개발 착수 여부를 판단할 근거를 만든다**
 > 진행 상황: **W1~W6 종료 기록** — 당시 테스트 81개. 이후 구현·검증은 STATUS.md 참고.
 > 2026-09-03 오너가 NVIDIA 드라이버를 복구해 **하드웨어 GPU에서 성능 게이트 3개를 모두 통과**했고(최악 p95 2.50ms, 목표의 1/6), 기능 판정까지 마쳐 **조건부 Go**를 결정했다.
@@ -30,7 +30,7 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 | # | 완료 조건 | 검증 방법 |
 |---|---|---|
 | D1 | 60MP급 RAW 1장을 열어 GPU로 현상해 **파일로 출력**한다 | `develop` 실행 결과 PNG + 로그 (ADR-0005 D3) |
-| D2 | 노출 슬라이더 드래그 시 프리뷰 갱신 p95 < 16ms | ✅ **통과** — GTX 1070/Vulkan, 카메라 10종 최악 p95 **2.50ms** ([phase0-benchmark.md §3](./phase0-benchmark.md)) |
+| D2 | 노출 슬라이더 드래그 시 프리뷰 갱신 p95 < 16ms | ✅ **통과** — GTX 1070/Vulkan, 카메라 10종 최악 p95 **2.50ms** ([phase0-benchmark.md §3](../validation/phase0-benchmark.md)) |
 | D3 | 최소 5개 카메라 브랜드 RAW 디코딩 성공 | 테스트 코퍼스 자동 테스트 통과 |
 | D4 | LibRaw CDDL 배포 조건 확정 (문서화) | 라이선스 원문 인용 ADR |
 | D5 | Phase 1 착수 가부 결정 | ✅ **조건부 Go** → [ADR-0006](../adr/ADR-0006-Phase-1-착수-판정.md). 조건은 Windows 하드웨어 D3D12 성능 측정 하나 |
@@ -56,7 +56,7 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
 16.4~20.9ms)로 나왔다. 규명한 결과 원인은 아키텍처가 아니라 **프레임당 자원 재할당과
 타일별 동기화 왕복**이었고, 상주 자원 + 단일 제출로 고쳐 4~13배 빨라졌다. 셰이더는 한 줄도
 바꾸지 않았고 출력 PNG는 바이트 단위로 동일하다. 상세 규명 과정은
-[phase0-benchmark.md §4](./phase0-benchmark.md)에 있다.
+[phase0-benchmark.md §4](../validation/phase0-benchmark.md)에 있다.
 
 **측정 환경 주의**: 위 실측은 모두 **Linux/Vulkan**이다. 출시 타겟인 Windows/D3D12
 측정은 남아 있으며, [ADR-0001 D4-4](../adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md)에
@@ -123,12 +123,12 @@ Phase 0은 아래 5개가 모두 충족될 때 종료한다.
   - 확보: `./scripts/fetch-corpus.sh` · 체크섬: `assets/test-raw/manifest.toml`
 - [x] 각 파일에 대해 자동 회귀 테스트 작성 → `crates/raw/tests/corpus.rs` **15개 통과**
   - 코퍼스가 없으면 스스로 건너뛴다 (CI에서 "빨간 것이 정상"인 상태를 만들지 않기 위함)
-- [x] 결과를 **지원 카메라 매트릭스**로 문서화 → [camera-matrix.md](./camera-matrix.md)
+- [x] 결과를 **지원 카메라 매트릭스**로 문서화 → [camera-matrix.md](../validation/camera-matrix.md)
 - [x] Nikon HE 실패 원인 조사 — LibRaw가 압축을 디코딩하지 못함(태그 인식만). rawler에 실험적 지원 진행 중(dnglab #835)
 - [x] 압축 DNG 케이스 검증 — Leica·DJI 무손실 DNG 통과
 - [ ] **손실** 압축 DNG 검증 — `libjpeg-dev` 필요 ([OWNER-ACTIONS #2](../OWNER-ACTIONS.md#2-libjpeg-개발-패키지-설치))
 
-**산출물**: ~~`docs/plan/camera-matrix.md`~~ **완료**, ~~자동 테스트 스위트~~ **완료**
+**산출물**: ~~`docs/validation/camera-matrix.md`~~ **완료**, ~~자동 테스트 스위트~~ **완료**
 
 > ⚠️ RAW 샘플의 저작권·재배포 조건을 확인할 것. 저장소에 직접 커밋하지 말고 외부 경로 + 체크섬 관리 권장.
 
@@ -184,7 +184,7 @@ Panasonic RW2, OM ORF, Leica DNG, DJI DNG, Hasselblad 3FR). 실행 테스트 8�
 - [ ] 3종 이상 GPU에서 측정 — 중급(GTX 1070) 완료. 내장그래픽/고사양은 [OWNER-ACTIONS #3](../OWNER-ACTIONS.md)
 - [ ] **[필수] Windows 실기에서 D3D12 백엔드 측정** (ADR-0001 D4-4) — Go 판정 필수 조건
 
-**산출물**: [phase0-benchmark.md](./phase0-benchmark.md) (하드웨어 실측 + 게이트 판정 + 최적화 규명 과정), 계측 하네스
+**산출물**: [phase0-benchmark.md](../validation/phase0-benchmark.md) (하드웨어 실측 + 게이트 판정 + 최적화 규명 과정), 계측 하네스
 
 ---
 
@@ -205,7 +205,7 @@ Panasonic RW2, OM ORF, Leica DNG, DJI DNG, Hasselblad 3FR). 실행 테스트 8�
   - #1 플랫폼 확정 / #2 개발 OS / #5 RAW 디코더 최종 채택 → **Phase 0에서 확정**
   - #3 팀·예산 / #4 수익 모델 / #6 제품명 → Phase 0 범위 밖, 별도 트랙으로 명시
 - [x] **Go / No-Go 결정 ADR** 작성 (D5) → [ADR-0006](../adr/ADR-0006-Phase-1-착수-판정.md)
-- [x] Phase 1 상세 로드맵 초안 작성 → [roadmap_02.md](./roadmap_02.md) (Go 판정 후 확정 예정)
+- [x] Phase 1 상세 로드맵 초안 작성 → [roadmap_02.md](roadmap_02.md) (Go 판정 후 확정 예정)
 - [x] `docs/state/` 에 현재 상태 스냅샷 저장
 
 **산출물**: ~~ADR-0006(Phase 1 Go/No-Go)~~ **완료**, ~~roadmap_02.md 초안~~ **완료**(C1 해제 후 확정으로 승격), state 스냅샷
@@ -231,7 +231,7 @@ Panasonic RW2, OM ORF, Leica DNG, DJI DNG, Hasselblad 3FR). 실행 테스트 8�
 | # | 리스크 | 영향 | 대응 |
 |---|---|---|---|
 | ~~R1~~ | ~~LibRaw CDDL 조건이 상용 배포에 부적합으로 판명~~ | ~~치명~~ → **해소** | ADR-0003으로 검증 완료 — CDDL-1.0은 파일 단위 카피레프트여서 정적 링크 + 독점 배포 가능. 잔여 과제는 소스 호스팅·고지 이행과 배포 전 변호사 검토 |
-| R2 | CR3 / Nikon HE 등 최신 포맷 미지원 | **높음 (현실화)** | **Nikon HE/HE* 디코딩 불가 확인** — LibRaw가 압축을 못 푼다(태그 인식만). CR3 샘플은 센서 디코딩 가능. 당시 H.265로 분류했으나 현재 코덱·추출 재확인 대상이며 CLI 폴백은 구현됨. 선택지와 대응은 [camera-matrix.md §3](./camera-matrix.md) |
+| R2 | CR3 / Nikon HE 등 최신 포맷 미지원 | **높음 (현실화)** | **Nikon HE/HE* 디코딩 불가 확인** — LibRaw가 압축을 못 푼다(태그 인식만). CR3 샘플은 센서 디코딩 가능. 당시 H.265로 분류했으나 현재 코덱·추출 재확인 대상이며 CLI 폴백은 구현됨. 선택지와 대응은 [camera-matrix.md §3](../validation/camera-matrix.md) |
 | R10 | 빌드 구성 실수로 라이선스 오염 (RawSpeed v1/v3=LGPL, DNGSDK/GPRSDK 활성화) | 중간 → **통제됨** | `scripts/build-libraw.sh`가 빌드 후 `LibRaw::capabilities()`를 검사해 위반 시 빌드 실패. 추가로 단위 테스트(`no_license_forbidden_components_are_linked`)와 CI 잡(`libraw-backend`)이 이중으로 검증 |
 | R11 | Nikon HE 미지원으로 Z8/Z9 사용자층 이탈 | **높음** | Phase 1 착수 시 대응 방침 결정. 선택지: 미지원 명시 / rawler 실험적 지원 채택(단 LGPL-2.1 재검토 필요) / TicoRAW 상용 라이선스 |
 | R3 | wgpu 백엔드별 동작·성능 편차 (Metal vs D3D12 vs Vulkan) | **높음↑** | 개발은 Linux/Vulkan, 출시는 Windows/D3D12로 불일치(ADR-0001). W1부터 CI에 Windows 포함, W5에 실기 D3D12 측정 필수화. Metal은 Phase 0 범위 외 공백으로 명시 |

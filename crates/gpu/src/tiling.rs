@@ -179,7 +179,7 @@ pub enum DemosaicKind {
 ///
 /// 비율은 GTX 1070 / Vulkan에서 코퍼스 12개를 재어 얻었고, 각 조합의 **가장 비싼**
 /// 파일을 기준으로 삼아 예측이 낙관적이지 않게 했다. 근거 표는
-/// [phase0-benchmark §5.4](../../../docs/plan/phase0-benchmark.md)에 있다.
+/// [phase0-benchmark §5.4](../../../docs/validation/phase0-benchmark.md)에 있다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RenderCost {
     kind: DemosaicKind,
@@ -281,7 +281,7 @@ impl RenderCost {
 ///
 /// 실측에서 배율 2는 12.52MP를 12.3ms에, 배율 3은 그보다 작은 5.57MP를 15.7ms에
 /// 그렸다 — **큰 쪽이 더 빠르다**([phase0-benchmark
-/// §5.1](../../../docs/plan/phase0-benchmark.md)).
+/// §5.1](../../../docs/validation/phase0-benchmark.md)).
 ///
 /// # 목표보다 크게 그려도 된다
 ///

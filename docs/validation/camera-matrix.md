@@ -1,7 +1,7 @@
 # 카메라 호환성 매트릭스
 
 > 최종 갱신: 2026-09-05 · 디코더: **LibRaw 0.22.2** (CDDL-1.0, `capabilities=0x50` — zlib + X3F)
-> 관련: [roadmap_01.md](./roadmap_01.md) W3 · [ADR-0003](../adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) · [ADR-0004](../adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md)
+> 관련: [roadmap_01.md](../roadmaps/roadmap_01.md) W3 · [ADR-0003](../adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) · [ADR-0004](../adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md)
 
 이 문서는 **실제 코퍼스에서 확인한 범위**를 기록한다. 한 파일의 성공을 같은 브랜드·
 카메라의 모든 압축 방식이나 제품 전체의 화질 보증으로 확대하지 않는다. 아래 실측은
@@ -95,7 +95,7 @@ linear DNG는 색은 맞는데 방향이 적용되지 않았다(§3.5, 해결).
 
 > **2026-09-04 CLI 확인**: 향후 그리드에 사용할 수 있는 프리뷰 경로를 확인했다. 임베디드
 > JPEG 프리뷰가 온전해(1620x1080) `develop --preview`로 정상 출력된다
-> ([open-time.md §5.3](./open-time.md)). 회귀 테스트로 고정했다 — 센서를 못 읽는 파일도
+> ([open-time.md §5.3](open-time.md)). 회귀 테스트로 고정했다 — 센서를 못 읽는 파일도
 > 프리뷰는 나와야 한다.
 
 **당시 조사 배경(재조사 필요)**: HE/HE*는 intoPIX의 TicoRAW 기반으로 알려져 있으며, 오픈소스 디코더 전반이

@@ -18,7 +18,7 @@ die() { printf '\033[1;31m오류: %s\033[0m\n' "$*" >&2; exit 1; }
 # 파일명|원격 경로|기대 SHA256
 #
 # 목록은 roadmap_01 W3의 필수 난이도 케이스를 덮도록 골랐다. 각 항목이 왜 필요한지는
-# docs/plan/camera-matrix.md 에 적혀 있다.
+# docs/validation/camera-matrix.md 에 적혀 있다.
 readonly SAMPLES=(
   # 구형 CR2 경로 — CR3와 다른 디코더를 탄다
   "Canon_5D_Mark_IV.CR2|Canon/EOS%205D%20Mark%20IV/B13A0729.CR2|85bfec149261ffbae90797e45caae5e204e1e61ac62b92783925b5ee0f267d76"

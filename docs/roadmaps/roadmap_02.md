@@ -1,6 +1,6 @@
 # Roadmap 02 — Phase 1: 현상 엔진 (Develop Engine)
 
-> 작성일: 2026-09-03 · 상위 문서: [project.md](./project.md) · 선행: [roadmap_01.md](./roadmap_01.md)
+> 작성일: 2026-09-03 · 상위 문서: [project.md](../product/project.md) · 선행: [roadmap_01.md](roadmap_01.md)
 > 초기 기간 추정: 10주 (W7~W16, 확정 납기 아님) · 목표: **RAW 한 장을 열어 보정하고 내보내는 전 과정을 완주한다**
 > 상태: **주요 구현 종료 — E2c 유채색 판정·C1 수치 증빙 이월**
 > 현재 계획은 ADR-0012에 따라 roadmap_03으로 이어진다. §3~5는 누적 구현·실험 기록으로,
@@ -26,18 +26,18 @@ Phase 0은 계획한 검증 외에 **예상하지 못한 사실들**을 드러�
 
 | 출처 | 사실 | Phase 1에서의 처리 |
 |---|---|---|
-| [camera-matrix.md §3.1](./camera-matrix.md) | **Nikon HE/HE* 디코딩 불가** — LibRaw가 압축을 풀지 못한다 | 당초 W7 예정이었으나 오너 미결정으로 이월 (§3.1) |
-| [camera-matrix.md §3.2](./camera-matrix.md) | R5 Mark II 샘플 프리뷰가 현행 JPEG 경로에서 사용 불가 — 추출/코덱 판정 재확인 | 프리뷰 생성 경로 (§3.4). 완결은 Phase 2 |
-| [camera-matrix.md §3.3](./camera-matrix.md) | linear DNG는 4채널로 디코딩 — CFA 경로를 못 탄다 | 비CFA 입력 경로 (§3.5) |
-| [camera-matrix.md §3.4](./camera-matrix.md) | libjpeg 미포함으로 손실 압축 DNG 미검증 | 오너 #2 및 Windows 빌드 구성 검증으로 이월 |
+| [camera-matrix.md §3.1](../validation/camera-matrix.md) | **Nikon HE/HE* 디코딩 불가** — LibRaw가 압축을 풀지 못한다 | 당초 W7 예정이었으나 오너 미결정으로 이월 (§3.1) |
+| [camera-matrix.md §3.2](../validation/camera-matrix.md) | R5 Mark II 샘플 프리뷰가 현행 JPEG 경로에서 사용 불가 — 추출/코덱 판정 재확인 | 프리뷰 생성 경로 (§3.4). 완결은 Phase 2 |
+| [camera-matrix.md §3.3](../validation/camera-matrix.md) | linear DNG는 4채널로 디코딩 — CFA 경로를 못 탄다 | 비CFA 입력 경로 (§3.5) |
+| [camera-matrix.md §3.4](../validation/camera-matrix.md) | libjpeg 미포함으로 손실 압축 DNG 미검증 | 오너 #2 및 Windows 빌드 구성 검증으로 이월 |
 | [ADR-0004 §4.1](../adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md) | 캘리브레이션은 `unpack()` 이후 확정 | 반영됨. Fujifilm은 6x6 블랙 패턴 1020으로 확인 |
 | [ADR-0004 §5](../adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md) | 센서 버퍼를 한 번 복사한다 (60MP ≈ 120MB) | 별도 CPU 타일 사본 제거 (§3.6). LibRaw→RawFrame 복사는 유지 |
 | roadmap_01 W4 | 데모자이킹이 거리 가중 색 평균 수준 | **고품질 알고리즘이 Phase 1의 핵심** (§3.2) |
 | [ADR-0005 §4.5](../adr/ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md) | **하이라이트 클리핑이 마젠타를 만든다** — 여러 이미지의 밝은 영역에서 관측 | 하이라이트 복원 (§3.3) |
 | [ADR-0005 §4.6](../adr/ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md) | 1/6 Preview에 센서 87MB를 업로드 — 축소 사본 미사용 | 성능에 직결. §3.6 |
 | [ADR-0005 D3](../adr/ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md) | 창 통합(Tauri + wgpu 서피스)이 미검증 | egui UI 구현 (§3.8). Tauri는 필요성 확인 시 재검토 |
-| [phase0-benchmark.md §3·§8](./phase0-benchmark.md) | X-Trans가 다른 카메라보다 40% 느리다 | X-Trans 전용 경로 (§3.2) |
-| [phase0-benchmark.md §3·§8](./phase0-benchmark.md) | Sony α1 언팩에 903ms — "열기 <1.5s" 목표에 직결 | 디코딩 최적화 검토 |
+| [phase0-benchmark.md §3·§8](../validation/phase0-benchmark.md) | X-Trans가 다른 카메라보다 40% 느리다 | X-Trans 전용 경로 (§3.2) |
+| [phase0-benchmark.md §3·§8](../validation/phase0-benchmark.md) | Sony α1 언팩에 903ms — "열기 <1.5s" 목표에 직결 | 디코딩 최적화 검토 |
 
 ---
 
@@ -49,8 +49,8 @@ Phase 0은 계획한 검증 외에 **예상하지 못한 사실들**을 드러�
 |---|---|---|
 | E1 | RAW 열기 → 보정 → 내보내기를 UI에서 완주 | ✅ **충족** — `apps/studio`. XTEST로 시나리오를 실제 조작해 확인 ([ADR-0011 §7](../adr/ADR-0011-최소-UI-스택-선택.md)) |
 | E2 | 제조사 기준값 대비 유채색 평균 **ΔE*ab < 3** 목표 | E2a/b 및 하네스 충족, **E2c 판정은 이월**. §2.1 참고 |
-| E3 | 선정 크롭의 데모자이킹 육안 판정 | ✅ **충족** (2026-09-05) — 오너가 Fujifilm X-T50 X-Trans 100% 크롭을 보고 판정. 지붕 기와(위색)와 잔가지(해상력·번짐) 두 구조를 대조했다 ([E3-육안-판정.md](../E3-육안-판정.md)) |
-| E4 | 편집 명세가 **XMP 사이드카로 왕복** | ✅ **충족** — 초기 단위 테스트 14개(현재 15개) + 실제 파일 왕복에서 현상 결과 바이트 일치 ([xmp-compatibility.md §5](./xmp-compatibility.md)) |
+| E3 | 선정 크롭의 데모자이킹 육안 판정 | ✅ **충족** (2026-09-05) — 오너가 Fujifilm X-T50 X-Trans 100% 크롭을 보고 판정. 지붕 기와(위색)와 잔가지(해상력·번짐) 두 구조를 대조했다 ([e3-visual-review.md](../validation/e3-visual-review.md)) |
+| E4 | 편집 명세가 **XMP 사이드카로 왕복** | ✅ **충족** — 초기 단위 테스트 14개(현재 15개) + 실제 파일 왕복에서 현상 결과 바이트 일치 ([xmp-compatibility.md §5](../design/xmp-compatibility.md)) |
 | E5 | GPU 현상 p95 < 16ms를 **전체 보정 파이프라인에서** 유지 (전체 UI 제외) | ✅ **충족** (2026-09-05) — HSL·레벨을 포함한 전체 경로에서 4K 목표 코퍼스 12/12, **최대 14.34ms** |
 | E6 | 5개 브랜드 RAW가 **현상까지** 완주 | ✅ 11개 브랜드·12개 파일 현상 기록. Nikon HE 제외 |
 
@@ -78,7 +78,7 @@ E2는 출시 품질의 핵심 관문으로 유지한다. 라이브러리 개발�
 
 **E2a·E2b는 지금 판정 가능한 중성·계조 기준이다.** 실사에서 벗어나면 코드뿐 아니라
 조명·차트·표본 추출 조건도 확인한다. 이 두 지표만으로 전체 색 정확도나 특정 단계의
-결함을 확정하지 않는다([색 측정의 한계](color-accuracy.md)).
+결함을 확정하지 않는다([색 측정의 한계](../validation/color-accuracy.md)).
 
 E2c는 기준값이 필요하다. 코퍼스의 차트는 **Datacolor SpyderCHECKR**이며 제조사가
 해당 모델의 패치별 공식 기준값과 출처를 확보해야 한다. **기준값을 추측해서 넣지 않는다** — 틀린 기준값으로 측정하면
@@ -95,7 +95,7 @@ Phase 1 **주요 구현 종료**는 E2a·E2b 통과 + E2c 하네스 확보로 �
 
 ### 3.1 Nikon HE 대응 방침 확정 — **오너 조치 대기** ([#7](../OWNER-ACTIONS.md))
 
-Phase 0이 남긴 가장 큰 제품 리스크(R11)다. 선택지는 [camera-matrix.md §3.1](./camera-matrix.md)에 정리되어 있다.
+Phase 0이 남긴 가장 큰 제품 리스크(R11)다. 선택지는 [camera-matrix.md §3.1](../validation/camera-matrix.md)에 정리되어 있다.
 
 | 안 | 요약 | 판단에 필요한 것 |
 |---|---|---|
@@ -122,7 +122,7 @@ Phase 0의 bilinear를 버리고 상용 수준 알고리즘을 구현한다. `pr
 
 ✅ **측정 하네스 완료** — `apps/qualitycheck`. 합성 정답을 CFA로 모자이크해 파이프라인이
 얼마나 되살리는지 잰다. 실제 사진에는 정답이 없어 측정 자체가 불가능하므로 순서를
-뒤집은 것이다. 방법과 기준선은 [demosaic-quality.md](./demosaic-quality.md)에 있다.
+뒤집은 것이다. 방법과 기준선은 [demosaic-quality.md](../validation/demosaic-quality.md)에 있다.
 
 기준선이 말해 주는 것은 **개선의 여지가 전부 경계에 있다**는 점이다. 사선 경계에서
 경계 오차 76.6 대 평탄 오차 0.41로 **180배 차이**가 난다. 거리 가중 평균이 방향을
@@ -140,11 +140,11 @@ Phase 0의 bilinear를 버리고 상용 수준 알고리즘을 구현한다. `pr
 >
 > 나머지 절반은 실재한다. X-Trans 모자이크에는 앨리어싱을 **감지할 정보가 남아 있고
 > 베이어에는 없다** — 베이어에서는 각 채널이 상수를 보므로 모자이크가 진짜 균일
-> 마젠타 장면과 한 비트도 다르지 않다([demosaic-quality §11](./demosaic-quality.md)).
+> 마젠타 장면과 한 비트도 다르지 않다([demosaic-quality §11](../validation/demosaic-quality.md)).
 
 > 알고리즘 선택 시 **라이선스를 반드시 확인**한다. darktable/RawTherapee 구현은 GPL이므로 참조 구현으로 삼을 수 없다. 논문 기반으로 자체 구현하거나 허용적 라이선스 구현을 찾아야 한다. ADR-0003의 판단이 무의미해지는 것을 막는다.
 
-**산출물**: ~~ADR-0009~~ **완료** — [베이어 방향성 데모자이킹](../adr/ADR-0009-베이어-방향성-데모자이킹.md), [화질 비교 리포트](./demosaic-quality.md)
+**산출물**: ~~ADR-0009~~ **완료** — [베이어 방향성 데모자이킹](../adr/ADR-0009-베이어-방향성-데모자이킹.md), [화질 비교 리포트](../validation/demosaic-quality.md)
 
 ### 3.3 색 관리와 톤 파이프라인 — **E2의 관문**
 
@@ -157,14 +157,14 @@ Phase 0의 bilinear를 버리고 상용 수준 알고리즘을 구현한다. `pr
   분위수가 정확히 1020이고 미달 화소가 456개(0.001%)뿐이다. 보고된 `global`이 0인 것은
   6x6 패턴(전부 1020)이 그것을 대신하기 때문이며 우리 코드는 이미 패턴을 쓴다.
   코퍼스 12개 중 11개가 같은 방식으로 통과했고(DJI는 위치별 패턴이라 진단 제외),
-  Foveon만 층별 바닥이 달라 걸렸다([camera-matrix §3.3](./camera-matrix.md))
+  Foveon만 층별 바닥이 달라 걸렸다([camera-matrix §3.3](../validation/camera-matrix.md))
 
 ΔE 측정 하네스를 먼저 만든다. 측정할 수 없으면 개선했는지 알 수 없다.
 
 #### 진행 상황 (2026-09-03)
 
 - ✅ **측정 하네스** — `apps/colorcheck` + `photo-core::color`. 방법과 기준선은
-  [color-accuracy.md](./color-accuracy.md)에 있다
+  [color-accuracy.md](../validation/color-accuracy.md)에 있다
 - ✅ **톤 곡선** — 색상을 보존하는 휘도 전용 곡선. 중간 회색을 축으로 한 로그 기울기와
   확장 Reinhard 어깨로 구성하며, 대비 1.0에서 항등이다
   ([ADR-0007](../adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md))
@@ -172,7 +172,7 @@ Phase 0의 bilinear를 버리고 상용 수준 알고리즘을 구현한다. `pr
   마젠타 비율이 Nikon Z 8에서 65.5% → 0.1%로 떨어졌다
 - ✅ **하이라이트 디테일 복원** — 측정 수단(`apps/highlightcheck`)과 능력
   (`highlight_headroom`)을 만들었다. **복원 문제가 아니라 렌더링 범위 문제**였다 —
-  정보는 이미 파이프라인을 통과하고 있었다 ([highlight-detail.md](./highlight-detail.md)).
+  정보는 이미 파이프라인을 통과하고 있었다 ([highlight-detail.md](../validation/highlight-detail.md)).
   기본값을 켤지는 아래 "기본 룩"과 함께 정한다
 - ⏸ **기본 룩(기본 대비값 + 하이라이트 여유 기본값)** — 유채색 기준값 확보 후 측정으로
   정한다 (ADR-0007 D5). 켜면 모든 사진의 룩이 바뀌고 화질·색 하네스의 기준선이
@@ -217,7 +217,7 @@ Canon CR3처럼 임베디드 JPEG을 쓸 수 없는 파일을 위해 **센서 �
 
 부수 발견 둘. 센서 디코딩이 불가한 **Nikon HE도 프리뷰는 나오고**, **Foveon은 임베디드
 프리뷰의 색이 우리 현상보다 정확했다**(우리 쪽 적색이 죽어 있었다). 자세한 내용은
-[open-time.md §5.3](./open-time.md)에 있다.
+[open-time.md §5.3](../validation/open-time.md)에 있다.
 
 > 두 번째 발견이 그대로 결함 진단의 기준이 되었다. 같은 파일의 두 렌더를 나란히
 > 놓을 수 있어 "우리 쪽이 틀렸다"를 단정할 수 있었고, 2026-09-04에 원인(비어 있는
@@ -252,7 +252,7 @@ linear DNG(4채널)와 Foveon(3채널)을 데모자이킹을 건너뛰고 처리
 > 촬영 시 WB가 `[0, 1, 0, 0]`이라 우리가 중성으로 되돌렸는데, 층 감도가 3배까지
 > 다르므로 **중성 승수가 곧 잘못된 색**이었다. LibRaw의 `pre_mul`로 넘어가게 하니
 > B/R이 27.07에서 0.93이 되어 카메라 렌더링(0.98)과 일치했다
-> ([camera-matrix §3.3](./camera-matrix.md)).
+> ([camera-matrix §3.3](../validation/camera-matrix.md)).
 >
 > 아래 문단은 오진 기록으로 남긴다. **"층 값을 그대로 넣으면 적색이 음수가 된다"는
 > 관찰은 맞았지만 원인 귀속이 틀렸다** — 음수의 원인은 행렬이 아니라 층 감도가
@@ -297,7 +297,7 @@ Apple linear DNG를 현상했더니 지평선이 세로로 누워 나왔다. 원
 ### 3.7 XMP 사이드카 — ✅ 완료 (2026-09-03)
 
 - 편집 명세 ↔ XMP 직렬화. `project.md`의 "언제든 이 제품을 떠날 수 있다"는 약속의 실체다
-- Lightroom이 쓰는 `crs:` 네임스페이스와의 호환 범위를 결정했다 → [xmp-compatibility.md](./xmp-compatibility.md)
+- Lightroom이 쓰는 `crs:` 네임스페이스와의 호환 범위를 결정했다 → [xmp-compatibility.md](../design/xmp-compatibility.md)
 - 카탈로그 DB는 Phase 2이므로, 이 단계에서는 XMP가 유일한 영속 저장소다
 
 핵심 판단은 **의미가 다른 값을 같은 태그에 쓰지 않는다**는 것이다. 노출은 EV 단위라
@@ -312,7 +312,7 @@ Adobe와 의미가 같아 양쪽에 기록하지만, 대비는 로그 공간 기
 **E4를 닫았다.** 실제 파일 왕복에서 현상 결과가 바이트 단위로 같다.
 
 ⚠️ 네임스페이스 URI가 **개발용 임시값**이다. 파일 호환성의 약속이라 배포 후에는 바꿀 수
-없으므로 제품명 확정 시 함께 정해야 한다([xmp-compatibility.md §3.1](./xmp-compatibility.md)).
+없으므로 제품명 확정 시 함께 정해야 한다([xmp-compatibility.md §3.1](../design/xmp-compatibility.md)).
 
 ### 3.8 최소 UI — 구현됨
 
@@ -340,23 +340,23 @@ Adobe와 의미가 같아 양쪽에 기록하지만, 대비는 로그 공간 기
 
 | 단계 | 주제 | 산출물 | 왜 이 순서인가 |
 |---|---|---|---|
-| ~~**A1**~~ ✅ | **색 측정 하네스** | `photo-core::color`, `apps/colorcheck`, 차트 스펙, [기준선 리포트](./color-accuracy.md) | **측정할 수 없으면 개선했는지 알 수 없다**(P2). E2의 관문이므로 가장 먼저 |
-| ~~A2~~ ✅ | 화질(데모자이킹) 비교 하네스 | `apps/qualitycheck`, 합성 패턴 5종, [기준선 리포트](./demosaic-quality.md) | 같은 이유. E3의 관문 |
+| ~~**A1**~~ ✅ | **색 측정 하네스** | `photo-core::color`, `apps/colorcheck`, 차트 스펙, [기준선 리포트](../validation/color-accuracy.md) | **측정할 수 없으면 개선했는지 알 수 없다**(P2). E2의 관문이므로 가장 먼저 |
+| ~~A2~~ ✅ | 화질(데모자이킹) 비교 하네스 | `apps/qualitycheck`, 합성 패턴 5종, [기준선 리포트](../validation/demosaic-quality.md) | 같은 이유. E3의 관문 |
 | ~~**B1**~~ ✅ | 톤 커브 | 색상 보존 톤 곡선 + 대비 파라미터 ([ADR-0007](../adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md)) | 현재 출력이 전반적으로 어둡고 대비가 낮다. 가장 눈에 띄는 결함 |
-| ~~B2~~ ✅ | 하이라이트 | **색 완료**(마젠타 65.5% → 0.06%) + **디테일 측정·능력 완료** ([highlight-detail.md](./highlight-detail.md)). 기본값 결정만 남았다 | 디테일은 복원 문제가 아니라 **렌더링 범위 문제**였다 — 정보는 이미 통과하고 있었다 |
-| ~~B3~~ ✅ | 색공간 정비 | **색역 압축 완료** + **작업 색공간은 현재 항등임을 증명** ([working-color-space.md](./working-color-space.md)) | 톤 단계가 `rgb·g(Y)` 형태라 원색 집합을 바꾸는 선형 변환이 상쇄된다. per-channel 연산이 들어오면 다시 열린다 |
+| ~~B2~~ ✅ | 하이라이트 | **색 완료**(마젠타 65.5% → 0.06%) + **디테일 측정·능력 완료** ([highlight-detail.md](../validation/highlight-detail.md)). 기본값 결정만 남았다 | 디테일은 복원 문제가 아니라 **렌더링 범위 문제**였다 — 정보는 이미 통과하고 있었다 |
+| ~~B3~~ ✅ | 색공간 정비 | **색역 압축 완료** + **작업 색공간은 현재 항등임을 증명** ([working-color-space.md](../design/working-color-space.md)) | 톤 단계가 `rgb·g(Y)` 형태라 원색 집합을 바꾸는 선형 변환이 상쇄된다. per-channel 연산이 들어오면 다시 열린다 |
 | ~~C1~~ ✅ | 데모자이킹 라이선스 조사 | [ADR-0009 §2](../adr/ADR-0009-베이어-방향성-데모자이킹.md) | 결론: **참조하지 않아도 되는 방법을 쓴다.** 신호 처리 원리에서 직접 유도했다 |
 | ~~C2~~ ✅ | 베이어 방향성 데모자이킹 | [ADR-0009](../adr/ADR-0009-베이어-방향성-데모자이킹.md), 경계 오차 8.7배 감소 | 화질의 절반 |
-| ~~A3~~ ✅ | **해상력(MTF) 지표** | 기울어진 경계법, 이론값(0.603) 대조 검증 ([demosaic-quality.md §4.3](./demosaic-quality.md)) | C3의 전제 조건이었다. X-Trans가 해상력의 **76.7%**를 잃는 것을 정량화했다 |
+| ~~A3~~ ✅ | **해상력(MTF) 지표** | 기울어진 경계법, 이론값(0.603) 대조 검증 ([demosaic-quality.md §4.3](../validation/demosaic-quality.md)) | C3의 전제 조건이었다. X-Trans가 해상력의 **76.7%**를 잃는 것을 정량화했다 |
 | ~~C3~~ ✅ | **X-Trans 전용 경로** | 라그랑주 4탭 녹색 + 색차 보간 + 앨리어싱 감쇠, **MTF50 0.148 → 0.384** ([ADR-0010](../adr/ADR-0010-X-Trans-전용-데모자이킹.md)) | 해상력 손실 76.7% → 39.5%. 나이키스트 위색은 기준선보다 나쁘며 그것은 별도 항목이다 |
-| C4 | 나이키스트 인공물 억제 | **베이어는 원리적으로 불가능**함을 증명. X-Trans는 감쇠로 위색 75.3 → 32.2 ([demosaic-quality §11](./demosaic-quality.md)) | 표에 정식으로 올린다. 절반은 닫혔고(불가능) 절반은 방법이 정해졌다 — §4.5 |
+| C4 | 나이키스트 인공물 억제 | **베이어는 원리적으로 불가능**함을 증명. X-Trans는 감쇠로 위색 75.3 → 32.2 ([demosaic-quality §11](../validation/demosaic-quality.md)) | 표에 정식으로 올린다. 절반은 닫혔고(불가능) 절반은 방법이 정해졌다 — §4.5 |
 | D1 | 축소 센서 사본 재사용 | 프리뷰 업로드 87MB → 수 MB | **뒤로 미룬다 — §4.4 참고.** D4 이후 전제가 더 약해졌다: 업로드가 열기 시간의 **1%**이고 메모리는 목표의 1/6이다 |
 | ~~D2~~ ✅ | 비CFA 입력 경로 | 다채널 업로드·셰이더 경로, 센서 완주 10/13 → **12/13** | 코퍼스 13개 중 2개가 열기 자체가 막혀 있었다 |
-| ~~D5~~ ✅ | 이미지 방향 적용 | `pr_flip()` → `Orientation` → 결과 픽셀 적용 | D2 작업 중 발견한 결함. 파이프라인이 아니라 **표시 단계**에 넣었다 ([camera-matrix §3.5](./camera-matrix.md)) |
-| ~~D6~~ ✅ | **임베디드 프리뷰 선표시** | `preview_for_width` + 축소 JPEG 디코딩, **8~74배 빠름** ([open-time.md](./open-time.md)) | 실측 병목이 CPU 디코딩(87~90%)이었다. 표에 없던 항목을 정식으로 올린다 |
-| ~~D3~~ ✅ | 센서 기반 프리뷰 생성 | 원본 자동 선택(`--preview`), **코퍼스 13/13 프리뷰 확보** ([open-time.md §5](./open-time.md)) | 속도가 아니라 커버리지 대책이었다 |
-| ~~D4~~ ✅ | **무복사 업로드** | `write_texture` 부분 사각형 직결 + 큐 워밍업 겹치기, 업로드 **8~16배 빠름** ([open-time.md §1.1](./open-time.md)) | 업로드가 열기 시간의 10% → **1%**. 부수적으로 **C3의 비용 상한 조건을 닫았다** — §4.3 |
-| ~~E1~~ ✅ | XMP 사이드카 | `photo-core::xmp`, [호환 범위 문서](./xmp-compatibility.md), 실제 파일 왕복 | Phase 1 완료 조건 **E4를 닫았다** |
+| ~~D5~~ ✅ | 이미지 방향 적용 | `pr_flip()` → `Orientation` → 결과 픽셀 적용 | D2 작업 중 발견한 결함. 파이프라인이 아니라 **표시 단계**에 넣었다 ([camera-matrix §3.5](../validation/camera-matrix.md)) |
+| ~~D6~~ ✅ | **임베디드 프리뷰 선표시** | `preview_for_width` + 축소 JPEG 디코딩, **8~74배 빠름** ([open-time.md](../validation/open-time.md)) | 실측 병목이 CPU 디코딩(87~90%)이었다. 표에 없던 항목을 정식으로 올린다 |
+| ~~D3~~ ✅ | 센서 기반 프리뷰 생성 | 원본 자동 선택(`--preview`), **코퍼스 13/13 프리뷰 확보** ([open-time.md §5](../validation/open-time.md)) | 속도가 아니라 커버리지 대책이었다 |
+| ~~D4~~ ✅ | **무복사 업로드** | `write_texture` 부분 사각형 직결 + 큐 워밍업 겹치기, 업로드 **8~16배 빠름** ([open-time.md §1.1](../validation/open-time.md)) | 업로드가 열기 시간의 10% → **1%**. 부수적으로 **C3의 비용 상한 조건을 닫았다** — §4.3 |
+| ~~E1~~ ✅ | XMP 사이드카 | `photo-core::xmp`, [호환 범위 문서](../design/xmp-compatibility.md), 실제 파일 왕복 | Phase 1 완료 조건 **E4를 닫았다** |
 | ~~F1~~ ✅ | `apps/spike` 폐기 | 제거 완료 | R6 해소 — 제품 코드에 스며든 부분이 없었다 |
 | ~~G1~~ ✅ | **최소 UI** | `apps/studio` — egui + winit + wgpu. 열기→보정→내보내기 완주 ([ADR-0011](../adr/ADR-0011-최소-UI-스택-선택.md)) | **완료 조건 E1을 닫았다.** Tauri가 아니어도 되는 것이 확인되어 오너 조치 #8을 기다리지 않았다 |
 
@@ -402,7 +402,7 @@ X-Trans는 격자가 불규칙해 그 지름길이 없다. 반경 2 안을 훑�
    베이어(0.651)의 4분의 1이고 경계가 4.4배 번지는 것이 정량화되었다 —
    **C3의 목표가 숫자로 정해졌다**
 2. ~~**비용 상한 확정**~~ ✅ **완료** (2026-09-04). D4가 업로드를 정리하면서 현상
-   비용을 등급별로 재게 되었고([phase0-benchmark §5.4](./phase0-benchmark.md)),
+   비용을 등급별로 재게 되었고([phase0-benchmark §5.4](../validation/phase0-benchmark.md)),
    그 값에서 상한이 나온다
 
 **C3의 읽기 횟수 상한은 프리뷰 배율에 따라 화소당 38~138회다.**
@@ -427,7 +427,7 @@ X-Trans는 격자가 불규칙해 그 지름길이 없다. 반경 2 안을 훑�
 
 1. **홀수 배율 벌칙이 X-Trans에는 없다** — 거리 가중 경로는 자리별로 분기하지 않는다.
    배율 1~6이 1.06~1.29ms/MP로 평탄하다
-   ([phase0-benchmark §5.4](./phase0-benchmark.md))
+   ([phase0-benchmark §5.4](../validation/phase0-benchmark.md))
 2. **균일 블랙 레벨 패턴을 접었다** — X-T50의 6x6 패턴은 서른여섯 칸이 모두 1020으로
    위치 정보가 없었다. 접으니 배율 2가 17.92 → 10.51ms가 되었다
 
@@ -445,7 +445,7 @@ X-Trans는 격자가 불규칙해 그 지름길이 없다. 반경 2 안을 훑�
 
 **메모리**: 하드웨어 실측에서 GPU 메모리 피크가 약 0.35GB였다(전체 해상도 내보내기,
 가장 무거운 경우). 목표가 2GB이므로 **1/6 수준**이며 프리뷰만 쓰면 0.1GB다
-([phase0-benchmark.md §7](./phase0-benchmark.md)). 낭비는 사실이지만 예산을 위협하지
+([phase0-benchmark.md §7](../validation/phase0-benchmark.md)). 낭비는 사실이지만 예산을 위협하지
 않는다.
 
 **시간**: 열기 경로를 분해해 보니 업로드는 **10% 수준**이다.
@@ -463,7 +463,7 @@ X-Trans는 격자가 불규칙해 그 지름길이 없다. 반경 2 안을 훑�
 훑어야 하므로 실제 이득은 그보다 작았다.
 
 **D4 이후 이 근거는 더 강해졌다.** 사본을 만들지 않는 방법으로 업로드를 이미 1%까지
-줄였으므로(§D4 행, [open-time.md §1.1](./open-time.md)) D1이 되돌려 줄 시간은
+줄였으므로(§D4 행, [open-time.md §1.1](../validation/open-time.md)) D1이 되돌려 줄 시간은
 사실상 없다.
 
 **품질 위험도 있다.** 축소 사본은 데모자이킹의 입력을 바꾼다. 현재는 전체 해상도
@@ -474,7 +474,7 @@ X-Trans는 격자가 불규칙해 그 지름길이 없다. 반경 2 안을 훑�
 
 > **이 지적은 반쯤 뒤집혔다** (2026-09-04). 짝수 제약이 비용이라고 적었는데, 측정해
 > 보니 짝수 배율이 홀수보다 화소당 **약 3배 싸다**
-> ([phase0-benchmark §5.1](./phase0-benchmark.md)). 같은 이유(짝수면 모든 출력 화소가
+> ([phase0-benchmark §5.1](../validation/phase0-benchmark.md)). 같은 이유(짝수면 모든 출력 화소가
 > 같은 CFA 자리에 떨어진다)가 D1에서는 정확성의 제약이지만 렌더링에서는 성능의 이점이다.
 >
 > "프리뷰가 필요보다 작아진다"도 해결됐다. 화면에 올릴 때 블릿이 크기를 맞추므로
@@ -510,7 +510,7 @@ X-Trans는 격자가 불규칙해 그 지름길이 없다. 반경 2 안을 훑�
 모든 사진의 룩이 바뀌고 화질·색 하네스의 기준선이 무효가 되므로, 켜는 판단을 분리해
 기준선 재작성과 함께 계획한다. 측정상 최적값은 1.41(0.5스톱)이다.
 
-자세한 내용은 [highlight-detail.md](./highlight-detail.md)에 있다.
+자세한 내용은 [highlight-detail.md](../validation/highlight-detail.md)에 있다.
 
 ### 4.7 B3(작업 색공간)은 지금 넣으면 항등이다
 
@@ -534,7 +534,7 @@ X-Trans는 격자가 불규칙해 그 지름길이 없다. 반경 2 안을 훑�
 
 **E2c와의 관계도 정리했다.** 로드맵은 B3을 E2c의 전제로 적었지만, 결과가 바뀌지 않으므로
 전제가 아니다 — 기준값이 확보되면 지금 파이프라인 그대로 판정할 수 있다. 자세한 내용은
-[working-color-space.md](./working-color-space.md)에 있다.
+[working-color-space.md](../design/working-color-space.md)에 있다.
 
 ### 4.5 C4(나이키스트 억제)의 절반은 불가능하고 절반은 방법이 정해졌다
 
@@ -554,7 +554,7 @@ X-Trans는 격자가 불규칙해 그 지름길이 없다. 반경 2 안을 훑�
 패리티를 보존한다). 그 쌍의 차이가 감지의 근거다.
 
 C3의 감쇠 장치가 위색 평균을 75.3에서 32.2로 줄였고, 남은 것의 정체와 다음 방법도
-확인했다([demosaic-quality §11.4](./demosaic-quality.md)). 구현하지 않은 이유는
+확인했다([demosaic-quality §11.4](../validation/demosaic-quality.md)). 구현하지 않은 이유는
 **6x6의 두 행·두 열에 인접 녹색 쌍이 없어** 그 자리에서 감쇠가 얼룩지기 때문이다.
 균일한 위색보다 얼룩진 위색이 더 거슬릴 수 있으므로 이웃에서 판정을 끌어오는 설계가
 함께 필요하다.
@@ -577,7 +577,7 @@ C3의 감쇠 장치가 위색 평균을 75.3에서 32.2로 줄였고, 남은 것
 | SpyderCHECKR 공식 기준값 | **E2c 판정** | [#9](../OWNER-ACTIONS.md) |
 
 이전의 UI 대기는 egui 구현으로 해소됐다. 남은 오너 검증과 개발 과제는
-[OWNER-ACTIONS](../OWNER-ACTIONS.md) 및 [research-agenda](research-agenda.md)의 현재 목록을 따른다.
+[OWNER-ACTIONS](../OWNER-ACTIONS.md) 및 [research-agenda](../research/research-agenda.md)의 현재 목록을 따른다.
 
 ---
 

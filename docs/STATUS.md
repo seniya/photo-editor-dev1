@@ -1,10 +1,12 @@
 # 기술 현황 (STATUS)
 
 > 기준일: 2026-09-05 · 브랜치 `dev`
-> 상위: [project.md](./plan/project.md) · 결정 기록: [docs/adr/](./adr/) · 오너 조치: [OWNER-ACTIONS.md](./OWNER-ACTIONS.md)
+> 상위: [project.md](product/project.md) · 결정 기록: [docs/adr/](adr) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 이 문서 하나만 읽으면 **지금 무엇이 서 있고 무엇이 열려 있는지** 알 수 있게 하는 것이
-목적이다. 세부 근거는 각 절에서 원 문서로 연결한다.
+목적이다. 세부 근거는 각 절에서 원 문서로 연결한다. 문서는 역할별 폴더로 정리했으며
+제품 목표는 `product/`, 다음 계획은 `roadmaps/`, 검증 근거는 `validation/`에 있다.
+전체 구조와 파일명 규칙은 [문서 안내](README.md)를 따른다.
 
 `docs/state/`의 시점별 스냅숏과 역할이 다르다. 그쪽은 **그때의 기록**이고 이 문서는
 **지금의 사실**이다. 사실이 바뀌면 이 문서를 고친다.
@@ -52,13 +54,13 @@ Linux 개발 환경의 테스트 통과와 Windows 오너 테스트 완료는 �
 
 | 못 하는 것 | 원인 | 다룬 곳 |
 |---|---|---|
-| Nikon Z8/Z9 **High Efficiency** 센서 현상 | 코퍼스 Z8 HE는 메타·JPEG 프리뷰만 가능, 센서 디코딩 불가 | [camera-matrix §3.1](./plan/camera-matrix.md), [OWNER-ACTIONS #7](./OWNER-ACTIONS.md) |
-| Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](./plan/camera-matrix.md) |
-| 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](./OWNER-ACTIONS.md) |
-| 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | [OWNER-ACTIONS #9](./OWNER-ACTIONS.md) |
-| 사진 여러 장 관리 | 아직 만들지 않았다 — Phase 2 | [roadmap_03.md](./plan/roadmap_03.md) |
+| Nikon Z8/Z9 **High Efficiency** 센서 현상 | 코퍼스 Z8 HE는 메타·JPEG 프리뷰만 가능, 센서 디코딩 불가 | [camera-matrix §3.1](validation/camera-matrix.md), [OWNER-ACTIONS #7](OWNER-ACTIONS.md) |
+| Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
+| 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
+| 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | [OWNER-ACTIONS #9](OWNER-ACTIONS.md) |
+| 사진 여러 장 관리 | 아직 만들지 않았다 — Phase 2 | [roadmap_03.md](roadmaps/roadmap_03.md) |
 | 로컬 보정 (브러시·그라디언트) | Phase 3 | |
-| 색 그레이딩, 곡선 UI | 의도적으로 미루었다 | [research-agenda.md](./plan/research-agenda.md) |
+| 색 그레이딩, 곡선 UI | 의도적으로 미루었다 | [research-agenda.md](research/research-agenda.md) |
 
 ---
 
@@ -118,7 +120,7 @@ CPU→GPU 전송 전체가 사라졌다는 뜻은 아니다.
 
 ### 3.1 성능 — Linux 코퍼스의 엔진·열기·메모리 기록
 
-측정 환경: GTX 1070 / Vulkan / Linux Mint 22.3. 근거: [phase0-benchmark.md](./plan/phase0-benchmark.md)
+측정 환경: GTX 1070 / Vulkan / Linux Mint 22.3. 근거: [phase0-benchmark.md](validation/phase0-benchmark.md)
 
 | 지표 | 목표 | 측정 조건별 기록 | 판정 |
 |---|---|---|---|
@@ -128,7 +130,7 @@ CPU→GPU 전송 전체가 사라졌다는 뜻은 아니다.
 | GPU 메모리 피크 | < 2GB | **0.35GB** | ✅ |
 
 Windows/D3D12 측정은 **통과 보고를 받았으나 수치가 아직 문서에 없다**
-([OWNER-ACTIONS #4](./OWNER-ACTIONS.md)).
+([OWNER-ACTIONS #4](OWNER-ACTIONS.md)).
 
 `develop --bench`는 파라미터 갱신부터 GPU 완료 대기까지를 측정한다. 실제 입력·UI
 합성·화면 표시 전체 지연은 이 수치에 포함되지 않는다. 현재 CI의 `gpu-d3d12` 잡은
@@ -139,13 +141,13 @@ GPU 존재만 강제하며 백엔드는 자동 선택을 허용하므로, Dx12 �
 
 1. **홀수 축소 배율이 3배 느리다.** 홀수 배율에서는 CFA 패리티가 픽셀마다 번갈아
    바뀌어 워프 안의 분기가 갈라진다. 베이어에만 있는 현상이고 X-Trans에는 없다
-   (X-Trans의 균일 루프에는 사이트별 분기가 없다). → [§5.1](./plan/phase0-benchmark.md)
+   (X-Trans의 균일 루프에는 사이트별 분기가 없다). → [§5.1](validation/phase0-benchmark.md)
 2. **2D 블랙 패턴 조회가 1.65배 비싸다.** 그런데 대부분의 카메라는 패턴이 균일해서
-   스칼라로 접을 수 있었다. → [§5.4](./plan/phase0-benchmark.md)
+   스칼라로 접을 수 있었다. → [§5.4](validation/phase0-benchmark.md)
 
 ### 3.2 색 — E2a·E2b 통과, E2c 대기
 
-근거: [color-accuracy.md](./plan/color-accuracy.md)
+근거: [color-accuracy.md](validation/color-accuracy.md)
 
 | 기준 | 목표 | 실측 | 판정 |
 |---|---|---|---|
@@ -162,7 +164,7 @@ E2c는 **기준값을 추측해 넣지 않는다.** 틀린 기준값으로 재�
 
 ### 3.3 화질 — 데모자이킹
 
-근거: [demosaic-quality.md](./plan/demosaic-quality.md), [E3-육안-판정.md](./E3-육안-판정.md)
+근거: [demosaic-quality.md](validation/demosaic-quality.md), [e3-visual-review.md](validation/e3-visual-review.md)
 
 | 경로 | 경계 폭 | 정답 | 비고 |
 |---|---|---|---|
@@ -174,7 +176,7 @@ X-Trans는 수치상 베이어보다 무르지만 **육안 판정(E3)을 통과�
 
 ### 3.4 카메라 호환성 — 11개 브랜드 13개 파일
 
-근거: [camera-matrix.md](./plan/camera-matrix.md). 회귀 테스트가 코퍼스를 매번 검증한다.
+근거: [camera-matrix.md](validation/camera-matrix.md). 회귀 테스트가 코퍼스를 매번 검증한다.
 
 코퍼스 13/13 파일에서 메타데이터, 12/13에서 센서 현상, CLI 프리뷰 경로에서 13/13
 프리뷰를 얻었다. 프리뷰는 임베디드 11/센서 폴백 2다. 라이브러리 UI 구현 완료를 뜻하지
@@ -207,17 +209,18 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 
 | # | 결정 | 한 줄 |
 |---|---|---|
-| [0001](./adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) | 개발 OS와 출시 타겟 | Linux에서 개발하고 Windows로 출시. 불일치는 CI 매트릭스와 실기 측정으로 통제 |
-| [0002](./adr/ADR-0002-저장소-및-크레이트-구조.md) | 크레이트 구조 | core는 GPU를 모르고 raw는 LibRaw를 가둔다 |
-| [0003](./adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) | LibRaw 라이선스 | CDDL-1.0 수령 → 정적 링크 + 독점 상용 배포 가능. 금지 컴포넌트는 **매크로를 정의하지 않아** 켜질 수 없다 |
-| [0004](./adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md) | 디코더 추상화 | 좁은 C ABI 심. `dcraw_process()`가 헤더에 없어 호출 경로가 존재하지 않는다 |
-| [0005](./adr/ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md) | 헤드리스 개발 | 창 없이 오프스크린 + 타일 단위. GPU가 없던 기간을 이것으로 건넜다 |
-| [0006](./adr/ADR-0006-Phase-1-착수-판정.md) | Phase 1 착수 | 조건부 Go. 조건 C1 = Windows D3D12 측정 |
-| [0007](./adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md) | 톤·색역 | 확장 Reinhard. H=1에서 대수적으로 항등 |
-| [0009](./adr/ADR-0009-베이어-방향성-데모자이킹.md) | 베이어 데모자이킹 | 방향 적응. 경계 폭 3.41 → 0.78px |
-| [0010](./adr/ADR-0010-X-Trans-전용-데모자이킹.md) | X-Trans | 전용 경로. 베이어 커널을 재사용할 수 없다 |
-| [0011](./adr/ADR-0011-최소-UI-스택-선택.md) | UI 스택 | egui + wgpu. 우리 GPU 디바이스를 공유해 CPU 왕복이 없다 |
-| [0012](./adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md) | Phase 2 진행과 저장·검증 | 채택. DB 정본 + XMP 동기화, 소량 완주 후 대량 확장, 단계별 Windows 오너 검증 |
+| [0001](adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) | 개발 OS와 출시 타겟 | Linux에서 개발하고 Windows로 출시. 불일치는 CI 매트릭스와 실기 측정으로 통제 |
+| [0002](adr/ADR-0002-저장소-및-크레이트-구조.md) | 크레이트 구조 | core는 GPU를 모르고 raw는 LibRaw를 가둔다 |
+| [0003](adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) | LibRaw 라이선스 | CDDL-1.0 수령 → 정적 링크 + 독점 상용 배포 가능. 금지 컴포넌트는 **매크로를 정의하지 않아** 켜질 수 없다 |
+| [0004](adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md) | 디코더 추상화 | 좁은 C ABI 심. `dcraw_process()`가 헤더에 없어 호출 경로가 존재하지 않는다 |
+| [0005](adr/ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md) | 헤드리스 개발 | 창 없이 오프스크린 + 타일 단위. GPU가 없던 기간을 이것으로 건넜다 |
+| [0006](adr/ADR-0006-Phase-1-착수-판정.md) | Phase 1 착수 | 조건부 Go. 조건 C1 = Windows D3D12 측정 |
+| [0007](adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md) | 톤·색역 | 확장 Reinhard. H=1에서 대수적으로 항등 |
+| [0009](adr/ADR-0009-베이어-방향성-데모자이킹.md) | 베이어 데모자이킹 | 방향 적응. 경계 폭 3.41 → 0.78px |
+| [0010](adr/ADR-0010-X-Trans-전용-데모자이킹.md) | X-Trans | 전용 경로. 베이어 커널을 재사용할 수 없다 |
+| [0011](adr/ADR-0011-최소-UI-스택-선택.md) | UI 스택 | egui + wgpu. 우리 GPU 디바이스를 공유해 CPU 왕복이 없다 |
+| [0012](adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md) | Phase 2 진행과 저장·검증 | 채택. DB 정본 + XMP 동기화, 소량 완주 후 대량 확장, 단계별 Windows 오너 검증 |
+| [0013](adr/ADR-0013-문서-분류와-경로-규칙.md) | 문서 분류·경로 | 목표·로드맵·설계·검증·가이드·연구·검토 분리, 기존 ADR/상태 식별자 유지 |
 
 ADR-0008은 결번이다.
 
@@ -225,7 +228,7 @@ ADR-0008은 결번이다.
 
 ## 5. 열려 있는 것
 
-### 5.1 오너 조치 — [OWNER-ACTIONS.md](./OWNER-ACTIONS.md)
+### 5.1 오너 조치 — [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 | # | 항목 | 상태 |
 |---|---|---|
@@ -247,25 +250,25 @@ ADR-0008은 결번이다.
 ### 5.3 미결정 (제품)
 
 제품명·브랜딩이 미정이며 여기에 **XMP 네임스페이스 URI가 묶여 있다.** 배포 후에는
-호환성 이행 없이 바꿀 수 없으므로 출시 전 확정이 필요하다([xmp-compatibility.md §3.1](./plan/xmp-compatibility.md)).
+호환성 이행 없이 바꿀 수 없으므로 출시 전 확정이 필요하다([xmp-compatibility.md §3.1](design/xmp-compatibility.md)).
 
 ### 5.4 채택한 다음 설계와 현재 구현의 차이
 
-[ADR-0012](./adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md)는 **Accepted**다.
-[로드맵 03](./plan/roadmap_03.md)은 DB 정본 + XMP 동기화, 03-A~E 순서와 F1~F10으로
+[ADR-0012](adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md)는 **Accepted**다.
+[로드맵 03](roadmaps/roadmap_03.md)은 DB 정본 + XMP 동기화, 03-A~E 순서와 F1~F10으로
 개정했다. 저장·복구 세부 계약과 예산은 03-A의 산출물이며 아직 구현하지 않았다.
 
 현재 코드는 **XMP만 영속 저장**한다. 저장 시 문서 전체를 덮어쓰므로 외부 속성 보존이
 없고, 사진 전환 시 보정값 유지 가능성은 재현 확인 대상이다. Windows 표시 색 관리와
 UI 전체 지연 검증도 미완료다. E3는 기록된 Fujifilm 크롭의 오너 판정 범위로 유지한다.
-문서 역할과 현재 기준은 [문서 안내](./README.md), 정합성 수정 내역은
-[점검 보고서](./plan/documentation-audit-20260905.md)를 참고한다.
+문서 역할과 현재 기준은 [문서 안내](README.md), 정합성 수정 내역은
+[점검 보고서](reviews/20260905-documentation-audit.md)를 참고한다.
 
 ---
 
 ## 6. 재현 방법
 
-아래는 **Linux 개발 검증** 명령이다. Windows 오너 실행 절차는 [RUN](RUN.md)에 있다.
+아래는 **Linux 개발 검증** 명령이다. Windows 오너 실행 절차는 [RUN](guides/run-studio.md)에 있다.
 
 ```bash
 # 빌드 전제 — LibRaw를 vendor/ 아래에 빌드한다
@@ -293,7 +296,7 @@ cargo run --release -p studio --features libraw
 빌드되어야 하며, 실제로 이 규칙을 어긴 커밋을 CI가 잡은 적이 있다.
 
 Windows에서 백엔드를 고르려면 `$env:WGPU_BACKEND = "dx12"`. 자세한 사항은
-[RUN.md](./RUN.md).
+[run-studio.md](guides/run-studio.md).
 
 ---
 
@@ -316,7 +319,7 @@ Windows에서 백엔드를 고르려면 `$env:WGPU_BACKEND = "dx12"`. 자세한 
 
 측정 방법에 대한 교훈도 하나 있다. **합성 데이터로 성능을 재려면 분기 발산까지
 닮아야 한다.** 규칙적인 무늬만으로 만든 프레임은 실제 파일보다 17% 빨랐다
-([phase0-benchmark §10](./plan/phase0-benchmark.md)).
+([phase0-benchmark §10](validation/phase0-benchmark.md)).
 
 ---
 
@@ -328,7 +331,7 @@ Windows에서 백엔드를 고르려면 `$env:WGPU_BACKEND = "dx12"`. 자세한 
    측정 때문에 의미가 바뀌었다 — B2의 합성 중성 실험은 렌더링 범위 문제였고, B3는
    HSL 이전 휘도 전용 단계에서 항등이었으며, C4의 절반은 베이어에서 원리적으로 불가능하다.
 2. **부정적 결과를 보존한다.** 실패한 시도는 이유와 함께 남긴다. 남기지 않으면
-   누군가 같은 것을 다시 시도한다. → [research-agenda.md](./plan/research-agenda.md)
+   누군가 같은 것을 다시 시도한다. → [research-agenda.md](research/research-agenda.md)
 3. **기준값을 추측하지 않는다.** 검증할 수 없는 숫자로 재면 하네스가 무의미해진다.
 4. **위험한 것을 먼저 한다.** 배선보다 셰이더 수학을 먼저 맞춘다.
 5. **코퍼스 바이트 비교가 최종 회귀 방어선이다.** 단위 테스트가 놓친 결함 둘을

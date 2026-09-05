@@ -86,7 +86,7 @@ raw.pixls.us 서버 자체가 멈춰 있을 수 있습니다. 다음으로 구�
   curl.exe -sSI https://raw.pixls.us/   # 이게 안 되면 서버 장애이니 나중에 다시
 
 X-Trans 화질(E3)을 지금 봐야 한다면 내려받지 않고도 됩니다.
-docs/E3-육안-판정.md 의 1장을 보세요 - 판정용 크롭이 저장소에 들어 있습니다.
+docs/validation/e3-visual-review.md 의 1장을 보세요 - 판정용 크롭이 저장소에 들어 있습니다.
 "@
     }
 }

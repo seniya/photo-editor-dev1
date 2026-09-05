@@ -7,7 +7,7 @@
 # 출처: raw.pixls.us — 등록된 모든 샘플이 CC0(퍼블릭 도메인)로 배포되어 재배포·
 # 사용 조건에 제약이 없다. 이것이 이 사이트를 고른 이유다(roadmap_01 R7).
 #
-# 검증 결과는 docs/plan/camera-matrix.md 에 정리되어 있다.
+# 검증 결과는 docs/validation/camera-matrix.md 에 정리되어 있다.
 
 [meta]
 source = "https://raw.pixls.us"

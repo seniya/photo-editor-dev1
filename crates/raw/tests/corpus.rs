@@ -479,7 +479,7 @@ fn sigma_foveon_decodes_as_three_channels() {
     // 3x3 행렬만으로 RGB가 되지 않는다. 실측에서 적색 채널이 사실상 0으로 죽었다
     // (출력 평균 RGB 2.8 / 57.8 / 90.8). LibRaw는 이 분리를 자체 처리 경로에서만
     // 수행하는데 우리는 그것을 쓰지 않는다(ADR-0004). 전용 처리가 필요하다 —
-    // docs/plan/camera-matrix.md §3.3 참고.
+    // docs/validation/camera-matrix.md §3.3 참고.
 }
 
 /// Hasselblad 3FR — 썸네일이 JPEG이 아니라 비트맵이다.

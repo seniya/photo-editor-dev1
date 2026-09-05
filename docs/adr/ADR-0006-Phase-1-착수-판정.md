@@ -2,17 +2,17 @@
 
 - **상태**: 채택 (Accepted)
 - **일자**: 2026-09-03
-- **관련 문서**: [roadmap_01.md](../plan/roadmap_01.md) W6 · [phase0-benchmark.md](../plan/phase0-benchmark.md) · [camera-matrix.md](../plan/camera-matrix.md) · [ADR-0001](./ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) ~ [ADR-0005](./ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)
+- **관련 문서**: [roadmap_01.md](../roadmaps/roadmap_01.md) W6 · [phase0-benchmark.md](../validation/phase0-benchmark.md) · [camera-matrix.md](../validation/camera-matrix.md) · [ADR-0001](ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) ~ [ADR-0005](ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)
 
 > **2026-09-05 적용 범위 정리**: 당시 조건부 Go 판정과 측정값을 보존한다. C1은 Windows 통과 보고 후 수치 미기록이다. 현재 CI는 GPU 존재만 강제하여 Dx12 강제/확인이 추가로 필요하다. Tauri 선행 과제는 ADR-0011로 해소됐고 Phase 2 진행은 ADR-0012를 따른다. 엔진 구간과 전체 UI, 50~51MP 코퍼스와 60MP 목표를 구분한다.
-> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: [roadmap_03](../plan/roadmap_03.md).
+> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: [roadmap_03](../roadmaps/roadmap_03.md).
 
 ---
 
 ## 1. 배경 (Context)
 
 Phase 0은 제품을 만드는 단계가 아니라 **본 개발 착수 여부를 판단할 근거를 만드는**
-단계였다([roadmap_01 §0](../plan/roadmap_01.md)). 답해야 할 질문은 두 개였다.
+단계였다([roadmap_01 §0](../roadmaps/roadmap_01.md)). 답해야 할 질문은 두 개였다.
 
 1. **성능** — Rust + wgpu + Tauri로 60MP RAW를 실시간(<16ms) 편집할 수 있는가?
 2. **법적·호환성** — LibRaw를 CDDL로 상용 배포할 수 있고, 주력 카메라 RAW를 실제로
@@ -32,13 +32,13 @@ Phase 0은 제품을 만드는 단계가 아니라 **본 개발 착수 여부를
 
 ### 조건 C1 — Windows 실기 D3D12 프리뷰 **성능** 측정
 
-[ADR-0001 D4-4](./ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md)가 다음을 규정했고,
+[ADR-0001 D4-4](ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md)가 다음을 규정했고,
 이 ADR은 그것을 뒤집지 않는다.
 
 > **Windows 실기 측정 없이는 Phase 1 Go 판정을 내리지 않는다.**
 
 - **측정 대상**: 프리뷰 갱신 p95 (출력 폭 ≤3840px)
-- **통과 기준**: p95 < 16ms. 16~33ms면 [phase0-benchmark.md §4.1](../plan/phase0-benchmark.md)과
+- **통과 기준**: p95 < 16ms. 16~33ms면 [phase0-benchmark.md §4.1](../validation/phase0-benchmark.md)과
   같은 방식으로 원인을 규명한 뒤 재판정
 - **담당**: [OWNER-ACTIONS #4](../OWNER-ACTIONS.md) (오너 조치 필요 — 하드웨어 접근)
 - **왜 조건으로 남기는가**: 개발은 Linux/Vulkan, 출시는 Windows/D3D12다. wgpu가 둘을
@@ -72,7 +72,7 @@ Phase 0 전체의 원칙이었다.
 | D1 | 60MP급 RAW 1장을 열어 GPU로 현상해 파일로 출력 | ✅ **51.3MP** Hasselblad 전체 해상도(8272x6200) 현상 성공. 카메라 10종 확인 |
 | D2 | 노출 슬라이더 드래그 시 프리뷰 갱신 p95 < 16ms | ✅ **2.50ms** (최악값, 10종). Linux/Vulkan — 조건 C1 잔존 |
 | D3 | 최소 5개 카메라 브랜드 RAW 디코딩 성공 | ✅ **11개 브랜드 / 13개 파일** |
-| D4 | LibRaw CDDL 배포 조건 확정 (문서화) | ✅ [ADR-0003](./ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) — 정적 링크 + 독점 상용 배포 가능 |
+| D4 | LibRaw CDDL 배포 조건 확정 (문서화) | ✅ [ADR-0003](ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) — 정적 링크 + 독점 상용 배포 가능 |
 | D5 | Phase 1 착수 가부 결정 | ✅ 본 ADR |
 
 ### 3.2 성능 — 목표의 1/6
@@ -92,7 +92,7 @@ Phase 0 전체의 원칙이었다.
 확인되었다 — 다중 해상도 파이프라인이 전제한 그대로다. 4K급 프리뷰(5.57MP)도 6.24ms로
 통과하므로 **화면 크기가 병목이 되지 않는다.**
 
-전체 근거와 최적화 규명 과정: [phase0-benchmark.md](../plan/phase0-benchmark.md)
+전체 근거와 최적화 규명 과정: [phase0-benchmark.md](../validation/phase0-benchmark.md)
 
 ### 3.3 정확성 — 중성 패치로 정량 검증
 
@@ -132,11 +132,11 @@ Phase 0 전체의 원칙이었다.
 뒤의 두 건은 "지원 불가"가 아니라 **"다른 경로가 필요함"** 이다. 코드가
 `DecodeError::UnsupportedLayout`으로 둘을 구분해 보고한다.
 
-전체 매트릭스: [camera-matrix.md](../plan/camera-matrix.md)
+전체 매트릭스: [camera-matrix.md](../validation/camera-matrix.md)
 
 ### 3.5 라이선스 — 상용 배포 가능
 
-[ADR-0003](./ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)이 CDDL-1.0 원문을 인용해
+[ADR-0003](ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md)이 CDDL-1.0 원문을 인용해
 확정했다. **정적 링크 + 독점 상용 배포가 가능하며**, 요구되는 것은 LibRaw 소스의
 입수 경로 제공(제3.1조)이다. 우리 애플리케이션 소스는 공개 대상이 아니다.
 
@@ -167,7 +167,7 @@ Phase 0 전체의 원칙이었다.
 블랙 레벨 클램프, 2D 블랙 패턴, 타일 이음선, 파라미터 재적용 등을 값으로 고정한
 테스트가 세 조합 모두에서 통과한다.
 
-이것은 [ADR-0005 후속 조치 #7](./ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)
+이것은 [ADR-0005 후속 조치 #7](ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)
 ("백엔드별 결과 픽셀 일치 확인")의 **정확성 절반을 해소한 것**이며, 이제 매 커밋
 검증된다. 남은 절반은 하드웨어 D3D12의 **성능**이고 그것이 C1이다.
 
@@ -183,7 +183,7 @@ Phase 0 전체의 원칙이었다.
 전혀 검증되지 않았다.**
 
 개발 머신에 디스플레이가 없어 창을 띄울 수 없었고, GPU 파이프라인은
-[ADR-0005](./ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)에 따라 **헤드리스
+[ADR-0005](ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)에 따라 **헤드리스
 오프스크린**으로 개발했다. 즉 우리가 측정한 것은 "GPU가 프레임을 만드는 시간"이고,
 측정하지 않은 것은 **"그 프레임이 화면에 도달하는 시간"** 이다.
 
@@ -325,7 +325,7 @@ Phase 1은 재작성이 아니라 **확장**으로 시작한다.
 - **단점**: rawler는 **LGPL-2.1 only**여서 ADR-0003의 라이선스 결론이 그대로 적용되지
   않는다. 정적 링크 + 독점 배포가 막히므로 동적 분리나 프로세스 격리 설계가 필요해진다.
   LibRaw는 11개 브랜드에서 검증되었고, HE는 전체의 일부다. **교체가 아니라 병행 검토**가
-  옳다 — `RawDecoder` 추상화([ADR-0004](./ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md))가
+  옳다 — `RawDecoder` 추상화([ADR-0004](ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md))가
   그것을 가능하게 해 둔 이유다.
 
 ---

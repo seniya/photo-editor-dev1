@@ -3,7 +3,7 @@
 //! ## 왜 필요한가
 //!
 //! 열기 경로를 분해해 보면 **CPU 디코딩이 90%** 다 — 실측에서 Sony α1이 900ms,
-//! Hasselblad가 903ms였다([roadmap_02 §4.4](../../../docs/plan/roadmap_02.md)). GPU
+//! Hasselblad가 903ms였다([roadmap_02 §4.4](../../../docs/roadmaps/roadmap_02.md)). GPU
 //! 현상은 10ms 안쪽이므로 최적화할 곳이 아니다.
 //!
 //! 그런데 대부분의 RAW 파일은 **카메라가 만든 JPEG 프리뷰를 이미 품고 있다.** 그것을

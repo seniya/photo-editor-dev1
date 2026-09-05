@@ -1,11 +1,11 @@
 # 데모자이킹 화질 측정 — 방법과 기준선
 
-> 최종 갱신: 2026-09-05 · 관련: [roadmap_02 §3.2](./roadmap_02.md) (E3) · [ADR-0009](../adr/ADR-0009-베이어-방향성-데모자이킹.md) · [ADR-0010](../adr/ADR-0010-X-Trans-전용-데모자이킹.md) · 도구: `apps/qualitycheck`
-> 자매 문서: [color-accuracy.md](./color-accuracy.md) — 같은 원리를 색에 적용한 것
+> 최종 갱신: 2026-09-05 · 관련: [roadmap_02 §3.2](../roadmaps/roadmap_02.md) (E3) · [ADR-0009](../adr/ADR-0009-베이어-방향성-데모자이킹.md) · [ADR-0010](../adr/ADR-0010-X-Trans-전용-데모자이킹.md) · 도구: `apps/qualitycheck`
+> 자매 문서: [color-accuracy.md](color-accuracy.md) — 같은 원리를 색에 적용한 것
 
 > 읽는 순서: §5~7은 전용 X-Trans 도입 전 기준선, §9~10은 알고리즘 변경 이력이다.
-> 현재 X-Trans 결과는 §10, 남은 연구는 §11과 [research-agenda](research-agenda.md),
-> 2026-09-05 표본 육안 통과는 [E3 판정](../E3-육안-판정.md)을 본다. 합성 지표와
+> 현재 X-Trans 결과는 §10, 남은 연구는 §11과 [research-agenda](../research/research-agenda.md),
+> 2026-09-05 표본 육안 통과는 [E3 판정](e3-visual-review.md)을 본다. 합성 지표와
 > 선택 크롭의 통과를 모든 카메라·장면의 품질 보증으로 확대하지 않는다.
 
 ---
@@ -31,7 +31,7 @@ Phase 1의 완료 조건 E3은 "데모자이킹 품질이 육안 기준 상용 �
         └────────────── 같은 감마를 적용해 비교 ──────────────────┘
 ```
 
-[color-accuracy.md §3](./color-accuracy.md)이 "중성색의 정답은 정의된다"는 성질을
+[color-accuracy.md §3](color-accuracy.md)이 "중성색의 정답은 정의된다"는 성질을
 이용한 것과 같은 발상이다 — **정답을 알 수 있는 상황을 만들어 측정 가능하게 한다.**
 
 ### 2.1 데모자이킹만 분리한다
@@ -255,7 +255,7 @@ X-Trans는 같은 패턴에서 17.8dB / 위색 평균 8.21이다. 방향을 고�
 4. `neutral_sweep`의 **위색이 줄어든다**
 5. `nyquist_checker`에서 **위색이 줄어든다** — 복원은 불가능하므로 "색을 만들지 않고
    무너지는가"가 기준이다
-6. 색 정확도([color-accuracy.md](./color-accuracy.md))가 **나빠지지 않는다**
+6. 색 정확도([color-accuracy.md](color-accuracy.md))가 **나빠지지 않는다**
 
 ### 7.1 이 지표가 잡지 못하는 것
 
@@ -391,7 +391,7 @@ color_bars가 32.5dB에서 19.2dB로 무너지는 것으로 드러났다.
 
 화소당 1.10 → 2.05~2.53ms/MP로 **2.4배**다. 프리뷰 예산(16ms)에서 배율 3까지 쓸 수
 있으며 표시 배율 정책이 그것을 자동으로 고른다
-([phase0-benchmark §5.5](./phase0-benchmark.md)).
+([phase0-benchmark §5.5](phase0-benchmark.md)).
 
 배율 1~6에서 비용이 평탄하다 — 베이어와 달리 **홀수 배율 벌칙이 없다.** 자리별로
 분기하지 않기 때문이다.

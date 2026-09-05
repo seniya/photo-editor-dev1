@@ -1,6 +1,6 @@
 # 색 정확도 측정 — 방법과 기준선
 
-> 최종 갱신: 2026-09-05 · 관련: [roadmap_02 §2.1](./roadmap_02.md) (E2 규정) · [ADR-0007](../adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md) · [OWNER-ACTIONS #9](../OWNER-ACTIONS.md)
+> 최종 갱신: 2026-09-05 · 관련: [roadmap_02 §2.1](../roadmaps/roadmap_02.md) (E2 규정) · [ADR-0007](../adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md) · [OWNER-ACTIONS #9](../OWNER-ACTIONS.md)
 > 도구: `apps/colorcheck` · 색 계산: `photo-core::color` · 차트 스펙: `assets/charts/`
 
 > 현재 판정: E2a·E2b 통과 기록과 측정 도구는 있다. **E2c는 공식 기준값 미확보로 미판정**이다.

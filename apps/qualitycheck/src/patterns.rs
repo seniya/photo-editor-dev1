@@ -11,7 +11,7 @@
 //! 오차를 정확히 계산할 수 있다.
 //!
 //! 색 측정 하네스가 "중성의 정답은 정의된다"는 성질을 이용한 것과 같은 발상이다
-//! (docs/plan/color-accuracy.md §3).
+//! (docs/validation/color-accuracy.md §3).
 //!
 //! ## 패턴 선정 기준
 //!
