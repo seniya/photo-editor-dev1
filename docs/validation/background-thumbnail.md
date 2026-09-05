@@ -45,7 +45,7 @@ cargo test -p studio --release --features libraw background_sensor_thumbnail_whi
 
 코퍼스가 없으면 해당 실제 파일 테스트는 건너뛴다. 코퍼스 없는 동시 디바이스 테스트는
 `synthetic_background_gpu_matches_foreground`이며 Linux 소프트웨어 Vulkan에서 통과했다.
-두 GPU CI 잡에도 해당 테스트를 추가했다. Windows 실제 창 절차는 [RUN §10](../guides/run-studio.md#10-03-d-백그라운드-전체-썸네일-준비)이다.
+두 GPU CI 잡에도 해당 테스트를 추가했고 `375873f`의 [CI 8잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33971473546)이 모두 통과했다. Windows 실제 창 절차는 [RUN §10](../guides/run-studio.md#10-03-d-백그라운드-전체-썸네일-준비)이다.
 
 Linux/NVIDIA 개발 진단 도구:
 

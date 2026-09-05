@@ -94,8 +94,8 @@ apps/raw_dump        RAW 메타데이터 진단
 03-D 2차 Linux 검증: LibRaw·실제 Vulkan GPU·모든 타깃 포함 **336개**, 기본 피처 **286개** 통과.
 카탈로그 39개·벤치마크 2개·studio 36개(LibRaw 구성)를 포함한다. fmt/clippy와 release 진단 빌드를 확인했다.
 core wasm32는 03-C 변경에서 통과했고 03-D는 core를 바꾸지 않았다.
-03-D 1차 커밋 `8713139`의 [CI 8개 잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33969309417)은 모두 통과했다.
-새 2차 변경 CI와 Windows 오너 판정은 별도다. [촬영정보 근거](validation/capture-metadata.md),
+03-D 2차 커밋 `375873f`의 [CI 8개 잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33971473546)은 모두 통과했다.
+새 백그라운드 GPU 검사도 Vulkan/D3D12 CI에서 통과했다. 실제 Windows 오너 판정은 별도다. [촬영정보 근거](validation/capture-metadata.md),
 [1만 행 질의: Linux p95 5.683~43.120ms](validation/library-benchmark.md),
 [동시 GPU 표본: RSS 1210.99MiB, 관측 GPU 288MiB](validation/background-thumbnail.md).
 GPU 관측값은 샘플링 하한이며 전체 프레임/전체 자원 상한 통과를 뜻하지 않는다.
