@@ -1,0 +1,113 @@
+//! 화면의 미저장 상태·비동기 저장 응답·종료 동작 회귀 테스트.
+use super::*;
+use photo_catalog::{Catalog, PhotoMetadata, Selection};
+use std::time::{Duration, Instant};
+
+/// GPU·창 없이 실제 DB 작업 창구를 연결한다.
+fn fixture() -> (tempfile::TempDir, PathBuf, App) {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("원본.raw");
+    std::fs::write(&raw, b"raw fixture").unwrap();
+    let db = dir.path().join("catalog.sqlite");
+    let photo = Catalog::open(&db)
+        .unwrap()
+        .register(&raw, &PhotoMetadata::default())
+        .unwrap();
+    let mut app = App::new(None);
+    app.current = Some(photo);
+    app.worker = Some(library::Worker::start(db.clone(), Arc::new(|| {})));
+    (dir, db, app)
+}
+
+/// 비동기 저장 완료 또는 실패를 제한 시간 안에 소비한다.
+fn wait_for_edit(app: &mut App) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.busy && Instant::now() < deadline {
+        app.poll_worker();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!app.busy, "비동기 편집 작업 시간 초과");
+}
+
+/// 종료를 누른 순간에는 창을 유지하고 FULL 커밋 응답 후에만 종료한다.
+#[test]
+fn normal_close_waits_for_durable_edit() {
+    let (_dir, db, mut app) = fixture();
+    app.spec.set_exposure_ev(1.25);
+    app.save(AfterSave::Close);
+    assert!(app.busy);
+    assert!(!app.close_ready);
+    wait_for_edit(&mut app);
+    assert!(app.close_ready);
+    let photo = app.current.as_ref().unwrap();
+    assert_eq!(
+        Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
+        app.spec
+    );
+}
+
+/// 다른 연결이 먼저 저장하면 정상 종료를 보류하고 사용자의 미저장 값을 유지한다.
+#[test]
+fn save_conflict_keeps_window_and_unsaved_values() {
+    let (_dir, db, mut app) = fixture();
+    let photo = app.current.as_ref().unwrap().clone();
+    let mut newer = EditSpec::neutral();
+    newer.set_exposure_ev(2.0);
+    Catalog::open(&db)
+        .unwrap()
+        .save(&photo.id, photo.revision, &newer, &Selection::default())
+        .unwrap();
+    app.spec.set_exposure_ev(-1.5);
+    app.save(AfterSave::Close);
+    wait_for_edit(&mut app);
+    assert!(!app.close_ready);
+    assert!(app.status_is_error);
+    assert_eq!(app.spec.exposure_ev(), -1.5);
+    assert!(app.pending_edit().is_some());
+    assert_eq!(
+        Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
+        newer
+    );
+}
+
+/// 가져오기 오류가 진행 중인 사진 전환의 잠금을 풀지 않는다.
+#[test]
+fn unrelated_import_error_cannot_unlock_photo_transition() {
+    let mut app = App::new(None);
+    app.busy = true;
+    app.after_save = AfterSave::Opening;
+    app.grid.importing = true;
+    app.receive(library::Event::Error {
+        message: "폴더 읽기 실패".into(),
+        operation: library::Operation::Import,
+    });
+    assert!(app.busy);
+    assert!(!app.grid.importing);
+    assert!(app.after_save == AfterSave::Opening);
+}
+
+/// 새 사진 디코딩 전에 도착한 이전 사진 저장 응답만으로 편집 잠금을 풀지 않는다.
+#[test]
+fn save_before_open_keeps_transition_locked() {
+    let (_dir, _db, mut app) = fixture();
+    app.busy = true;
+    app.after_save = AfterSave::Opening;
+    let mut saved = app.current.clone().unwrap();
+    saved.spec.set_exposure_ev(0.5);
+    saved.revision += 1;
+    app.receive(library::Event::Saved(saved));
+    assert!(app.busy);
+    assert_eq!(app.current.as_ref().unwrap().revision, 1);
+}
+
+/// GPU 렌더 여부와 별개로 실제 편집 값이 달라졌을 때만 저장 요청을 만든다.
+#[test]
+fn render_dirty_does_not_mean_unsaved_edit() {
+    let (_dir, _db, mut app) = fixture();
+    app.dirty = true;
+    assert!(app.pending_edit().is_none());
+    app.spec.set_exposure_ev(0.25);
+    assert!(app.pending_edit().is_some());
+    app.spec = EditSpec::neutral();
+    assert!(app.pending_edit().is_none());
+}

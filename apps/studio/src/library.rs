@@ -1,0 +1,812 @@
+//! 소량 라이브러리의 작업 스레드. DB·폴더 탐색·LibRaw는 UI 스레드에서 실행하지 않는다.
+use photo_catalog::{Catalog, Photo, PhotoId, PhotoMetadata, Selection};
+use photo_core::{edit::EditSpec, raw_frame::RawFrame};
+use std::{
+    fs::{self, ReadDir},
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+    },
+};
+
+#[cfg(any(feature = "libraw", test))]
+use photo_core::orientation::Orientation;
+
+pub const PAGE_SIZE: u32 = 100;
+pub const THUMB_EDGE: u32 = 256;
+
+/// 편집 당시 버전과 값을 함께 보낸다. UI 값을 작업 중 다시 읽지 않는다.
+#[derive(Clone)]
+pub struct Save {
+    pub photo: Photo,
+    pub spec: EditSpec,
+    pub selection: Selection,
+}
+
+/// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
+pub enum Command {
+    Page(u32),
+    Import(PathBuf),
+    Open { path: PathBuf, save: Option<Save> },
+    Save(Save),
+}
+
+/// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
+pub enum Event {
+    Page {
+        offset: u32,
+        total: u64,
+        photos: Vec<Photo>,
+    },
+    Progress {
+        imported: u32,
+        failed: u32,
+        done: bool,
+        last_error: Option<String>,
+    },
+    Opened {
+        photo: Photo,
+        frame: Arc<RawFrame>,
+    },
+    Saved(Photo),
+    Thumbnail {
+        id: PhotoId,
+        result: Result<Thumb, String>,
+    },
+    Error {
+        message: String,
+        operation: Operation,
+    },
+}
+
+/// 실패한 작업의 범위. 가져오기 오류가 현상 전환의 잠금을 풀어서는 안 된다.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Edit,
+    Import,
+    Page,
+    Fatal,
+}
+
+/// 임베디드 프리뷰가 없으면 UI의 GPU에서 직렬 현상할 센서 프레임을 보낸다.
+#[cfg_attr(not(feature = "libraw"), allow(dead_code))]
+pub enum Thumb {
+    Camera(Pixels),
+    Sensor(Arc<RawFrame>),
+}
+
+/// 한 변이 256 이하인 방향 적용 RGBA8 썸네일.
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// UI가 소유하는 비차단 작업 창구. 취소는 큐를 기다리지 않는다.
+pub struct Worker {
+    commands: SyncSender<Command>,
+    thumbnails: SyncSender<Photo>,
+    pub events: Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+impl Worker {
+    /// DB 연결은 새 스레드 안에서 만든다. 종료 시 UI가 LibRaw 완료를 기다리지 않는다.
+    pub fn start(path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let (commands, rx) = mpsc::sync_channel(8);
+        let (thumbnails, thumbs) = mpsc::sync_channel(8);
+        let (tx, events) = mpsc::sync_channel(2);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let worker_stop = stop.clone();
+        std::thread::spawn(move || {
+            let output = Output { tx, wake };
+            if let Err(e) = run(path, rx, thumbs, &worker_cancel, &worker_stop, &output) {
+                output.send(Event::Error {
+                    message: e,
+                    operation: Operation::Fatal,
+                });
+            }
+        });
+        Self {
+            commands,
+            thumbnails,
+            events,
+            cancel,
+            stop,
+        }
+    }
+
+    /// 대기열이 차면 호출자가 입력을 유지하고 재시도 안내를 표시한다.
+    pub fn request(&self, command: Command) -> Result<(), String> {
+        if matches!(command, Command::Import(_)) {
+            self.cancel.store(false, Ordering::Relaxed);
+        }
+        self.commands
+            .try_send(command)
+            .map_err(|e| format!("작업 요청 실패: {e}"))
+    }
+
+    /// 보이는 썸네일 요청만 받는다. 큐가 차면 다음 UI 프레임에서 다시 시도한다.
+    pub fn thumbnail(&self, photo: Photo) -> bool {
+        self.thumbnails.try_send(photo).is_ok()
+    }
+
+    /// 현재 LibRaw 호출 이후 다음 파일을 시작하지 않도록 한다.
+    pub fn cancel_import(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+impl Drop for Worker {
+    /// DB 커밋은 완료 응답으로 확인한다. 종료는 새로운 작업만 중단한다.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+struct Output {
+    tx: SyncSender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+impl Output {
+    /// bounded 결과 큐를 사용하고 도착한 결과가 화면을 깨우도록 한다.
+    fn send(&self, event: Event) -> bool {
+        // 큐가 찼을 때에도 소비자가 깨어나도록 먼저 알린다.
+        (self.wake)();
+        if self.tx.send(event).is_err() {
+            return false;
+        }
+        (self.wake)();
+        true
+    }
+}
+
+/// 환경별 사용자 데이터 위치를 선택한다. 테스트 카탈로그는 환경 변수로 분리한다.
+pub fn catalog_path() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("PHOTO_CATALOG_PATH").filter(|s| !s.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    #[cfg(target_os = "windows")]
+    let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(target_os = "windows"))]
+    let root = std::env::var_os("XDG_DATA_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|s| PathBuf::from(s).join(".local/share")));
+    root.map(|p| p.join("photo-editor-dev1/catalog.sqlite"))
+        .ok_or_else(|| "카탈로그 경로를 찾을 수 없습니다. PHOTO_CATALOG_PATH를 지정하세요.".into())
+}
+
+/// 제어 요청을 썸네일·다음 파일보다 먼저 실행한다. 한 번에 디코더 하나만 사용한다.
+fn run(
+    path: PathBuf,
+    commands: Receiver<Command>,
+    thumbs: Receiver<Photo>,
+    cancel: &AtomicBool,
+    stop: &AtomicBool,
+    output: &Output,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut catalog = Catalog::open(&path).map_err(|e| e.to_string())?;
+    let mut scan: Option<Scan> = None;
+    let mut offset = 0;
+    publish_page(&catalog, offset, output)?;
+    while !stop.load(Ordering::Relaxed) {
+        let command = match commands.try_recv() {
+            Ok(command) => Some(command),
+            Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => None,
+        };
+        if let Some(command) = command {
+            let operation = match &command {
+                Command::Page(_) => Operation::Page,
+                Command::Import(_) => Operation::Import,
+                _ => Operation::Edit,
+            };
+            let result = match command {
+                Command::Page(page) => {
+                    offset = page;
+                    publish_page(&catalog, offset, output)
+                }
+                Command::Import(folder) => {
+                    if scan.is_some() {
+                        Err("이미 가져오는 중입니다.".into())
+                    } else {
+                        match Scan::new(&folder) {
+                            Ok(job) => {
+                                scan = Some(job);
+                                Ok(())
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
+                Command::Save(save) => save_edit(&mut catalog, save).map(|p| {
+                    output.send(Event::Saved(p));
+                }),
+                Command::Open { path, save } => open(&mut catalog, &path, save, output),
+            };
+            if let Err(error) = result {
+                output.send(Event::Error {
+                    message: error,
+                    operation,
+                });
+            }
+            continue;
+        }
+        if let Ok(photo) = thumbs.try_recv() {
+            let result = validate_source(&mut catalog, &photo)
+                .and_then(|_| thumbnail(&photo.path))
+                .and_then(|thumb| {
+                    validate_source(&mut catalog, &photo)?;
+                    Ok(thumb)
+                });
+            if !output.send(Event::Thumbnail {
+                id: photo.id,
+                result,
+            }) {
+                break;
+            }
+            continue;
+        }
+        if let Some(job) = scan.as_mut() {
+            let next = if cancel.load(Ordering::Relaxed) {
+                None
+            } else {
+                job.next()
+            };
+            match next {
+                Some(Ok(Some(path))) => match register(&mut catalog, &path) {
+                    Ok(_) => job.imported += 1,
+                    Err(e) => {
+                        job.failed += 1;
+                        job.last_error = Some(format!("{}: {e}", path.display()));
+                    }
+                },
+                Some(Ok(None)) => continue,
+                Some(Err(e)) => {
+                    job.failed += 1;
+                    job.last_error = Some(e);
+                }
+                None => {
+                    output.send(job.progress(true));
+                    scan = None;
+                    publish_page(&catalog, offset, output)?;
+                    continue;
+                }
+            }
+            if (job.imported + job.failed).is_multiple_of(8) {
+                if !output.send(job.progress(false)) {
+                    break;
+                }
+                publish_page(&catalog, offset, output)?;
+            }
+        } else {
+            // 짧은 유휴 대기. 입력 지연 상한은 10ms이며 RAW 호출 시간과 별개다.
+            std::thread::park_timeout(std::time::Duration::from_millis(10));
+        }
+    }
+    Ok(())
+}
+
+/// 목록 조회는 파일 접근을 수반하지 않으며 한 페이지로 제한된다.
+fn publish_page(catalog: &Catalog, offset: u32, output: &Output) -> Result<(), String> {
+    output.send(Event::Page {
+        offset,
+        total: catalog.count().map_err(|e| e.to_string())?,
+        photos: catalog.list(offset, PAGE_SIZE).map_err(|e| e.to_string())?,
+    });
+    Ok(())
+}
+
+/// 저장 실패는 사진 전환보다 먼저 반환해 이전 사진의 미저장 값을 유지한다.
+fn save_edit(catalog: &mut Catalog, save: Save) -> Result<Photo, String> {
+    catalog
+        .save(
+            &save.photo.id,
+            save.photo.revision,
+            &save.spec,
+            &save.selection,
+        )
+        .map_err(|e| e.to_string())?;
+    catalog.load(&save.photo.id).map_err(|e| e.to_string())
+}
+
+/// 이전 편집 커밋 후 새 사진을 디코딩한다. 실패 시 UI의 기존 사진을 교체하지 않는다.
+fn open(
+    catalog: &mut Catalog,
+    path: &Path,
+    save: Option<Save>,
+    output: &Output,
+) -> Result<(), String> {
+    if let Some(save) = save {
+        output.send(Event::Saved(save_edit(catalog, save)?));
+    }
+    let photo = register(catalog, path)?;
+    let frame = Arc::new(super::decode(&photo.path)?);
+    // 디코딩 도중 원본이 교체된 경우에도 기존 ID에 결과를 연결하지 않는다.
+    validate_source(catalog, &photo)?;
+    output.send(Event::Opened { photo, frame });
+    Ok(())
+}
+
+/// 원본 변경 감지와 미연결 상태를 갱신하되 저장된 편집은 삭제하지 않는다.
+fn validate_source(catalog: &mut Catalog, photo: &Photo) -> Result<(), String> {
+    if !photo.path.is_file() {
+        catalog
+            .set_online(&photo.id, false)
+            .map_err(|e| e.to_string())?;
+        return Err("원본 파일이 연결되어 있지 않습니다.".into());
+    }
+    catalog
+        .register(&photo.path, &photo.metadata)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 최소 카메라 정보를 등록하고 XMP를 최초 한 번만 DB의 시작 값으로 읽는다.
+fn register(catalog: &mut Catalog, path: &Path) -> Result<Photo, String> {
+    let metadata = metadata(path)?;
+    let photo = catalog
+        .register(path, &metadata)
+        .map_err(|e| e.to_string())?;
+    if photo.revision != 0 {
+        return Ok(photo);
+    }
+    let seed = read_sidecar(&photo.path);
+    catalog
+        .initialize_edit(
+            &photo.id,
+            &seed.spec,
+            seed.bytes.as_deref(),
+            seed.warning.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+}
+
+struct Seed {
+    spec: EditSpec,
+    bytes: Option<Vec<u8>>,
+    warning: Option<String>,
+}
+
+/// 없거나 손상된 XMP는 중립으로 시작하며 외부 문서는 변경하지 않는다.
+fn read_sidecar(path: &Path) -> Seed {
+    let mut seed = Seed {
+        spec: EditSpec::neutral(),
+        bytes: None,
+        warning: None,
+    };
+    let result = (|| -> Result<(), String> {
+        let file = match fs::File::open(path.with_extension("xmp")) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("XMP 읽기: {e}")),
+        };
+        let mut bytes = Vec::new();
+        file.take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 1024 * 1024 {
+            return Err("XMP가 1 MiB를 넘습니다. 원문을 유지합니다.".into());
+        }
+        seed.bytes = Some(bytes);
+        let text = std::str::from_utf8(seed.bytes.as_ref().expect("XMP bytes"))
+            .map_err(|e| e.to_string())?;
+        seed.spec = photo_core::xmp::from_xmp(text).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    seed.warning = result.err();
+    seed
+}
+
+/// 카메라·유효 치수는 센서 언팩 없이 확보한다.
+#[cfg(feature = "libraw")]
+fn metadata(path: &Path) -> Result<PhotoMetadata, String> {
+    let raw = photo_raw::LibRawFile::open(path).map_err(|e| e.to_string())?;
+    let meta = raw.metadata().map_err(|e| e.to_string())?;
+    Ok(PhotoMetadata {
+        make: meta.make,
+        model: meta.model,
+        width: meta.active_area.width,
+        height: meta.active_area.height,
+    })
+}
+
+/// 백엔드가 없는 빌드는 실제 사진을 등록한 것처럼 위장하지 않는다.
+#[cfg(not(feature = "libraw"))]
+fn metadata(_path: &Path) -> Result<PhotoMetadata, String> {
+    Err("RAW 가져오기는 --features libraw 빌드가 필요합니다.".into())
+}
+
+/// 임베디드 JPEG를 우선하고 사용할 수 없으면 센서 폴백을 명시한다.
+#[cfg(feature = "libraw")]
+fn thumbnail(path: &Path) -> Result<Thumb, String> {
+    use photo_raw::RawDecoder;
+    let mut raw = photo_raw::LibRawFile::open(path).map_err(|e| e.to_string())?;
+    let metadata = raw.metadata().map_err(|e| e.to_string())?;
+    if let Ok((bytes, info)) = raw.preview_for_width(THUMB_EDGE)
+        && info.is_usable_for_grid()
+        && let Ok(image) = photo_raw::preview::decode_jpeg_scaled(&bytes, THUMB_EDGE)
+    {
+        return Ok(Thumb::Camera(shrink_rgb(
+            image.width,
+            image.height,
+            &image.rgb,
+            preview_orientation(
+                metadata.orientation,
+                (metadata.sensor_width, metadata.sensor_height),
+                (image.width, image.height),
+            ),
+        )));
+    }
+    raw.unpack()
+        .map(|frame| Thumb::Sensor(Arc::new(frame)))
+        .map_err(|e| e.to_string())
+}
+
+/// LibRaw 없이도 목록을 복원하되 썸네일 실패를 개별 카드에 표시한다.
+#[cfg(not(feature = "libraw"))]
+fn thumbnail(_path: &Path) -> Result<Thumb, String> {
+    Err("RAW 썸네일에는 LibRaw 빌드가 필요합니다.".into())
+}
+
+/// CLI와 같은 종횡비 휴리스틱으로 이미 세로인 JPEG의 이중 회전을 피한다.
+#[cfg(any(feature = "libraw", test))]
+fn preview_orientation(
+    orientation: Orientation,
+    sensor: (u32, u32),
+    image: (u32, u32),
+) -> Orientation {
+    if orientation.swap_xy && (sensor.0 >= sensor.1) != (image.0 >= image.1) {
+        Orientation::NORMAL
+    } else {
+        orientation
+    }
+}
+
+/// 작업 결과의 메모리를 제한하고 방향을 마지막에 적용한다.
+#[cfg(any(feature = "libraw", test))]
+fn shrink_rgb(
+    source_width: u32,
+    source_height: u32,
+    rgb: &[u8],
+    orientation: Orientation,
+) -> Pixels {
+    let divisor = source_width.max(source_height).div_ceil(THUMB_EDGE).max(1);
+    let (width, height) = (
+        (source_width / divisor).max(1),
+        (source_height / divisor).max(1),
+    );
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let index = (((y * divisor) * source_width + x * divisor) * 3) as usize;
+            rgba.extend_from_slice(&rgb[index..index + 3]);
+            rgba.push(255);
+        }
+    }
+    let (rgba, width, height) = orientation.apply_rgba8(rgba, width, height);
+    Pixels {
+        width,
+        height,
+        rgba,
+    }
+}
+
+/// 파일명 전체 목록 대신 깊이별 디렉터리 핸들만 유지한다. 심볼릭 링크는 따라가지 않는다.
+struct Scan {
+    stack: Vec<ReadDir>,
+    imported: u32,
+    failed: u32,
+    last_error: Option<String>,
+}
+impl Scan {
+    /// 선택한 폴더를 열되 전체 트리를 먼저 수집하지 않는다.
+    fn new(folder: &Path) -> Result<Self, String> {
+        Ok(Self {
+            stack: vec![fs::read_dir(folder).map_err(|e| e.to_string())?],
+            imported: 0,
+            failed: 0,
+            last_error: None,
+        })
+    }
+
+    /// 확장자는 대소문자를 구분하지 않으며 읽을 수 없는 항목은 오류로 계수한다.
+    fn next(&mut self) -> Option<Result<Option<PathBuf>, String>> {
+        let entry = match self.stack.last_mut()?.next() {
+            Some(Ok(entry)) => entry,
+            Some(Err(e)) => return Some(Err(e.to_string())),
+            None => {
+                self.stack.pop();
+                return Some(Ok(None));
+            }
+        };
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(e) => return Some(Err(e.to_string())),
+        };
+        if kind.is_dir() {
+            if self.stack.len() >= 64 {
+                return Some(Err(format!("폴더 깊이 제한: {}", entry.path().display())));
+            }
+            match fs::read_dir(entry.path()) {
+                Ok(dir) => self.stack.push(dir),
+                Err(e) => return Some(Err(format!("{}: {e}", entry.path().display()))),
+            }
+        } else if kind.is_file()
+            && entry
+                .path()
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| {
+                    super::RAW_EXTENSIONS
+                        .iter()
+                        .any(|raw| raw.eq_ignore_ascii_case(ext))
+                })
+        {
+            return Some(Ok(Some(entry.path())));
+        }
+        Some(Ok(None))
+    }
+
+    /// 파일별 오류 하나를 남기고 누적 결과 크기는 일정하게 유지한다.
+    fn progress(&self, done: bool) -> Event {
+        Event::Progress {
+            imported: self.imported,
+            failed: self.failed,
+            done,
+            last_error: self.last_error.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// 테스트 전용 DB는 원본처럼 생긴 임시 파일만 등록하며 실제 RAW 성공을 가장하지 않는다.
+    fn fixture() -> (tempfile::TempDir, PathBuf, Photo) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("사진.raw");
+        fs::write(&path, b"fixture").unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let photo = Catalog::open(&db)
+            .unwrap()
+            .register(&path, &PhotoMetadata::default())
+            .unwrap();
+        (dir, db, photo)
+    }
+
+    /// 없는·깨진 사이드카는 중립이며 읽기만으로 파일을 바꾸지 않는다.
+    #[test]
+    fn sidecar_missing_corrupt_and_large_are_neutral() {
+        let (_dir, _db, photo) = fixture();
+        assert!(read_sidecar(&photo.path).spec.is_neutral());
+        for bytes in [b"broken XMP".to_vec(), vec![42; 1024 * 1024 + 1]] {
+            let path = photo.path.with_extension("xmp");
+            fs::write(&path, &bytes).unwrap();
+            let seed = read_sidecar(&photo.path);
+            assert!(seed.spec.is_neutral());
+            assert!(seed.warning.is_some());
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+    }
+
+    /// 기존 사진의 보정을 읽은 다음 새 사진은 별도의 중립 값으로 시작한다.
+    #[test]
+    fn sidecar_edits_are_isolated_between_photos() {
+        let (dir, _db, photo) = fixture();
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(2.25);
+        let text = photo_core::xmp::to_xmp(&spec);
+        fs::write(photo.path.with_extension("xmp"), &text).unwrap();
+        assert_eq!(read_sidecar(&photo.path).spec, spec);
+        assert!(
+            read_sidecar(&dir.path().join("두 번째.ARW"))
+                .spec
+                .is_neutral()
+        );
+        assert_eq!(
+            fs::read_to_string(photo.path.with_extension("xmp")).unwrap(),
+            text
+        );
+    }
+
+    /// 폴더 탐색은 하위 폴더·대문자 확장자를 포함하며 비RAW는 건너뛴다.
+    #[test]
+    fn scan_is_incremental_and_filters_extensions() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("하위 폴더")).unwrap();
+        fs::write(dir.path().join("A.ARW"), b"a").unwrap();
+        fs::write(dir.path().join("하위 폴더/B.3Fr"), b"b").unwrap();
+        fs::write(dir.path().join("C.xmp"), b"xmp").unwrap();
+        fs::write(dir.path().join("D.jpg"), b"jpeg").unwrap();
+        let mut scan = Scan::new(dir.path()).unwrap();
+        let mut found = Vec::new();
+        while let Some(step) = scan.next() {
+            if let Some(path) = step.unwrap() {
+                found.push(path);
+            }
+        }
+        found.sort();
+        assert_eq!(
+            found,
+            vec![dir.path().join("A.ARW"), dir.path().join("하위 폴더/B.3Fr")]
+        );
+    }
+
+    /// 순환 심볼릭 링크를 따라가지 않아 폴더 탐색이 끝난다.
+    #[cfg(unix)]
+    #[test]
+    fn scan_skips_symlink_cycles() {
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("loop")).unwrap();
+        let mut scan = Scan::new(dir.path()).unwrap();
+        assert!(scan.next().unwrap().unwrap().is_none());
+        assert!(scan.next().unwrap().unwrap().is_none());
+        assert!(scan.next().is_none());
+    }
+
+    /// 축소 결과의 메모리 상한과 세로 방향·픽셀 대응을 검증한다.
+    #[test]
+    fn thumbnail_pixels_are_bounded_and_oriented() {
+        let source = vec![127; 600 * 300 * 3];
+        let result = shrink_rgb(600, 300, &source, Orientation::from_libraw_flip(6));
+        assert_eq!((result.width, result.height), (100, 200));
+        assert_eq!(result.rgba.len(), 100 * 200 * 4);
+        assert!(
+            result
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == [127, 127, 127, 255])
+        );
+        let source = vec![255, 0, 0, 0, 0, 255];
+        let result = shrink_rgb(2, 1, &source, Orientation::from_libraw_flip(1));
+        assert_eq!(result.rgba, vec![0, 0, 255, 255, 255, 0, 0, 255]);
+    }
+
+    /// 열린 사진 전환 실패가 나더라도 그 전에 성공한 저장은 재시작 후 유지된다.
+    #[test]
+    fn worker_commits_before_reporting_failed_open() {
+        let (_dir, db, photo) = fixture();
+        let worker = Worker::start(db.clone(), Arc::new(|| {}));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { total: 1, .. }
+        ));
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(1.125);
+        worker
+            .request(Command::Open {
+                path: photo.path.with_file_name("missing.raw"),
+                save: Some(Save {
+                    photo: photo.clone(),
+                    spec,
+                    selection: Selection::default(),
+                }),
+            })
+            .unwrap();
+        assert!(
+            matches!(worker.events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Saved(p) if p.spec == spec)
+        );
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Error {
+                operation: Operation::Edit,
+                ..
+            }
+        ));
+        assert_eq!(
+            Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
+            spec
+        );
+    }
+
+    /// UI가 DB 작업 시작 전에 취소해도 취소 의도를 초기화하지 않는다.
+    #[test]
+    fn cancel_before_import_starts_is_preserved() {
+        let (dir, db, _photo) = fixture();
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let worker_gate = gate.clone();
+        let first_wake = AtomicBool::new(true);
+        let worker = Worker::start(
+            db,
+            Arc::new(move || {
+                if first_wake.swap(false, Ordering::Relaxed) {
+                    worker_gate.wait();
+                }
+            }),
+        );
+        worker
+            .request(Command::Import(dir.path().to_path_buf()))
+            .unwrap();
+        worker.cancel_import();
+        gate.wait();
+        // 초기 Page는 가져오기 요청보다 먼저 발생한다.
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Progress {
+                imported: 0,
+                failed: 0,
+                done: true,
+                ..
+            }
+        ));
+    }
+
+    /// 원본이 사라졌을 때 실패를 표시하고 DB의 편집·안정 ID는 유지한다.
+    #[test]
+    fn missing_thumbnail_source_is_marked_offline_without_deletion() {
+        let (_dir, db, photo) = fixture();
+        fs::remove_file(&photo.path).unwrap();
+        let mut catalog = Catalog::open(&db).unwrap();
+        assert!(validate_source(&mut catalog, &photo).is_err());
+        let stored = catalog.load(&photo.id).unwrap();
+        assert!(!stored.online);
+        assert_eq!(catalog.count().unwrap(), 1);
+    }
+
+    /// 이미 세로 저장된 프리뷰에 회전을 두 번 적용하지 않는다.
+    #[test]
+    fn already_oriented_preview_is_not_rotated_twice() {
+        let rotation = Orientation::from_libraw_flip(6);
+        assert_eq!(
+            preview_orientation(rotation, (6000, 4000), (400, 600)),
+            Orientation::NORMAL
+        );
+        assert_eq!(
+            preview_orientation(rotation, (6000, 4000), (600, 400)),
+            rotation
+        );
+    }
+
+    /// 실제 코퍼스 13장 메타 등록·JPEG/센서 폴백·재등록 시 XMP 비파괴를 검증한다.
+    #[cfg(feature = "libraw")]
+    #[test]
+    fn corpus_import_and_thumbnail_routes() {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw");
+        if !corpus.join("Canon_5D_Mark_IV.CR2").is_file() {
+            eprintln!("SKIP: 로컬 RAW 코퍼스 없음");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        let mut scan = Scan::new(&corpus).unwrap();
+        let (mut total, mut camera, mut sensor) = (0, 0, 0);
+        while let Some(step) = scan.next() {
+            let Some(path) = step.unwrap() else {
+                continue;
+            };
+            let photo = register(&mut catalog, &path).unwrap();
+            assert!(photo.metadata.width > 0 && !photo.metadata.model.is_empty());
+            assert_eq!(register(&mut catalog, &path).unwrap().id, photo.id);
+            match thumbnail(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())) {
+                Thumb::Camera(pixels) => {
+                    camera += 1;
+                    assert!(pixels.width <= THUMB_EDGE && pixels.height <= THUMB_EDGE);
+                }
+                Thumb::Sensor(frame) => {
+                    sensor += 1;
+                    assert!(frame.metadata.active_area.width > 0);
+                }
+            }
+            total += 1;
+        }
+        assert_eq!((total, camera, sensor), (13, 11, 2));
+        assert_eq!(catalog.count().unwrap(), 13);
+    }
+}

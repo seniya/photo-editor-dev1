@@ -9,6 +9,8 @@
 //! 이 모듈은 그 경로에서 **틀리기 쉬운 결정**을 한곳에 모은다. 서피스 포맷과 표시
 //! 모드 선택은 잘못해도 오류가 나지 않고 **조용히 이상한 결과**를 낸다.
 
+use photo_core::orientation::Orientation;
+
 use crate::context::{GpuContext, GpuError};
 use crate::develop::DevelopTargets;
 
@@ -235,6 +237,55 @@ impl BlitPipeline {
         fit: Option<BlitFit>,
         clear: bool,
     ) -> Result<(), GpuError> {
+        self.draw_transformed(
+            ctx,
+            targets,
+            dest_view,
+            dest_size,
+            placements,
+            fit,
+            clear,
+            Orientation::NORMAL,
+        )
+    }
+
+    /// 전체 이미지의 방향을 타일 위치와 UV에 함께 적용해 표시와 내보내기를 일치시킨다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_oriented(
+        &self,
+        ctx: &GpuContext,
+        targets: &DevelopTargets,
+        dest_view: &wgpu::TextureView,
+        dest_size: (u32, u32),
+        placements: &[(u32, u32)],
+        fit: BlitFit,
+        orientation: Orientation,
+    ) -> Result<(), GpuError> {
+        self.draw_transformed(
+            ctx,
+            targets,
+            dest_view,
+            dest_size,
+            placements,
+            Some(fit),
+            true,
+            orientation,
+        )
+    }
+
+    /// 방향 없는 기존 경로와 방향 적용 표시가 같은 블릿 구현을 공유한다.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_transformed(
+        &self,
+        ctx: &GpuContext,
+        targets: &DevelopTargets,
+        dest_view: &wgpu::TextureView,
+        dest_size: (u32, u32),
+        placements: &[(u32, u32)],
+        fit: Option<BlitFit>,
+        clear: bool,
+        orientation: Orientation,
+    ) -> Result<(), GpuError> {
         if placements.len() != targets.tile_count() {
             return Err(GpuError::DeviceUnavailable(format!(
                 "타일 수({})와 배치 좌표 수({})가 다릅니다",
@@ -320,13 +371,25 @@ impl BlitPipeline {
                         if src_w == 0 || src_h == 0 {
                             continue;
                         }
-                        let sx = rw / src_w as f32;
-                        let sy = rh / src_h as f32;
+                        let (mut dx, mut dy, mut tw, mut th) = (dx, dy, slot.width, slot.height);
+                        if orientation.flip_x {
+                            dx = src_w.saturating_sub(dx + tw);
+                        }
+                        if orientation.flip_y {
+                            dy = src_h.saturating_sub(dy + th);
+                        }
+                        if orientation.swap_xy {
+                            std::mem::swap(&mut dx, &mut dy);
+                            std::mem::swap(&mut tw, &mut th);
+                        }
+                        let (out_w, out_h) = orientation.output_size(src_w, src_h);
+                        let sx = rw / out_w as f32;
+                        let sy = rh / out_h as f32;
                         // 경계를 먼저 반올림한다. 인접 타일이 같은 식을 쓰므로 맞물린다.
                         let x0 = (rx + dx as f32 * sx).round();
-                        let x1 = (rx + (dx + slot.width) as f32 * sx).round();
+                        let x1 = (rx + (dx + tw) as f32 * sx).round();
                         let y0 = (ry + dy as f32 * sy).round();
-                        let y1 = (ry + (dy + slot.height) as f32 * sy).round();
+                        let y1 = (ry + (dy + th) as f32 * sy).round();
                         (x0, y0, x1 - x0, y1 - y0)
                     }
                     None => (dx as f32, dy as f32, slot.width as f32, slot.height as f32),
@@ -345,7 +408,10 @@ impl BlitPipeline {
 
                 pass.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
                 pass.set_bind_group(0, &slot.group, &[]);
-                pass.draw(0..3, 0..1);
+                let flags = u32::from(orientation.flip_x)
+                    | (u32::from(orientation.flip_y) << 1)
+                    | (u32::from(orientation.swap_xy) << 2);
+                pass.draw(0..3, flags..flags + 1);
             }
         }
 

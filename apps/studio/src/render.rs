@@ -6,6 +6,7 @@
 //! Phase 0에서 실제로 겪은 문제이며 그것이 4~13배 느렸던 원인이다.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use photo_core::edit::EditSpec;
 use photo_core::orientation::Orientation;
@@ -16,7 +17,7 @@ use photo_gpu::{DevelopParams, DevelopPipeline, DevelopTargets, GpuContext, Tile
 /// 열려 있는 사진 하나.
 pub struct OpenPhoto {
     pub path: PathBuf,
-    pub frame: RawFrame,
+    pub frame: Arc<RawFrame>,
     /// 표시용 계획과 상주 자원. 창 크기가 크게 바뀌면 다시 만든다.
     pub plan: TilePlan,
     pub targets: DevelopTargets,
@@ -37,7 +38,7 @@ impl OpenPhoto {
         ctx: &GpuContext,
         pipeline: &DevelopPipeline,
         path: PathBuf,
-        frame: RawFrame,
+        frame: Arc<RawFrame>,
         target_width: u32,
     ) -> Result<Self, String> {
         let area = frame.metadata.active_area;
@@ -107,18 +108,6 @@ impl OpenPhoto {
             .map_err(|e| format!("현상: {e}"))?;
         self.last_render_ms = start.elapsed().as_secs_f64() * 1000.0;
         Ok(())
-    }
-
-    /// 사이드카 경로.
-    pub fn sidecar_path(&self) -> PathBuf {
-        let name = photo_core::xmp::sidecar_name(
-            &self
-                .path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        );
-        self.path.with_file_name(name)
     }
 }
 
@@ -202,4 +191,95 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
         .write_image_data(rgba)
         .map_err(|e| format!("PNG 데이터: {e}"))?;
     Ok(())
+}
+
+/// 임베디드 JPEG가 없는 사진을 256px 이하로 현상한다. GPU 작업은 UI에서 직렬 실행한다.
+pub fn thumbnail(
+    ctx: &GpuContext,
+    pipeline: &DevelopPipeline,
+    frame: &RawFrame,
+) -> Result<super::library::Pixels, String> {
+    let area = frame.metadata.active_area;
+    let scale = area
+        .width
+        .max(area.height)
+        .div_ceil(super::library::THUMB_EDGE)
+        .max(1);
+    let params = DevelopParams {
+        scale,
+        ..DevelopParams::default()
+    };
+    let plan = TilePlan::build(ctx, frame, params).map_err(|e| e.to_string())?;
+    let uploads = plan
+        .render_tiles()
+        .iter()
+        .map(|tile| pipeline.upload(ctx, frame, *tile, scale))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let targets = pipeline
+        .create_targets(ctx, &frame.metadata, &plan.render_tiles(), &uploads)
+        .map_err(|e| e.to_string())?;
+    pipeline
+        .render_frame(ctx, &frame.metadata, params, &targets)
+        .map_err(|e| e.to_string())?;
+    let tiles = pipeline
+        .read_frame(ctx, &targets)
+        .map_err(|e| e.to_string())?;
+    let (width, height) = (plan.out_width(), plan.out_height());
+    let mut rgba = vec![0; (width * height * 4) as usize];
+    for (tile, data) in plan.tiles().iter().zip(&tiles) {
+        for row in 0..tile.height {
+            let src = (row * tile.width * 4) as usize;
+            let dst = (((tile.y + row) * width + tile.x) * 4) as usize;
+            let len = (tile.width * 4) as usize;
+            rgba[dst..dst + len].copy_from_slice(&data[src..src + len]);
+        }
+    }
+    let (rgba, width, height) = frame.metadata.orientation.apply_rgba8(rgba, width, height);
+    Ok(super::library::Pixels {
+        width,
+        height,
+        rgba,
+    })
+}
+
+#[cfg(all(test, feature = "libraw"))]
+mod tests {
+    use super::*;
+
+    /// 임베디드 JPEG가 없는 실제 CR3·3FR도 화면에 올릴 256px RGBA를 만든다.
+    #[test]
+    fn corpus_sensor_thumbnails_render_on_gpu() {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw");
+        if !corpus.join("Canon_EOS_R5m2_CRAW.CR3").is_file() {
+            eprintln!("SKIP: 센서 폴백 코퍼스 없음");
+            return;
+        }
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let pipeline = DevelopPipeline::new(&ctx);
+        for name in ["Canon_EOS_R5m2_CRAW.CR3", "Hasselblad_CFV-50c.3FR"] {
+            let frame = crate::decode(&corpus.join(name)).unwrap();
+            let pixels = thumbnail(&ctx, &pipeline, &frame).unwrap();
+            assert!(
+                pixels.width > 0
+                    && pixels.width <= 256
+                    && pixels.height > 0
+                    && pixels.height <= 256
+            );
+            assert_eq!(
+                pixels.rgba.len(),
+                (pixels.width * pixels.height * 4) as usize
+            );
+            let range = pixels
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[0])
+                .fold((255, 0), |(min, max), v| (min.min(v), max.max(v)));
+            assert!(range.1 - range.0 > 50, "{name}: 빈 썸네일");
+        }
+    }
 }

@@ -2624,11 +2624,13 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
+ "photo-catalog",
  "photo-core",
  "photo-gpu",
  "photo-raw",
  "png",
  "rfd",
+ "tempfile",
  "wgpu",
  "winit",
 ]

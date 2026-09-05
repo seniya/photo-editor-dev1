@@ -272,6 +272,52 @@ impl Catalog {
         Ok(next)
     }
 
+    /// 최초 등록 직후에만 XMP의 편집과 원문 기준을 가져온다. 재실행은 DB를 우선한다.
+    pub fn initialize_edit(
+        &mut self,
+        id: &PhotoId,
+        spec: &EditSpec,
+        baseline: Option<&[u8]>,
+        warning: Option<&str>,
+    ) -> Result<Photo> {
+        if baseline.is_some_and(|bytes| bytes.len() > 1024 * 1024) {
+            return Err(CatalogError::InvalidData("XMP가 1 MiB를 넘습니다.".into()));
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "UPDATE edits SET payload=?2,revision=1 WHERE photo_id=?1 AND revision=0",
+            params![id.0, codec::encode(spec)],
+        )? != 1
+        {
+            return Err(CatalogError::Conflict);
+        }
+        tx.execute(
+            "UPDATE xmp_sync SET baseline=?2,state=?3,last_error=?4 WHERE photo_id=?1",
+            params![
+                id.0,
+                baseline,
+                if warning.is_some() {
+                    "conflict"
+                } else {
+                    "pending"
+                },
+                warning
+            ],
+        )?;
+        tx.commit()?;
+        self.load(id)
+    }
+
+    /// 원본 파일을 읽지 않고 페이지 탐색에 필요한 전체 사진 수를 반환한다.
+    pub fn count(&self) -> Result<u64> {
+        let count: i64 = self
+            .connection
+            .query_row("SELECT count(*) FROM photos", [], |r| r.get(0))?;
+        Ok(count as u64)
+    }
+
     /// ID의 편집·선별·원본 위치를 하나의 읽기로 복원한다.
     pub fn load(&self, id: &PhotoId) -> Result<Photo> {
         let sql = format!("{PHOTO_QUERY} WHERE p.id=?1");

@@ -16,7 +16,7 @@ struct VsOut {
 };
 
 @vertex
-fn vs(@builtin(vertex_index) index: u32) -> VsOut {
+fn vs(@builtin(vertex_index) index: u32, @builtin(instance_index) orientation: u32) -> VsOut {
     // 뷰포트를 덮는 큰 삼각형 하나. 사각형(삼각형 2개)보다 정점이 적고 결과는 같다.
     //
     // 배열을 동적 인덱스로 읽지 않고 분기로 고른다. WGSL 명세상 함수 지역 배열의
@@ -35,6 +35,10 @@ fn vs(@builtin(vertex_index) index: u32) -> VsOut {
     // NDC(-1~1, y가 위쪽)를 UV(0~1, y가 아래쪽)로 옮긴다. y를 뒤집지 않으면 상하가
     // 반전된 화면이 나온다 — 오류 없이 조용히 틀리는 종류다.
     out.uv = vec2<f32>((xy.x + 1.0) * 0.5, (1.0 - xy.y) * 0.5);
+    // 표시 좌표에서 센서 타일 UV로 역변환한다. Orientation::source_coords와 같은 순서다.
+    if (orientation & 4u) != 0u { out.uv = out.uv.yx; }
+    if (orientation & 1u) != 0u { out.uv.x = 1.0 - out.uv.x; }
+    if (orientation & 2u) != 0u { out.uv.y = 1.0 - out.uv.y; }
     return out;
 }
 

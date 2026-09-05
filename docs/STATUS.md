@@ -20,7 +20,7 @@ Phase 0은 기준 코퍼스의 기능·성능 검증을 마쳤고, Phase 1은 �
 E2a·E2b 및 E2c 측정 하네스를 갖췄다. **E2c 유채색 판정은 기준값 대기로 미완료**다.
 Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화면 색·출시 품질을
 완료 처리한 것은 아니다. **로드맵 03-A의 저장 계약과 최소 카탈로그 구현·Linux 검증을 마쳤다**.
-`photo-catalog`에 SQLite 편집 정본·버전 충돌·백업/복원 API가 생겼으며 studio 통합은 다음 단계다.
+03-B의 소량 라이브러리를 studio에 연결했다. 폴더 가져오기·실제 썸네일·비동기 사진 열기·DB 저장/복원까지 구현했고 Windows 오너 시나리오는 아직 미실행이다.
 
 **개발은 Linux에서, 사용자 테스트(오너 테스트)는 Windows에서 진행한다.**
 오너가 실행할 명령과 재현 절차는 Windows/PowerShell 기준으로 안내한다.
@@ -45,7 +45,9 @@ Linux 개발 환경의 테스트 통과와 Windows 오너 테스트 완료는 �
 | HSL 6밴드 | 〃 | 색상·채도·명도 |
 | 하이라이트 여유 | 〃 | 화이트 레벨을 넘는 밝기를 담는다 |
 | 이미지 방향 적용 | `photo-core::orientation` | 세로 촬영 |
-| XMP 사이드카 왕복 | `photo-core::xmp` | 왕복 후 현상 결과가 바이트 일치 |
+| XMP 명세 변환 왕복 | `photo-core::xmp` | 왕복 후 현상 결과가 바이트 일치 |
+| 폴더 가져오기·썸네일 그리드 | `apps/studio` | 100장 페이지·가시 행, 임베디드 JPEG와 센서 폴백 |
+| 편집 DB 저장·복원 | `photo-catalog`, `studio` | 사진 전환/정상 종료 전 커밋, XMP 동기화는 대기 |
 | 창에 표시하고 편집 | `apps/studio` | egui + wgpu, 우리 GPU 디바이스를 공유 |
 | PNG 내보내기 | 〃 | 전체 해상도 |
 | 합성 프레임으로 성능 측정 | `develop --synthetic` | RAW 파일 없이 잰다 |
@@ -58,7 +60,7 @@ Linux 개발 환경의 테스트 통과와 Windows 오너 테스트 완료는 �
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
 | 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | [OWNER-ACTIONS #9](OWNER-ACTIONS.md) |
-| 사진 여러 장 관리 UI | 카탈로그 API 착수, studio 통합 전 — Phase 2 | [roadmap_03.md](roadmaps/roadmap_03.md) |
+| 대량 라이브러리·선별/검색·편집 썸네일 | 소량 UI 구현, 03-C/D 확장 전 | [roadmap_03.md](roadmaps/roadmap_03.md) |
 | 로컬 보정 (브러시·그라디언트) | Phase 3 | |
 | 색 그레이딩, 곡선 UI | 의도적으로 미루었다 | [research-agenda.md](research/research-agenda.md) |
 
@@ -69,12 +71,12 @@ Linux 개발 환경의 테스트 통과와 Windows 오너 테스트 완료는 �
 ### 2.1 크레이트와 앱
 
 ```
-crates/catalog photo-catalog SQLite 정본·식별·저장·백업 (studio 미연결)
+crates/catalog photo-catalog SQLite 정본·식별·저장·백업 (studio 연결)
 crates/core   photo-core   중립 데이터 모델, 편집 명세, 색 계산, XMP. GPU를 모른다
 crates/raw    photo-raw    LibRaw 심(C ABI) + RawDecoder 트레이트. 추출만 한다
 crates/gpu    photo-gpu    wgpu 컨텍스트, WGSL 셰이더, 타일링, 서피스
 
-apps/studio          최소 UI — 열기·편집·내보내기 (egui)
+apps/studio          소량 라이브러리·비동기 열기·DB 편집 저장·내보내기 (egui)
 apps/develop         CLI 현상 + 성능 측정 (--bench, --synthetic)
 apps/preview         프리뷰 경로 실험
 apps/colorcheck      색 정확도 측정 (E2a/E2b/E2c)
@@ -83,8 +85,9 @@ apps/highlightcheck  하이라이트 계조 측정 (Spearman 순위상관)
 apps/raw_dump        RAW 메타데이터 진단
 ```
 
-03-A Linux 검증: LibRaw·실제 Vulkan GPU·코퍼스 포함 **274개**, 기본 피처 **230개** 통과.
-카탈로그 테스트 14개를 포함하며 fmt/clippy와 core wasm32 빌드도 통과했다.
+03-B Linux 검증: studio LibRaw·실제 Vulkan GPU·코퍼스 포함 **295개**, 기본 피처 **249개** 통과.
+카탈로그 16개·studio 25개(LibRaw 빌드)를 포함한다. fmt/clippy와 core wasm32 빌드도 통과했다.
+03-A 커밋 `dbec052`의 [CI 8개 잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33962494920)은 모두 통과했다. 03-B의 Windows 결과와 구분한다.
 
 ### 2.2 데이터 흐름
 
@@ -138,7 +141,7 @@ Windows/D3D12 측정은 **통과 보고를 받았으나 수치가 아직 문서�
 합성·화면 표시 전체 지연은 이 수치에 포함되지 않는다. 현재 CI의 `gpu-d3d12` 잡은
 기존에는 GPU 존재만 강제해 자동 선택을 허용했으나 03-A에서 Dx12 강제와 결과 확인을
 보완했다. 현재 설정은 `WGPU_BACKEND=dx12`도 강제하고 선택된 백엔드를 테스트에서 확인한다.
-수정한 Windows CI의 실제 실행 결과와 오너 성능 수치는 별도로 추적한다.
+03-A 수정의 Windows CI는 통과했다. 오너 성능 수치는 별도로 추적한다.
 
 성능에 대해 알아낸 비직관적 사실 둘.
 
@@ -225,6 +228,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0012](adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md) | Phase 2 진행과 저장·검증 | 채택. DB 정본 + XMP 동기화, 소량 완주 후 대량 확장, 단계별 Windows 오너 검증 |
 | [0013](adr/ADR-0013-문서-분류와-경로-규칙.md) | 문서 분류·경로 | 목표·로드맵·설계·검증·가이드·연구·검토 분리, 기존 ADR/상태 식별자 유지 |
 | [0014](adr/ADR-0014-카탈로그-저장과-복구-계약.md) | 카탈로그 저장·복구 | 별도 SQLite 크레이트, FULL 커밋, 버전 충돌, 안정 ID와 온라인 백업 |
+| [0015](adr/ADR-0015-소량-라이브러리와-비동기-사진-전환.md) | 소량 UI·사진 전환 | 제한된 작업 큐, 전환 전 DB 커밋, XMP 최초 가져오기, 방향 표시 |
 
 ADR-0008은 결번이다.
 
@@ -262,9 +266,15 @@ ADR-0008은 결번이다.
 [로드맵 03](roadmaps/roadmap_03.md)은 DB 정본 + XMP 동기화, 03-A~E 순서와 F1~F10으로
 개정했다. 03-A의 [저장 계약과 예산](design/catalog-storage.md)을 작성하고 최소 DB API를 구현했다.
 
-현재 **studio는 XMP만 영속 저장**하며 별도 카탈로그 API는 아직 연결하지 않았다. 저장 시 문서 전체를 덮어쓰므로 외부 속성 보존이
-없고, 사진 전환 시 보정값 유지 가능성은 재현 확인 대상이다. Windows 표시 색 관리와
-UI 전체 지연 검증도 미완료다. E3는 기록된 Fujifilm 크롭의 오너 판정 범위로 유지한다.
+현재 studio의 편집 정본은 **SQLite**다. 기존 XMP는 첫 등록 때만 가져오고 원문을 유지한다.
+외부 XMP 동기화·선별/검색·편집 반영 썸네일은 아직 없다. 판독 실패/없는 사이드카에서
+이전 사진 값이 이어지는 경로를 제거했고, 정상 전환·종료는 편집 커밋 응답을 기다린다.
+
+RAW 디코딩·카탈로그·폴더 탐색은 작업 스레드로 옮겼다. GPU 업로드·센서 폴백 썸네일·
+PNG 내보내기·파일 대화상자는 아직 UI 스레드에서 처리한다. 이번 Linux 세션은 그래픽
+DISPLAY가 없어 실제 창의 조작·지연을 측정하지 못했다. egui 가시 행/실제 텍스처 구성과
+GPU 표시 픽셀은 헤드리스로 검증했다. Windows 표시 색·전체 UI 지연·03-B 오너 판정은 미완료다.
+E3는 기록된 Fujifilm 크롭의 오너 판정 범위로 유지한다.
 문서 역할과 현재 기준은 [문서 안내](README.md), 정합성 수정 내역은
 [점검 보고서](reviews/20260905-documentation-audit.md)를 참고한다.
 
@@ -278,15 +288,15 @@ UI 전체 지연 검증도 미완료다. E3는 기록된 Fujifilm 크롭의 오�
 # 빌드 전제 — LibRaw를 vendor/ 아래에 빌드한다
 ./scripts/build-libraw.sh
 
-# 실제 GPU를 요구하는 전체 테스트 (2026-09-05 로컬 코퍼스 포함 260개 통과 기록)
-PHOTO_REQUIRE_GPU=1 cargo test --workspace --features photo-raw/libraw
+# 실제 GPU와 studio 내부의 LibRaw 경로까지 검증
+PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --workspace --features studio/libraw,photo-raw/libraw
 
 # 기본 피처 경로
 cargo test --workspace
 
 # 정적 검사 — CI와 같은 기준
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --features photo-raw/libraw -- -D warnings
+cargo clippy --workspace --all-targets --features studio/libraw,photo-raw/libraw -- -D warnings
 
 # 성능 측정 (RAW 파일 불필요)
 cargo run --release -p develop --features libraw -- \

@@ -276,3 +276,41 @@ fn replaced_original_preserves_work_and_requires_reconnection() {
     ));
     assert_eq!(catalog.load(&photo.id).unwrap().spec, edited());
 }
+
+/// 가져온 XMP 원문과 경고는 보존하고 두 번째 초기화가 편집을 덮어쓰지 못한다.
+#[test]
+fn initial_xmp_is_seeded_once_with_original_bytes() {
+    let (_dir, db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    let bytes = b"unreadable original XMP";
+    let seeded = catalog
+        .initialize_edit(&photo.id, &edited(), Some(bytes), Some("parse failed"))
+        .unwrap();
+    assert_eq!(seeded.revision, 1);
+    assert_eq!(seeded.spec, edited());
+    assert_eq!(seeded.sync_state, "conflict");
+    assert!(matches!(
+        catalog.initialize_edit(&photo.id, &EditSpec::neutral(), None, None),
+        Err(CatalogError::Conflict)
+    ));
+    drop(catalog);
+    let connection = Connection::open(db).unwrap();
+    let original: Vec<u8> = connection
+        .query_row("SELECT baseline FROM xmp_sync", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(original, bytes);
+}
+
+/// 대용량 사이드카는 DB에도 무제한 넣지 않으며 초기화 실패 시 버전을 바꾸지 않는다.
+#[test]
+fn oversized_xmp_seed_does_not_commit() {
+    let (_dir, _db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    assert!(
+        catalog
+            .initialize_edit(&photo.id, &edited(), Some(&vec![0; 1024 * 1024 + 1]), None)
+            .is_err()
+    );
+    assert_eq!(catalog.load(&photo.id).unwrap().revision, 0);
+    assert_eq!(catalog.count().unwrap(), 1);
+}

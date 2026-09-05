@@ -48,8 +48,8 @@ docs/
 | 특정 시점의 작업 내용 | `state/날짜_시간.md` | 당시 기록. 현재 사실을 찾는 첫 문서로 사용하지 않음 |
 
 현재 채택한 방향은 [ADR-0012](adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md)의
-**DB 정본 + XMP 동기화**와 단계별 Windows 오너 검증이다. 현재 studio는 XMP만 저장하며, 03-A에서 별도 SQLite 카탈로그 API를 구현했다.
-UI 연결은 03-B/C에서 진행한다. [저장 계약](design/catalog-storage.md)을 참고한다. C1의 Windows 수치, E2c의 공식 기준값,
+**DB 정본 + XMP 동기화**와 단계별 Windows 오너 검증이다. 현재 studio는 소량 라이브러리와 SQLite 편집 저장을 제공한다.
+XMP는 최초 가져오기와 원문 보존까지 연결했으며 동기화는 03-C에서 진행한다. [저장 계약](design/catalog-storage.md)을 참고한다. C1의 Windows 수치, E2c의 공식 기준값,
 Nikon HE의 제품 지원 정책은 여전히 미완료다.
 
 검증 근거와 관련 설계 문서는 다음과 같이 나뉜다.

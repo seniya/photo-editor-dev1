@@ -378,3 +378,78 @@ fn mismatched_placement_count_is_rejected() {
         "배치 좌표 수가 맞지 않으면 거부해야 한다"
     );
 }
+
+/// 여덟 방향에서 비대칭 다중 타일 표시가 CPU 방향 적용 결과와 픽셀 단위로 일치한다.
+#[test]
+fn oriented_blit_matches_export_for_all_eight_orientations() {
+    let _readback = READBACK_LOCK.lock().expect("블릿 readback 직렬화");
+    let Some(ctx) = context() else {
+        return;
+    };
+    let pipeline = DevelopPipeline::new(ctx);
+    let (w, h) = (48, 32);
+    let frame = frame(w, h, positional_data(w, h));
+    let tiles = [
+        Tile {
+            x: 0,
+            y: 0,
+            width: 16,
+            height: h,
+        },
+        Tile {
+            x: 16,
+            y: 0,
+            width: 32,
+            height: h,
+        },
+    ];
+    let uploads = tiles
+        .iter()
+        .map(|tile| pipeline.upload(ctx, &frame, *tile, 1).unwrap())
+        .collect::<Vec<_>>();
+    let targets = pipeline
+        .create_targets(ctx, &frame.metadata, &tiles, &uploads)
+        .unwrap();
+    pipeline
+        .render_frame(ctx, &frame.metadata, DevelopParams::default(), &targets)
+        .unwrap();
+    let pixels = pipeline.read_frame(ctx, &targets).unwrap();
+    let mut full = vec![0; (w * h * 4) as usize];
+    for (tile, data) in tiles.iter().zip(pixels) {
+        tiling::blit(
+            &mut full,
+            w,
+            h,
+            tile.x,
+            tile.y,
+            tile.width,
+            tile.height,
+            &data,
+        );
+    }
+    let blit = BlitPipeline::new(ctx, wgpu::TextureFormat::Rgba8Unorm);
+    for flip in 0..8 {
+        let orientation = photo_core::orientation::Orientation::from_libraw_flip(flip);
+        let (expected, ow, oh) = orientation.apply_rgba8(full.clone(), w, h);
+        let dest = render_target(ctx, ow, oh, wgpu::TextureFormat::Rgba8Unorm);
+        let view = dest.create_view(&Default::default());
+        blit.draw_oriented(
+            ctx,
+            &targets,
+            &view,
+            (ow, oh),
+            &[(0, 0), (16, 0)],
+            ((w, h), (0.0, 0.0, ow as f32, oh as f32)),
+            orientation,
+        )
+        .unwrap();
+        let actual = read_texture(ctx, &dest);
+        assert!(
+            actual
+                .iter()
+                .zip(&expected)
+                .all(|(a, b)| a.abs_diff(*b) <= 1),
+            "방향 {flip} 표시 불일치"
+        );
+    }
+}

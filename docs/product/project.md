@@ -68,10 +68,10 @@ UI/창     egui + winit (현재 및 Phase 2, ADR-0011·0012)
 코어      Rust photo-core (wasm32 빌드 CI)
 RAW       LibRaw 0.22.2 + 좁은 C ABI 심
 GPU       wgpu 27 + WGSL (Linux/Vulkan 개발, Windows/D3D12 오너 검증)
-카탈로그  로컬 SQLite (WAL) — Phase 2 구현 예정
-편집 저장 DB 정본 + XMP 동기화 — Phase 2 구현 예정
+카탈로그  로컬 SQLite (WAL) — 소량 studio 통합 구현
+편집 저장 DB 정본 구현 + XMP 동기화는 03-C 예정
 ```
-현재 studio는 XMP만 저장하며, 별도 photo-catalog API를 구현해 통합을 준비 중이다. Tauri는 도입 일정이 확정된 것이
+현재 studio는 SQLite에 편집을 저장하고 기존 XMP를 최초 등록 시 가져온다. Tauri는 도입 일정이 확정된 것이
 아니며, egui로 충족할 수 없는 구체적인 사용성 요구가 생길 때 재검토한다.
 macOS는 구현 가능성과 별개로 실기 검증·출시 지원을 약속하지 않는다.
 
@@ -97,7 +97,7 @@ RAW 디코딩 → 블랙/화이트 레벨 → WB → 데모자이킹 → 색공�
 - 원본 파일은 **읽기 전용**으로만 접근
 - Phase 2 저장: 로컬 SQLite에 편집·선별을 먼저 영속 저장하고 XMP 동기화 상태를 관리한다.
 - 외부 XMP의 알 수 없는 속성을 보존하며, 충돌·읽기 전용 경로·오프라인·중단 복구 계약을 03-A에서 정한다.
-- 현재 Phase 1 구현은 XMP만 저장한다. DB API는 03-A에서 구현했고 studio 정본 이행은 통합 전이다 (ADR-0012).
+- 현재 03-B는 studio의 DB 정본 이행과 소량 그리드를 구현했다. XMP 동기화·선별/검색은 03-C에서 진행한다 (ADR-0012·0015).
 
 ---
 
