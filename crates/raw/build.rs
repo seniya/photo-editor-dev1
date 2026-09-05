@@ -182,14 +182,25 @@ fn main() {
         let src = libraw_src_dir();
         compile_libraw_from_source(&src);
 
-        cc::Build::new()
-            .cpp(true)
+        // 심에도 **같은 매크로**를 준다.
+        //
+        // `LIBRAW_NODLL`이 라이브러리 쪽에만 있으면, 심은 LibRaw 심볼을
+        // `__declspec(dllimport)`로 참조하고 라이브러리는 평범한 심볼을 내보내
+        // 링크가 깨진다. 실제로 CI에서 `unresolved external symbol
+        // __imp_??0LibRaw@@QEAA@I@Z` 아홉 개로 실패했다.
+        let mut shim = cc::Build::new();
+        shim.cpp(true)
             .std("c++17")
             .file("csrc/libraw_shim.cpp")
             .include("csrc")
             .include(&src)
-            .warnings(true)
-            .compile("libraw_shim");
+            .define("LIBRAW_NODLL", None)
+            .warnings(true);
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+            shim.define("WIN32", None);
+            shim.define("_CRT_SECURE_NO_WARNINGS", None);
+        }
+        shim.compile("libraw_shim");
 
         // C++ 표준 라이브러리. MSVC는 자동으로 링크한다.
         let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -219,14 +230,21 @@ fn main() {
         );
     };
 
-    cc::Build::new()
-        .cpp(true)
+    // 정적 라이브러리를 링크하므로 심도 dllimport를 쓰면 안 된다. 유닉스에서는
+    // 아무 효과가 없다 — `libraw.h`가 이 매크로를 Windows 경로에서만 본다.
+    let mut shim = cc::Build::new();
+    shim.cpp(true)
         .std("c++17")
         .file("csrc/libraw_shim.cpp")
         .include("csrc")
         .include(&include)
-        .warnings(true)
-        .compile("libraw_shim");
+        .define("LIBRAW_NODLL", None)
+        .warnings(true);
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        shim.define("WIN32", None);
+        shim.define("_CRT_SECURE_NO_WARNINGS", None);
+    }
+    shim.compile("libraw_shim");
 
     println!("cargo:rustc-link-search=native={}", lib.display());
     println!("cargo:rustc-link-lib=static={lib_name}");
