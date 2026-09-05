@@ -165,9 +165,26 @@ fn main() {
     let include = install.join("include");
     let lib = install.join("lib");
 
-    // 설치본 디렉터리를 감시한다. 이것이 없으면 `build-libraw.sh`를 나중에 돌려도
+    // 설치본이 생기는 것을 감시한다. 이것이 없으면 `build-libraw.sh`를 나중에 돌려도
     // cargo가 빌드 스크립트를 다시 실행하지 않아 소스 컴파일 경로에 머문다.
-    println!("cargo:rerun-if-changed={}", lib.display());
+    //
+    // **존재하는 경로를 가리켜야 한다.** cargo는 `rerun-if-changed`가 없는 경로를
+    // 가리키면 "항상 다시 실행"으로 해석한다. 설치본이 없는 환경(Windows)에서
+    // 그것을 그대로 두면 매 빌드마다 LibRaw 79개가 재컴파일된다 — 실측에서 studio
+    // 한 줄을 고칠 때마다 42초가 걸렸다.
+    //
+    // 그래서 가장 가까운 **존재하는 조상**을 감시한다. 설치본이 생기면 그 조상의
+    // mtime이 바뀌므로 감시 목적은 그대로 달성된다.
+    let mut watch = lib.as_path();
+    while !watch.exists() {
+        match watch.parent() {
+            Some(parent) => watch = parent,
+            None => break,
+        }
+    }
+    if watch.exists() {
+        println!("cargo:rerun-if-changed={}", watch.display());
+    }
 
     // 미리 빌드된 설치본이 없으면 소스에서 직접 컴파일한다.
     //
