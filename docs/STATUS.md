@@ -94,7 +94,8 @@ apps/raw_dump        RAW 메타데이터 진단
 
 03-D 3차 Linux 관련 검증: catalog/studio의 LibRaw·실제 Vulkan 구성 **82개**, 기본 구성 **77개** 통과.
 큰 프리뷰 JPEG/센서/보정·재열기·LRU·취소 세대·늦은 결과를 포함한다. 두 구성 clippy/fmt 통과.
-전체 워크스페이스·릴리스 재빌드는 영향 범위를 고려해 생략했다. 이번 변경의 Windows CI는 푸시 후 확인한다.
+전체 워크스페이스·릴리스 재빌드는 영향 범위를 고려해 생략했다. 코드 `bb609e9`의 [CI](https://github.com/seniya/photo-editor-dev1/actions/runs/33999806748)는 계정 결제/지출 한도 안내로
+8잡 모두 실행 전에 실패했다. 이번 Windows CI는 미검증이며 [오너 조치 #11](OWNER-ACTIONS.md#11-github-actions-계정-결제지출-한도-확인)이 필요하다.
 
 이전 03-D 2차 Linux 검증: LibRaw·실제 Vulkan GPU·모든 타깃 포함 **336개**, 기본 피처 **286개** 통과.
 카탈로그 39개·벤치마크 2개·studio 36개(LibRaw 구성)를 포함한다. fmt/clippy와 release 진단 빌드를 확인했다.
@@ -271,6 +272,7 @@ ADR-0008은 결번이다.
 | 6 | 변호사 검토 | 상용 배포 전 |
 | 7 | Nikon HE 대응 방침 | 결정 필요 |
 | 10 | Windows 단계별 오너 테스트 | 기능 산출물 준비에 맞춰 실행·기록 |
+| 11 | GitHub Actions 결제/지출 한도 | 03-D 3차 CI 잡 실행 전 차단 |
 
 ### 5.2 외부 코퍼스 확보의 제약
 

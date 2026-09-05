@@ -485,3 +485,17 @@ cargo run -p colorcheck --release -- "현상된.png" --chart assets/charts/canon
 기능 구현·사용자 검증은 서로 다르므로 증거가 없는 항목을 함께 완료 처리하지 않는다.
 지금은 #4 증빙·#9 기준값을 확보하면서, 개발 산출물에 맞춰 #10을 진행한다.
 #2는 Linux 패키지와 빌드 문제, #8은 Tauri 재검토 시의 보류 항목이다.
+
+
+## 11. GitHub Actions 계정 결제/지출 한도 확인
+
+- [ ] **미완료** — 2026-09-06 발견
+
+코드 `bb609e9`의 [CI 실행](https://github.com/seniya/photo-editor-dev1/actions/runs/33999806748)은
+8개 잡 모두 step 없이 시작 전에 실패했다. GitHub 주석은 최근 계정 결제 실패 또는
+지출 한도 증액 필요를 안내한다. 어느 조건이 해당하는지는 계정 소유자가 확인해야 한다.
+
+GitHub 계정/저장소 소유 조직의 Settings → Billing & plans에서 결제 상태와 Actions
+사용 한도를 확인한다. 비용 변경은 오너가 판단한다. 해소 후 위 코드 커밋 또는 이를
+포함하는 최신 dev CI를 재실행하고 커밋·결과 URL을 남긴다. Linux 검증은 통과했지만
+이번 변경의 Windows CI는 실행되지 않았다. 같은 설정으로 반복 재시도하지 않는다.
