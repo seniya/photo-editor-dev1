@@ -4,6 +4,7 @@
 resolver = "3"
 members = [
     "crates/core",
+    "crates/catalog",
     "crates/raw",
     "crates/gpu",
     "apps/raw_dump",
@@ -26,6 +27,7 @@ publish = false
 # 내부 크레이트 간 의존성을 한 곳에서 관리한다.
 [workspace.dependencies]
 photo-core = { path = "crates/core" }
+photo-catalog = { path = "crates/catalog" }
 photo-raw = { path = "crates/raw" }
 photo-gpu = { path = "crates/gpu" }
 

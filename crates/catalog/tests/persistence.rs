@@ -1,0 +1,278 @@
+//! 실제 디스크 DB에서 저장 계약·재시작·충돌·중단을 검증한다.
+use photo_catalog::{Catalog, CatalogError, PhotoMetadata, Selection};
+use photo_core::edit::EditSpec;
+use rusqlite::Connection;
+use std::{path::PathBuf, process::Command};
+
+/// 공백·한글 경로의 테스트 파일과 새 카탈로그를 만든다.
+fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, Catalog) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("사진 카탈로그.sqlite");
+    let raw = dir.path().join("원본 사진.ARW");
+    std::fs::write(&raw, b"test raw contents").unwrap();
+    let catalog = Catalog::open(&db).unwrap();
+    (dir, db, raw, catalog)
+}
+
+/// XMP 소수점 반올림으로는 보존할 수 없는 값을 포함한 편집 명세를 만든다.
+fn edited() -> EditSpec {
+    let mut spec = EditSpec::neutral();
+    spec.set_exposure_ev(f32::from_bits(0x3eaaaaab));
+    spec.set_contrast(1.21);
+    spec.set_shadows(-0.2);
+    spec.set_highlights(0.3);
+    spec.set_highlight_headroom(1.41);
+    spec.set_black_point(0.2);
+    spec.set_white_point(0.9);
+    for i in 0..6 {
+        spec.set_hsl_band(i, 0.01 * i as f32, 0.2, -0.3);
+    }
+    spec
+}
+
+/// 저장 후 연결을 닫아도 같은 ID·전체 편집 값·선별·동기화 의도가 복원된다.
+#[test]
+fn restart_preserves_exact_edits_selection_and_sync_intent() {
+    let (_dir, db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    let spec = edited();
+    let selection = Selection {
+        rating: 5,
+        flag: -1,
+        label: "검토 대상".into(),
+    };
+    assert_eq!(catalog.save(&photo.id, 0, &spec, &selection).unwrap(), 1);
+    drop(catalog);
+    let catalog = Catalog::open(&db).unwrap();
+    let loaded = catalog.load(&photo.id).unwrap();
+    assert_eq!(loaded.spec, spec);
+    assert_eq!(loaded.selection, selection);
+    assert_eq!(loaded.revision, 1);
+    assert_eq!(loaded.sync_state, "pending");
+    assert!(!raw.with_extension("xmp").exists());
+}
+
+/// 같은 경로를 다시 가져와도 저장한 편집·ID를 초기화하지 않는다.
+#[test]
+fn reimport_is_idempotent_and_copies_remain_distinct() {
+    let (dir, _db, raw, mut catalog) = fixture();
+    let p = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    catalog
+        .save(&p.id, 0, &edited(), &Selection::default())
+        .unwrap();
+    let again = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    assert_eq!(again.id, p.id);
+    assert_eq!(again.spec, edited());
+    let copy = dir.path().join("복사.ARW");
+    std::fs::copy(raw, &copy).unwrap();
+    let second = catalog.register(&copy, &PhotoMetadata::default()).unwrap();
+    assert_ne!(second.id, p.id);
+    assert!(second.spec.is_neutral());
+    assert_eq!(catalog.list(0, 100).unwrap().len(), 2);
+}
+
+/// 두 연결이 같은 버전을 읽고 저장할 때 늦은 편집이 최신 값을 덮어쓰지 않는다.
+#[test]
+fn stale_writer_cannot_overwrite_newer_edit_or_selection() {
+    let (_dir, db, raw, mut first) = fixture();
+    let photo = first.register(&raw, &PhotoMetadata::default()).unwrap();
+    let mut second = Catalog::open(&db).unwrap();
+    first
+        .save(
+            &photo.id,
+            0,
+            &edited(),
+            &Selection {
+                rating: 4,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        second.save(&photo.id, 0, &EditSpec::neutral(), &Selection::default()),
+        Err(CatalogError::Conflict)
+    ));
+    let loaded = second.load(&photo.id).unwrap();
+    assert_eq!(loaded.spec, edited());
+    assert_eq!(loaded.selection.rating, 4);
+}
+
+/// 동기화 상태 갱신 단계에 실패를 주입하면 앞선 편집·선별 변경도 롤백된다.
+#[test]
+fn sync_failure_rolls_back_whole_save() {
+    let (_dir, db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    let inspect = Connection::open(&db).unwrap();
+    inspect.execute_batch("CREATE TRIGGER fail_sync BEFORE UPDATE ON xmp_sync BEGIN SELECT RAISE(ABORT,'injected sync failure'); END;").unwrap();
+    assert!(
+        catalog
+            .save(
+                &photo.id,
+                0,
+                &edited(),
+                &Selection {
+                    rating: 5,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+    );
+    let loaded = catalog.load(&photo.id).unwrap();
+    assert_eq!(loaded.revision, 0);
+    assert!(loaded.spec.is_neutral());
+    assert_eq!(loaded.selection.rating, 0);
+}
+
+/// 원본 삭제·오프라인 상태에서도 편집 정본은 조회되고 다시 저장된다.
+#[test]
+fn offline_original_does_not_remove_work() {
+    let (_dir, db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    std::fs::remove_file(&raw).unwrap();
+    catalog.set_online(&photo.id, false).unwrap();
+    catalog
+        .save(&photo.id, 0, &edited(), &Selection::default())
+        .unwrap();
+    drop(catalog);
+    let loaded = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
+    assert!(!loaded.online);
+    assert_eq!(loaded.spec, edited());
+}
+
+/// 연결이 열린 WAL 카탈로그를 백업하여 새 파일로 복원할 수 있다.
+#[test]
+fn online_backup_restores_committed_work_and_refuses_overwrite() {
+    let (dir, _db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    catalog
+        .save(&photo.id, 0, &edited(), &Selection::default())
+        .unwrap();
+    let backup = dir.path().join("backup.sqlite");
+    catalog.backup(&backup).unwrap();
+    let bytes = std::fs::read(&backup).unwrap();
+    assert!(catalog.backup(&backup).is_err());
+    assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+    let restored = Catalog::open(&backup).unwrap();
+    assert_eq!(restored.load(&photo.id).unwrap().spec, edited());
+}
+
+/// 외부 DB와 미래 버전 DB는 읽기 검사 뒤 거부하며 스키마를 변경하지 않는다.
+#[test]
+fn foreign_and_future_databases_are_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    for version in [0, 99] {
+        let db = dir.path().join(format!("foreign-{version}.sqlite"));
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE keep_me(value TEXT); INSERT INTO keep_me VALUES('owner data');",
+            )
+            .unwrap();
+        connection
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        if version == 99 {
+            connection
+                .pragma_update(None, "application_id", 1346913329)
+                .unwrap();
+        }
+        drop(connection);
+        let before = std::fs::read(&db).unwrap();
+        assert!(matches!(
+            Catalog::open(&db),
+            Err(CatalogError::UnsupportedDatabase)
+        ));
+        assert_eq!(before, std::fs::read(&db).unwrap());
+    }
+}
+
+/// 잘못된 선별 값과 손상된 편집 payload를 성공이나 중립 편집으로 위장하지 않는다.
+#[test]
+fn invalid_values_and_corruption_are_reported() {
+    let (_dir, db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    assert!(
+        catalog
+            .save(
+                &photo.id,
+                0,
+                &edited(),
+                &Selection {
+                    rating: 6,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(catalog.load(&photo.id).unwrap().revision, 0);
+    let connection = Connection::open(db).unwrap();
+    connection
+        .execute("UPDATE edits SET payload=x'50454432'", [])
+        .unwrap();
+    assert!(catalog.load(&photo.id).is_err());
+}
+
+/// 디스크 카탈로그의 WAL 모드와 스키마 버전을 확인한다.
+#[test]
+fn disk_database_uses_wal_and_versioned_schema() {
+    let (_dir, db, _raw, _catalog) = fixture();
+    let conn = Connection::open(db).unwrap();
+    assert_eq!(
+        conn.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    assert_eq!(
+        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+/// 정상 Drop 없이 중단된 자식 프로세스의 미커밋 변경이 복구 시 사라진다.
+#[test]
+fn process_exit_recovers_committed_state() {
+    let (_dir, db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    catalog
+        .save(&photo.id, 0, &edited(), &Selection::default())
+        .unwrap();
+    drop(catalog);
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "uncommitted_child", "--nocapture"])
+        .env("PHOTO_TEST_CRASH_DB", &db)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73));
+    let restored = Catalog::open(&db).unwrap();
+    assert_eq!(restored.load(&photo.id).unwrap().spec, edited());
+    assert_eq!(restored.load(&photo.id).unwrap().revision, 1);
+}
+
+/// 부모가 지정한 임시 DB에서 트랜잭션을 연 채 종료하는 별도 프로세스 진입점이다.
+#[test]
+fn uncommitted_child() {
+    let Some(path) = std::env::var_os("PHOTO_TEST_CRASH_DB") else {
+        return;
+    };
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch("BEGIN IMMEDIATE; UPDATE edits SET revision=999,payload=x'00';")
+        .unwrap();
+    std::process::exit(73);
+}
+
+/// 같은 이름에 다른 원본이 들어와도 기존 사진 ID의 편집을 자동으로 붙이지 않는다.
+#[test]
+fn replaced_original_preserves_work_and_requires_reconnection() {
+    let (_dir, _db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    catalog
+        .save(&photo.id, 0, &edited(), &Selection::default())
+        .unwrap();
+    std::fs::write(&raw, b"different raw file with a new size").unwrap();
+    assert!(matches!(
+        catalog.register(&raw, &PhotoMetadata::default()),
+        Err(CatalogError::SourceChanged)
+    ));
+    assert_eq!(catalog.load(&photo.id).unwrap().spec, edited());
+}

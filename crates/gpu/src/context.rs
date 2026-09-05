@@ -354,6 +354,12 @@ mod tests {
         assert!(!ctx.adapter_name().is_empty());
         assert!(ctx.max_texture_dimension() >= 2048, "최소한의 텍스처 크기");
         assert!(!ctx.summary().is_empty());
+        // CI가 명시한 단일 백엔드가 실제로 선택됐는지 확인한다.
+        match std::env::var("WGPU_BACKEND").as_deref() {
+            Ok("dx12") => assert_eq!(ctx.backend(), wgpu::Backend::Dx12),
+            Ok("vulkan") => assert_eq!(ctx.backend(), wgpu::Backend::Vulkan),
+            _ => {}
+        }
     }
 
     /// 소프트웨어 어댑터에서는 성능 측정이 무효로 표시되어야 한다.

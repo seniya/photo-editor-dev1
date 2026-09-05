@@ -1,0 +1,16 @@
+[package]
+name = "photo-catalog"
+description = "SQLite 카탈로그 — 사진 식별, 편집 정본과 복구"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+photo-core.workspace = true
+# 같은 SQLite 소스를 Linux/Windows에서 빌드해 시스템 패키지 차이를 제거한다.
+rusqlite = { version = "0.40.2", features = ["bundled", "backup"] }
+
+# 백업 완성본을 새 이름으로 공개하기 전 같은 디렉터리에 임시 파일을 둔다.
+tempfile = "3"

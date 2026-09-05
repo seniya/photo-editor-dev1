@@ -132,3 +132,10 @@ IJG License (libjpeg-turbo는 추가로 BSD-3-Clause). 활성화한 빌드에서
 - [ ] `LibRaw::capabilities()` 확인 결과에 RawSpeed / DNGSDK / GPRSDK가 없는가
 - [ ] 새로 추가된 의존성 중 CDDL과 비호환(특히 GPL)인 것이 없는가
 - [ ] EULA 문구가 CDDL 3.4·3.5와 충돌하지 않는가 (변호사 검토 항목)
+
+## 6. 카탈로그 의존성 (03-A 추가)
+
+`photo-catalog`은 `rusqlite` 0.40.2(bundled, backup)와 `tempfile` 3을 사용한다.
+정확한 해결 버전은 Cargo.lock에 고정한다. rusqlite는 MIT, tempfile은 MIT 또는 Apache-2.0이며
+bundled SQLite 소스는 libsqlite3-sys에 포함된다. Windows/Linux에 같은 소스를 빌드한다.
+새 의존성을 포함한 타깃별 전체 고지와 SQLite 원문 포함은 기존 배포 전 체크리스트 대상이다.

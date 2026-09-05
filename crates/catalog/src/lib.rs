@@ -1,0 +1,389 @@
+//! 로컬 SQLite 카탈로그. DB 저장 성공과 외부 XMP 동기화 성공은 별개다.
+//!
+//! 파일 I/O와 SQLite는 photo-core 밖에 둔다. UI에서는 전용 작업 스레드가 소유한다.
+#![forbid(unsafe_code)]
+mod codec;
+
+use photo_core::edit::EditSpec;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// 카탈로그 API 결과.
+pub type Result<T> = std::result::Result<T, CatalogError>;
+
+/// 저장·복원 실패. 충돌은 최신 편집을 읽어 해결하며 덮어쓰지 않는다.
+#[derive(Debug)]
+pub enum CatalogError {
+    /// SQLite 트랜잭션 또는 파일 구조 오류.
+    Sql(rusqlite::Error),
+    /// 파일 접근 오류.
+    Io(std::io::Error),
+    /// 사진 또는 편집 버전이 이미 바뀌었다.
+    Conflict,
+    /// 같은 경로의 원본 변경이 감지되어 기존 편집 연결을 보류한다.
+    SourceChanged,
+    /// 해당 사진이 없다.
+    NotFound,
+    /// 다른 앱 또는 미래 스키마의 DB다.
+    UnsupportedDatabase,
+    /// 잘못된 저장 데이터 또는 지원하지 않는 입력.
+    InvalidData(String),
+}
+impl fmt::Display for CatalogError {
+    /// UI와 로그에 데이터 손실 없이 실패한 이유를 제공한다.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sql(e) => write!(f, "카탈로그 오류: {e}"),
+            Self::Io(e) => write!(f, "파일 오류: {e}"),
+            Self::Conflict => {
+                f.write_str("다른 작업이 먼저 저장했습니다. 최신 편집을 다시 읽으세요.")
+            }
+            Self::SourceChanged => {
+                f.write_str("원본 파일이 변경되었습니다. 기존 편집을 보존하고 재연결을 보류합니다.")
+            }
+            Self::NotFound => f.write_str("카탈로그에 사진이 없습니다."),
+            Self::UnsupportedDatabase => f.write_str("이 앱의 지원 가능한 카탈로그가 아닙니다."),
+            Self::InvalidData(e) => write!(f, "카탈로그 데이터 오류: {e}"),
+        }
+    }
+}
+impl std::error::Error for CatalogError {}
+impl From<rusqlite::Error> for CatalogError {
+    /// SQLite 오류를 보존한다.
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sql(e)
+    }
+}
+impl From<std::io::Error> for CatalogError {
+    /// I/O 오류를 보존한다.
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// 파일 경로와 독립적인 카탈로그 내부 사진 ID.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PhotoId(String);
+impl PhotoId {
+    /// 진단·캐시 키에 사용하는 불투명 식별자다.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// 임포트에서 확보한 최소 메타데이터. 촬영 정보 확장은 03-B/C에서 수행한다.
+#[derive(Clone, Debug, Default)]
+pub struct PhotoMetadata {
+    /// 카메라 제조사.
+    pub make: String,
+    /// 카메라 모델.
+    pub model: String,
+    /// 원본 유효 폭. 아직 읽지 않았으면 0.
+    pub width: u32,
+    /// 원본 유효 높이. 아직 읽지 않았으면 0.
+    pub height: u32,
+}
+
+/// 선별 값. 별점과 선택/거부는 서로 다른 의미다.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// 별점 0~5.
+    pub rating: u8,
+    /// 거부 -1, 미지정 0, 선택 1.
+    pub flag: i8,
+    /// 색 이름으로 제한하지 않는 사용자 라벨(최대 256 문자).
+    pub label: String,
+}
+
+/// 재시작 후 복원할 한 사진의 정본.
+#[derive(Clone, Debug)]
+pub struct Photo {
+    /// 안정 ID.
+    pub id: PhotoId,
+    /// 마지막으로 확인한 원본 위치.
+    pub path: PathBuf,
+    /// 메타데이터.
+    pub metadata: PhotoMetadata,
+    /// 현재 편집 버전. 저장할 때 이 값을 함께 전달한다.
+    pub revision: i64,
+    /// 정본 편집 명세.
+    pub spec: EditSpec,
+    /// 선별 값.
+    pub selection: Selection,
+    /// 마지막 확인 당시 원본이 연결되어 있었는지 여부.
+    pub online: bool,
+    /// XMP 상태: pending/synced/conflict/failed.
+    pub sync_state: String,
+}
+
+/// 카탈로그 연결. 스레드 간 공유하지 않고 작업 스레드가 소유한다.
+pub struct Catalog {
+    connection: Connection,
+}
+
+const APPLICATION_ID: i64 = 1346913329;
+const SCHEMA_VERSION: i64 = 1;
+const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
+    s.rating,s.flag,s.label,l.online,x.state FROM photos p
+    JOIN locations l ON l.photo_id=p.id JOIN edits e ON e.photo_id=p.id
+    JOIN selections s ON s.photo_id=p.id JOIN xmp_sync x ON x.photo_id=p.id";
+
+impl Catalog {
+    /// DB를 열거나 빈 파일을 v1로 초기화한다. 알 수 없는 DB는 변경하지 않는다.
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut connection = Connection::open(path)?;
+        connection.busy_timeout(Duration::from_millis(250))?;
+        let application: i64 =
+            connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let tables: i64 =
+            connection.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+        let empty = application == 0 && version == 0 && tables == 0;
+        if !empty && (application != APPLICATION_ID || version != SCHEMA_VERSION) {
+            return Err(CatalogError::UnsupportedDatabase);
+        }
+        connection.pragma_update(None, "foreign_keys", "ON")?;
+        let mode: String = connection.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        if mode != "wal" {
+            return Err(CatalogError::InvalidData(
+                "WAL을 사용할 수 없는 위치입니다.".into(),
+            ));
+        }
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        connection.pragma_update(None, "cache_size", -16384)?;
+        if empty {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("schema.sql"))?;
+            tx.commit()?;
+        }
+        Ok(Self { connection })
+    }
+
+    /// 기존 원본을 등록한다. 같은 정규 경로 재등록은 편집·선별 값을 초기화하지 않는다.
+    pub fn register(&mut self, path: &Path, metadata: &PhotoMetadata) -> Result<Photo> {
+        let path = std::fs::canonicalize(path)?;
+        let path_text = path
+            .to_str()
+            .ok_or_else(|| CatalogError::InvalidData("UTF-8로 표현할 수 없는 경로".into()))?;
+        let stat = std::fs::metadata(&path)?;
+        if !stat.is_file() {
+            return Err(CatalogError::InvalidData("일반 파일이 아닙니다.".into()));
+        }
+        let modified_stamp = match stat.modified()?.duration_since(std::time::UNIX_EPOCH) {
+            Ok(duration) => duration.as_nanos().to_string(),
+            Err(error) => format!("-{}", error.duration().as_nanos()),
+        };
+        let size = i64::try_from(stat.len())
+            .map_err(|_| CatalogError::InvalidData("파일이 너무 큽니다.".into()))?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found: Option<(String, i64, String)> = tx
+            .query_row(
+                "SELECT photo_id,byte_size,modified_stamp FROM locations WHERE path=?1",
+                [path_text],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let id = match found {
+            Some((id, old_size, old_stamp)) => {
+                if size != old_size || modified_stamp != old_stamp {
+                    return Err(CatalogError::SourceChanged);
+                }
+                id
+            }
+            None => {
+                let id: String =
+                    tx.query_row("INSERT INTO photos DEFAULT VALUES RETURNING id", [], |r| {
+                        r.get(0)
+                    })?;
+                tx.execute(
+                    "INSERT INTO locations(photo_id,path,byte_size,modified_stamp) VALUES(?1,?2,?3,?4)",
+                    params![id, path_text, size, modified_stamp],
+                )?;
+                tx.execute(
+                    "INSERT INTO edits(photo_id,payload) VALUES(?1,?2)",
+                    params![id, codec::encode(&EditSpec::neutral())],
+                )?;
+                tx.execute("INSERT INTO selections(photo_id) VALUES(?1)", [&id])?;
+                tx.execute("INSERT INTO xmp_sync(photo_id) VALUES(?1)", [&id])?;
+                id
+            }
+        };
+        tx.execute(
+            "UPDATE photos SET make=?2,model=?3,width=?4,height=?5 WHERE id=?1",
+            params![
+                id,
+                metadata.make,
+                metadata.model,
+                metadata.width,
+                metadata.height
+            ],
+        )?;
+        tx.execute(
+            "UPDATE locations SET online=1,byte_size=?2 WHERE photo_id=?1",
+            params![id, size],
+        )?;
+        tx.commit()?;
+        self.load(&PhotoId(id))
+    }
+
+    /// 편집·선별·XMP 동기화 대기를 같은 트랜잭션에 저장한다.
+    pub fn save(
+        &mut self,
+        id: &PhotoId,
+        expected_revision: i64,
+        spec: &EditSpec,
+        selection: &Selection,
+    ) -> Result<i64> {
+        if selection.rating > 5
+            || !(-1..=1).contains(&selection.flag)
+            || selection.label.chars().count() > 256
+        {
+            return Err(CatalogError::InvalidData("선별 값 범위 오류".into()));
+        }
+        let next = expected_revision
+            .checked_add(1)
+            .filter(|_| expected_revision >= 0)
+            .ok_or_else(|| CatalogError::InvalidData("편집 버전 범위 오류".into()))?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let count = tx.execute(
+            "UPDATE edits SET payload=?3,revision=?4 WHERE photo_id=?1 AND revision=?2",
+            params![id.0, expected_revision, codec::encode(spec), next],
+        )?;
+        if count != 1 {
+            return Err(CatalogError::Conflict);
+        }
+        tx.execute(
+            "UPDATE selections SET rating=?2,flag=?3,label=?4 WHERE photo_id=?1",
+            params![id.0, selection.rating, selection.flag, selection.label],
+        )?;
+        tx.execute(
+            "UPDATE xmp_sync SET state='pending',last_error=NULL WHERE photo_id=?1",
+            [&id.0],
+        )?;
+        tx.commit()?;
+        Ok(next)
+    }
+
+    /// ID의 편집·선별·원본 위치를 하나의 읽기로 복원한다.
+    pub fn load(&self, id: &PhotoId) -> Result<Photo> {
+        let sql = format!("{PHOTO_QUERY} WHERE p.id=?1");
+        let photo = self
+            .connection
+            .query_row(&sql, [&id.0], read_photo)
+            .optional()?;
+        photo.ok_or(CatalogError::NotFound)
+    }
+
+    /// 안정된 경로·ID 순서로 제한된 페이지를 읽는다. 파일 I/O나 RAW 디코딩은 하지 않는다.
+    pub fn list(&self, offset: u32, limit: u32) -> Result<Vec<Photo>> {
+        let sql = format!("{PHOTO_QUERY} ORDER BY l.path,p.id LIMIT ?1 OFFSET ?2");
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map(params![limit.min(1000), offset], read_photo)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 원본 부재 상태만 변경한다. 사진 행·편집·선별은 삭제하지 않는다.
+    pub fn set_online(&mut self, id: &PhotoId, online: bool) -> Result<()> {
+        if self.connection.execute(
+            "UPDATE locations SET online=?2 WHERE photo_id=?1",
+            params![id.0, online],
+        )? != 1
+        {
+            return Err(CatalogError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// WAL을 포함한 일관된 백업을 새로운 파일에만 생성한다. 기존 파일은 덮어쓰지 않는다.
+    pub fn backup(&self, destination: &Path) -> Result<()> {
+        let parent = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let temp = tempfile::NamedTempFile::new_in(parent)?;
+        let mut target = Connection::open(temp.path())?;
+        {
+            let backup = rusqlite::backup::Backup::new(&self.connection, &mut target)?;
+            // 다른 쓰기 작업을 기다리며 무한 재시도하지 않는다.
+            if !matches!(backup.step(-1)?, rusqlite::backup::StepResult::Done) {
+                return Err(CatalogError::InvalidData(
+                    "백업이 완료되지 않았습니다. 재시도하세요.".into(),
+                ));
+            }
+        }
+        target.execute_batch("PRAGMA journal_mode=DELETE;")?;
+        target.close().map_err(|(_, e)| CatalogError::Sql(e))?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(destination)
+            .map_err(|e| CatalogError::Io(e.error))?;
+        Ok(())
+    }
+}
+
+/// SQLite 행을 해석하며 손상된 편집을 중립으로 위장하지 않는다.
+fn read_photo(row: &rusqlite::Row<'_>) -> rusqlite::Result<Photo> {
+    let payload: Vec<u8> = row.get(7)?;
+    let spec = codec::decode(&payload).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Blob, Box::new(e))
+    })?;
+    Ok(Photo {
+        id: PhotoId(row.get(0)?),
+        path: PathBuf::from(row.get::<_, String>(1)?),
+        metadata: PhotoMetadata {
+            make: row.get(2)?,
+            model: row.get(3)?,
+            width: row.get(4)?,
+            height: row.get(5)?,
+        },
+        revision: row.get(6)?,
+        spec,
+        selection: Selection {
+            rating: row.get(8)?,
+            flag: row.get(9)?,
+            label: row.get(10)?,
+        },
+        online: row.get(11)?,
+        sync_state: row.get(12)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 실제 카탈로그 연결에서 FULL·외래 키·제한된 SQLite 캐시가 켜져 있다.
+    #[test]
+    fn connection_settings_protect_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        for (name, expected) in [
+            ("synchronous", 2),
+            ("foreign_keys", 1),
+            ("cache_size", -16384),
+        ] {
+            let value: i64 = catalog
+                .connection
+                .pragma_query_value(None, name, |r| r.get(0))
+                .unwrap();
+            assert_eq!(value, expected, "{name}");
+        }
+    }
+
+    /// NaN과 범위 밖 payload를 중립으로 고치지 않고 오류로 보고한다.
+    #[test]
+    fn edit_payload_rejects_nonfinite_and_out_of_range_values() {
+        for bad in [f32::NAN, f32::INFINITY, 9.0] {
+            let mut bytes = codec::encode(&EditSpec::neutral());
+            bytes[4..8].copy_from_slice(&bad.to_le_bytes());
+            assert!(codec::decode(&bytes).is_err());
+        }
+    }
+}

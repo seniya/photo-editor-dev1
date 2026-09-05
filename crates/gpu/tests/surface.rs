@@ -24,8 +24,12 @@ use photo_gpu::{
 /// 프로세스당 하나만 만드는 공유 컨텍스트.
 ///
 /// 여러 wgpu 디바이스를 동시에 들고 있으면 소프트웨어 렌더러가 크래시한다.
+/// 같은 디바이스의 map/poll/readback 검사는 동시에 실행하지 않는다.
+static READBACK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 static CONTEXT: std::sync::OnceLock<Option<GpuContext>> = std::sync::OnceLock::new();
 
+/// 공유 컨텍스트를 한 번 만들고 테스트가 그 수명을 함께 사용한다.
 fn context() -> Option<&'static GpuContext> {
     CONTEXT.get_or_init(GpuContext::for_tests).as_ref()
 }
@@ -188,6 +192,7 @@ fn positional_data(w: u32, h: u32) -> Vec<u16> {
 /// 프리뷰와 내보낸 이미지가 달라진다.
 #[test]
 fn blit_matches_pipeline_output() {
+    let _readback = READBACK_LOCK.lock().expect("블릿 readback 직렬화");
     let Some(ctx) = context() else { return };
     let pipeline = DevelopPipeline::new(ctx);
 
@@ -288,6 +293,7 @@ fn blit_matches_pipeline_output() {
 /// 교환이 없는 경우에 오히려 틀리는 구현이 있을 수 있으므로 함께 고정한다.
 #[test]
 fn blit_works_for_rgba_target() {
+    let _readback = READBACK_LOCK.lock().expect("블릿 readback 직렬화");
     let Some(ctx) = context() else { return };
     let pipeline = DevelopPipeline::new(ctx);
 
@@ -344,6 +350,7 @@ fn blit_works_for_rgba_target() {
 /// 순서 대응이 깨지면 엉뚱한 위치에 그려지는데, 그것은 조용히 틀리는 종류다.
 #[test]
 fn mismatched_placement_count_is_rejected() {
+    let _readback = READBACK_LOCK.lock().expect("블릿 readback 직렬화");
     let Some(ctx) = context() else { return };
     let pipeline = DevelopPipeline::new(ctx);
 
