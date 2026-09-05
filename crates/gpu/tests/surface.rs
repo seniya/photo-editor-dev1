@@ -21,17 +21,12 @@ use photo_gpu::{
     BlitPipeline, DevelopParams, DevelopPipeline, GpuContext, OUTPUT_FORMAT, Tile, tiling,
 };
 
-/// 프로세스당 하나만 만드는 공유 컨텍스트.
-///
-/// 여러 wgpu 디바이스를 동시에 들고 있으면 소프트웨어 렌더러가 크래시한다.
-/// 같은 디바이스의 map/poll/readback 검사는 동시에 실행하지 않는다.
+/// 컨텍스트 생성부터 map/poll/readback과 해제까지 직렬화한다.
 static READBACK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-static CONTEXT: std::sync::OnceLock<Option<GpuContext>> = std::sync::OnceLock::new();
-
-/// 공유 컨텍스트를 한 번 만들고 테스트가 그 수명을 함께 사용한다.
-fn context() -> Option<&'static GpuContext> {
-    CONTEXT.get_or_init(GpuContext::for_tests).as_ref()
+/// 각 검사가 컨텍스트를 소유해 종료 전에 해제한다. 프로세스 종료까지 GPU 스레드를 누수하지 않는다.
+fn context() -> Option<GpuContext> {
+    GpuContext::for_tests()
 }
 
 /// RGGB 베이어 패턴.
@@ -193,7 +188,8 @@ fn positional_data(w: u32, h: u32) -> Vec<u16> {
 #[test]
 fn blit_matches_pipeline_output() {
     let _readback = READBACK_LOCK.lock().expect("블릿 readback 직렬화");
-    let Some(ctx) = context() else { return };
+    let Some(owned_ctx) = context() else { return };
+    let ctx = &owned_ctx;
     let pipeline = DevelopPipeline::new(ctx);
 
     let (w, h) = (48u32, 32u32);
@@ -294,7 +290,8 @@ fn blit_matches_pipeline_output() {
 #[test]
 fn blit_works_for_rgba_target() {
     let _readback = READBACK_LOCK.lock().expect("블릿 readback 직렬화");
-    let Some(ctx) = context() else { return };
+    let Some(owned_ctx) = context() else { return };
+    let ctx = &owned_ctx;
     let pipeline = DevelopPipeline::new(ctx);
 
     let (w, h) = (32u32, 24u32);
@@ -351,7 +348,8 @@ fn blit_works_for_rgba_target() {
 #[test]
 fn mismatched_placement_count_is_rejected() {
     let _readback = READBACK_LOCK.lock().expect("블릿 readback 직렬화");
-    let Some(ctx) = context() else { return };
+    let Some(owned_ctx) = context() else { return };
+    let ctx = &owned_ctx;
     let pipeline = DevelopPipeline::new(ctx);
 
     let (w, h) = (16u32, 16u32);
@@ -383,9 +381,10 @@ fn mismatched_placement_count_is_rejected() {
 #[test]
 fn oriented_blit_matches_export_for_all_eight_orientations() {
     let _readback = READBACK_LOCK.lock().expect("블릿 readback 직렬화");
-    let Some(ctx) = context() else {
+    let Some(owned_ctx) = context() else {
         return;
     };
+    let ctx = &owned_ctx;
     let pipeline = DevelopPipeline::new(ctx);
     let (w, h) = (48, 32);
     let frame = frame(w, h, positional_data(w, h));

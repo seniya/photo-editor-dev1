@@ -27,6 +27,8 @@
 //! 48MB이므로 슬라이더를 움직일 때마다 그 왕복이 일어나 16ms 예산을 지킬 수 없다.
 //! 그래서 egui 버전을 고를 때 **wgpu 버전이 우리와 같은 것**을 조건으로 삼았다.
 
+#[cfg(test)]
+mod background_tests;
 mod fonts;
 mod grid;
 mod library;
@@ -280,6 +282,7 @@ impl App {
                     self.worker = None;
                     self.busy = false;
                     self.grid.importing = false;
+                    self.grid.preparing = false;
                     self.close_requested = false;
                     self.after_save = AfterSave::None;
                     if !self.status_is_error {
@@ -305,6 +308,20 @@ impl App {
                 if filter == self.grid.filter {
                     self.grid.page(offset, total, photos);
                 }
+            }
+            library::Event::Preparing {
+                last_error,
+                completed,
+                total,
+                failed,
+                done,
+            } => {
+                self.grid.preparing = !done;
+                self.grid.preparation_error = last_error;
+                self.grid.preparation_progress = format!(
+                    "썸네일 준비 {completed}/{total} · 실패 {failed}{}",
+                    if done { " · 완료/중지" } else { "" }
+                );
             }
             library::Event::Progress {
                 imported,
@@ -418,7 +435,6 @@ impl App {
                 id,
                 revision,
                 result,
-                cache_key,
             } => {
                 if !self
                     .grid
@@ -428,34 +444,27 @@ impl App {
                 {
                     return;
                 }
-                let pixels = result.and_then(|thumb| match thumb {
-                    library::Thumb::Camera(pixels) => Ok((pixels, true)),
-                    library::Thumb::Cached(image) => Ok((
+                let pixels = result.map(|image| {
+                    (
                         library::Pixels {
                             width: image.width,
                             height: image.height,
                             rgba: image.rgba,
                         },
                         image.camera,
-                    )),
-                    library::Thumb::Sensor { frame, spec } => match (&self.ctx, &self.pipeline) {
-                        (Some(ctx), Some(pipeline)) => {
-                            render::thumbnail(ctx, pipeline, &frame, &spec)
-                                .map(|pixels| (pixels, false))
-                        }
-                        _ => Err("GPU가 준비되지 않았습니다.".into()),
-                    },
+                    )
                 });
-                if let (Some(worker), Some(key), Ok((pixels, camera))) =
-                    (&self.worker, cache_key, &pixels)
-                {
-                    worker.cache_thumbnail(key, pixels, *camera);
-                }
                 if let Some(live) = &self.live {
                     self.grid.thumbnail(&live.egui_ctx, id, revision, pixels);
                 }
             }
             library::Event::Error { message, operation } => {
+                if matches!(
+                    operation,
+                    library::Operation::Prepare | library::Operation::Fatal
+                ) {
+                    self.grid.preparing = false;
+                }
                 if matches!(
                     operation,
                     library::Operation::Edit | library::Operation::Fatal
@@ -815,11 +824,23 @@ impl App {
                     self.grid.progress = "가져오기 준비 중…".into();
                 }
             }
+            Action::Prepare => {
+                if self.request(library::Command::Prepare) {
+                    self.grid.preparing = true;
+                    self.grid.preparation_progress = "썸네일 준비 요청됨…".into();
+                }
+            }
             Action::CancelImport => {
                 if let Some(worker) = &self.worker {
                     worker.cancel_import();
                 }
-                self.grid.progress = "취소 요청됨 · 현재 파일 처리가 끝나면 멈춥니다.".into();
+                let message = "취소 요청됨 · 현재 파일 처리가 끝나면 멈춥니다.";
+                if self.grid.importing {
+                    self.grid.progress = message.into();
+                }
+                if self.grid.preparing {
+                    self.grid.preparation_progress = message.into();
+                }
             }
             Action::Page(offset) => {
                 self.request(library::Command::Page {
@@ -1125,6 +1146,7 @@ enum Action {
     Library,
     Import,
     CancelImport,
+    Prepare,
     Page(u32),
     OpenPath(PathBuf),
     Export,

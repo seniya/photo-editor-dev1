@@ -23,7 +23,8 @@ Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화
 03-B의 소량 라이브러리를 studio에 연결했고 해당 Windows/Linux CI도 통과했다.
 03-C의 XMP 보존 동기화·선별/검색·편집 썸네일과 촬영정보 추출·DB v2 이행을 구현했다.
 촬영일·렌즈·ISO 검색까지 구현한 03-C의 Linux/Windows CI도 통과했다.
-03-D 1차 디스크 썸네일 LRU와 합성 1만 행 질의 측정까지 진행했다. 전체 UI/자원 실측은 남았다.
+03-D는 디스크 썸네일 LRU·합성 1만 행 질의·백그라운드 GPU 현상·전체 썸네일 준비까지 연결했다.
+큰 프리뷰/정렬 확장과 전체 Windows UI·자원 실측은 남았다.
 Windows 실제 오너 시나리오는 아직 미실행이다.
 
 **개발은 Linux에서, 사용자 테스트(오너 테스트)는 Windows에서 진행한다.**
@@ -90,12 +91,16 @@ apps/highlightcheck  하이라이트 계조 측정 (Spearman 순위상관)
 apps/raw_dump        RAW 메타데이터 진단
 ```
 
-03-D 1차 Linux 검증: LibRaw·실제 Vulkan GPU·모든 타깃 포함 **331개**, 기본 피처 **282개** 통과.
-카탈로그 39개·벤치마크 2개·studio 31개(LibRaw 구성)를 포함한다. fmt/clippy와 studio release 빌드를 확인했다.
+03-D 2차 Linux 검증: LibRaw·실제 Vulkan GPU·모든 타깃 포함 **336개**, 기본 피처 **286개** 통과.
+카탈로그 39개·벤치마크 2개·studio 36개(LibRaw 구성)를 포함한다. fmt/clippy와 release 진단 빌드를 확인했다.
 core wasm32는 03-C 변경에서 통과했고 03-D는 core를 바꾸지 않았다.
-03-C 촬영정보 커밋 `a42184a`의 [CI 8개 잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33968253471)은 모두 통과했다.
-03-D 새 변경 CI와 Windows 오너 판정은 별도다. [촬영정보 근거](validation/capture-metadata.md),
-[1만 행 질의: Linux p95 5.683~43.120ms](validation/library-benchmark.md).
+03-D 1차 커밋 `8713139`의 [CI 8개 잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33969309417)은 모두 통과했다.
+새 2차 변경 CI와 Windows 오너 판정은 별도다. [촬영정보 근거](validation/capture-metadata.md),
+[1만 행 질의: Linux p95 5.683~43.120ms](validation/library-benchmark.md),
+[동시 GPU 표본: RSS 1210.99MiB, 관측 GPU 288MiB](validation/background-thumbnail.md).
+GPU 관측값은 샘플링 하한이며 전체 프레임/전체 자원 상한 통과를 뜻하지 않는다.
+기본 검사에서 surface 프로세스 종료 SIGSEGV 1건이 있었다. 검사별 GPU 수명 보완 후
+별도 프로세스 10회와 두 전체 구성의 정상 종료를 확인했다. native 원인 스택은 미확보다.
 
 ### 2.2 데이터 흐름
 
@@ -240,6 +245,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0016](adr/ADR-0016-XMP-원문-보존과-동기화.md) | XMP 보존과 동기화 | URI/원문 범위 파싱, 이전 문서 백업·버전 확인·중단 재시도 |
 | [0017](adr/ADR-0017-촬영정보와-카탈로그-v2-이행.md) | 촬영정보·DB v2 | EXIF 원문 시각/오프셋, 현지 날짜 검색, 백업 후 이행 |
 | [0018](adr/ADR-0018-디스크-썸네일-캐시와-대량-측정.md) | 디스크 캐시·대량 측정 | 정본과 별도 SQLite LRU·1GiB 페이지 상한·합성 질의 구분 |
+| [0019](adr/ADR-0019-백그라운드-GPU-썸네일과-전체-준비.md) | 백그라운드 GPU·전체 준비 | 작업 디바이스·작은 결과 큐·100 ID 페이지·취소/실패 집계 |
 
 ADR-0008은 결번이다.
 
@@ -284,9 +290,10 @@ ADR-0008은 결번이다.
 이전 사진 값이 이어지는 경로를 제거했고, 정상 전환·종료는 편집 커밋 응답을 기다린다.
 
 256px 결과는 별도 SQLite 디스크 캐시에 LRU로 보관한다. 주 파일 1GiB 상한·체크섬/원본/버전 검사를
-연결했고 캐시 실패는 정본 작업과 분리한다. 큰 프리뷰/전체 선생성·전체 자원 피크 판정은 남았다.
-RAW 디코딩·카탈로그·캐시 파일·폴더 탐색은 작업 스레드로 옮겼다. GPU 업로드·센서 폴백 썸네일·
-PNG 내보내기·파일 대화상자는 아직 UI 스레드에서 처리한다. 이번 Linux 세션은 그래픽
+연결했고 캐시 실패는 정본 작업과 분리한다. 전체 썸네일 준비는 100 ID 페이지·취소·실패 집계로 연결했다.
+RAW 디코딩·카탈로그·캐시 파일·폴더 탐색·센서 썸네일 GPU 현상은 작업 스레드에서 수행한다.
+현상 화면 사진의 GPU 업로드·PNG 내보내기·파일 대화상자는 아직 UI 스레드에서 처리한다.
+큰 프리뷰 캐시·정렬 확장과 전체 자원 피크 판정은 남았다. 이번 Linux 세션은 그래픽
 DISPLAY가 없어 실제 창의 조작·지연을 측정하지 못했다. egui 가시 행/실제 텍스처 구성과
 GPU 표시 픽셀은 헤드리스로 검증했다. Windows 표시 색·전체 UI 지연·03-B 오너 판정은 미완료다.
 E3는 기록된 Fujifilm 크롭의 오너 판정 범위로 유지한다.

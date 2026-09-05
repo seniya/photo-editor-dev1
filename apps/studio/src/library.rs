@@ -1,8 +1,9 @@
-//! 소량 라이브러리의 작업 스레드. DB·폴더 탐색·LibRaw는 UI 스레드에서 실행하지 않는다.
+//! 라이브러리 작업 스레드. DB·폴더 탐색·LibRaw·센서 썸네일 GPU/캐시를 직렬 처리한다.
 use photo_catalog::cache::{Cache, DISK_BUDGET, Image as CachedImage, Key as CacheKey};
 use photo_catalog::{Catalog, Filter, Photo, PhotoId, PhotoMetadata, Selection, SyncReport};
 use photo_core::{edit::EditSpec, raw_frame::RawFrame};
 use std::{
+    collections::VecDeque,
     fs::{self, ReadDir},
     path::{Path, PathBuf},
     sync::{
@@ -31,6 +32,7 @@ pub enum Command {
     Page { offset: u32, filter: Filter },
     Sync { id: PhotoId, revision: i64 },
     Import(PathBuf),
+    Prepare,
     Open { path: PathBuf, save: Option<Save> },
     Save(Save),
     Shutdown(Option<Save>),
@@ -50,6 +52,13 @@ pub enum Event {
         done: bool,
         last_error: Option<String>,
     },
+    Preparing {
+        last_error: Option<String>,
+        completed: u64,
+        total: u64,
+        failed: u64,
+        done: bool,
+    },
     Opened {
         photo: Photo,
         frame: Arc<RawFrame>,
@@ -65,8 +74,7 @@ pub enum Event {
     Thumbnail {
         id: PhotoId,
         revision: i64,
-        result: Result<Thumb, String>,
-        cache_key: Option<CacheKey>,
+        result: Result<CachedImage, String>,
     },
     Error {
         message: String,
@@ -79,12 +87,13 @@ pub enum Event {
 pub enum Operation {
     Edit,
     Import,
+    Prepare,
     Page,
     Sync,
     Fatal,
 }
 
-/// 임베디드 프리뷰가 없으면 UI의 GPU에서 직렬 현상할 센서 프레임을 보낸다.
+/// 작업 스레드 내부의 JPEG/캐시/센서 중간 결과. 센서는 UI에 보내기 전에 현상한다.
 #[cfg_attr(not(feature = "libraw"), allow(dead_code))]
 pub enum Thumb {
     Camera(Pixels),
@@ -107,33 +116,23 @@ pub struct Pixels {
 pub struct Worker {
     commands: SyncSender<Command>,
     thumbnails: SyncSender<Photo>,
-    cache_writes: SyncSender<(CacheKey, CachedImage)>,
     pub events: Receiver<Event>,
     cancel: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
 impl Worker {
-    /// DB 연결은 새 스레드 안에서 만든다. 종료 시 UI가 LibRaw 완료를 기다리지 않는다.
+    /// DB와 썸네일 GPU는 새 스레드가 소유한다. 정상 종료는 Stopped 응답으로 확인한다.
     pub fn start(path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (commands, rx) = mpsc::sync_channel(8);
         let (thumbnails, thumbs) = mpsc::sync_channel(8);
         let (tx, events) = mpsc::sync_channel(2);
-        let (cache_writes, writes) = mpsc::sync_channel(4);
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let worker_stop = stop.clone();
         std::thread::spawn(move || {
             let output = Output { tx, wake };
-            if let Err(e) = run(
-                path,
-                rx,
-                thumbs,
-                writes,
-                &worker_cancel,
-                &worker_stop,
-                &output,
-            ) {
+            if let Err(e) = run(path, rx, thumbs, &worker_cancel, &worker_stop, &output) {
                 output.send(Event::Error {
                     message: e,
                     operation: Operation::Fatal,
@@ -143,7 +142,6 @@ impl Worker {
         Self {
             commands,
             thumbnails,
-            cache_writes,
             events,
             cancel,
             stop,
@@ -152,7 +150,7 @@ impl Worker {
 
     /// 대기열이 차면 호출자가 입력을 유지하고 재시도 안내를 표시한다.
     pub fn request(&self, command: Command) -> Result<(), String> {
-        if matches!(command, Command::Import(_)) {
+        if matches!(command, Command::Import(_) | Command::Prepare) {
             self.cancel.store(false, Ordering::Relaxed);
         }
         self.commands
@@ -163,19 +161,6 @@ impl Worker {
     /// 보이는 썸네일 요청만 받는다. 큐가 차면 다음 UI 프레임에서 다시 시도한다.
     pub fn thumbnail(&self, photo: Photo) -> bool {
         self.thumbnails.try_send(photo).is_ok()
-    }
-
-    /// 표시가 끝난 작은 픽셀만 별도 제한 큐로 보낸다. 캐시가 밀려도 사용자 명령 큐는 비워 둔다.
-    pub fn cache_thumbnail(&self, key: CacheKey, pixels: &Pixels, camera: bool) {
-        let _ = self.cache_writes.try_send((
-            key,
-            CachedImage {
-                width: pixels.width,
-                height: pixels.height,
-                rgba: pixels.rgba.clone(),
-                camera,
-            },
-        ));
     }
 
     /// 현재 LibRaw 호출 이후 다음 파일을 시작하지 않도록 한다.
@@ -228,7 +213,6 @@ fn run(
     path: PathBuf,
     commands: Receiver<Command>,
     thumbs: Receiver<Photo>,
-    writes: Receiver<(CacheKey, CachedImage)>,
     cancel: &AtomicBool,
     stop: &AtomicBool,
     output: &Output,
@@ -249,7 +233,9 @@ fn run(
             None
         }
     };
+    let mut renderer = super::render::ThumbnailRenderer::default();
     let mut scan: Option<Scan> = None;
+    let mut preparation: Option<Preparation> = None;
     let mut offset = 0;
     let mut filter = Filter::default();
     let mut resume_sync = true;
@@ -266,6 +252,7 @@ fn run(
                 Command::Page { .. } => Operation::Page,
                 Command::Sync { .. } => Operation::Sync,
                 Command::Import(_) => Operation::Import,
+                Command::Prepare => Operation::Prepare,
                 _ => Operation::Edit,
             };
             let result = match command {
@@ -281,12 +268,28 @@ fn run(
                     sync(&mut catalog, &id, revision, output);
                     Ok(())
                 }
+                Command::Prepare => {
+                    if scan.is_some() {
+                        Err("폴더 가져오기가 끝나면 썸네일을 준비합니다.".into())
+                    } else if cache.is_none() {
+                        Err("디스크 캐시를 사용할 수 없어 전체 준비를 보류합니다.".into())
+                    } else {
+                        preparation = Some(Preparation::new(
+                            catalog.count().map_err(|e| e.to_string())?,
+                        ));
+                        output.send(preparation.as_ref().unwrap().progress(false));
+                        Ok(())
+                    }
+                }
                 Command::Import(folder) => {
                     if scan.is_some() {
                         Err("이미 가져오는 중입니다.".into())
                     } else {
                         match Scan::new(&folder) {
                             Ok(job) => {
+                                if let Some(previous) = preparation.take() {
+                                    output.send(previous.progress(true));
+                                }
                                 scan = Some(job);
                                 Ok(())
                             }
@@ -321,6 +324,7 @@ fn run(
                     drop(scan);
                     drop(catalog);
                     drop(cache);
+                    drop(renderer);
                     output.send(Event::Stopped);
                     return Ok(());
                 }
@@ -328,22 +332,12 @@ fn run(
             }
             continue;
         }
-        if let Ok((key, image)) = writes.try_recv() {
-            if let Some(store) = cache.as_mut()
-                && let Err(error) = store.put(&key, &image)
-            {
-                eprintln!("썸네일 캐시 쓰기 실패 · 이번 실행에서 비활성: {error}");
-                cache = None;
-            }
-            continue;
-        }
         if let Ok(photo) = thumbs.try_recv() {
-            let (result, cache_key) = cached_thumbnail(&mut catalog, &mut cache, &photo);
+            let result = prepare_thumbnail(&mut catalog, &mut cache, &mut renderer, &photo);
             if !output.send(Event::Thumbnail {
                 id: photo.id,
                 revision: photo.revision,
                 result,
-                cache_key,
             }) {
                 break;
             }
@@ -371,6 +365,12 @@ fn run(
                 None => {
                     output.send(job.progress(true));
                     scan = None;
+                    if !cancel.load(Ordering::Relaxed) && cache.is_some() {
+                        preparation = Some(Preparation::new(
+                            catalog.count().map_err(|e| e.to_string())?,
+                        ));
+                        output.send(preparation.as_ref().unwrap().progress(false));
+                    }
                     publish_page(&catalog, offset, &filter, output)?;
                     continue;
                 }
@@ -393,6 +393,42 @@ fn run(
                         message: e.to_string(),
                         operation: Operation::Sync,
                     });
+                }
+            }
+        } else if let Some(job) = preparation.as_mut() {
+            if cancel.load(Ordering::Relaxed) || cache.is_none() {
+                output.send(job.progress(true));
+                preparation = None;
+                continue;
+            }
+            match job.next(&catalog) {
+                Ok(Some(photo)) => {
+                    if let Err(error) =
+                        prepare_thumbnail(&mut catalog, &mut cache, &mut renderer, &photo)
+                    {
+                        job.failed += 1;
+                        job.last_error = Some(format!("{}: {error}", photo.path.display()));
+                    } else if cache.is_none() {
+                        job.failed += 1;
+                        job.last_error =
+                            Some("디스크 캐시를 사용할 수 없어 전체 준비를 중지했습니다.".into());
+                    }
+                    job.completed += 1;
+                    if job.completed.is_multiple_of(8) {
+                        output.send(job.progress(false));
+                    }
+                }
+                Ok(None) => {
+                    output.send(job.progress(true));
+                    preparation = None;
+                }
+                Err(error) => {
+                    output.send(Event::Error {
+                        message: error,
+                        operation: Operation::Prepare,
+                    });
+                    output.send(job.progress(true));
+                    preparation = None;
                 }
             }
         } else {
@@ -476,6 +512,25 @@ fn open(
     validate_source(catalog, &photo)?;
     output.send(Event::Opened { photo, frame });
     Ok(())
+}
+
+/// 센서 디코딩·GPU 현상·디스크 기록을 한 작업 스레드에서 끝내고 작은 픽셀만 반환한다.
+fn prepare_thumbnail(
+    catalog: &mut Catalog,
+    cache: &mut Option<Cache>,
+    renderer: &mut super::render::ThumbnailRenderer,
+    photo: &Photo,
+) -> Result<CachedImage, String> {
+    let (thumb, key) = cached_thumbnail(catalog, cache, photo);
+    let image = renderer.finish(thumb?)?;
+    validate_source(catalog, photo)?;
+    if let (Some(store), Some(key)) = (cache.as_mut(), key)
+        && let Err(error) = store.put(&key, &image)
+    {
+        eprintln!("썸네일 캐시 쓰기 실패 · 이번 실행에서 비활성: {error}");
+        *cache = None;
+    }
+    Ok(image)
 }
 
 /// 검증된 캐시 hit는 LibRaw를 건너뛴다. 오류는 디스크 캐시만 비활성화하고 원본 경로로 폴백한다.
@@ -682,6 +737,56 @@ fn shrink_rgb(
         width,
         height,
         rgba,
+    }
+}
+
+/// 전체 사진의 ID도 100개씩 읽는다. 캐시 준비 중 사진 목록·센서 프레임을 전량 상주시킬 수 없다.
+struct Preparation {
+    ids: VecDeque<PhotoId>,
+    offset: u32,
+    completed: u64,
+    total: u64,
+    failed: u64,
+    last_error: Option<String>,
+}
+impl Preparation {
+    /// 시작 시점의 수는 진행 표시용이며 처리 대상은 안정 경로 순서의 페이지다.
+    fn new(total: u64) -> Self {
+        Self {
+            ids: VecDeque::new(),
+            offset: 0,
+            completed: 0,
+            total,
+            failed: 0,
+            last_error: None,
+        }
+    }
+    /// 작업 직전에 최신 편집을 다시 읽는다. 페이지 준비 뒤 저장한 보정도 반영한다.
+    fn next(&mut self, catalog: &Catalog) -> Result<Option<Photo>, String> {
+        if self.ids.is_empty() {
+            let photos = catalog
+                .list(self.offset, PAGE_SIZE)
+                .map_err(|error| error.to_string())?;
+            self.offset = self
+                .offset
+                .checked_add(photos.len() as u32)
+                .ok_or("사진 수 범위 초과")?;
+            self.ids.extend(photos.into_iter().map(|photo| photo.id));
+        }
+        self.ids
+            .pop_front()
+            .map(|id| catalog.load(&id).map_err(|error| error.to_string()))
+            .transpose()
+    }
+    /// 완료/취소와 성공/실패 수를 구별할 수 있는 작은 진행 이벤트다.
+    fn progress(&self, done: bool) -> Event {
+        Event::Preparing {
+            last_error: self.last_error.clone(),
+            completed: self.completed,
+            total: self.total,
+            failed: self.failed,
+            done,
+        }
     }
 }
 
@@ -1041,5 +1146,106 @@ mod tests {
                 .is_err()
         );
         assert!(!catalog.load(&photo.id).unwrap().online);
+    }
+    /// 전체 준비는 한 페이지의 ID만 보관하고 처리 직전 최신 편집을 읽는다.
+    #[test]
+    fn preparation_pages_are_bounded_and_load_latest_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        let mut photos = Vec::new();
+        for index in 0..121 {
+            let path = dir.path().join(format!("sample-{index:03}.ARW"));
+            fs::write(&path, b"fixture").unwrap();
+            photos.push(catalog.register(&path, &PhotoMetadata::default()).unwrap());
+        }
+        let mut job = Preparation::new(121);
+        assert_eq!(job.next(&catalog).unwrap().unwrap().id, photos[0].id);
+        assert_eq!(job.ids.len(), 99);
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(1.5);
+        catalog
+            .save(&photos[1].id, 0, &spec, &Selection::default())
+            .unwrap();
+        assert_eq!(job.next(&catalog).unwrap().unwrap().spec, spec);
+        let mut count = 2;
+        while let Some(photo) = job.next(&catalog).unwrap() {
+            assert_eq!(photo.id, photos[count].id);
+            assert!(job.ids.len() < 100);
+            count += 1;
+        }
+        assert_eq!(count, 121);
+    }
+
+    /// 시작 전에 누른 전체 준비 취소를 초기화하지 않으며 새 RAW 작업을 실행하지 않는다.
+    #[test]
+    fn cancel_before_preparation_starts_is_preserved() {
+        let (_dir, db, _photo) = fixture();
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let worker_gate = gate.clone();
+        let first_wake = AtomicBool::new(true);
+        let worker = Worker::start(
+            db,
+            Arc::new(move || {
+                if first_wake.swap(false, Ordering::Relaxed) {
+                    worker_gate.wait();
+                }
+            }),
+        );
+        worker.request(Command::Prepare).unwrap();
+        worker.cancel_import();
+        gate.wait();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Preparing { done: false, .. }
+        ));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Preparing {
+                completed: 0,
+                failed: 0,
+                done: true,
+                ..
+            }
+        ));
+        worker.request(Command::Shutdown(None)).unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Stopped
+        ));
+    }
+
+    /// 준비 실패를 계수한 뒤 정상 종료하며 정본 사진 행을 지우지 않는다.
+    #[test]
+    fn preparation_failure_is_counted_without_removing_photo() {
+        let (_dir, db, photo) = fixture();
+        let worker = Worker::start(db.clone(), Arc::new(|| {}));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        worker.request(Command::Prepare).unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Preparing { done: false, .. }
+        ));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Preparing {
+                completed: 1,
+                failed: 1,
+                done: true,
+                ..
+            }
+        ));
+        worker.request(Command::Shutdown(None)).unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Stopped
+        ));
+        assert!(Catalog::open(&db).unwrap().load(&photo.id).is_ok());
     }
 }

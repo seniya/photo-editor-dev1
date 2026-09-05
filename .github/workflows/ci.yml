@@ -186,6 +186,7 @@ jobs:
       # 드라이버를 설치했으므로 어댑터가 없으면 그것 자체가 결함이다. 이 변수가 있으면
       # 테스트가 조용히 건너뛰지 않고 실패한다 (GpuContext::for_tests).
       PHOTO_REQUIRE_GPU: "1"
+      WGPU_BACKEND: "vulkan"
     steps:
       - uses: actions/checkout@v5
       - name: 툴체인 설치 (rust-toolchain.toml 기준)
@@ -203,6 +204,8 @@ jobs:
         # --nocapture로 실행해 어떤 어댑터가 잡혔는지 로그에 남긴다. 통과와 건너뜀이
         # 똑같이 `ok`로 보이던 문제를 제거하기 위한 것이다.
         run: cargo test -p photo-gpu --all-targets -- --nocapture
+      - name: studio 백그라운드 GPU 동시 실행
+        run: cargo test -p studio synthetic_background_gpu_matches_foreground -- --nocapture
 
   # 출시 타겟 백엔드(D3D12)에서 셰이더가 **실행되고 같은 값을 내는지** 검증한다.
   #
@@ -228,3 +231,5 @@ jobs:
           key: gpu-d3d12
       - name: photo-gpu 테스트
         run: cargo test -p photo-gpu --all-targets -- --nocapture
+      - name: studio 백그라운드 GPU 동시 실행
+        run: cargo test -p studio synthetic_background_gpu_matches_foreground -- --nocapture

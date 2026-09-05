@@ -193,7 +193,42 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
     Ok(())
 }
 
-/// 임베디드 JPEG가 없는 사진을 256px 이하로 현상한다. GPU 작업은 UI에서 직렬 실행한다.
+/// UI 디바이스의 readback/poll과 경쟁하지 않는 작업 스레드 전용 현상 디바이스다.
+#[derive(Default)]
+pub struct ThumbnailRenderer {
+    gpu: Option<(GpuContext, DevelopPipeline)>,
+}
+impl ThumbnailRenderer {
+    /// JPEG/캐시에는 GPU를 만들지 않는다. 센서 폴백은 같은 스레드에서 한 장씩 현상한다.
+    pub fn finish(
+        &mut self,
+        thumb: super::library::Thumb,
+    ) -> Result<photo_catalog::cache::Image, String> {
+        let (pixels, camera) = match thumb {
+            super::library::Thumb::Cached(image) => return Ok(image),
+            super::library::Thumb::Camera(pixels) => (pixels, true),
+            super::library::Thumb::Sensor { frame, spec } => {
+                if self.gpu.is_none() {
+                    let ctx =
+                        GpuContext::new().map_err(|error| format!("썸네일 GPU 초기화: {error}"))?;
+                    println!("썸네일 GPU: {}", ctx.summary());
+                    let pipeline = DevelopPipeline::new(&ctx);
+                    self.gpu = Some((ctx, pipeline));
+                }
+                let (ctx, pipeline) = self.gpu.as_ref().expect("초기화한 썸네일 GPU");
+                (thumbnail(ctx, pipeline, &frame, &spec)?, false)
+            }
+        };
+        Ok(photo_catalog::cache::Image {
+            width: pixels.width,
+            height: pixels.height,
+            rgba: pixels.rgba,
+            camera,
+        })
+    }
+}
+
+/// 임베디드 JPEG가 없는 사진을 256px 이하로 현상한다. 호출자가 해당 디바이스의 직렬 실행을 보장한다.
 pub fn thumbnail(
     ctx: &GpuContext,
     pipeline: &DevelopPipeline,

@@ -18,6 +18,9 @@ pub struct Grid {
     pub offset: u32,
     pub total: u64,
     pub importing: bool,
+    pub preparing: bool,
+    pub preparation_progress: String,
+    pub preparation_error: Option<String>,
     pub progress: String,
     pub filter: Filter,
     query: Filter,
@@ -33,6 +36,9 @@ impl Default for Grid {
             offset: 0,
             total: 0,
             importing: false,
+            preparing: false,
+            preparation_progress: String::new(),
+            preparation_error: None,
             progress: String::new(),
             textures: HashMap::new(),
             requested: HashMap::new(),
@@ -137,6 +143,9 @@ impl Grid {
                 if self.importing && ui.button("가져오기 취소").clicked() {
                     action = Action::CancelImport;
                 }
+                if self.preparing {
+                    if ui.button("썸네일 준비 취소").clicked() { action = Action::CancelImport; }
+                } else if ui.add_enabled(!self.importing && !busy, egui::Button::new("전체 썸네일 준비")).clicked() { action = Action::Prepare; }
                 ui.label(format!("전체 {}장", self.total));
                 if ui
                     .add_enabled(self.offset > 0, egui::Button::new("이전 100장"))
@@ -154,6 +163,8 @@ impl Grid {
                     action = Action::Page(self.offset.saturating_add(PAGE_SIZE));
                 }
             });
+            if !self.preparation_progress.is_empty() { ui.label(&self.preparation_progress); }
+            if let Some(error) = &self.preparation_error { ui.add(egui::Label::new(error).truncate()).on_hover_text(error); }
             if !self.progress.is_empty() {
                 ui.label(&self.progress);
             }
