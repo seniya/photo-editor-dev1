@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     LibRaw 소스를 내려받아 압축을 푼다 (Windows).
 
@@ -18,6 +18,12 @@
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\fetch-libraw.ps1
 #>
+
+# 이 파일은 **UTF-8 BOM**으로 저장해야 한다.
+#
+# Windows PowerShell 5.1은 BOM이 없는 .ps1을 ANSI 코드페이지로 읽는다. 한국어 문구가
+# 깨져 파서가 죽는다 — CI에서 `Unexpected token`으로 실패해 발견했다. PowerShell 7은
+# UTF-8을 기본으로 보지만 5.1도 지원해야 하므로 BOM이 가장 확실하다.
 
 $ErrorActionPreference = 'Stop'
 

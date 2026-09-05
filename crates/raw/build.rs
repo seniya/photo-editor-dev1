@@ -135,6 +135,19 @@ fn compile_libraw_from_source(src: &std::path::Path) {
         .warnings(false)
         .files(&files);
 
+    // `WIN32`(밑줄 없음)를 정의한다.
+    //
+    // MSVC는 `_WIN32`만 자동으로 정의하는데, LibRaw의 `libraw_datastream.cpp`와
+    // `utils/open.cpp`는 **밑줄 없는 `WIN32`** 를 본다. 정의하지 않으면 그 파일들이
+    // POSIX 경로를 타서 Windows에 없는 헤더와 함수를 찾는다. LibRaw가 함께 주는
+    // `Makefile.msvc`도 `/DWIN32`를 넘긴다.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        build.define("WIN32", None);
+        // LibRaw는 `sprintf` 같은 함수를 그대로 쓴다. MSVC의 안전 경고를 끄지 않으면
+        // 경고가 쏟아진다 — 우리가 고칠 코드가 아니다.
+        build.define("_CRT_SECURE_NO_WARNINGS", None);
+    }
+
     build.compile("raw_vendored");
     println!(
         "cargo:warning=LibRaw {LIBRAW_VERSION}를 소스에서 컴파일했습니다 ({}개 파일). \
