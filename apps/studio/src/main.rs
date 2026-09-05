@@ -418,6 +418,7 @@ impl App {
                 id,
                 revision,
                 result,
+                cache_key,
             } => {
                 if !self
                     .grid
@@ -429,6 +430,14 @@ impl App {
                 }
                 let pixels = result.and_then(|thumb| match thumb {
                     library::Thumb::Camera(pixels) => Ok((pixels, true)),
+                    library::Thumb::Cached(image) => Ok((
+                        library::Pixels {
+                            width: image.width,
+                            height: image.height,
+                            rgba: image.rgba,
+                        },
+                        image.camera,
+                    )),
                     library::Thumb::Sensor { frame, spec } => match (&self.ctx, &self.pipeline) {
                         (Some(ctx), Some(pipeline)) => {
                             render::thumbnail(ctx, pipeline, &frame, &spec)
@@ -437,6 +446,11 @@ impl App {
                         _ => Err("GPU가 준비되지 않았습니다.".into()),
                     },
                 });
+                if let (Some(worker), Some(key), Ok((pixels, camera))) =
+                    (&self.worker, cache_key, &pixels)
+                {
+                    worker.cache_thumbnail(key, pixels, *camera);
+                }
                 if let Some(live) = &self.live {
                     self.grid.thumbnail(&live.egui_ctx, id, revision, pixels);
                 }

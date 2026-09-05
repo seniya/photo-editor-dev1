@@ -1,4 +1,5 @@
 //! 소량 라이브러리의 작업 스레드. DB·폴더 탐색·LibRaw는 UI 스레드에서 실행하지 않는다.
+use photo_catalog::cache::{Cache, DISK_BUDGET, Image as CachedImage, Key as CacheKey};
 use photo_catalog::{Catalog, Filter, Photo, PhotoId, PhotoMetadata, Selection, SyncReport};
 use photo_core::{edit::EditSpec, raw_frame::RawFrame};
 use std::{
@@ -65,6 +66,7 @@ pub enum Event {
         id: PhotoId,
         revision: i64,
         result: Result<Thumb, String>,
+        cache_key: Option<CacheKey>,
     },
     Error {
         message: String,
@@ -86,6 +88,7 @@ pub enum Operation {
 #[cfg_attr(not(feature = "libraw"), allow(dead_code))]
 pub enum Thumb {
     Camera(Pixels),
+    Cached(CachedImage),
     Sensor {
         frame: Arc<RawFrame>,
         spec: EditSpec,
@@ -93,6 +96,7 @@ pub enum Thumb {
 }
 
 /// 한 변이 256 이하인 방향 적용 RGBA8 썸네일.
+#[derive(Clone)]
 pub struct Pixels {
     pub width: u32,
     pub height: u32,
@@ -103,6 +107,7 @@ pub struct Pixels {
 pub struct Worker {
     commands: SyncSender<Command>,
     thumbnails: SyncSender<Photo>,
+    cache_writes: SyncSender<(CacheKey, CachedImage)>,
     pub events: Receiver<Event>,
     cancel: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -113,13 +118,22 @@ impl Worker {
         let (commands, rx) = mpsc::sync_channel(8);
         let (thumbnails, thumbs) = mpsc::sync_channel(8);
         let (tx, events) = mpsc::sync_channel(2);
+        let (cache_writes, writes) = mpsc::sync_channel(4);
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let worker_stop = stop.clone();
         std::thread::spawn(move || {
             let output = Output { tx, wake };
-            if let Err(e) = run(path, rx, thumbs, &worker_cancel, &worker_stop, &output) {
+            if let Err(e) = run(
+                path,
+                rx,
+                thumbs,
+                writes,
+                &worker_cancel,
+                &worker_stop,
+                &output,
+            ) {
                 output.send(Event::Error {
                     message: e,
                     operation: Operation::Fatal,
@@ -129,6 +143,7 @@ impl Worker {
         Self {
             commands,
             thumbnails,
+            cache_writes,
             events,
             cancel,
             stop,
@@ -148,6 +163,19 @@ impl Worker {
     /// 보이는 썸네일 요청만 받는다. 큐가 차면 다음 UI 프레임에서 다시 시도한다.
     pub fn thumbnail(&self, photo: Photo) -> bool {
         self.thumbnails.try_send(photo).is_ok()
+    }
+
+    /// 표시가 끝난 작은 픽셀만 별도 제한 큐로 보낸다. 캐시가 밀려도 사용자 명령 큐는 비워 둔다.
+    pub fn cache_thumbnail(&self, key: CacheKey, pixels: &Pixels, camera: bool) {
+        let _ = self.cache_writes.try_send((
+            key,
+            CachedImage {
+                width: pixels.width,
+                height: pixels.height,
+                rgba: pixels.rgba.clone(),
+                camera,
+            },
+        ));
     }
 
     /// 현재 LibRaw 호출 이후 다음 파일을 시작하지 않도록 한다.
@@ -200,6 +228,7 @@ fn run(
     path: PathBuf,
     commands: Receiver<Command>,
     thumbs: Receiver<Photo>,
+    writes: Receiver<(CacheKey, CachedImage)>,
     cancel: &AtomicBool,
     stop: &AtomicBool,
     output: &Output,
@@ -211,6 +240,15 @@ fn run(
     if let Some(backup) = catalog.migration_backup() {
         println!("카탈로그 이행 전 백업: {}", backup.display());
     }
+    let mut cache_path = path.as_os_str().to_os_string();
+    cache_path.push(".thumb-cache.sqlite");
+    let mut cache = match Cache::open(Path::new(&cache_path), DISK_BUDGET) {
+        Ok(cache) => Some(cache),
+        Err(error) => {
+            eprintln!("썸네일 디스크 캐시 비활성: {error}");
+            None
+        }
+    };
     let mut scan: Option<Scan> = None;
     let mut offset = 0;
     let mut filter = Filter::default();
@@ -282,6 +320,7 @@ fn run(
                 Ok(()) if shutdown => {
                     drop(scan);
                     drop(catalog);
+                    drop(cache);
                     output.send(Event::Stopped);
                     return Ok(());
                 }
@@ -289,26 +328,22 @@ fn run(
             }
             continue;
         }
+        if let Ok((key, image)) = writes.try_recv() {
+            if let Some(store) = cache.as_mut()
+                && let Err(error) = store.put(&key, &image)
+            {
+                eprintln!("썸네일 캐시 쓰기 실패 · 이번 실행에서 비활성: {error}");
+                cache = None;
+            }
+            continue;
+        }
         if let Ok(photo) = thumbs.try_recv() {
-            let result = validate_source(&mut catalog, &photo)
-                .and_then(|_| {
-                    thumbnail(
-                        &photo.path,
-                        if !photo.spec.is_neutral() {
-                            Some(photo.spec)
-                        } else {
-                            None
-                        },
-                    )
-                })
-                .and_then(|thumb| {
-                    validate_source(&mut catalog, &photo)?;
-                    Ok(thumb)
-                });
+            let (result, cache_key) = cached_thumbnail(&mut catalog, &mut cache, &photo);
             if !output.send(Event::Thumbnail {
                 id: photo.id,
                 revision: photo.revision,
                 result,
+                cache_key,
             }) {
                 break;
             }
@@ -441,6 +476,46 @@ fn open(
     validate_source(catalog, &photo)?;
     output.send(Event::Opened { photo, frame });
     Ok(())
+}
+
+/// 검증된 캐시 hit는 LibRaw를 건너뛴다. 오류는 디스크 캐시만 비활성화하고 원본 경로로 폴백한다.
+fn cached_thumbnail(
+    catalog: &mut Catalog,
+    cache: &mut Option<Cache>,
+    photo: &Photo,
+) -> (Result<Thumb, String>, Option<CacheKey>) {
+    if let Err(error) = validate_source(catalog, photo) {
+        return (Err(error), None);
+    }
+    let key = if cache.is_some() {
+        CacheKey::for_photo(photo).ok()
+    } else {
+        None
+    };
+    if let (Some(store), Some(key)) = (cache.as_mut(), key.as_ref()) {
+        match store.get(key) {
+            Ok(Some(image)) => {
+                return (
+                    validate_source(catalog, photo).map(|_| Thumb::Cached(image)),
+                    None,
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("썸네일 캐시 읽기 실패 · 이번 실행에서 비활성: {error}");
+                *cache = None;
+            }
+        }
+    }
+    let result = thumbnail(
+        &photo.path,
+        (!photo.spec.is_neutral()).then_some(photo.spec),
+    )
+    .and_then(|thumb| {
+        validate_source(catalog, photo)?;
+        Ok(thumb)
+    });
+    (result, key.filter(|_| cache.is_some()))
 }
 
 /// 원본 변경 감지와 미연결 상태를 갱신하되 저장된 편집은 삭제하지 않는다.
@@ -910,6 +985,7 @@ mod tests {
             assert!(photo.metadata.capture.as_ref().unwrap().iso.is_some());
             assert_eq!(register(&mut catalog, &path).unwrap().id, photo.id);
             match thumbnail(&path, None).unwrap_or_else(|e| panic!("{}: {e}", path.display())) {
+                Thumb::Cached(_) => panic!("직접 디코딩에 캐시 경로가 반환됨"),
                 Thumb::Camera(pixels) => {
                     camera += 1;
                     assert!(pixels.width <= THUMB_EDGE && pixels.height <= THUMB_EDGE);
@@ -923,5 +999,47 @@ mod tests {
         }
         assert_eq!((total, camera, sensor), (13, 11, 2));
         assert_eq!(catalog.count().unwrap(), 13);
+    }
+    /// 디코딩할 수 없는 원본도 검증된 캐시로 표시하며 오래된 편집/오프라인 캐시는 사용하지 않는다.
+    #[test]
+    fn worker_uses_disk_cache_without_raw_decode_and_rejects_stale_sources() {
+        let (dir, _db, photo) = fixture();
+        let mut catalog = Catalog::open(&dir.path().join("cache-test-catalog.sqlite")).unwrap();
+        let mut photo = catalog
+            .register(&photo.path, &PhotoMetadata::default())
+            .unwrap();
+        let path = dir.path().join("thumb-cache.sqlite");
+        let mut store = Cache::open(&path, 128 * 1024).unwrap();
+        let image = CachedImage {
+            width: 1,
+            height: 1,
+            rgba: vec![10, 20, 30, 255],
+            camera: false,
+        };
+        store
+            .put(&CacheKey::for_photo(&photo).unwrap(), &image)
+            .unwrap();
+        drop(store);
+        let mut cache = Some(Cache::open(&path, 128 * 1024).unwrap());
+        let (result, key) = cached_thumbnail(&mut catalog, &mut cache, &photo);
+        assert!(key.is_none());
+        let Thumb::Cached(actual) = result.unwrap() else {
+            panic!("캐시를 사용하지 않음");
+        };
+        assert_eq!(actual, image);
+        photo.revision += 1;
+        assert!(
+            cached_thumbnail(&mut catalog, &mut cache, &photo)
+                .0
+                .is_err()
+        );
+        photo.revision -= 1;
+        fs::remove_file(&photo.path).unwrap();
+        assert!(
+            cached_thumbnail(&mut catalog, &mut cache, &photo)
+                .0
+                .is_err()
+        );
+        assert!(!catalog.load(&photo.id).unwrap().online);
     }
 }

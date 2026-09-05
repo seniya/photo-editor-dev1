@@ -2,6 +2,7 @@
 //!
 //! 파일 I/O와 SQLite는 photo-core 밖에 둔다. UI에서는 전용 작업 스레드가 소유한다.
 #![forbid(unsafe_code)]
+pub mod cache;
 mod codec;
 mod sync;
 pub mod xmp;

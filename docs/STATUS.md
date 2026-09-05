@@ -22,7 +22,8 @@ Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화
 완료 처리한 것은 아니다. **로드맵 03-A의 저장 계약과 최소 카탈로그 구현·Linux 검증을 마쳤다**.
 03-B의 소량 라이브러리를 studio에 연결했고 해당 Windows/Linux CI도 통과했다.
 03-C의 XMP 보존 동기화·선별/검색·편집 썸네일과 촬영정보 추출·DB v2 이행을 구현했다.
-촬영일·렌즈·ISO 검색까지 Linux 검증을 마쳤으며 다음 구현은 03-D 캐시·대량 확장이다.
+촬영일·렌즈·ISO 검색까지 구현한 03-C의 Linux/Windows CI도 통과했다.
+03-D 1차 디스크 썸네일 LRU와 합성 1만 행 질의 측정까지 진행했다. 전체 UI/자원 실측은 남았다.
 Windows 실제 오너 시나리오는 아직 미실행이다.
 
 **개발은 Linux에서, 사용자 테스트(오너 테스트)는 Windows에서 진행한다.**
@@ -64,7 +65,7 @@ Linux 개발 환경의 테스트 통과와 Windows 오너 테스트 완료는 �
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
 | 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | [OWNER-ACTIONS #9](OWNER-ACTIONS.md) |
-| 대량 라이브러리 | 촬영정보 검색까지 구현, 03-D 캐시·1만 장 확장 전 | [roadmap_03.md](roadmaps/roadmap_03.md) |
+| 대량 라이브러리의 전체 성능 판정 | 1만 행 질의·디스크 캐시 구현, 실제 RAW/화면·자원 피크 실측 남음 | [roadmap_03.md](roadmaps/roadmap_03.md) |
 | 로컬 보정 (브러시·그라디언트) | Phase 3 | |
 | 색 그레이딩, 곡선 UI | 의도적으로 미루었다 | [research-agenda.md](research/research-agenda.md) |
 
@@ -89,11 +90,12 @@ apps/highlightcheck  하이라이트 계조 측정 (Spearman 순위상관)
 apps/raw_dump        RAW 메타데이터 진단
 ```
 
-03-C 촬영정보 확장 Linux 검증: LibRaw·실제 Vulkan GPU 포함 워크스페이스 **324개** 통과 후
-검색 버튼 테스트를 추가해 studio **30개**를 재검증했다(구성상 합계 325개). 기본 피처 전체 **276개** 통과.
-카탈로그 36개를 포함한다. fmt/clippy, core wasm32, studio release 빌드도 검증했다.
-03-C 저장/선별 커밋 `2960eca`의 [CI 8개 잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33966031934)은 모두 통과했다.
-촬영정보 추가 변경의 CI와 Windows 오너 판정은 별도다. [촬영정보 코퍼스·TZ 근거](validation/capture-metadata.md).
+03-D 1차 Linux 검증: LibRaw·실제 Vulkan GPU·모든 타깃 포함 **331개**, 기본 피처 **282개** 통과.
+카탈로그 39개·벤치마크 2개·studio 31개(LibRaw 구성)를 포함한다. fmt/clippy와 studio release 빌드를 확인했다.
+core wasm32는 03-C 변경에서 통과했고 03-D는 core를 바꾸지 않았다.
+03-C 촬영정보 커밋 `a42184a`의 [CI 8개 잡](https://github.com/seniya/photo-editor-dev1/actions/runs/33968253471)은 모두 통과했다.
+03-D 새 변경 CI와 Windows 오너 판정은 별도다. [촬영정보 근거](validation/capture-metadata.md),
+[1만 행 질의: Linux p95 5.683~43.120ms](validation/library-benchmark.md).
 
 ### 2.2 데이터 흐름
 
@@ -237,6 +239,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0015](adr/ADR-0015-소량-라이브러리와-비동기-사진-전환.md) | 소량 UI·사진 전환 | 제한된 작업 큐, 전환 전 DB 커밋, XMP 최초 가져오기, 방향 표시 |
 | [0016](adr/ADR-0016-XMP-원문-보존과-동기화.md) | XMP 보존과 동기화 | URI/원문 범위 파싱, 이전 문서 백업·버전 확인·중단 재시도 |
 | [0017](adr/ADR-0017-촬영정보와-카탈로그-v2-이행.md) | 촬영정보·DB v2 | EXIF 원문 시각/오프셋, 현지 날짜 검색, 백업 후 이행 |
+| [0018](adr/ADR-0018-디스크-썸네일-캐시와-대량-측정.md) | 디스크 캐시·대량 측정 | 정본과 별도 SQLite LRU·1GiB 페이지 상한·합성 질의 구분 |
 
 ADR-0008은 결번이다.
 
@@ -280,7 +283,9 @@ ADR-0008은 결번이다.
 촬영일·렌즈·ISO 메타데이터/질의와 기존 v1 DB의 백업 후 v2 이행도 연결했다. 판독 실패/없는 사이드카에서
 이전 사진 값이 이어지는 경로를 제거했고, 정상 전환·종료는 편집 커밋 응답을 기다린다.
 
-RAW 디코딩·카탈로그·폴더 탐색은 작업 스레드로 옮겼다. GPU 업로드·센서 폴백 썸네일·
+256px 결과는 별도 SQLite 디스크 캐시에 LRU로 보관한다. 주 파일 1GiB 상한·체크섬/원본/버전 검사를
+연결했고 캐시 실패는 정본 작업과 분리한다. 큰 프리뷰/전체 선생성·전체 자원 피크 판정은 남았다.
+RAW 디코딩·카탈로그·캐시 파일·폴더 탐색은 작업 스레드로 옮겼다. GPU 업로드·센서 폴백 썸네일·
 PNG 내보내기·파일 대화상자는 아직 UI 스레드에서 처리한다. 이번 Linux 세션은 그래픽
 DISPLAY가 없어 실제 창의 조작·지연을 측정하지 못했다. egui 가시 행/실제 텍스처 구성과
 GPU 표시 픽셀은 헤드리스로 검증했다. Windows 표시 색·전체 UI 지연·03-B 오너 판정은 미완료다.

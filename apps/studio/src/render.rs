@@ -302,6 +302,9 @@ mod tests {
             return;
         };
         let pipeline = DevelopPipeline::new(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("thumb-cache.sqlite");
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
         for name in ["Canon_EOS_R5m2_CRAW.CR3", "Hasselblad_CFV-50c.3FR"] {
             let frame = crate::decode(&corpus.join(name)).unwrap();
             let pixels = thumbnail(&ctx, &pipeline, &frame, &EditSpec::neutral()).unwrap();
@@ -323,6 +326,29 @@ mod tests {
                 .map(|p| p[0])
                 .fold((255, 0), |(min, max), v| (min.min(v), max.max(v)));
             assert!(range.1 - range.0 > 50, "{name}: 빈 썸네일");
+            let photo = catalog
+                .register(&corpus.join(name), &photo_catalog::PhotoMetadata::default())
+                .unwrap();
+            let key = photo_catalog::cache::Key::for_photo(&photo).unwrap();
+            let image = photo_catalog::cache::Image {
+                width: pixels.width,
+                height: pixels.height,
+                rgba: pixels.rgba,
+                camera: false,
+            };
+            let mut cache =
+                photo_catalog::cache::Cache::open(&cache_path, photo_catalog::cache::DISK_BUDGET)
+                    .unwrap();
+            cache.put(&key, &image).unwrap();
+            drop(cache);
+            let mut reopened =
+                photo_catalog::cache::Cache::open(&cache_path, photo_catalog::cache::DISK_BUDGET)
+                    .unwrap();
+            assert_eq!(
+                reopened.get(&key).unwrap(),
+                Some(image),
+                "{name}: 재실행 캐시 픽셀"
+            );
         }
     }
 }
