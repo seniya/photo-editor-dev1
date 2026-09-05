@@ -138,7 +138,7 @@ Phase 5  정식 출시        — v1.0
 ```
 총 약 44주. Phase 0의 GPU 성능 게이트(<16ms) 통과 전에는 본 개발 착수하지 않음.
 
-> **현재 상태**: Phase 0의 W1~W5 완료. 개발 머신에서 GPU를 쓸 수 없어(외부 시스템, 드라이버 복구 불가) 소프트웨어 렌더링으로 파이프라인 정확성을 전부 검증하고 **성능 게이트 판정만 유예**했다([ADR-0005](../adr/ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)). 판정에는 하드웨어 GPU 환경이 필요하다([OWNER-ACTIONS](../OWNER-ACTIONS.md)).
+> **현재 상태 (2026-09-05)**: Phase 0 완료(성능 게이트 3개 통과), Phase 1 완료 조건 6개 중 5개 충족. 남은 하나(E2c 유채색 ΔE)는 코드가 아니라 **차트 제조사 기준값**을 기다린다. Phase 2는 [roadmap_03](./roadmap_03.md)으로 계획했고 아직 착수하지 않았다. 자세한 현황은 [STATUS.md](../STATUS.md).
 
 ---
 
@@ -180,7 +180,10 @@ Phase 5  정식 출시        — v1.0
 | 프로젝트 로드맵 | Phase별 상세 일정, 리스크 관리 |
 | [roadmap_01.md](./roadmap_01.md) | Phase 0 기반 검증 6주 실행 계획 — W1~W3 완료 |
 | [camera-matrix.md](./camera-matrix.md) | **실측 카메라 호환성 매트릭스** — 5개 브랜드 6개 바디 검증 결과와 제약 |
-| [roadmap_02.md](./roadmap_02.md) | Phase 1 현상 엔진 10주 계획 (초안 — Phase 0 Go 판정 후 확정) |
+| [roadmap_02.md](./roadmap_02.md) | Phase 1 현상 엔진 10주 계획 |
+| [roadmap_03.md](./roadmap_03.md) | **Phase 2 라이브러리 8주 계획** — 사진 1만 장 관리 |
+| [../STATUS.md](../STATUS.md) | **기술 현황** — 지금 무엇이 서 있고 무엇이 열려 있는지. 단일 권위 문서 |
+| [research-agenda.md](./research-agenda.md) | **연구 과제** — 실패한 시도, 미룬 과제, 다음에 할 것 |
 | [OWNER-ACTIONS.md](../OWNER-ACTIONS.md) | **오너 직접 조치 목록** — sudo·하드웨어·법률 검토 등 개발자가 수행할 수 없는 항목 |
 | [docs/adr/](../adr/) | 기술 결정 기록 (ADR-0001~0005 완료) |
 | [phase0-benchmark.md](./phase0-benchmark.md) | 성능 계측 리포트 — 소프트웨어 기준선, **게이트 판정 유예** |
