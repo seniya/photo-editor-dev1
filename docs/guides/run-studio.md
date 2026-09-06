@@ -322,3 +322,9 @@ Windows 실기 미판정을 구분하며 GitHub CI는 실행하지 않는다.
 ‘정밀 값 → 카메라 곡선’에서 RGB 33점의 기준/입력을 확인하고 정수로 수정한다. 해제도
 반영 전에는 초안이며 undo/redo·저장 재개가 가능하다. 같은 사진용 숫자 묶음 v2는 곡선도 검토한다.
 [Windows O11 안내](camera-curve.md), [Linux 검증](../validation/camera-curve.md).
+
+## 16. 원본 확인 재현 JSON
+
+‘정밀 값’에서 재현 JSON을 새 파일로 저장하거나 현재 RAW에 불러와 검토한다. 다른 카탈로그의
+같은 RAW도 전체 해시/크기로 확인하며 ‘반영’ 직전에 다시 검사한다. 출력 조건은 직접 맞춘다.
+[Windows O12 절차](verified-replay.md), [Linux 검증·화면](../validation/verified-replay.md).

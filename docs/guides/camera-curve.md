@@ -48,6 +48,7 @@ New-Item -ItemType Directory -Force $curveTestRoot | Out-Null
 
 반영 후 ‘재현 기록 저장…’은 RAW 해시·환경·32개 숫자·33점 RGB 정수 표·전체 XMP를 기록한다.
 이 표를 공개 입력 도구에 넣어 중립부터 재현할 수 있다. Markdown 전체를 자동 불러오지는 않는다.
+로드맵 12의 [별도 재현 JSON](verified-replay.md)은 원본 해시를 확인해 다른 카탈로그에서도 검토한다.
 같은 원본·실행본·GPU/출력 조건에서 비교한다. 다른 현상 프로그램의 외관 호환은 보장하지 않는다.
 
 ## 오너 확인 O11
