@@ -39,7 +39,7 @@ docs/
 | 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
 | 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
 | 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_07](roadmaps/roadmap_07.md) | 대형 RAW 메모리 분해 → 제한 메모리 출력 경로 → 보존/실패 회귀 → 통합 |
+| 다음 개발 순서 | [roadmap_07](roadmaps/roadmap_07.md) | 대형 RAW 출력 개선 → Lightroom 참고 UI 설계·적용 → workflow/표시 회귀 → 통합 |
 | 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md), [roadmap_03](roadmaps/roadmap_03.md), [roadmap_04](roadmaps/roadmap_04.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
 | 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
 | 개발 시간·검증 생략 기준 | [운영 안내](guides/development-timing.md), [첫 측정](validation/development-timing.md) | 시간은 기존 state에 기록, CI와 실제 대기 구분 |

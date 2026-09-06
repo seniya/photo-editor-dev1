@@ -35,7 +35,7 @@ Python 16개, 두 clippy/fmt/wasm/release 및 PowerShell Linux 입력 검사가 
 실제 RAW 8회는 5.152초·최대 RSS 508.35MiB·관측 GPU 139MiB였다.
 [06 검증](validation/release-candidate.md), [Windows 절차](guides/release-candidate.md).
 Windows 실제 패키지/설치·실기·외부 고지/법률/지원 정책 판정은 별도이며 출시는 미준비다.
-다음은 [로드맵 07](roadmaps/roadmap_07.md)의 대형 RAW 출력 메모리 개선이다(미착수).
+다음은 [로드맵 07](roadmaps/roadmap_07.md)의 대형 RAW 출력 메모리와 Lightroom 참고 UI·workflow 개선이다(미착수).
 편집 payload는 PED1/PED2를 읽고 WB/구도는 PED3로 저장한다. 현재 DB는 v4이며 이행 전 백업을 남긴다.
 [ADR-0028](adr/ADR-0028-기본-편집과-출력-계약.md). Windows 신규 기능의 실기 판정은 별도 대기다.
 개발 진행과 오너 검증을 분리한다 ([ADR-0027](adr/ADR-0027-개발-로드맵과-오너-검증-분리.md)).
