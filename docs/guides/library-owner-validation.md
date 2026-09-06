@@ -1,6 +1,6 @@
 # 라이브러리 정렬·대량 작업·복구 — Windows 오너 검증
 
-> 2026-09-06 · 03-D/E · 실행 도구 준비 완료, 새 Windows 실기 판정 미확보
+> 2026-09-06 · 03-D/E · 오너 대부분 정상 동작 보고, 항목별 실기/수치 판정은 남음
 > [Linux 검증 근거](../validation/library-completion.md) · [저장 계약](../design/catalog-storage.md)
 
 기존 Windows 빌드/단일 사진/폴더 가져오기·두 사진의 노출/별점 저장·재실행 확인은
@@ -121,4 +121,6 @@ cargo run --release -p studio --features libraw -- --catalog 'D:\시험\catalog-
 각 시나리오를 통과/실패/미실행으로 기록한다. 기존 기본 실행·저장 확인을 새 복구/대량
 시나리오 통과로 확대하지 않는다. 원본 RAW를 다시 제공할 필요 없이 먼저 생성된 로그와
 재현 단계로 원인을 좁힐 수 있다. 현재 개발 측은 도구·Linux 검증까지 완료했고 실제
-Windows PC의 이 종합 시나리오는 아직 실행하지 못했다.
+Windows PC의 이 종합 시나리오를 직접 실행하지는 않았다. 이후 2026-09-06 오너가
+대부분 정상 동작을 보고했으며, 구체적인 실행 항목/예외/수치는 미기록이다.
+[현재 보고 범위](../validation/library-completion.md#Windows-오너-후속-보고)를 따른다.
