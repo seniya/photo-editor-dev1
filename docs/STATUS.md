@@ -34,7 +34,11 @@ Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화
 **Sony α7 IV(ILCE-7M4) 오너 ARW의 파랑·보라 변색을 Linux에서 재현하고 수정했다.**
 축소 YCC RAW에 이미 적용된 촬영 화이트밸런스를 다시 곱하던 오류였다. 디코더의 적용 완료
 정보를 전달해 재적용을 막고 썸네일/큰 프리뷰 캐시 키를 v2로 갱신했다.
-기본·실제 LibRaw/Vulkan 검사와 원본 PNG 비교를 확인했다. Windows 수정본 오너 확인은 남았다.
+기본·실제 LibRaw/Vulkan 검사와 원본 PNG 비교를 확인했다. 2026-09-06 Windows 오너가
+편집 화면의 보랏빛 해소를 확인했다. 다만 Sony에서만 썸네일보다 어둡고 회색이 낀 듯한
+현상이 남는다고 보고했다. Linux에서 자동 밝기를 끈 LibRaw 기준 출력과 자체 출력은
+거의 일치했지만 카메라 JPEG와 밝기·색감 차이는 남는다. 기본 현상 품질은 미해결이며,
+Windows PNG 결과는 아직 보고되지 않았다.
 [검증 근거](validation/sony-ycc-color.md). 수정 코드 `de1b26b`의 [Linux CI](https://github.com/seniya/photo-editor-dev1/actions/runs/34001847456)는
 기존 결제/한도 안내로 5잡 모두 step 실행 전 차단됐다. 기본 열기/저장 확인을 색 정확도 전체 판정으로 확대하지 않는다.
 [조사 과제](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06).
@@ -78,7 +82,7 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 
 | 못 하는 것 | 원인 | 다룬 곳 |
 |---|---|---|
-| Sony α7 IV 축소 YCC RAW의 Windows 수정본 색 확인 | WB 중복 적용을 Linux에서 수정·검증, Windows 재확인 대기 | [연구 과제 §17](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06) |
+| Sony α7 IV의 썸네일 대비 어둡고 탁한 기본 현상 | 보랏빛 해소는 Windows 오너 확인. 자동 밝기 없는 LibRaw와 일치하나 카메라 JPEG와 톤·색감 차이는 미해결 | [연구 과제 §17](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06) |
 | Nikon Z8/Z9 **High Efficiency** 센서 현상 | 코퍼스 Z8 HE는 메타·JPEG 프리뷰만 가능, 센서 디코딩 불가 | [camera-matrix §3.1](validation/camera-matrix.md), [OWNER-ACTIONS #7](OWNER-ACTIONS.md) |
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
