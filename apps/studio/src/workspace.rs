@@ -57,6 +57,7 @@ pub struct State {
     pub export: export::Options,
     pub recent_directory: Option<PathBuf>,
     pub copy_groups: [bool; 4],
+    pub preset_browser: crate::preset_browser::Preferences,
 }
 /// 버전 표시가 빠진 과거/수동 설정은 현재 버전으로 간주하지 않는다.
 fn unsupported_version() -> u32 {
@@ -67,7 +68,7 @@ impl Default for State {
     /// UI 저장이 없는 카탈로그는 라이브러리·중립 보기로 시작한다.
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             catalog: PathBuf::new(),
             current: None,
             library: true,
@@ -82,13 +83,15 @@ impl Default for State {
             export: export::Options::default(),
             recent_directory: None,
             copy_groups: [true, true, true, false],
+            preset_browser: Default::default(),
         }
     }
 }
 impl State {
     /// JSON이 유효해도 예상 밖 범위·미래 버전은 적용하지 않는다.
     fn validate(&self) -> Result<(), String> {
-        if self.version != 1
+        if !(1..=2).contains(&self.version)
+            || !self.preset_browser.valid()
             || self.selected.len() > 100
             || !self.offset.is_multiple_of(100)
             || self.hsl_band >= 6
@@ -185,6 +188,7 @@ impl Store {
         let mut state = state.clone();
         state.catalog = self.catalog.clone();
         state.validate()?;
+        state.version = 2;
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err("작업 공간 설정이 64KiB를 넘습니다.".into());
@@ -265,7 +269,7 @@ mod tests {
             b"{".to_vec(),
             vec![b' '; MAX_BYTES as usize + 1],
         ];
-        for version in [0, 2] {
+        for version in [0, 3] {
             variants.push(
                 serde_json::to_vec(&State {
                     version,
@@ -320,5 +324,57 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(fs::read(&store.path).unwrap(), before);
         }
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+    use crate::preset_browser::{Preferences, Reference};
+
+    /// v1은 빈 목록으로 읽고 정상 저장에서 v2로 이행하며 카탈로그/원문 충돌 보호를 유지한다.
+    #[test]
+    fn legacy_upgrade_and_presets_survive_restart_with_conflict_protection() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db");
+        fs::write(&db, b"db").unwrap();
+        let canonical = fs::canonicalize(&db).unwrap();
+        let path = db.with_file_name("db.workspace.json");
+        let mut legacy = serde_json::to_value(State {
+            version: 1,
+            catalog: canonical,
+            ..Default::default()
+        })
+        .unwrap();
+        legacy.as_object_mut().unwrap().remove("preset_browser");
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let (mut first, loaded) = Store::open(&db);
+        let loaded = loaded.unwrap().unwrap();
+        assert_eq!(loaded.version, 1);
+        assert_eq!(loaded.preset_browser, Preferences::default());
+        first.save(&loaded).unwrap();
+        assert_eq!(Store::open(&db).1.unwrap().unwrap().version, 2);
+        let (mut other, _) = Store::open(&db);
+        let mut state = State::default();
+        state.preset_browser.toggle(3);
+        state.preset_browser.applied(1, 37);
+        first.save(&state).unwrap();
+        let (_, loaded) = Store::open(&db);
+        let loaded = loaded.unwrap().unwrap();
+        assert_eq!(loaded.version, 2);
+        assert_eq!(loaded.preset_browser, state.preset_browser);
+        let bytes = fs::read(&path).unwrap();
+        assert!(other.save(&State::default()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut invalid = state;
+        invalid.preset_browser.favorites = vec![Reference::of(0); 17];
+        assert!(first.save(&invalid).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let different = dir.path().join("other");
+        fs::write(&different, b"db").unwrap();
+        fs::copy(&path, different.with_file_name("other.workspace.json")).unwrap();
+        let (mut store, result) = Store::open(&different);
+        assert!(result.is_err());
+        assert!(store.save(&State::default()).is_err());
     }
 }

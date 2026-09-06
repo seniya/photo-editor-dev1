@@ -3,7 +3,7 @@ use crate::{Action, App, library, theme};
 use photo_catalog::{Photo, PhotoId};
 use photo_core::{
     edit::EditSpec,
-    preset::{self, BUILT_INS, Field},
+    preset::{BUILT_INS, Field},
 };
 
 pub struct Draft {
@@ -39,18 +39,16 @@ pub struct Applied {
     strength: u8,
 }
 
-pub struct Precision {
-    id: PhotoId,
-    base: EditSpec,
-    values: Vec<String>,
-    error: Option<String>,
-}
+pub(crate) use crate::precision::Precision;
 
 #[derive(Default)]
 pub struct State {
     pub draft: Option<Draft>,
     pub precision: Option<Precision>,
     last: Option<Applied>,
+    pub preferences: crate::preset_browser::Preferences,
+    pub tab: crate::preset_browser::Tab,
+    pub pending_batch: Option<(usize, u8)>,
 }
 impl State {
     /// 한 사진의 적용 전 상태를 캡처하고 이전 임시 후보를 폐기한다.
@@ -68,14 +66,7 @@ impl State {
     /// 확정 값만 정확한 문자열로 편집하며 임시 사전 설정은 취소한다.
     pub fn precision(&mut self, id: PhotoId, base: EditSpec) {
         self.draft = None;
-        self.precision = Some(Precision {
-            id,
-            base,
-            values: Field::all()
-                .map(|f| f.value(&base).unwrap().to_string())
-                .collect(),
-            error: None,
-        });
+        self.precision = Some(Precision::new(id, base));
     }
 
     /// 현재 사진과 기준 명세가 일치하는 임시 보기만 제공한다.
@@ -93,41 +84,38 @@ impl State {
         };
         let old = draft.visible();
         let mut action = Action::None;
-        egui::SidePanel::right("preset-panel").exact_width(theme::PANEL_WIDTH).resizable(false).show(ctx,|ui| {
-            ui.add_enabled_ui(!busy,|ui| {
-                let height=(ui.available_height()-104.0).max(80.0);
-                egui::ScrollArea::vertical().id_salt("preset-options").max_height(height).show(ui,|ui| {
-                    ui.heading("사전 설정");
-                    ui.weak("내 사진에서 비교한 뒤 적용하세요.");
-                    for (index,preset) in BUILT_INS.iter().enumerate() {
-                        if ui.selectable_label(draft.choice==Some(index),preset.name).clicked() {
-                            draft.choice=Some(index);draft.before=false;
+        egui::SidePanel::right("preset-panel")
+            .exact_width(theme::PANEL_WIDTH).resizable(false).show(ctx,|ui| {
+                ui.add_enabled_ui(!busy,|ui| {
+                    let height=(ui.available_height()-168.0).max(80.0);
+                    egui::ScrollArea::vertical().id_salt("preset-options").max_height(height).show(ui,|ui| {
+                        ui.heading("사전 설정");
+                        crate::preset_browser::ui(ui,&mut self.preferences,&mut self.tab,draft);
+                        if let Some(preset)=draft.choice.and_then(|i|BUILT_INS.get(i)) {
+                            ui.collapsing("설명·바뀌는 값",|ui| {
+                                ui.label(preset.description);
+                                let result=preset.apply(&draft.base,draft.strength).unwrap();
+                                for (field,_) in preset.values {
+                                    ui.label(format!("{}: {} → {}",field.label(),field.value(&draft.base).unwrap(),field.value(&result).unwrap()));
+                                }
+                                ui.weak("노출·구도·선별은 유지합니다. 적용 후 일반 보정으로 조절합니다.");
+                                if draft.base.camera_look().is_some() {ui.label("기존 카메라 색감 곡선도 유지합니다.");}
+                            });
                         }
-                    }
+                    });
                     ui.separator();
-                    if let Some(preset)=draft.choice.and_then(|i|BUILT_INS.get(i)) {
-                        ui.label(preset.description);
-                        ui.add(egui::Slider::new(&mut draft.strength,0..=100).text("강도 %"));
-                        ui.checkbox(&mut draft.before,"적용 전 보기");
-                        ui.label(if draft.before {"적용 전 상태를 보고 있습니다"} else {"미리보기 · 아직 적용하지 않았습니다"});
-                        ui.collapsing("바뀌는 값",|ui| {
-                            let result=preset.apply(&draft.base,draft.strength).unwrap();
-                            for (field,_) in preset.values {
-                                ui.label(format!("{}: {} → {}",field.label(),field.value(&draft.base).unwrap(),field.value(&result).unwrap()));
-                            }
-                        });
-                    }
-                    ui.weak("노출·구도·선별은 유지합니다. 적용 후에는 일반 보정으로 조절합니다.");
-                    if draft.base.camera_look().is_some() {ui.label("기존 카메라 색감 곡선도 유지합니다.");}
+                    ui.add_enabled(draft.choice.is_some(),egui::Slider::new(&mut draft.strength,0..=100).text("강도 %"));
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(draft.choice.is_some(),egui::Checkbox::new(&mut draft.before,"적용 전 보기"));
+                        ui.weak(if draft.before {"기준 상태"} else {"미적용 후보"});
+                    });
+                    ui.horizontal(|ui| {
+                        if theme::primary(ui,"적용",draft.choice.is_some()).clicked() {action=Action::PresetApply;}
+                        if ui.button("취소").clicked() {action=Action::PresetCancel;}
+                    });
+                    if ui.add_enabled(draft.choice.is_some() && selected>0,egui::Button::new(format!("선택 {selected}장에 적용"))).clicked() {action=Action::PresetBatch;}
                 });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if theme::primary(ui,"적용",draft.choice.is_some()).clicked() {action=Action::PresetApply;}
-                    if ui.button("취소").clicked() {action=Action::PresetCancel;}
-                });
-                if ui.add_enabled(draft.choice.is_some() && selected>0,egui::Button::new(format!("선택 {selected}장에 적용"))).clicked() {action=Action::PresetBatch;}
             });
-        });
         if matches!(action, Action::None) && old != draft.visible() {
             action = Action::PresetPreview;
         }
@@ -139,35 +127,9 @@ impl State {
 
     /// 일반 정밀 도구는 32개 숫자를 한 번에 검증하며 잘못된 입력을 조용히 클램프하지 않는다.
     pub fn precision_ui(&mut self, ctx: &egui::Context, busy: bool) -> Action {
-        let Some(edit) = &mut self.precision else {
-            return Action::None;
-        };
-        let mut action = Action::None;
-        egui::Window::new("정밀 값").id(egui::Id::new("precision-dialog")).anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO)
-            .default_width(410.0).resizable(false).collapsible(false).show(ctx,|ui| {
-                ui.add_enabled_ui(!busy,|ui| {
-                    egui::ScrollArea::vertical().id_salt("precision-values").max_height((ctx.content_rect().height()-170.0).max(120.0)).show(ui,|ui| {
-                        ui.label("표시된 숫자는 저장하는 실제 값입니다. ‘반영’할 때 함께 검증합니다.");
-                        egui::Grid::new("precision-fields").show(ui,|ui| {
-                            for (index,field) in Field::all().enumerate() {
-                                ui.label(field.label());
-                                ui.add_sized([150.0,28.0],egui::TextEdit::singleline(&mut edit.values[index]).desired_width(150.0));
-                                ui.end_row();
-                            }
-                        });
-                        if edit.base.camera_look().is_some() {ui.label("카메라 곡선은 기존 값을 유지합니다. 이 창에서 곡선 점을 편집하지 않습니다.");}
-                    });
-                    if let Some(error)=&edit.error {ui.colored_label(theme::ERROR,error);}
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if theme::primary(ui,"반영",true).clicked() {action=Action::PrecisionApply;}
-                        if ui.button("닫기").clicked() {action=Action::PrecisionClose;}
-                        if ui.button("재현 기록 저장…").clicked() {action=Action::Reproduction;}
-                    });
-                    ui.weak("재현 기록은 반영을 마친 현재 보정만 기록합니다.");
-                });
-            });
-        action
+        self.precision
+            .as_mut()
+            .map_or(Action::None, |edit| edit.ui(ctx, busy))
     }
 
     /// 이 실행에서 확인한 적용 정보만 표시한다. 정의 ID를 사진 저장의 의존성으로 만들지 않는다.
@@ -271,6 +233,7 @@ impl App {
             self.history.observe(&draft.id, self.spec, false);
             self.spec = result;
             self.history.observe(&draft.id, self.spec, false);
+            self.presets.preferences.applied(choice, draft.strength);
             self.presets.last = Some(Applied {
                 id: draft.id,
                 base: draft.base,
@@ -290,16 +253,7 @@ impl App {
         let Some(edit) = &mut self.presets.precision else {
             return;
         };
-        let result = edit
-            .values
-            .iter()
-            .map(|s| {
-                s.trim()
-                    .parse::<f32>()
-                    .map_err(|_| "숫자 입력을 확인하세요.")
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .and_then(|values| preset::from_values(&edit.base, &values));
+        let result = edit.result();
         if !self.current.as_ref().is_some_and(|p| p.id == edit.id) || self.spec != edit.base {
             edit.error = Some("사진 또는 보정이 바뀌었습니다. 닫고 다시 여세요.".into());
             return;
@@ -343,6 +297,7 @@ impl App {
                     undoing: false,
                 }) {
                     self.busy = true;
+                    self.presets.pending_batch = Some((choice, strength));
                 }
             }
             Err(error) => self.fail(error.into()),
@@ -379,6 +334,7 @@ impl App {
 mod tests {
     use super::*;
     use photo_catalog::{Catalog, PhotoMetadata, Selection};
+    use photo_core::preset;
     use std::{
         sync::{Arc, atomic::AtomicBool},
         time::{Duration, Instant},
@@ -436,6 +392,7 @@ mod tests {
         app.handle(Action::Presets);
         choose(&mut app, 3, 65);
         let target = app.display_spec();
+        assert!(app.presets.preferences.recent.is_empty());
         assert_ne!(target, base);
         choose(&mut app, 4, 100);
         choose(&mut app, 3, 65);
@@ -446,6 +403,7 @@ mod tests {
         assert_eq!(app.display_spec(), base);
         app.handle(Action::PresetApply);
         assert_eq!(app.spec, target);
+        assert_eq!(app.presets.preferences.recent[0].strength, 65);
         app.handle(Action::Undo);
         assert_eq!(app.spec, base);
         app.handle(Action::Redo);
@@ -571,6 +529,7 @@ mod tests {
         app.handle(Action::PresetBatch);
         wait(&mut app);
         assert!(!app.status_is_error, "{}", app.status);
+        assert_eq!(app.presets.preferences.recent[0].strength, 50);
         assert_eq!(app.spec, BUILT_INS[3].apply(&first_base, 50).unwrap());
         let newer = catalog.load(&second.id).unwrap();
         assert_eq!(newer.spec, BUILT_INS[3].apply(&spec, 50).unwrap());
@@ -716,6 +675,8 @@ mod tests {
             assert!(position(&output, "적용").y < 600.0);
             assert!(position(&output, "취소").y < 600.0);
             assert!(position(&output, "선택 2장에 적용").y < 568.0);
+            assert!(position(&output, "강도 %").y < 568.0);
+            assert!(position(&output, "적용 전 보기").y < 568.0);
         }
         let output = ctx.run(input(None), |ctx| {
             draw_panel(&mut app.presets, ctx);
@@ -746,5 +707,66 @@ mod tests {
             });
         }
         assert!(matches!(action, Action::PrecisionApply));
+    }
+    /// 전부 실패한 batch와 편집 오류는 최근 적용을 만들지 않고 다음 작업으로 출처를 누출하지 않는다.
+    #[test]
+    fn failed_batch_never_records_recent_or_leaks_to_next_batch() {
+        let (_dir, _db, mut app) = fixture();
+        app.presets.pending_batch = Some((2, 37));
+        app.receive(library::Event::Batch {
+            photos: vec![],
+            failed: vec!["conflict".into()],
+            undo: vec![],
+        });
+        assert!(app.presets.preferences.recent.is_empty());
+        assert!(app.presets.pending_batch.is_none());
+        app.presets.pending_batch = Some((2, 37));
+        app.receive(library::Event::Error {
+            message: "worker error".into(),
+            operation: library::Operation::Edit,
+        });
+        app.receive(library::Event::Batch {
+            photos: vec![app.current.clone().unwrap()],
+            failed: vec![],
+            undo: vec![],
+        });
+        assert!(app.presets.preferences.recent.is_empty());
+    }
+
+    /// 최근/즐겨찾기 선택은 기록된 강도로 후보만 바꾸고 취소 시 실제 보정은 유지한다.
+    #[test]
+    fn recent_and_favorites_use_real_pointer_without_committing() {
+        let (_dir, _db, mut app) = fixture();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        app.presets.preferences.applied(3, 37);
+        app.handle(Action::Presets);
+        app.presets.tab = crate::preset_browser::Tab::Recent;
+        let base = app.spec;
+        for label in ["선명한 색감", "☆", "즐겨찾기"] {
+            for _ in 0..3 {
+                let _ = ctx.run(input(None), |ctx| {
+                    draw_panel(&mut app.presets, ctx);
+                });
+            }
+            let output = ctx.run(input(None), |ctx| {
+                draw_panel(&mut app.presets, ctx);
+            });
+            let pos = position(&output, label);
+            for pressed in [true, false] {
+                let _ = ctx.run(input(Some((pos, pressed))), |ctx| {
+                    draw_panel(&mut app.presets, ctx);
+                });
+            }
+        }
+        assert_eq!(app.presets.draft.as_ref().unwrap().strength, 37);
+        assert_eq!(
+            app.presets.preferences.favorites,
+            vec![crate::preset_browser::Reference::of(3)]
+        );
+        assert_eq!(app.display_spec(), BUILT_INS[3].apply(&base, 37).unwrap());
+        assert_eq!(app.spec, base);
+        app.handle(Action::PresetCancel);
+        assert_eq!(app.display_spec(), base);
     }
 }

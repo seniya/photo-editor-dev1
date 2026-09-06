@@ -15,6 +15,7 @@ impl App {
             })
             .unwrap_or(true);
         workspace::State {
+            preset_browser: self.presets.preferences.clone(),
             current: self.current.as_ref().map(|p| p.id.as_str().to_owned()),
             library: self.grid.shown,
             filter: self.grid.filter.clone(),
@@ -62,6 +63,7 @@ impl App {
             });
             return;
         }
+        self.presets.preferences = state.preset_browser.clone();
         self.export_options = state.export.clone();
         self.recent_directory = state.recent_directory.clone();
         [
@@ -159,6 +161,8 @@ mod tests {
         first.grid.offset = 900;
         first.export_options.long_edge = 1600;
         first.copy_groups.crop = true;
+        first.presets.preferences.toggle(3);
+        first.presets.preferences.applied(1, 37);
         first.recent_directory = Some(dir.path().to_path_buf());
         close(&mut first);
         let mut next = session(&db);
@@ -167,6 +171,7 @@ mod tests {
         assert!(next.grid.selected.contains(&photo.id));
         assert_eq!(next.export_options.long_edge, 1600);
         assert!(next.copy_groups.crop);
+        assert_eq!(next.presets.preferences, first.presets.preferences);
         assert_eq!(next.recent_directory.as_deref(), Some(dir.path()));
         assert!(
             next.export_directory.is_none(),

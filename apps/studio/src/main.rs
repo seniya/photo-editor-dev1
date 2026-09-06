@@ -40,6 +40,8 @@ mod grid;
 mod history;
 mod library;
 mod metrics;
+mod precision;
+mod preset_browser;
 #[cfg(all(test, feature = "libraw"))]
 mod preset_gpu_tests;
 mod presets;
@@ -481,6 +483,11 @@ impl App {
             } => {
                 self.busy = false;
                 self.batch_undo = undo;
+                if let Some((choice, strength)) = self.presets.pending_batch.take()
+                    && !photos.is_empty()
+                {
+                    self.presets.preferences.applied(choice, strength);
+                }
                 for photo in &photos {
                     self.grid.saved(photo);
                     if self.current.as_ref().is_some_and(|p| p.id == photo.id) {
@@ -787,6 +794,7 @@ impl App {
                     operation,
                     library::Operation::Edit | library::Operation::Fatal
                 ) {
+                    self.presets.pending_batch = None;
                     self.busy = false;
                     self.after_save = AfterSave::None;
                     self.resume_state = None;

@@ -175,26 +175,43 @@ fn capture_workspaces() {
         (800, 600, 1.5),
         (800, 600, 2.0),
     ] {
-        for workspace in ["library", "develop", "export", "presets", "precision"] {
+        for workspace in [
+            "library",
+            "develop",
+            "export",
+            "presets",
+            "preset-recent",
+            "precision",
+        ] {
             if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name != workspace) {
                 continue;
             }
             let candidate = photo_core::preset::BUILT_INS[3].apply(&spec, 65).unwrap();
-            let shown = if workspace == "presets" {
+            let shown = if workspace.starts_with("preset") {
                 candidate
             } else {
                 spec
             };
             let pixels = render::preview(&gpu, &pipeline, &frame, &shown, 1600).unwrap();
             let mut preset_state = presets::State::default();
-            if workspace == "presets" {
+            if workspace.starts_with("preset") {
                 preset_state.open(photos[0].id.clone(), spec);
+                preset_state.preferences.toggle(3);
+                preset_state.preferences.applied(3, 65);
+                if workspace == "preset-recent" {
+                    preset_state.tab = crate::preset_browser::Tab::Recent;
+                }
                 let draft = preset_state.draft.as_mut().unwrap();
                 draft.choice = Some(3);
                 draft.strength = 65;
             }
             if workspace == "precision" {
-                preset_state.precision(photos[0].id.clone(), candidate);
+                preset_state.precision(photos[0].id.clone(), spec);
+                let edit = preset_state.precision.as_mut().unwrap();
+                edit.values = photo_core::preset::Field::all()
+                    .map(|f| f.value(&candidate).unwrap().to_string())
+                    .collect();
+                edit.changes_only = true;
             }
             let egui_ctx = egui::Context::default();
             fonts::install_korean(&egui_ctx).expect("한글 폰트 필요");
@@ -254,7 +271,7 @@ fn capture_workspaces() {
                         ctx.data_mut(|d| {
                             d.insert_temp(
                                 egui::Id::new("preset-panel-open"),
-                                workspace == "presets",
+                                workspace.starts_with("preset"),
                             )
                         });
                         ui(

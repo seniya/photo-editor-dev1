@@ -2,12 +2,18 @@
 use crate::*;
 use photo_core::preset::{self, BUILT_INS, Field};
 
-/// 재현 문자열을 공개 도구 입력으로 읽어 중립 상태에서 모든 최종 숫자를 복원한다.
-fn manual(spec: &EditSpec) -> EditSpec {
+/// 수동 숫자와 사진별 복사/검토 묶음을 거쳐 중립에서 최종 명세를 정확히 복원한다.
+fn manual(spec: &EditSpec, id: &photo_catalog::PhotoId) -> EditSpec {
     let values: Vec<_> = Field::all()
         .map(|f| f.value(spec).unwrap().to_string().parse().unwrap())
         .collect();
-    preset::from_values(&EditSpec::neutral(), &values).unwrap()
+    let exact = preset::from_values(&EditSpec::neutral(), &values).unwrap();
+    let source = precision::Precision::new(id.clone(), exact);
+    let mut target = precision::Precision::new(id.clone(), EditSpec::neutral());
+    target.paste = source.copy().unwrap();
+    target.review().unwrap();
+    assert_eq!(target.base, EditSpec::neutral());
+    target.result().unwrap()
 }
 
 /// 렌더 결과의 클리핑과 흑백 채널 간격을 정량화한다. 미적 선호 판정은 하지 않는다.
@@ -55,8 +61,11 @@ fn real_corpus_manual_replay_and_repeat_probe() {
         "Sigma_SD1_Merrill_foveon.X3F",
         "Sony_A1_lossless_compressed.ARW",
     ];
+    let database = tempfile::tempdir().unwrap();
+    let mut catalog = photo_catalog::Catalog::open(&database.path().join("corpus.sqlite")).unwrap();
     for name in names {
         let raw = root.join(name);
+        let id = catalog.register(&raw, &Default::default()).unwrap().id;
         let source = std::fs::metadata(&raw).unwrap();
         let frame = Arc::new(decode(&raw).unwrap());
         let mut base = EditSpec::neutral();
@@ -69,7 +78,7 @@ fn real_corpus_manual_replay_and_repeat_probe() {
         let mut copies = vec![baseline];
         for preset in BUILT_INS {
             let spec = preset.apply(&base, 100).unwrap();
-            let exact = manual(&spec);
+            let exact = manual(&spec, &id);
             assert_eq!(exact, spec);
             let restored = photo_core::xmp::from_xmp(&photo_core::xmp::to_xmp(&spec)).unwrap();
             assert_eq!(restored, spec);
@@ -194,7 +203,7 @@ fn real_corpus_manual_replay_and_repeat_probe() {
             let b = directory.join("manual-output.png");
             let mut renderer = render::ThumbnailRenderer::default();
             let stop = std::sync::atomic::AtomicBool::new(false);
-            for (dest, spec) in [(&a, spec), (&b, manual(&spec))] {
+            for (dest, spec) in [(&a, spec), (&b, manual(&spec, &id))] {
                 let pixels = renderer
                     .export(&frame, &spec, options.long_edge, &stop)
                     .unwrap();

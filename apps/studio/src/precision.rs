@@ -1,0 +1,414 @@
+//! 정확한 숫자 묶음의 검토/복사·붙여넣기. 편집 정본은 명시적 ‘반영’에서만 바뀐다.
+use crate::{Action, diagnostics, theme};
+use photo_catalog::PhotoId;
+use photo_core::{
+    edit::EditSpec,
+    preset::{self, Field},
+};
+use serde::{Deserialize, Serialize};
+
+const MAX_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Group {
+    #[default]
+    All,
+    Tone,
+    Wb,
+    Hsl,
+    Crop,
+}
+impl Group {
+    /// 보기 그룹은 32개 값의 일부를 숨길 뿐 전체 원자 반영의 범위를 바꾸지 않는다.
+    pub fn contains(self, index: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Tone => index < 7,
+            Self::Wb => (7..9).contains(&index),
+            Self::Crop => (9..14).contains(&index),
+            Self::Hsl => index >= 14,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Packet {
+    format: String,
+    version: u32,
+    engine: String,
+    photo_id: String,
+    camera_curve: Option<Vec<[u16; 3]>>,
+    values: [f32; 32],
+}
+
+pub struct Precision {
+    pub(crate) id: PhotoId,
+    pub(crate) base: EditSpec,
+    pub(crate) values: Vec<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) group: Group,
+    pub(crate) changes_only: bool,
+    pub(crate) paste: String,
+    message: Option<String>,
+}
+impl Precision {
+    /// 현재 사진과 곡선 기반을 고정하고 모든 숫자를 정확한 왕복 문자열로 연다.
+    pub fn new(id: PhotoId, base: EditSpec) -> Self {
+        Self {
+            id,
+            base,
+            values: Field::all()
+                .map(|f| f.value(&base).unwrap().to_string())
+                .collect(),
+            error: None,
+            group: Group::All,
+            changes_only: false,
+            paste: String::new(),
+            message: None,
+        }
+    }
+
+    /// 숨겨진 그룹까지 포함해 전체 값을 원자 검증한다.
+    pub fn result(&self) -> Result<EditSpec, &'static str> {
+        let values = self
+            .values
+            .iter()
+            .map(|s| {
+                s.trim()
+                    .parse::<f32>()
+                    .map_err(|_| "숫자 입력을 확인하세요.")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        preset::from_values(&self.base, &values)
+    }
+
+    /// 사진/엔진/곡선을 명시한 제한된 JSON 숫자 묶음을 만든다. 파일 해시 증명서는 아니다.
+    pub fn copy(&self) -> Result<String, String> {
+        let spec = self.result()?;
+        serde_json::to_string_pretty(&Packet {
+            format: "studio-precision".into(),
+            version: 1,
+            engine: diagnostics::version(),
+            photo_id: self.id.as_str().into(),
+            camera_curve: self.base.camera_look().map(|c| c.samples().to_vec()),
+            values: Field::all()
+                .map(|f| f.value(&spec).unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    /// 출처·버전·곡선·숫자가 모두 유효할 때만 입력칸에 올린다. 실제 사진에는 아직 반영하지 않는다.
+    pub fn review(&mut self) -> Result<(), String> {
+        if self.paste.len() > MAX_BYTES {
+            return Err("숫자 묶음이 16KiB를 넘습니다.".into());
+        }
+        let packet: Packet = serde_json::from_str(&self.paste)
+            .map_err(|_| "‘입력값 복사’로 만든 숫자 묶음을 붙여넣으세요.".to_string())?;
+        if packet.format != "studio-precision"
+            || packet.version != 1
+            || packet.engine != diagnostics::version()
+        {
+            return Err("형식 또는 앱 버전이 다릅니다. 현재 실행본에서 다시 복사하세요.".into());
+        }
+        if packet.photo_id != self.id.as_str() {
+            return Err(
+                "다른 사진의 숫자 묶음입니다. 같은 카탈로그의 같은 사진에서 검토하세요.".into(),
+            );
+        }
+        if packet.camera_curve != self.base.camera_look().map(|c| c.samples().to_vec()) {
+            return Err(
+                "카메라 곡선 기반이 다릅니다. 기존 곡선을 유지하며 붙여넣기를 거부했습니다.".into(),
+            );
+        }
+        preset::from_values(&self.base, &packet.values)?;
+        self.values = packet.values.iter().map(f32::to_string).collect();
+        self.changes_only = true;
+        self.group = Group::All;
+        self.error = None;
+        self.message = Some(
+            "입력칸에서 차이를 검토한 뒤 ‘반영’을 누르세요. 사진은 아직 바뀌지 않았습니다.".into(),
+        );
+        Ok(())
+    }
+
+    /// 잘못된 입력도 변경 목록에 남겨 필터가 오류를 감추지 않게 한다.
+    pub fn changed(&self, index: usize) -> bool {
+        let original = Field::all().nth(index).unwrap().value(&self.base).unwrap();
+        self.values[index].trim().parse::<f32>() != Ok(original)
+    }
+
+    /// 그룹/변경 값·정밀 입력·붙여넣기 검토를 스크롤하고 반영/닫기는 고정한다.
+    pub fn ui(&mut self, ctx: &egui::Context, busy: bool) -> Action {
+        let mut action = Action::None;
+        egui::Window::new("정밀 값").id(egui::Id::new("precision-dialog")).anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO)
+            .default_width(510.0).resizable(false).collapsible(false).show(ctx,|ui| {
+                ui.add_enabled_ui(!busy,|ui| {
+                    egui::ScrollArea::vertical().id_salt("precision-values").max_height((ctx.content_rect().height()-190.0).max(100.0)).show(ui,|ui| {
+                        ui.label("보기와 관계없이 모든 입력값을 함께 반영합니다.");
+                        ui.horizontal_wrapped(|ui| {
+                            for (group,label) in [(Group::All,"전체"),(Group::Tone,"노출·톤"),(Group::Wb,"WB"),(Group::Hsl,"HSL"),(Group::Crop,"구도")] {ui.selectable_value(&mut self.group,group,label);}
+                        });
+                        ui.checkbox(&mut self.changes_only,"변경 값만");
+                        let count=(0..32).filter(|i|self.changed(*i)).count();ui.label(format!("변경 {count}개 · 기준 → 입력값"));
+                        ui.separator();
+                        if ui.button("입력값 복사").clicked() {
+                            match self.copy() {Ok(text)=>{ctx.copy_text(text);self.message=Some("숫자 묶음을 복사했습니다. 같은 사진에서 붙여넣어 검토할 수 있습니다.".into());self.error=None;},Err(e)=>self.error=Some(e)}
+                        }
+                        ui.collapsing("숫자 묶음 붙여넣기",|ui| {
+                            ui.label("복사한 묶음을 Ctrl+V로 붙여넣으세요. 검토 뒤 반영해야 사진이 바뀝니다.");
+                            egui::ScrollArea::vertical().id_salt("precision-paste-scroll").max_height(96.0).show(ui,|ui| {
+                            ui.add(egui::TextEdit::multiline(&mut self.paste).id(egui::Id::new("precision-paste")).desired_rows(3).desired_width(f32::INFINITY).char_limit(MAX_BYTES));
+                            });
+                            if ui.button("입력 검토").clicked() && let Err(e)=self.review() {self.error=Some(e);self.message=None;}
+                        });
+                        egui::Grid::new("precision-fields").show(ui,|ui| {
+                            for (index,field) in Field::all().enumerate() {
+                                if !self.group.contains(index) || (self.changes_only && !self.changed(index)) {continue;}
+                                ui.push_id(index,|ui| {
+                                    ui.label(field.label());
+                                });
+                                ui.weak(field.value(&self.base).unwrap().to_string());
+                                ui.add_sized([150.0,28.0],egui::TextEdit::singleline(&mut self.values[index]).id_salt(("precision",index)).char_limit(64));
+                                ui.end_row();
+                            }
+                        });
+                        if !(0..32).any(|i|self.group.contains(i) && (!self.changes_only || self.changed(i))) {ui.weak("이 보기에는 표시할 값이 없습니다. 그룹이나 ‘변경 값만’을 확인하세요.");}
+                        if self.base.camera_look().is_some() {ui.label("카메라 곡선은 기존 기반을 유지합니다.");}
+                        if let Some(message)=&self.message {ui.label(message);}
+                    });
+                    if let Some(error)=&self.error {ui.add(egui::Label::new(egui::RichText::new(error).color(theme::ERROR)).truncate()).on_hover_text(error);}
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if theme::primary(ui,"반영",true).clicked() {action=Action::PrecisionApply;}
+                        if ui.button("닫기").clicked() {action=Action::PrecisionClose;}
+                        if ui.button("재현 기록 저장…").clicked() {action=Action::Reproduction;}
+                    });
+                    ui.weak("재현 기록은 반영을 마친 현재 보정만 기록합니다.");
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            action = Action::PrecisionClose;
+        }
+        action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photo_core::preset::BUILT_INS;
+
+    /// 실제 카탈로그가 만든 ID를 사용하며 원본 파일 내용은 필요 없는 순수 입력 검사를 구성한다.
+    fn fixture() -> (tempfile::TempDir, Precision) {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("raw.ARW");
+        std::fs::write(&raw, b"raw").unwrap();
+        let photo = photo_catalog::Catalog::open(&dir.path().join("db"))
+            .unwrap()
+            .register(&raw, &Default::default())
+            .unwrap();
+        (dir, Precision::new(photo.id, EditSpec::neutral()))
+    }
+
+    /// 6개 후보의 모든 강도 숫자를 한 번 복사/검토해도 최종 명세는 정확히 같다.
+    #[test]
+    fn packet_replays_exact_values_and_review_does_not_commit() {
+        let (_dir, mut target) = fixture();
+        for preset in BUILT_INS {
+            for strength in [0, 33, 65, 100] {
+                let expected = preset.apply(&target.base, strength).unwrap();
+                let source = Precision::new(target.id.clone(), expected);
+                target.paste = source.copy().unwrap();
+                target.review().unwrap();
+                assert_eq!(target.result().unwrap(), expected);
+                assert_eq!(target.base, EditSpec::neutral());
+            }
+        }
+    }
+
+    /// 사진/실행본/곡선/스키마/유한 숫자/범위 오류는 기존 입력 전체를 보존한다.
+    #[test]
+    fn invalid_or_foreign_packet_preserves_all_input() {
+        let (_dir, mut target) = fixture();
+        let original = target.values.clone();
+        let good: serde_json::Value = serde_json::from_str(&target.copy().unwrap()).unwrap();
+        for (key, value) in [
+            ("photo_id", serde_json::json!("another")),
+            ("engine", serde_json::json!("another engine")),
+            ("version", serde_json::json!(2)),
+            ("extra", serde_json::json!(true)),
+            ("camera_curve", serde_json::json!([[0, 0, 0]])),
+        ] {
+            let mut bad = good.clone();
+            bad[key] = value;
+            target.paste = bad.to_string();
+            assert!(target.review().is_err());
+            assert_eq!(target.values, original);
+        }
+        for value in [
+            serde_json::json!(1e300),
+            serde_json::json!(10),
+            serde_json::Value::Null,
+        ] {
+            let mut bad = good.clone();
+            bad["values"][0] = value;
+            target.paste = bad.to_string();
+            assert!(target.review().is_err());
+            assert_eq!(target.values, original);
+        }
+        target.paste = " ".repeat(MAX_BYTES + 1);
+        assert!(target.review().is_err());
+        target.values[0] = "NaN".into();
+        assert!(target.copy().is_err());
+        assert!(target.changed(0));
+    }
+
+    /// 그룹 합집합은 32개이며 숨겨진 잘못된 값도 반영/복사에서 거부한다.
+    #[test]
+    fn groups_and_difference_filter_never_drop_hidden_values() {
+        let (_dir, mut target) = fixture();
+        for i in 0..32 {
+            assert_eq!(
+                [Group::Tone, Group::Wb, Group::Hsl, Group::Crop]
+                    .iter()
+                    .filter(|g| g.contains(i))
+                    .count(),
+                1
+            );
+        }
+        target.group = Group::Wb;
+        target.values[31] = "invalid".into();
+        assert!(target.result().is_err());
+        assert!(target.copy().is_err());
+        target.values[31] = "0.12345679".into();
+        assert!(target.result().is_ok());
+        assert!(target.changed(31));
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    /// 그려진 글자 중심으로 클릭하며 고정 footer가 클립되지 않는지 확인한다.
+    fn position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                    assert!(
+                        s.clip_rect
+                            .contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size())),
+                        "{label} 잘림"
+                    );
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label} 없음"))
+    }
+
+    /// 최소 창에서 포인터 또는 OS 붙여넣기 이벤트를 전달한다.
+    fn frame(
+        ctx: &egui::Context,
+        edit: &mut Precision,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                edit.ui(ctx, false);
+            },
+        )
+    }
+
+    /// 실제 포인터 누름/해제로 버튼을 실행하고 클립보드 출력을 반환한다.
+    fn click(ctx: &egui::Context, edit: &mut Precision, label: &str) -> egui::FullOutput {
+        let output = frame(ctx, edit, vec![]);
+        let pos = position(&output, label);
+        frame(
+            ctx,
+            edit,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        frame(
+            ctx,
+            edit,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ],
+        )
+    }
+
+    /// 복사 버튼은 정확한 묶음을 OS 출력으로 보내며 실제 Paste/검토는 아직 사진을 바꾸지 않는다.
+    #[test]
+    fn pointer_copy_paste_review_and_group_filter_keep_exact_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("raw");
+        std::fs::write(&raw, b"raw").unwrap();
+        let photo = photo_catalog::Catalog::open(&dir.path().join("db"))
+            .unwrap()
+            .register(&raw, &Default::default())
+            .unwrap();
+        let mut edit = Precision::new(photo.id, EditSpec::neutral());
+        edit.values[0] = "0.12345679".into();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for _ in 0..3 {
+            frame(&ctx, &mut edit, vec![]);
+        }
+        let copied = click(&ctx, &mut edit, "입력값 복사");
+        let text = copied
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+            .expect("OS 클립보드 출력");
+        edit.values[0] = "0".into();
+        click(&ctx, &mut edit, "숫자 묶음 붙여넣기");
+        // 붙여넣기 입력의 명시적 ID로 포커스를 주고 실제 OS Paste 이벤트를 보낸다.
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("precision-paste")));
+        frame(&ctx, &mut edit, vec![egui::Event::Paste(text)]);
+        assert!(!edit.paste.is_empty());
+        for _ in 0..3 {
+            frame(&ctx, &mut edit, vec![]);
+        }
+        click(&ctx, &mut edit, "입력 검토");
+        assert_eq!(edit.result().unwrap().exposure_ev(), 0.12345679);
+        assert_eq!(edit.base, EditSpec::neutral());
+        click(&ctx, &mut edit, "WB");
+        assert!(edit.group == Group::Wb);
+        let output = frame(&ctx, &mut edit, vec![]);
+        position(&output, "반영");
+        position(&output, "닫기");
+    }
+}
