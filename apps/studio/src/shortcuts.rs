@@ -18,6 +18,13 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
             else {
                 continue;
             };
+            if developing && modifiers.is_none() {
+                match key {
+                    egui::Key::ArrowLeft => return Action::Navigate(-1),
+                    egui::Key::ArrowRight => return Action::Navigate(1),
+                    _ => {}
+                }
+            }
             if !modifiers.command || modifiers.alt {
                 continue;
             }
@@ -105,6 +112,56 @@ mod tests {
                 press(args.0, args.1, args.2, args.3, args.4),
                 Action::None
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+    /// 좌우 이동은 현상 화면의 새 키에만 반응하고 텍스트·대화상자·수정키를 보호한다.
+    #[test]
+    fn arrows_respect_workspace_modifiers_and_dialog() {
+        for (developing, dialog, repeat, modifiers, allowed) in [
+            (true, false, false, egui::Modifiers::NONE, true),
+            (false, false, false, egui::Modifiers::NONE, false),
+            (true, true, false, egui::Modifiers::NONE, false),
+            (true, false, true, egui::Modifiers::NONE, false),
+            (true, false, false, egui::Modifiers::SHIFT, false),
+        ] {
+            let ctx = egui::Context::default();
+            if repeat {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::ArrowRight,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        }],
+                        ..Default::default()
+                    },
+                    |_| {},
+                );
+            }
+            let mut actual = Action::None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::ArrowRight,
+                        physical_key: None,
+                        pressed: true,
+                        repeat,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    actual = action(ctx, false, dialog, developing);
+                },
+            );
+            assert_eq!(matches!(actual, Action::Navigate(1)), allowed);
         }
     }
 }

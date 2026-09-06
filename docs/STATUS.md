@@ -35,7 +35,7 @@ Python 16개, 두 clippy/fmt/wasm/release 및 PowerShell Linux 입력 검사가 
 실제 RAW 8회는 5.152초·최대 RSS 508.35MiB·관측 GPU 139MiB였다.
 [06 검증](validation/release-candidate.md), [Windows 절차](guides/release-candidate.md).
 Windows 실제 패키지/설치·실기·외부 고지/법률/지원 정책 판정은 별도이며 출시는 미준비다.
-[로드맵 07](roadmaps/roadmap_07.md)은 진행 중이다. 07-A~C의 1024px 출력 타일·구도/축소 결합·PNG 행 기록과 관련 Linux 회귀를 구현했다. 기존 13개 출력 가능 코퍼스와 합성 60MP를 확인했으며 다음은 Lightroom 참고 UI 적용이다. [07 검증](validation/large-export-ui.md).
+[로드맵 07](roadmaps/roadmap_07.md)은 진행 중이다. 07-A~C의 1024px 출력 타일·구도/축소 결합·PNG 행 기록과 관련 Linux 회귀를 구현했다. 기존 13개 출력 가능 코퍼스와 합성 60MP를 확인했으며 07-D~F의 전체 폭 라이브러리·오른쪽 접이식 보정 패널·사진 이동·고정 저장/출력·공통 스타일을 구현하고 Linux 입력 회귀를 통과했다. 07-G~H 안내/통합 검증을 진행한다. [07 검증](validation/large-export-ui.md).
 편집 payload는 PED1/PED2를 읽고 WB/구도는 PED3로 저장한다. 현재 DB는 v4이며 이행 전 백업을 남긴다.
 [ADR-0028](adr/ADR-0028-기본-편집과-출력-계약.md). Windows 신규 기능의 실기 판정은 별도 대기다.
 개발 진행과 오너 검증을 분리한다 ([ADR-0027](adr/ADR-0027-개발-로드맵과-오너-검증-분리.md)).

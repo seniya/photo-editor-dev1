@@ -156,6 +156,9 @@ const EXPORT_SCRATCH: u64 = 64 * 1024 * 1024;
 
 /// 센서·단일 원본 RGBA·최종 버퍼와 제한된 타일/인코더 여유를 함께 검산한다.
 fn export_budget(sensor_bytes: u64, source: (u32, u32), output: (u32, u32)) -> Result<u64, String> {
+    if output.0.max(output.1) > 65535 {
+        return Err("출력 한 변은 65535px 이하여야 합니다. 긴 변을 줄여 다시 시도하세요.".into());
+    }
     let pixels = (source.0 as u64 * source.1 as u64)
         .checked_add(output.0 as u64 * output.1 as u64)
         .ok_or("출력 크기 범위 오류")?;
@@ -197,6 +200,8 @@ fn render_export(
     )?;
     let params = DevelopParams::from_edit(spec, 1);
     let tile_edge = 1024.min(DevelopPipeline::max_output_tile(ctx, 1));
+    #[cfg(test)]
+    let stage = std::time::Instant::now();
     let mut rgba = Vec::new();
     rgba.try_reserve_exact(w as usize * h as usize * 4)
         .map_err(|_| "원본 현상 메모리 할당 실패")?;
@@ -223,7 +228,16 @@ fn render_export(
             photo_gpu::tiling::blit(&mut rgba, w, h, x, y, tw, th, &data);
         }
     }
-    super::export::transform(
+    #[cfg(test)]
+    if std::env::var_os("PHOTO_EXPORT_PROBE").is_some() {
+        println!(
+            "probe develop_ms={:.3} tile_edge={tile_edge}",
+            stage.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    #[cfg(test)]
+    let stage = std::time::Instant::now();
+    let result = super::export::transform(
         super::library::Pixels {
             width: w,
             height: h,
@@ -233,7 +247,15 @@ fn render_export(
         spec,
         edge,
         cancel,
-    )
+    );
+    #[cfg(test)]
+    if std::env::var_os("PHOTO_EXPORT_PROBE").is_some() {
+        println!(
+            "probe geometry_resize_ms={:.3}",
+            stage.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    result
 }
 
 /// UI 디바이스의 readback/poll과 경쟁하지 않는 작업 스레드 전용 현상 디바이스다.
@@ -480,6 +502,7 @@ mod export_budget_tests {
         assert!(export_budget(120_000_000, (10000, 6000), (10000, 6000)).is_ok());
         assert!(export_budget(200_000_000, (10000, 10000), (1600, 1600)).is_ok());
         assert!(export_budget(200_000_000, (10000, 10000), (10000, 10000)).is_err());
+        assert!(export_budget(0, (65536, 1), (65536, 1)).is_err());
         assert!(export_budget(u64::MAX, (1, 1), (1, 1)).is_err());
         assert!(export_budget(0, (u32::MAX, u32::MAX), (0, 0)).is_err());
     }

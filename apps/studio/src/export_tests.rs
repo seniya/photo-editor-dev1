@@ -397,6 +397,7 @@ fn large_raw_export_probe() {
         start.elapsed().as_secs_f64() * 1000.0,
         current_rss_mib()
     );
+    drop(frame); // 실제 작업 큐처럼 인코딩 전에 센서 버퍼를 놓는다.
     let dir = tempfile::tempdir().unwrap();
     let start = std::time::Instant::now();
     let size = export::write(

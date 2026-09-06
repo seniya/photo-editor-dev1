@@ -387,11 +387,161 @@ fn empty_layout_and_keyboard_focus_at_supported_sizes() {
                     app.grid.ui(ctx, None, false);
                 },
             );
-            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(t) if t.galley.text().contains("RAW 사진을 열어"))));
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(t) if t.galley.text().contains("사진으로 작업을 시작하세요"))));
         }
         assert!(
             ctx.memory(|m| m.focused().is_some()),
             "Tab focus at {size:?}"
+        );
+    }
+}
+
+/// 사진 이동은 기존 저장 트랜잭션을 거쳐 새 사진이 열리지 않아도 이전 변경을 보존한다.
+#[test]
+fn filmstrip_navigation_commits_previous_photo_before_open() {
+    let (dir, db, mut app) = fixture();
+    let mut catalog = Catalog::open(&db).unwrap();
+    let next_path = dir.path().join("다음.raw");
+    std::fs::write(&next_path, b"invalid RAW fixture").unwrap();
+    let next = catalog
+        .register(&next_path, &PhotoMetadata::default())
+        .unwrap();
+    let first = app.current.clone().unwrap();
+    app.grid.photos = vec![first.clone(), next];
+    app.spec.set_exposure_ev(0.75);
+    app.selection.rating = 4;
+    app.handle(Action::Navigate(1));
+    assert!(app.busy);
+    wait_for_edit(&mut app);
+    let stored = catalog.load(&first.id).unwrap();
+    assert_eq!(stored.spec.exposure_ev(), 0.75);
+    assert_eq!(stored.selection.rating, 4);
+    assert_eq!(std::fs::read(&first.path).unwrap(), b"raw fixture");
+    assert_eq!(std::fs::read(next_path).unwrap(), b"invalid RAW fixture");
+    assert!(
+        app.status_is_error,
+        "다음 RAW의 디코더 실패는 숨기지 않는다"
+    );
+    assert!(
+        app.pending_edit().is_none(),
+        "이미 저장한 첫 사진을 미저장으로 표시하지 않는다"
+    );
+}
+
+/// 미저장 선별/보정과 DB 저장·XMP 실패를 다른 상태로 전달한다.
+#[test]
+fn workspace_save_badge_distinguishes_db_and_xmp() {
+    let (_dir, _db, mut app) = fixture();
+    let photo = app.current.as_mut().unwrap();
+    photo.sync_state = "synced".into();
+    assert_eq!(
+        theme::save_state(Some(photo), &app.spec, &app.selection),
+        "저장됨 · XMP 동기화됨"
+    );
+    photo.sync_state = "conflict".into();
+    assert_eq!(
+        theme::save_state(Some(photo), &app.spec, &app.selection),
+        "DB 저장됨 · XMP 확인 필요"
+    );
+    app.selection.rating = 3;
+    assert_eq!(
+        theme::save_state(Some(photo), &app.spec, &app.selection),
+        "미저장 변경"
+    );
+}
+
+/// 실제 패널 배치가 정한 캔버스를 팬 입력과 공유하고 패널 접기로 최소 창 사진 영역이 넓어진다.
+#[test]
+fn canvas_layout_and_panel_toggle_at_three_dpi_scales() {
+    for ppp in [1.0, 1.5, 2.0] {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        let mut app = App::new(None);
+        let mut pos = None;
+        for pass in 0..3 {
+            let out = ctx.run(
+                egui::RawInput {
+                    time: Some(pass as f64),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    ui(
+                        ctx,
+                        &mut app.spec,
+                        &mut app.path_input,
+                        None,
+                        "미저장 변경",
+                        false,
+                        &mut app.hsl_band,
+                        false,
+                        true,
+                        &mut app.selection,
+                        None,
+                    );
+                    app.grid.filmstrip(ctx, None, false, None);
+                    app.view.ui(ctx, true);
+                },
+            );
+            pos = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "보정 패널" => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            });
+            if pass < 2 {
+                continue;
+            } // DPI/폰트 변경으로 요청한 egui 재배치 프레임 뒤를 검사한다.
+            let canvas = view::canvas(&ctx).unwrap();
+            assert!(
+                canvas.width() >= 470.0 && canvas.width() <= 481.0,
+                "{canvas:?}"
+            );
+            assert!(
+                canvas.top() >= 80.0 && canvas.bottom() <= 470.0 && canvas.height() > 250.0,
+                "{canvas:?}"
+            );
+        }
+        let pos = pos.unwrap();
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    ui(
+                        ctx,
+                        &mut app.spec,
+                        &mut app.path_input,
+                        None,
+                        "저장됨",
+                        false,
+                        &mut app.hsl_band,
+                        false,
+                        true,
+                        &mut app.selection,
+                        None,
+                    );
+                    app.grid.filmstrip(ctx, None, false, None);
+                    app.view.ui(ctx, true);
+                },
+            );
+        }
+        assert!(
+            view::canvas(&ctx).unwrap().width() > 790.0,
+            "접힌 패널의 사진 영역"
         );
     }
 }

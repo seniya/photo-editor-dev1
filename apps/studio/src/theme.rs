@@ -1,0 +1,308 @@
+//! 사진 중심 공통 스타일과 보정/출력 컨트롤. 픽셀·저장 명세는 바꾸지 않는다.
+use crate::{Action, export};
+use egui::{Color32, RichText};
+
+pub const CANVAS: Color32 = Color32::from_gray(22);
+pub const PANEL: Color32 = Color32::from_gray(30);
+pub const CARD: Color32 = Color32::from_gray(38);
+pub const ACCENT: Color32 = Color32::from_rgb(105, 169, 230);
+pub const TEXT: Color32 = Color32::from_gray(226);
+pub const MUTED: Color32 = Color32::from_gray(168);
+pub const ERROR: Color32 = Color32::from_rgb(255, 157, 142);
+pub const PANEL_WIDTH: f32 = 320.0;
+
+/// 컨텍스트마다 공통 기준을 한 번 설치하고 사용자의 입력·패널 상태를 보존한다.
+pub fn install(ctx: &egui::Context) {
+    let id = egui::Id::new("studio-theme-installed");
+    if ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
+        return;
+    }
+    let mut style = (*ctx.style()).clone();
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Small, egui::FontId::proportional(12.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, egui::FontId::proportional(20.0));
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.interact_size = egui::vec2(28.0, 28.0);
+    style.spacing.slider_width = 175.0;
+    style.visuals = egui::Visuals::dark();
+    style.visuals.panel_fill = PANEL;
+    style.visuals.window_fill = PANEL;
+    style.visuals.extreme_bg_color = CANVAS;
+    style.visuals.faint_bg_color = CARD;
+    style.visuals.override_text_color = Some(TEXT);
+    style.visuals.weak_text_color = Some(MUTED);
+    style.visuals.selection.bg_fill = Color32::from_rgb(42, 75, 108);
+    style.visuals.selection.stroke = egui::Stroke::new(1.5_f32, ACCENT);
+    style.visuals.widgets.inactive.bg_fill = CARD;
+    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_gray(95));
+    style.visuals.widgets.inactive.weak_bg_fill = CARD;
+    style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, ACCENT);
+    style.visuals.window_corner_radius = egui::CornerRadius::same(8);
+    style.spacing.window_margin = egui::Margin::same(16);
+    ctx.set_style(style);
+    ctx.data_mut(|d| d.insert_temp(id, true));
+}
+
+/// 목적을 드러내는 라벨과 동일한 높이로 주 동작을 표시한다.
+pub fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(label).color(Color32::WHITE))
+            .fill(Color32::from_rgb(43, 91, 138))
+            .min_size(egui::vec2(0.0, 30.0)),
+    )
+}
+
+/// 보정 이름·수치/슬라이더·개별 초기화를 일관된 두 줄로 배치한다.
+pub fn adjustment(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    neutral: f32,
+) -> bool {
+    ui.push_id(label, |ui| {
+        let before = *value;
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("↺")
+                    .on_hover_text(format!("{label} 초기화: {neutral}"))
+                    .clicked()
+                {
+                    *value = neutral;
+                }
+            });
+        });
+        ui.add(egui::Slider::new(value, range).fixed_decimals(2));
+        before != *value
+    })
+    .inner
+}
+
+/// 편집 값과 DB 정본을 비교하고 XMP 상태를 별개로 표시한다.
+pub fn save_state(
+    photo: Option<&photo_catalog::Photo>,
+    spec: &photo_core::edit::EditSpec,
+    selection: &photo_catalog::Selection,
+) -> &'static str {
+    let Some(photo) = photo else {
+        return "사진을 열어 시작하세요";
+    };
+    if photo.spec != *spec || photo.selection != *selection {
+        return "미저장 변경";
+    }
+    match photo.sync_state.as_str() {
+        "synced" => "저장됨 · XMP 동기화됨",
+        "failed" | "conflict" => "DB 저장됨 · XMP 확인 필요",
+        _ => "DB 저장됨 · XMP 대기",
+    }
+}
+
+/// 출력 대상을 먼저 보여 주고 크기 프리셋과 실제 파일명 예시로 반복 입력을 줄인다.
+pub fn export_dialog(
+    ctx: &egui::Context,
+    photos: &[photo_catalog::Photo],
+    options: &mut export::Options,
+    exporting: bool,
+) -> Action {
+    let mut action = Action::None;
+    egui::Window::new("사진 내보내기").id(egui::Id::new("export-dialog"))
+        .default_width(430.0).resizable(false).collapsible(false).vscroll(true)
+        .anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO).show(ctx,|ui| {
+            ui.spacing_mut().item_spacing.y=6.0;
+            ui.heading(format!("{}장의 사진 내보내기",photos.len()));
+            ui.weak("저장된 보정 · 새 파일 · sRGB");
+            if let Some(photo)=photos.first() {
+                ui.add(egui::Label::new(photo.path.file_name().unwrap_or_default().to_string_lossy()).truncate());
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("형식");
+                ui.selectable_value(&mut options.format,export::Format::Jpeg,"JPEG · 공유용");
+                ui.selectable_value(&mut options.format,export::Format::Png,"PNG · 무손실");
+            });
+            if options.format==export::Format::Jpeg { ui.add(egui::Slider::new(&mut options.quality,1..=100).text("품질")); }
+            ui.horizontal(|ui| {
+                ui.label("크기");
+                for (edge,label) in [(0,"원본"),(1600,"1600px"),(320,"320px")] {
+                    ui.selectable_value(&mut options.long_edge,edge,label);
+                }
+            });
+            ui.horizontal(|ui| {ui.label("긴 변");ui.add(egui::DragValue::new(&mut options.long_edge).range(0..=65535).suffix(" px"));ui.weak("0 = 원본 · 확대 안 함");});
+            ui.horizontal(|ui| { ui.label("접미사");ui.add(egui::TextEdit::singleline(&mut options.suffix).desired_width(240.0)); });
+            if let Some(photo)=photos.first() {
+                let stem=photo.path.file_stem().unwrap_or_default().to_string_lossy();
+                let ext=if options.format==export::Format::Jpeg {"jpg"} else {"png"};
+                ui.add(egui::Label::new(format!("예: {stem}{}.{ext}",options.suffix)).truncate());
+            }
+            ui.collapsing("출력 안내",|ui| {ui.label("sRGB · 원본 EXIF/GPS 제외\n같은 이름은 덮어쓰지 않습니다.\n대형 사진에서 메모리가 부족하면 긴 변을 줄여 다시 시도하세요.");});
+            ui.separator();
+            ui.horizontal(|ui| {
+                if primary(ui,"폴더 선택 후 내보내기…",!exporting).clicked() {action=Action::ExportStart;}
+                if ui.button("취소").clicked() {action=Action::ExportClose;}
+            });
+        });
+    action
+}
+
+/// 글꼴에 없는 되돌리기 기호 대신 선으로 아이콘을 그리고 접근성 라벨을 제공한다.
+pub fn history_button(ui: &mut egui::Ui, redo: bool) -> egui::Response {
+    let label = if redo {
+        "다시 실행"
+    } else {
+        "되돌리기"
+    };
+    let response = ui.add(egui::Button::new("").min_size(egui::vec2(30.0, 28.0)));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let rect = response.rect.shrink(7.0);
+    let point = |x: f32, y: f32| {
+        egui::pos2(
+            rect.left() + if redo { 1.0 - x } else { x } * rect.width(),
+            rect.top() + y * rect.height(),
+        )
+    };
+    let stroke = egui::Stroke::new(
+        1.5_f32,
+        if ui.is_enabled() {
+            TEXT
+        } else {
+            Color32::from_gray(96)
+        },
+    );
+    ui.painter().add(egui::Shape::line(
+        vec![
+            point(0.55, 0.95),
+            point(0.85, 0.8),
+            point(0.95, 0.5),
+            point(0.75, 0.2),
+            point(0.15, 0.2),
+        ],
+        stroke,
+    ));
+    ui.painter().add(egui::Shape::line(
+        vec![point(0.4, 0.0), point(0.1, 0.2), point(0.4, 0.45)],
+        stroke,
+    ));
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// 실제 egui 출력에서 지정 라벨 중심을 찾아 후속 포인터 입력에 사용한다.
+    fn label_position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("라벨 없음: {label}"))
+    }
+    /// 실제 포인터의 누름/해제를 생성한다.
+    fn pointer(pos: egui::Pos2, pressed: bool) -> egui::RawInput {
+        egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+    /// 공통 초기화 버튼은 실제 입력으로 값을 중립으로 돌리고 변경을 반환한다.
+    #[test]
+    fn adjustment_reset_uses_pointer_and_reports_change() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut value = 1.25;
+        let mut pos = None;
+        for _ in 0..2 {
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    adjustment(ui, "노출", &mut value, -5.0..=5.0, 0.0);
+                });
+            });
+            pos = Some(label_position(&out, "↺"));
+        }
+        let mut changed = false;
+        for pressed in [true, false] {
+            let _ = ctx.run(pointer(pos.unwrap(), pressed), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    changed |= adjustment(ui, "노출", &mut value, -5.0..=5.0, 0.0);
+                });
+            });
+        }
+        assert!(changed);
+        assert_eq!(value, 0.0);
+    }
+    /// 출력 크기 프리셋과 시작 버튼이 실제 입력으로 Options와 Action을 연결한다.
+    #[test]
+    fn export_presets_and_start_are_reachable_at_minimum_window() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut options = export::Options::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let photos: Vec<_> = (0..2)
+            .map(|i| {
+                let path = dir.path().join(format!("긴 한글 사진 이름 {i}.raw"));
+                std::fs::write(&path, b"raw").unwrap();
+                catalog.register(&path, &Default::default()).unwrap()
+            })
+            .collect();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    export_dialog(ctx, &photos, &mut options, false);
+                },
+            ));
+        }
+        let pos = label_position(output.as_ref().unwrap(), "1600px");
+        for pressed in [true, false] {
+            let _ = ctx.run(pointer(pos, pressed), |ctx| {
+                export_dialog(ctx, &photos, &mut options, false);
+            });
+        }
+        assert_eq!(options.long_edge, 1600);
+        let pos = label_position(output.as_ref().unwrap(), "폴더 선택 후 내보내기…");
+        assert!(pos.y < 600.0);
+        let mut action = Action::None;
+        for pressed in [true, false] {
+            let _ = ctx.run(pointer(pos, pressed), |ctx| {
+                action = export_dialog(ctx, &photos, &mut options, false);
+            });
+        }
+        assert!(matches!(action, Action::ExportStart));
+    }
+}

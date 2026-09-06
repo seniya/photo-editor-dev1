@@ -175,7 +175,7 @@ fn capture_workspaces() {
         (800, 600, 1.5),
         (800, 600, 2.0),
     ] {
-        for workspace in ["library", "develop"] {
+        for workspace in ["library", "develop", "export"] {
             let egui_ctx = egui::Context::default();
             fonts::install_korean(&egui_ctx).expect("한글 폰트 필요");
             egui_ctx.set_pixels_per_point(ppp);
@@ -216,6 +216,7 @@ fn capture_workspaces() {
             for pass in 0..3 {
                 let output = egui_ctx.run(
                     egui::RawInput {
+                        time: Some(pass as f64 * 0.25),
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
                             egui::vec2(width as f32, height as f32),
@@ -232,13 +233,14 @@ fn capture_workspaces() {
                             false,
                             &mut band,
                             false,
-                            workspace == "develop",
+                            workspace != "library",
                             &mut selection,
                             None,
                         );
                         if workspace == "library" {
                             grid.ui(ctx, None, false);
                         } else {
+                            grid.filmstrip(ctx, None, false, Some(&photos[0].id));
                             egui::CentralPanel::default().frame(egui::Frame::NONE).show(
                                 ctx,
                                 |ui| {
@@ -258,6 +260,14 @@ fn capture_workspaces() {
                                         egui::Color32::WHITE,
                                     );
                                 },
+                            );
+                        }
+                        if workspace == "export" {
+                            theme::export_dialog(
+                                ctx,
+                                &photos[..2],
+                                &mut export::Options::default(),
+                                false,
                             );
                         }
                     },

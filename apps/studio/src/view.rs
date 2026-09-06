@@ -39,16 +39,20 @@ impl ViewState {
     }
 
     /// 중앙 사진 영역만 입력을 받아 패널 스크롤과 팬을 분리한다.
-    pub fn ui(&mut self, ctx: &egui::Context) {
+    pub fn ui(&mut self, ctx: &egui::Context, enabled: bool) {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("photo-canvas"), rect));
+                if !enabled {
+                    ui.disable();
+                }
                 let response = ui.allocate_rect(rect, egui::Sense::drag());
                 if response.dragged() {
                     self.pan += ui.input(|i| i.pointer.delta());
                 }
-                if response.hovered() {
+                if enabled && response.hovered() {
                     let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                     if scroll != 0.0 {
                         self.zoom_at(
@@ -148,6 +152,11 @@ fn constrain_aspect(a: &mut [f32; 7], aspect: f32, size: (u32, u32), edge: usize
     let cx = ((a[2] + a[4]) * 0.5).clamp(w * 0.5, 1.0 - w * 0.5);
     let cy = ((a[3] + a[5]) * 0.5).clamp(h * 0.5, 1.0 - h * 0.5);
     a[2..6].copy_from_slice(&[cx - w * 0.5, cy - h * 0.5, cx + w * 0.5, cy + h * 0.5]);
+}
+
+/// 입력과 GPU 표시가 공유하는 최신 논리 사진 영역을 반환한다.
+pub fn canvas(ctx: &egui::Context) -> Option<egui::Rect> {
+    ctx.data(|d| d.get_temp(egui::Id::new("photo-canvas")))
 }
 
 #[cfg(test)]
