@@ -603,13 +603,27 @@ impl Grid {
                                                                         .unwrap_or(""),
                                                                 );
                                                             } else {
-                                                                ui.weak(
-                                                                    if photo.spec.is_neutral() {
-                                                                        "원본 · 보정 없음"
-                                                                    } else {
-                                                                        "보정 저장됨"
-                                                                    },
-                                                                );
+                                                                let camera = self
+                                                                    .textures
+                                                                    .get(&photo.id)
+                                                                    .and_then(|t| {
+                                                                        t.pixels.as_ref().ok()
+                                                                    })
+                                                                    .map(|(_, camera)| *camera);
+                                                                ui.weak(match camera {
+                                                                    Some(true) => "카메라 프리뷰",
+                                                                    Some(false)
+                                                                        if photo
+                                                                            .spec
+                                                                            .is_neutral() =>
+                                                                    {
+                                                                        "중립 RAW 현상"
+                                                                    }
+                                                                    Some(false) => {
+                                                                        "현재 현상 · 보정 저장됨"
+                                                                    }
+                                                                    None => "프리뷰 준비/실패 확인",
+                                                                });
                                                             }
                                                         });
                                                 },
@@ -1023,6 +1037,7 @@ mod tests {
                     grid.ui(ctx, None, false);
                 },
             );
+            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::epaint::Shape::Text(t) if t.galley.text()=="카메라 프리뷰")),"카메라 프리뷰를 중립 RAW 현상과 구분한다");
             count = output
                 .shapes
                 .iter()

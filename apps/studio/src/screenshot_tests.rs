@@ -176,6 +176,9 @@ fn capture_workspaces() {
         (800, 600, 2.0),
     ] {
         for workspace in ["library", "develop", "export"] {
+            if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name != workspace) {
+                continue;
+            }
             let egui_ctx = egui::Context::default();
             fonts::install_korean(&egui_ctx).expect("한글 폰트 필요");
             egui_ctx.set_pixels_per_point(ppp);

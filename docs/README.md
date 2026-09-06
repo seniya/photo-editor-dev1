@@ -13,7 +13,7 @@ docs/
 ├── product/              제품 목표·범위·성공 기준
 │   └── project.md
 ├── roadmaps/             단계별 개발 계획과 진행 이력
-│   └── roadmap_01.md ~ roadmap_07.md
+│   └── roadmap_01.md ~ roadmap_08.md
 ├── design/               설계 원리·형식·호환성 설명
 │   ├── working-color-space.md
 │   └── xmp-compatibility.md
@@ -39,7 +39,7 @@ docs/
 | 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
 | 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
 | 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_07](roadmaps/roadmap_07.md) | 대형 RAW 출력 개선 → Lightroom 참고 UI 설계·적용 → workflow/표시 회귀 → 통합 |
+| 다음 개발 순서 | [roadmap_08](roadmaps/roadmap_08.md) | 작업 재개 저장 계약 → 복원 → 출력/선별 반복 단축 → 통합 |
 | 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md), [roadmap_03](roadmaps/roadmap_03.md), [roadmap_04](roadmaps/roadmap_04.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
 | 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
 | 개발 시간·검증 생략 기준 | [운영 안내](guides/development-timing.md), [첫 측정](validation/development-timing.md) | 시간은 기존 state에 기록, CI와 실제 대기 구분 |
@@ -57,7 +57,7 @@ docs/
 [Windows 종합 실행/측정 절차](guides/library-owner-validation.md)를 준비했다. 로드맵 03은 개발 완료이며 Windows 종합 판정은
 [오너 검증 #10](OWNER-ACTIONS.md#로드맵-03에서-이관한-검증)에서 추적한다. 로드맵 04도 개발·Linux 검증을 마쳤고
 [기본 편집·출력 Windows 절차](guides/editing-owner-validation.md)를 준비했다. 로드맵 05의 베타 준비도 개발·Linux 검증 완료이며 로드맵 06의 출시 근거/설치 도구·축소 화질 개선도 개발 완료했다.
-Windows/외부 출시 판정은 별도이며 다음 개발은 로드맵 07이다.
+로드맵 07의 출력/UI 개발·Linux 통합 검증과 최종 측정/전후 화면을 완료했다. Windows/외부 출시 판정은 별도이며 다음 계획은 로드맵 08이다.
 [Windows 베타 안내](guides/beta-guide.md)와 [검증 근거](validation/beta-readiness.md)를 제공한다.
 C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책은 여전히 미완료다.
 
@@ -65,6 +65,7 @@ C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책�
 
 | 문서 | 근거의 범위 |
 |---|---|
+| [대형 출력·작업 공간](validation/large-export-ui.md) | 07 메모리/타일·취소/저장·공통 UI·실제 egui 입력/화면과 Windows 미판정 |
 | [출시 후보 개발](validation/release-candidate.md) | 06 고지/설치/출시 근거 도구·축소 화질·실제 RAW 전후 비교와 Windows 미판정 |
 | [베타 준비](validation/beta-readiness.md) | 버전·진단·패키징 입력·키보드·실제 RAW 8회 반복의 Linux 근거 |
 | [기본 편집·일괄 출력](validation/basic-editing.md) | 로드맵 04의 저장·실제 GPU·출력 통합, Linux 검사와 Windows 미확인 범위 |
