@@ -503,3 +503,7 @@ Windows CI 재개를 위한 결제·한도 변경은 요청하지 않는다. 과
 결제 상태와 Actions 사용 한도를 확인하며 비용 변경은 오너가 판단한다. 해소 후에는
 Windows 잡을 제거한 최신 dev 커밋의 Linux CI만 확인하고 커밋·결과 URL을 남긴다.
 같은 조건으로 반복 재시도하지 않는다. Windows 오너 테스트는 이 문제와 별개다.
+
+Windows 잡 제거 커밋 `7678ae5`의 [실행](https://github.com/seniya/photo-editor-dev1/actions/runs/34000170983)에서도
+Linux 5개 잡 모두 step 없이 차단됐다. 기본 빌드 잡 주석에서 같은 결제/지출 한도 안내를
+확인했다. Windows 잡은 생성되지 않았다.

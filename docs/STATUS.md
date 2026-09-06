@@ -34,6 +34,8 @@ Linux 개발 환경의 테스트 통과와 Windows 오너 테스트 완료는 �
 이 운영 방식은 2026-09-05 오너가 명시했다.
 **2026-09-06 오너 요청으로 GitHub Windows CI를 중단했다.** Linux CI만 유지하며
 Windows 검증은 오너 PC에서 진행한다. [ADR-0022](adr/ADR-0022-Windows-CI-중단과-오너-PC-검증.md).
+설정 변경 `7678ae5`의 [CI](https://github.com/seniya/photo-editor-dev1/actions/runs/34000170983)에서
+Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한도 안내로 실행 전 차단됐다.
 
 ---
 
