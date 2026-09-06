@@ -1,15 +1,18 @@
 # Windows 베타 준비 · 오너 로컬 시험 안내
 
-2026-09-06 · 로드맵 05. 외부 배포/정식 출시 판정은 아직 아니다.
+2026-09-06 · 로드맵 05/06. 외부 배포/정식 출시 판정은 아직 아니다.
 Linux 개발 검증은 [별도 근거](../validation/beta-readiness.md)에 기록한다.
 
 ## 빌드와 오너 시험 ZIP
 
 Windows 10/11 x64, Rust/MSVC C++ 도구와 GPU 드라이버를 준비한다.
-기존 [설치·실행 안내](run-studio.md)의 전제를 따른다. PowerShell에서 저장소 루트 기준:
+기존 [설치·실행 안내](run-studio.md)의 전제를 따른다. 패키징 도구에는 Python 3.11 이상과
+해당 Rust의 rust-docs가 필요하다. PowerShell에서 저장소 루트 기준:
 
 ```powershell
 git pull --ff-only
+python --version
+rustup component add rust-docs
 powershell -ExecutionPolicy Bypass -File scripts\fetch-libraw.ps1
 powershell -ExecutionPolicy Bypass -File scripts\package-studio.ps1
 ```
@@ -26,8 +29,9 @@ $env:WGPU_BACKEND = 'dx12'
 
 `manifest.json`은 실행본 식별과 포함 파일별 SHA256/크기를 담는다. `sources`에는 고정
 LibRaw 원본 tarball·CDDL·COPYRIGHT, `docs`에는 고지 초안과 사용 안내가 있다.
-전체 전이 의존성 고지와 법률 검토는 미완료이므로 이 묶음을 외부 배포 완료물로 보지
-않는다. [기존 오너 작업 #5·#6](../OWNER-ACTIONS.md)을 유지한다.
+`notices`에는 실제 Windows 빌드와 연결한 전이 의존성 고지·원본 archive·Rust 고지를
+담고 소스/실행본 해시를 대조한다. 실제 Windows 결과와 법률 판정은 별도이므로 외부
+배포 완료물로 보지 않는다. 검증된 버전별 설치와 복귀는 [설치 안내](update-rollback.md)를 따른다. [기존 오너 작업 #5·#6](../OWNER-ACTIONS.md)을 유지한다.
 
 ## 첫 작업
 
@@ -88,13 +92,15 @@ XMP 충돌은 ‘XMP 검토’에서 카탈로그/외부 상태를 확인하고 
   촬영 원본부터 밝은 사진은 적용 후 과도하게 밝아지는 문제가 남아 장기 과제로 추적한다.
   전체 색 정확도 통과는 아니며 E2c 기준값과 Windows 성능 수치도 별도 대기다.
 - JPEG/PNG는 sRGB이며 원본 EXIF/GPS를 복사하지 않는다. 선택/출력은 현재 페이지
-  최대 100사진이다. 출력 크기 제한은 현재 최근접 표본이다.
+  최대 100사진이다. 출력 축소는 선형 sRGB 면적 평균이다.
 - 예상 메모리 768MiB 초과 원본 출력과 예상 GPU 512MiB 초과 100% 보기는 거부한다.
   작은 출력 크기를 선택해도 원본 현상 메모리 제한은 풀리지 않는다.
-- 설치 프로그램·자동 업데이트·서명·상시 충돌 로그·재실행 출력 큐 재개는 제공하지 않는다.
+- 자동 설치 프로그램·자동 업데이트·서명·상시 충돌 로그·재실행 출력 큐 재개는 제공하지 않는다.
 
 오너 검증 O5-1: ZIP 생성·새 폴더 실행·버전/manifest 대조·D3D12 환경 표시.
 O5-2: 손상 RAW·출력 충돌·부분 성공·취소 뒤 진단 파일에서 결과 유지 확인.
 O5-3: 입력칸 Ctrl+Z·대화상자 단축키 차단·키 길게 누르기·Tab/Shift+Tab·최소 창·고 DPI.
 O5-4: [기본 작업 절차](editing-owner-validation.md)를 여러 번 반복하고 종료/재실행,
 RAM/VRAM·입력 응답성 확인. Windows 결과는 [오너 작업 #13](../OWNER-ACTIONS.md)에 기록한다.
+
+로드맵 06의 추가 설치·복귀·축소 시험은 [출시 후보 절차](release-candidate.md)의 O6-1~3을 따른다.

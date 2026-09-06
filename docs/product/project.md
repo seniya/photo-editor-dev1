@@ -1,6 +1,6 @@
 # 프로젝트 마스터 개요 — 사진 이미지 편집기 (라이트룸형)
 
-> 작성일: 2026-09-02 · 갱신: 2026-09-06 · 버전: v4 · 상태: **Phase 4 개발 완료 / Phase 5 후속 계획**
+> 작성일: 2026-09-02 · 갱신: 2026-09-06 · 버전: v4 · 상태: **Phase 5 개발 완료 / 대형 RAW 출력 후속 계획**
 > 본 문서는 기존 5개 문서(00~04)와 이후 진행한 라이선스·RAW 디코더 조사 내용을 종합한 **최상위 개요**입니다. 세부 사항은 각 하위 문서에서 별도로 다룹니다.
 >
 > 📌 **오너가 직접 처리해야 할 작업은 [docs/OWNER-ACTIONS.md](../OWNER-ACTIONS.md)에 모아 두었습니다.**
@@ -148,7 +148,8 @@ RAW 파일 → LibRaw(추출기 역할만) → RawFrame(중립 데이터 모델)
 | [roadmap_03](../roadmaps/roadmap_03.md) | Phase 2 라이브러리·저장·복구 | 개발 완료. 남은 실기 판정은 오너 검증으로 이관 |
 | [roadmap_04](../roadmaps/roadmap_04.md) | Phase 3 기본 편집·일괄 출력·실무 작업 | 04-A~F 개발·Linux 검증 완료. Windows 실기 판정은 별도 |
 | [roadmap_05](../roadmaps/roadmap_05.md) | Phase 4 Windows 베타·품질·사용성 | 05-A~E 개발·Linux 검증 완료. Windows 오너/배포 판단 별도 |
-| [roadmap_06](../roadmaps/roadmap_06.md) | Phase 5 출시 후보 검증·배포 계약 | 06-A~E 후속 계획 수립 |
+| [roadmap_06](../roadmaps/roadmap_06.md) | Phase 5 출시 후보 검증·배포 계약 | 06-A~E 개발·Linux 검증 완료. Windows/외부 출시 판정 별도 |
+| [roadmap_07](../roadmaps/roadmap_07.md) | 대형 RAW 출력 메모리 경로 개선 | 07-A~E 계획, 미착수 |
 
 초기 6+10+8+10+10주(약 44주)는 기획 추정이며 확정 납기가 아니다. 다음 단계만 상세화하고
 팀 규모·실측 작업량·Windows 오너 테스트 결과로 일정을 갱신한다. 5만 장 검증은 베타의
@@ -202,7 +203,8 @@ Phase 3에서는 WB 조절·확대/팬·히스토그램·자르기/수평·undo/
 | [로드맵 03](../roadmaps/roadmap_03.md) | 라이브러리 개발 완료 기록 |
 | [로드맵 04](../roadmaps/roadmap_04.md) | 기본 편집·일괄 출력 개발 완료 기록 |
 | [로드맵 05](../roadmaps/roadmap_05.md) | 베타 준비 개발 완료 기록 |
-| [로드맵 06](../roadmaps/roadmap_06.md) | 다음 출시 후보 계획 |
+| [로드맵 06](../roadmaps/roadmap_06.md) | 출시 후보 개발 완료·실기/외부 판정 별도 |
+| [로드맵 07](../roadmaps/roadmap_07.md) | 다음 대형 RAW 출력 개선 계획 |
 | [연구 과제](../research/research-agenda.md) | 실패·보류·미검증 과제 |
 | [오너 조치](../OWNER-ACTIONS.md) | Windows 테스트·하드웨어·외부 결정 |
 | [실행 안내](../guides/run-studio.md) | Windows 오너 테스트와 Linux 개발 명령 |

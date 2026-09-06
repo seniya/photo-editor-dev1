@@ -11,7 +11,6 @@
 #[cfg(feature = "libraw")]
 fn libraw_install_dir() -> std::path::PathBuf {
     if let Ok(dir) = std::env::var("LIBRAW_INSTALL_DIR") {
-        println!("cargo:rerun-if-env-changed=LIBRAW_INSTALL_DIR");
         return std::path::PathBuf::from(dir);
     }
 
@@ -30,7 +29,6 @@ fn libraw_install_dir() -> std::path::PathBuf {
 #[cfg(feature = "libraw")]
 fn libraw_src_dir() -> std::path::PathBuf {
     if let Ok(dir) = std::env::var("LIBRAW_SRC_DIR") {
-        println!("cargo:rerun-if-env-changed=LIBRAW_SRC_DIR");
         return std::path::PathBuf::from(dir);
     }
     let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -157,7 +155,10 @@ fn compile_libraw_from_source(src: &std::path::Path) {
 }
 
 #[cfg(feature = "libraw")]
+/// 설치본/소스 경로의 최초 설정·해제도 감시해 패키징 시 이전 네이티브 캐시를 재사용하지 않는다.
 fn main() {
+    println!("cargo:rerun-if-env-changed=LIBRAW_INSTALL_DIR");
+    println!("cargo:rerun-if-env-changed=LIBRAW_SRC_DIR");
     println!("cargo:rerun-if-changed=csrc/libraw_shim.cpp");
     println!("cargo:rerun-if-changed=csrc/libraw_shim.h");
 

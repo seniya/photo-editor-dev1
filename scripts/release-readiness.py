@@ -6,7 +6,17 @@ import pathlib
 import re
 
 REQUIRED = {*(f'F{i}' for i in range(1, 11)), *(f'O4-{i}' for i in range(1, 6)),
-            *(f'O5-{i}' for i in range(1, 5)), 'C1', 'E2c', 'notices', 'source', 'legal', 'support', 'branding'}
+            *(f'O5-{i}' for i in range(1, 5)), *(f'O6-{i}' for i in range(1, 4)), 'C1', 'E2c', 'notices', 'source', 'legal', 'support', 'branding'}
+
+
+def validate_paths(paths, root):
+    """각 근거가 저장소 안의 실제 파일인지 확인해 끊어진 결함 기록도 거부한다."""
+    if not isinstance(paths, list) or not paths:
+        raise ValueError('evidence must be a nonempty path list')
+    for path in paths:
+        candidate = (root / path.split('#')[0]).resolve()
+        if not candidate.is_relative_to(root.resolve()) or not candidate.is_file():
+            raise ValueError(f'missing/outside evidence: {path}')
 
 
 def validate(data, root):
@@ -26,10 +36,7 @@ def validate(data, root):
             raise ValueError(f'wrong evidence platform: {key}')
         if not gate.get('note') or not gate.get('evidence'):
             raise ValueError(f'missing rationale/evidence: {key}')
-        for path in gate['evidence']:
-            candidate = (root / path.split('#')[0]).resolve()
-            if not candidate.is_relative_to(root.resolve()) or not candidate.is_file():
-                raise ValueError(f'missing/outside evidence: {path}')
+        validate_paths(gate['evidence'], root)
         if gate['status'] == 'passed':
             if not re.fullmatch(r'[a-f0-9]{7,40}', gate.get('commit', '')) or not gate.get('date'):
                 raise ValueError(f'pass needs tested commit and date: {key}')
@@ -50,6 +57,7 @@ def validate(data, root):
             raise ValueError('invalid defect status')
         if not all(defect.get(field) for field in ('trigger', 'impact', 'evidence', 'next')):
             raise ValueError('defect needs trigger/impact/evidence/next')
+        validate_paths(defect['evidence'], root)
     return [gate['id'] for gate in data['gates'] if gate['status'] != 'passed'] + [
         defect['id'] for defect in data['defects']
         if defect['priority'] in {'P0', 'P1'} and defect['status'] != 'verified-windows']

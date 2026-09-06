@@ -38,7 +38,7 @@ class NoticeTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = pathlib.Path(self.temp.name)
         (self.root / 'docs/legal').mkdir(parents=True)
-        (self.root / 'docs/legal/notice-supplements.json').write_text('{}')
+        (self.root / 'docs/legal/notice-supplements.json').write_text('{"설명": "UTF-8 고지 검사"}', encoding='utf-8')
         self.crate = self.root / 'registry/src/test-index/dep-1.0.0'
         self.crate.mkdir(parents=True)
         (self.crate / 'Cargo.toml').write_text('[package]')
@@ -83,6 +83,30 @@ class NoticeTests(unittest.TestCase):
         item=dict(reason='compiler-artifact',package_id='studio',target=dict(name='studio'),executable='/tmp/linux/release/studio',profile=dict(test=False),features=['libraw'])
         artifact.write_text(json.dumps(item))
         with self.assertRaises(ValueError): NOTICES.observed_artifacts(artifact, NOTICES.TARGET)
+
+    def test_observed_build_binds_executable_features_and_runtime(self):
+        """성공 빌드 fixture의 실행본·관측 피처·Rust 고지를 연결하고 누락 런타임을 거부한다."""
+        exe = self.root / NOTICES.TARGET / 'release/studio.exe'
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b'fixture executable; never executed')
+        artifacts = self.root / 'success.jsonl'
+        records = [dict(reason='compiler-artifact',package_id='dep',target=dict(name='dep'),executable=None,features=['actual-feature']),
+                   dict(reason='compiler-artifact',package_id='studio',target=dict(name='studio'),executable=str(exe),profile=dict(test=False),features=['libraw']),
+                   dict(reason='build-finished',success=True)]
+        artifacts.write_text('\n'.join(json.dumps(r) for r in records))
+        with self.assertRaises(ValueError):
+            NOTICES.collect(self.metadata,self.root,self.root/'missing-runtime',artifacts=artifacts)
+        self.assertFalse((self.root/'missing-runtime').exists())
+        sysroot = self.root / 'sysroot'
+        rust = sysroot / 'share/doc/rust'
+        (rust/'licenses').mkdir(parents=True)
+        (rust/'COPYRIGHT-library.html').write_text('fixture runtime copyright')
+        (rust/'licenses/LICENSE-MIT').write_text('fixture runtime license')
+        result = NOTICES.collect(self.metadata,self.root,self.root/'observed',artifacts=artifacts,rust_sysroot=sysroot)
+        self.assertEqual(result['mode'],'observed-build-plus-resolved')
+        self.assertEqual(result['executable_sha256'],sha(exe.read_bytes()))
+        self.assertEqual(result['packages'][0]['observed_features'],['actual-feature'])
+        self.assertEqual(len(result['rust_runtime']),2)
 
     def test_real_libraw_source_modification_is_detected(self):
         """고정 원본 tarball 추출·재사용과 수정된 빌드 소스 거부를 확인한다."""

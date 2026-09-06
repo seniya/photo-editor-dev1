@@ -80,14 +80,14 @@ def notice_files(root, license_file):
 def collect(metadata, repository, output, artifacts=None, target=TARGET, rust_sysroot=None):
     """고지 누락 시 완성 폴더를 공개하지 않고 파일/피처/출처별 해시 목록을 남긴다."""
     if output.exists(): raise ValueError('output directory already exists')
-    locks = tomllib.loads((repository / 'Cargo.lock').read_text())['package']
+    locks = tomllib.loads((repository / 'Cargo.lock').read_text(encoding='utf-8-sig'))['package']
     checksums = {(p['name'], p['version'], p.get('source')): p.get('checksum') for p in locks}
     packages = {p['id']: p for p in metadata['packages']}
     selected = resolved_ids(metadata)
     observed, executable = observed_artifacts(artifacts, target) if artifacts else ({}, None)
     selected.update(observed)
     if not selected <= packages.keys(): raise ValueError('artifacts differ from Cargo metadata')
-    supplements = json.loads((repository / 'docs/legal/notice-supplements.json').read_text())
+    supplements = json.loads((repository / 'docs/legal/notice-supplements.json').read_text(encoding='utf-8-sig'))
     nodes = {node['id']: node for node in metadata['resolve']['nodes']}
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.notices-', dir=output.parent) as temporary:
@@ -104,7 +104,7 @@ def collect(metadata, repository, output, artifacts=None, target=TARGET, rust_sy
             extra = supplements.get(name)
             files = [(path, path.relative_to(root).as_posix(), 'crate-source') for path in notice_files(root, package.get('license_file'))]
             if extra:
-                vcs = json.loads((root / '.cargo_vcs_info.json').read_text())['git']['sha1']
+                vcs = json.loads((root / '.cargo_vcs_info.json').read_text(encoding='utf-8-sig'))['git']['sha1']
                 if vcs != extra['vcs_commit']: raise ValueError(f'supplement source mismatch: {name}')
                 for entry in extra['files']:
                     path = repository / relative(entry['path'])

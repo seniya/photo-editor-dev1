@@ -64,7 +64,10 @@ if (-not $ValidateOnly) {
         try {
             $env:LIBRAW_SRC_DIR = $sourceRoot
             $env:LIBRAW_INSTALL_DIR = Join-Path $buildInfo 'no-prebuilt'
-            if (Test-Path -LiteralPath $env:LIBRAW_INSTALL_DIR) { throw '패키지는 미리 빌드된 LibRaw를 사용하지 않습니다.' }
+            # 안정된 빈 lib 폴더를 감시해 고지/기록 파일 생성이 네이티브 재컴파일을 유발하지 않게 한다.
+            $emptyLib = Join-Path $env:LIBRAW_INSTALL_DIR 'lib'
+            $null = New-Item -ItemType Directory -Path $emptyLib -Force
+            if (@(Get-ChildItem -LiteralPath $env:LIBRAW_INSTALL_DIR -Recurse -Force -File).Count -ne 0) { throw '패키지는 미리 빌드된 LibRaw를 사용하지 않습니다.' }
             & cargo build --locked --release -p studio --features libraw --target $target --target-dir (Join-Path $Repository 'target') --message-format=json | Set-Content -LiteralPath (Join-Path $buildInfo 'artifacts.jsonl') -Encoding UTF8
             if ($LASTEXITCODE -ne 0) { throw 'Windows release 빌드 실패' }
         } finally { $env:LIBRAW_SRC_DIR = $previousSource; $env:LIBRAW_INSTALL_DIR = $previousInstall }

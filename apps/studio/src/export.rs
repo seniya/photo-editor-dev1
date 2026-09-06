@@ -82,31 +82,74 @@ pub fn items(
         .collect()
 }
 
-/// 긴 변을 제한하며 확대하지 않는다. 출력은 최근접 sRGB 표본이다.
-fn resize(pixels: Pixels, edge: u32) -> Pixels {
+/// 선형 sRGB의 면적 평균으로 축소한다. 정수 겹침 가중치와 premultiplied alpha로
+/// 비정수 축척의 에너지와 투명 경계를 보존하며 확대·무축소는 원래 바이트를 유지한다.
+fn resize(pixels: Pixels, edge: u32, cancel: &AtomicBool) -> Result<Pixels, String> {
     let longest = pixels.width.max(pixels.height);
     if edge == 0 || longest <= edge {
-        return pixels;
+        return Ok(pixels);
     }
     let w =
         ((pixels.width as u64 * edge as u64 + longest as u64 / 2) / longest as u64).max(1) as u32;
     let h =
         ((pixels.height as u64 * edge as u64 + longest as u64 / 2) / longest as u64).max(1) as u32;
+    let linear: [f64; 256] = std::array::from_fn(|i| {
+        let s = i as f64 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    });
     let mut rgba = vec![0; w as usize * h as usize * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let sx = x as u64 * pixels.width as u64 / w as u64;
-            let sy = y as u64 * pixels.height as u64 / h as u64;
-            let from = (sy * pixels.width as u64 + sx) as usize * 4;
-            let to = (y as usize * w as usize + x as usize) * 4;
-            rgba[to..to + 4].copy_from_slice(&pixels.rgba[from..from + 4]);
+    let area = pixels.width as f64 * pixels.height as f64;
+    for y in 0..h as u64 {
+        let top = y * pixels.height as u64;
+        let bottom = (y + 1) * pixels.height as u64;
+        for x in 0..w as u64 {
+            let left = x * pixels.width as u64;
+            let right = (x + 1) * pixels.width as u64;
+            let mut sum = [0.0; 4];
+            for sy in top / h as u64..bottom.div_ceil(h as u64) {
+                // 한 출력 픽셀이 원본 전체를 덮을 때에도 원본 행마다 취소를 확인한다.
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("출력 취소됨".into());
+                }
+                let wy = bottom.min((sy + 1) * h as u64) - top.max(sy * h as u64);
+                for sx in left / w as u64..right.div_ceil(w as u64) {
+                    let wx = right.min((sx + 1) * w as u64) - left.max(sx * w as u64);
+                    let from = (sy * pixels.width as u64 + sx) as usize * 4;
+                    let alpha_weight = pixels.rgba[from + 3] as f64 / 255.0 * (wx * wy) as f64;
+                    for c in 0..3 {
+                        sum[c] += linear[pixels.rgba[from + c] as usize] * alpha_weight;
+                    }
+                    sum[3] += alpha_weight;
+                }
+            }
+            let to = (y * w as u64 + x) as usize * 4;
+            if sum[3] > 0.0 {
+                for c in 0..3 {
+                    rgba[to + c] = linear_to_srgb(sum[c] / sum[3]);
+                }
+                rgba[to + 3] = (sum[3] / area * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
         }
     }
-    Pixels {
+    Ok(Pixels {
         width: w,
         height: h,
         rgba,
-    }
+    })
+}
+
+/// 평균한 선형 광량을 출력 sRGB 코드 값으로 바꾸고 반올림한다.
+fn linear_to_srgb(value: f64) -> u8 {
+    let encoded = if value <= 0.0031308 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    };
+    (encoded * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 /// EXIF TIFF: IFD0의 ExifIFD 포인터와 ColorSpace=sRGB만 포함한다. GPS/원본 메타는 없다.
@@ -136,7 +179,7 @@ pub fn write(
     {
         return Err("출력 픽셀 배열 오류".into());
     }
-    let pixels = resize(pixels, options.long_edge);
+    let pixels = resize(pixels, options.long_edge, cancel)?;
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -198,8 +241,115 @@ mod tests {
                 rgba: vec![0; 33 * 16 * 4],
             },
             16,
-        );
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!((resized.width, resized.height), (16, 8));
+    }
+
+    /// 흑백 미세 무늬를 선형 광량 50%로 보존하며 PNG 재디코딩 결과까지 확인한다.
+    #[test]
+    fn checkerboard_reduction_preserves_light_and_png_output() {
+        let mut rgba = Vec::new();
+        for y in 0..64 {
+            for x in 0..64 {
+                let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+                rgba.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checkerboard.png");
+        let options = Options {
+            format: Format::Png,
+            long_edge: 8,
+            ..Default::default()
+        };
+        write(
+            &path,
+            Pixels {
+                width: 64,
+                height: 64,
+                rgba,
+            },
+            &options,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let mut decoder =
+            png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()))
+                .read_info()
+                .unwrap();
+        let mut decoded = vec![0; decoder.output_buffer_size().unwrap()];
+        let info = decoder.next_frame(&mut decoded).unwrap();
+        assert_eq!((info.width, info.height), (8, 8));
+        assert!(
+            decoded[..info.buffer_size()]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [188, 188, 188, 255])
+        );
+    }
+
+    /// 3→2 비정수 축소의 경계 가중치를 확인한다. 두 번째 픽셀 광량은 정확히 2/3이다.
+    #[test]
+    fn fractional_area_weights_cover_every_source_pixel() {
+        let pixels = Pixels {
+            width: 3,
+            height: 1,
+            rgba: vec![0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255],
+        };
+        let out = resize(pixels, 2, &AtomicBool::new(false)).unwrap();
+        assert_eq!((out.width, out.height), (2, 1));
+        assert_eq!(out.rgba, [0, 0, 0, 255, 213, 213, 213, 255]);
+    }
+
+    /// 투명 픽셀의 숨은 빨강이 파란 경계에 번지지 않고 완전 투명은 0으로 정규화된다.
+    #[test]
+    fn transparent_edges_use_premultiplied_light() {
+        let pixels = Pixels {
+            width: 2,
+            height: 1,
+            rgba: vec![255, 0, 0, 0, 0, 0, 255, 255],
+        };
+        assert_eq!(
+            resize(pixels, 1, &AtomicBool::new(false)).unwrap().rgba,
+            [0, 0, 255, 128]
+        );
+        let transparent = Pixels {
+            width: 2,
+            height: 1,
+            rgba: vec![255, 0, 0, 0, 0, 255, 0, 0],
+        };
+        assert_eq!(
+            resize(transparent, 1, &AtomicBool::new(false))
+                .unwrap()
+                .rgba,
+            [0, 0, 0, 0]
+        );
+    }
+
+    /// 무축소는 숨은 RGB까지 보존하며 축소 도중 확인하는 취소는 오류로 전달된다.
+    #[test]
+    fn resize_noop_preserves_bytes_and_reduction_honors_cancel() {
+        for edge in [0, 2, 20] {
+            let pixels = Pixels {
+                width: 2,
+                height: 1,
+                rgba: vec![123, 4, 50, 0, 90, 80, 70, 128],
+            };
+            let expected = pixels.rgba.clone();
+            assert_eq!(
+                resize(pixels, edge, &AtomicBool::new(false)).unwrap().rgba,
+                expected
+            );
+        }
+        let pixels = Pixels {
+            width: 2,
+            height: 1,
+            rgba: vec![0; 8],
+        };
+        assert!(resize(pixels, 1, &AtomicBool::new(true)).is_err());
     }
 
     /// JPEG를 독립 디코더로 열고 크기·색·sRGB 식별과 덮어쓰기/취소 보존을 확인한다.

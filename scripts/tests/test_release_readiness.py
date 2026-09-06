@@ -15,7 +15,7 @@ class ReadinessTests(unittest.TestCase):
     """오너 결과의 부재를 통과로 바꾸지 않는 검사."""
     def setUp(self):
         """공유 문서를 수정하지 않도록 각 검사마다 독립 자료를 읽는다."""
-        self.data = json.loads((ROOT / 'docs/validation/release-results.json').read_text())
+        self.data = json.loads((ROOT / 'docs/validation/release-results.json').read_text(encoding='utf-8'))
 
     def test_current_state_is_valid_but_not_ready(self):
         """현재 판정은 유효하지만 출시 준비 완료가 아니다."""
@@ -44,6 +44,13 @@ class ReadinessTests(unittest.TestCase):
         self.data['defects'][0].update(priority='P1', status='fixed-linux')
         self.assertIn('SONY-BRIGHT', MODULE.validate(self.data, ROOT))
         self.data['gates'][0]['evidence'] = ['missing-file.md']
+        with self.assertRaises(ValueError): MODULE.validate(self.data, ROOT)
+
+    def test_new_windows_gates_and_broken_defect_evidence(self):
+        """06 설치/복귀/축소 실기는 별도 미판정이며 결함의 깨진 근거도 거부한다."""
+        pending = MODULE.validate(self.data, ROOT)
+        self.assertTrue({'O6-1','O6-2','O6-3'} <= set(pending))
+        self.data['defects'][0]['evidence'] = ['missing-defect-evidence.md']
         with self.assertRaises(ValueError): MODULE.validate(self.data, ROOT)
 
 

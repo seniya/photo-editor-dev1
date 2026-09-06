@@ -1,0 +1,55 @@
+# Windows 출시 후보 시험과 지원 범위
+
+2026-09-06 · 로드맵 06의 개발 산출물은 준비했다. 현재 판정은 **외부 출시 미준비**다.
+[판정 데이터](../validation/release-results.json)와 [Linux 검증](../validation/release-candidate.md)을
+분리한다. 오너 로컬 시험 ZIP을 정식 배포물로 표시하지 않는다.
+
+## 시험 준비
+
+PowerShell에서 저장소를 갱신하고 [베타 실행 안내](beta-guide.md)의 전제를 준비한다.
+패키징/설치 도구에는 Python 3.11 이상과 해당 Rust의 rust-docs가 필요하다.
+
+```powershell
+git pull --ff-only
+python --version
+rustup component add rust-docs
+powershell -ExecutionPolicy Bypass -File scripts\fetch-libraw.ps1
+powershell -ExecutionPolicy Bypass -File scripts\package-studio.ps1
+python scripts\release-readiness.py --validate-only
+```
+
+## 로드맵 06 오너 시험
+
+| ID | 실행과 판정 근거 |
+|---|---|
+| O6-1 | 생성 ZIP을 `package-integrity.py install`로 새 버전 폴더에 설치. 실행본 `--version`과 manifest 커밋, `notices/inventory.json`의 Windows 실제 빌드 모드·피처·실행본 해시 대조. 중복 설치/변조 ZIP을 거부하고 기존 버전이 보존되는지 확인. D3D12 실행·MSVC 런타임 필요 여부 기록 |
+| O6-2 | [업데이트·복귀 절차](update-rollback.md)대로 백업 복사본을 새 앱으로 열고 저장/출력/종료. 이전 실행본과 이행 전 백업의 새 복사본으로 복귀. 두 DB·원본·XMP 상태를 구분해 기록 |
+| O6-3 | 가는 무늬·사선·밝은 경계가 있는 사진을 원본 크기와 긴 변 320/1600으로 JPEG/PNG 출력. 무늬 소실·경계·치수·색을 비교하고 출력 취소/재시작과 반복 시간·RAM/VRAM을 기록 |
+
+```powershell
+python scripts\package-integrity.py install 'D:\패키지\studio-owner-커밋-시각.zip' --versions "$env:LOCALAPPDATA\photo-editor-dev1-app\versions"
+& 'C:\설치된 버전 폴더\studio.exe' --version
+$env:WGPU_BACKEND = 'dx12'
+& 'C:\설치된 버전 폴더\studio.exe' --catalog 'D:\시험\catalog-test.sqlite'
+```
+
+O6-1의 해시는 손상/누락 검사이며 발행자 서명이 아니다. 복귀는 DB 자동 다운그레이드가
+아니다. [결과 양식](release-owner-results.md)에 커밋·환경·실행 단계·기대/실제 결과를 남긴다.
+기존 F1~F10·O4·O5·C1 미판정은 새 시험으로 자동 통과되지 않는다.
+
+## 현재 지원과 미해결 항목
+
+- RAW는 [검증 코퍼스](../validation/camera-matrix.md) 범위에서 설명한다. Nikon HE,
+  손실/부동소수 DNG 등은 경로별 제한이 있으며 Windows 소스 빌드의 기능은 별도 확인한다.
+- Sony 촬영 원본부터 밝은 사진의 ‘카메라 색감 맞추기’ 과도한 밝기는 미해결이다.
+  문제 사진의 RAW·보정 값이 확보되면 조사한다. 이번 출력 축소 변경의 해결 대상은 아니다.
+- 축소 JPEG/PNG는 선형 sRGB 면적 평균이다. 원본 현상 메모리 768MiB 제한, 현재 페이지
+  100사진 출력, 세션 한정 undo·진단, 출력 큐 재실행 자동 복원 미지원은 유지한다.
+- Windows 전체 UI/DPI·장시간/5만 장·저사양 GPU는 미판정이다. Linux 검사는 실기 판정을
+  대신하지 않는다. OS 지원 확대·제품명·XMP URI·가격·지원 채널/SLA는 오너 결정 대기다.
+- 서명/설치 프로그램/자동 업데이트·LibRaw 공개 소스 제공 경로·상용 법률 검토는 미완료다.
+  외부 전송·배포는 자동 수행하지 않는다.
+
+보고에는 앱의 ‘진단 기록을 새 파일로 저장’ 결과를 선택적으로 첨부하고 공유 전 개인
+경로를 확인한다. 데이터 손실/기본 기능 중단은 P0/P1로 우선 처리한다. 지원 연락처나
+응답 기한은 아직 공표하지 않았다. [오너 작업](../OWNER-ACTIONS.md)에서 누적 관리한다.

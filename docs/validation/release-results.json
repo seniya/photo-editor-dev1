@@ -192,6 +192,36 @@
       "note": "개발·Linux 검증 완료와 별개로 Windows 실기 결과 미확보."
     },
     {
+      "id": "O6-1",
+      "title": "고지/소스 대조·새 버전 설치",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/release-candidate.md"
+      ],
+      "note": "Linux 도구/코드 검사 통과와 Windows 실제 패키지·사용자 판정은 별도."
+    },
+    {
+      "id": "O6-2",
+      "title": "업데이트·이전 버전 복귀·자료 보존",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/release-candidate.md"
+      ],
+      "note": "Linux 도구/코드 검사 통과와 Windows 실제 패키지·사용자 판정은 별도."
+    },
+    {
+      "id": "O6-3",
+      "title": "축소 출력 화질·취소·Windows 반복",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/release-candidate.md"
+      ],
+      "note": "Linux 도구/코드 검사 통과와 Windows 실제 패키지·사용자 판정은 별도."
+    },
+    {
       "id": "C1",
       "title": "Windows 엔진 수치",
       "platform": "windows",
@@ -220,9 +250,10 @@
       "status": "pending",
       "evidence": [
         "docs/OWNER-ACTIONS.md",
-        "docs/product/project.md"
+        "docs/product/project.md",
+        "docs/legal/notice-inventory.md"
       ],
-      "note": "타깃별 수집 도구와 실제 Windows 패키지 대조 필요."
+      "note": "157개 Windows 계획 의존성 고지/원본 수집과 대조 도구 구현. 실제 Windows 산출물·배포 고지 판정 대기."
     },
     {
       "id": "source",
@@ -284,13 +315,13 @@
     {
       "id": "EXPORT-RESIZE",
       "priority": "P2",
-      "status": "open",
+      "status": "fixed-linux",
       "trigger": "작은 크기로 JPEG/PNG 출력",
       "impact": "최근접 축소에서 가는 무늬/경계 앨리어싱",
       "evidence": [
-        "docs/research/research-agenda.md"
+        "docs/validation/release-candidate.md"
       ],
-      "next": "06-D 면적 평균 축소와 실제 출력 회귀"
+      "next": "O6-3 Windows 사진 표본 화질·출력 비용 확인"
     },
     {
       "id": "EXPORT-MEMORY",
