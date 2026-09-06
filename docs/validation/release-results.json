@@ -1,0 +1,307 @@
+{
+  "schema": 1,
+  "gates": [
+    {
+      "id": "F1",
+      "title": "1만 장 가져오기",
+      "platform": "windows",
+      "status": "partial",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md#로드맵-03에서-이관한-검증"
+      ],
+      "note": "기본 가져오기·두 사진 노출/별점 재실행 보존의 부분 오너 보고만 있으며 전체 시나리오·수치는 미판정."
+    },
+    {
+      "id": "F2",
+      "title": "그리드 UI 프레임",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md#로드맵-03에서-이관한-검증"
+      ],
+      "note": "Linux 근거와 Windows 종합 판정은 별도. 오너 세부 결과 대기."
+    },
+    {
+      "id": "F3",
+      "title": "1만 장 질의",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md#로드맵-03에서-이관한-검증"
+      ],
+      "note": "Linux 근거와 Windows 종합 판정은 별도. 오너 세부 결과 대기."
+    },
+    {
+      "id": "F4",
+      "title": "선별 저장/필터",
+      "platform": "windows",
+      "status": "partial",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md#로드맵-03에서-이관한-검증"
+      ],
+      "note": "기본 가져오기·두 사진 노출/별점 재실행 보존의 부분 오너 보고만 있으며 전체 시나리오·수치는 미판정."
+    },
+    {
+      "id": "F5",
+      "title": "사진 전환/현상/저장",
+      "platform": "windows",
+      "status": "partial",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md#로드맵-03에서-이관한-검증"
+      ],
+      "note": "기본 가져오기·두 사진 노출/별점 재실행 보존의 부분 오너 보고만 있으며 전체 시나리오·수치는 미판정."
+    },
+    {
+      "id": "F6",
+      "title": "원본 이동/변경",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md#로드맵-03에서-이관한-검증"
+      ],
+      "note": "Linux 근거와 Windows 종합 판정은 별도. 오너 세부 결과 대기."
+    },
+    {
+      "id": "F7",
+      "title": "종료/중단 복구",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md#로드맵-03에서-이관한-검증"
+      ],
+      "note": "Linux 근거와 Windows 종합 판정은 별도. 오너 세부 결과 대기."
+    },
+    {
+      "id": "F8",
+      "title": "전체 자원 예산",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md#로드맵-03에서-이관한-검증"
+      ],
+      "note": "Linux 근거와 Windows 종합 판정은 별도. 오너 세부 결과 대기."
+    },
+    {
+      "id": "F9",
+      "title": "첫 표시/입력/취소",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md#로드맵-03에서-이관한-검증"
+      ],
+      "note": "Linux 근거와 Windows 종합 판정은 별도. 오너 세부 결과 대기."
+    },
+    {
+      "id": "F10",
+      "title": "XMP 보존/충돌",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md#로드맵-03에서-이관한-검증"
+      ],
+      "note": "Linux 근거와 Windows 종합 판정은 별도. 오너 세부 결과 대기."
+    },
+    {
+      "id": "O4-1",
+      "title": "WB/히스토그램",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/editing-owner-validation.md"
+      ],
+      "note": "개발·Linux 검증 완료와 별개로 Windows 실기 결과 미확보."
+    },
+    {
+      "id": "O4-2",
+      "title": "확대/구도",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/editing-owner-validation.md"
+      ],
+      "note": "개발·Linux 검증 완료와 별개로 Windows 실기 결과 미확보."
+    },
+    {
+      "id": "O4-3",
+      "title": "이력/복사",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/editing-owner-validation.md"
+      ],
+      "note": "개발·Linux 검증 완료와 별개로 Windows 실기 결과 미확보."
+    },
+    {
+      "id": "O4-4",
+      "title": "JPEG/일괄 출력",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/editing-owner-validation.md"
+      ],
+      "note": "개발·Linux 검증 완료와 별개로 Windows 실기 결과 미확보."
+    },
+    {
+      "id": "O4-5",
+      "title": "종합 작업",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/editing-owner-validation.md"
+      ],
+      "note": "개발·Linux 검증 완료와 별개로 Windows 실기 결과 미확보."
+    },
+    {
+      "id": "O5-1",
+      "title": "패키지/환경",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/beta-guide.md"
+      ],
+      "note": "개발·Linux 검증 완료와 별개로 Windows 실기 결과 미확보."
+    },
+    {
+      "id": "O5-2",
+      "title": "진단 기록",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/beta-guide.md"
+      ],
+      "note": "개발·Linux 검증 완료와 별개로 Windows 실기 결과 미확보."
+    },
+    {
+      "id": "O5-3",
+      "title": "키보드/DPI",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/beta-guide.md"
+      ],
+      "note": "개발·Linux 검증 완료와 별개로 Windows 실기 결과 미확보."
+    },
+    {
+      "id": "O5-4",
+      "title": "반복/자원",
+      "platform": "windows",
+      "status": "pending",
+      "evidence": [
+        "docs/guides/beta-guide.md"
+      ],
+      "note": "개발·Linux 검증 완료와 별개로 Windows 실기 결과 미확보."
+    },
+    {
+      "id": "C1",
+      "title": "Windows 엔진 수치",
+      "platform": "windows",
+      "status": "partial",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md",
+        "docs/product/project.md"
+      ],
+      "note": "통과 보고 후 실제 백엔드·성능 수치 미기록."
+    },
+    {
+      "id": "E2c",
+      "title": "유채색 정확도",
+      "platform": "owner",
+      "status": "blocked",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md",
+        "docs/product/project.md"
+      ],
+      "note": "공식 차트 기준값 미확보."
+    },
+    {
+      "id": "notices",
+      "title": "실제 패키지 고지 대조",
+      "platform": "owner",
+      "status": "pending",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md",
+        "docs/product/project.md"
+      ],
+      "note": "타깃별 수집 도구와 실제 Windows 패키지 대조 필요."
+    },
+    {
+      "id": "source",
+      "title": "LibRaw 소스 제공",
+      "platform": "owner",
+      "status": "blocked",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md",
+        "docs/product/project.md"
+      ],
+      "note": "공개 소스 제공 경로 미확정."
+    },
+    {
+      "id": "legal",
+      "title": "상용 배포 법률 검토",
+      "platform": "owner",
+      "status": "blocked",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md",
+        "docs/product/project.md"
+      ],
+      "note": "오너 법률 검토 미완료."
+    },
+    {
+      "id": "support",
+      "title": "카메라/OS 지원 정책",
+      "platform": "owner",
+      "status": "blocked",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md",
+        "docs/product/project.md"
+      ],
+      "note": "Nikon HE 지원 방침과 출시 지원 범위 결정 필요."
+    },
+    {
+      "id": "branding",
+      "title": "제품명/네임스페이스/출시 정책",
+      "platform": "owner",
+      "status": "blocked",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md",
+        "docs/product/project.md"
+      ],
+      "note": "제품명·XMP 네임스페이스와 출시 정책 오너 결정 필요."
+    }
+  ],
+  "defects": [
+    {
+      "id": "SONY-BRIGHT",
+      "priority": "P2",
+      "status": "deferred",
+      "trigger": "Sony α7 IV 촬영 원본부터 밝은 사진에 카메라 색감 맞추기 적용",
+      "impact": "많은 일반 사진은 개선되지만 해당 조건에서는 과도한 밝기",
+      "evidence": [
+        "docs/state/20260906_140051.md"
+      ],
+      "next": "밝은 문제 RAW·편집 값 확보 후 구간별 오차/클리핑 조사"
+    },
+    {
+      "id": "EXPORT-RESIZE",
+      "priority": "P2",
+      "status": "open",
+      "trigger": "작은 크기로 JPEG/PNG 출력",
+      "impact": "최근접 축소에서 가는 무늬/경계 앨리어싱",
+      "evidence": [
+        "docs/research/research-agenda.md"
+      ],
+      "next": "06-D 면적 평균 축소와 실제 출력 회귀"
+    },
+    {
+      "id": "EXPORT-MEMORY",
+      "priority": "P2",
+      "status": "deferred",
+      "trigger": "예상 작업 메모리 768MiB 초과 대형 RAW 원본 출력",
+      "impact": "작은 최종 크기를 선택해도 현재 원본 현상 경로는 출력 거부",
+      "evidence": [
+        "docs/research/research-agenda.md"
+      ],
+      "next": "디코더 포함 피크·타일별 스트리밍 설계 후 지원 확대"
+    }
+  ]
+}

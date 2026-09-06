@@ -28,7 +28,9 @@ LibRaw 392개/기본 337개, 두 clippy/fmt/wasm/release 통과다. 실제 RAW 8
 5.061초·최대 RSS 526.66MiB·관측 GPU 139MiB, 2→8회 종료 RSS 증가 5.12MiB였다.
 [베타 검증](validation/beta-readiness.md), [Windows 안내](guides/beta-guide.md).
 Windows ZIP 생성/실기·외부 배포 고지/법률 검토는 별도 대기다. 다음은
-[로드맵 06](roadmaps/roadmap_06.md)의 출시 후보 검증·배포 계약이다.
+[로드맵 06](roadmaps/roadmap_06.md)은 06-A~C 개발·Linux 검사를 마치고 06-D 출력 축소 화질을
+개선 중이다. 결과 근거 검사, 외부 157개 Windows 계획 고지/원본 수집, 검증된 버전별
+설치 도구를 준비했다. 실제 Windows/외부 판정은 별도다.
 편집 payload는 PED1/PED2를 읽고 WB/구도는 PED3로 저장한다. 현재 DB는 v4이며 이행 전 백업을 남긴다.
 [ADR-0028](adr/ADR-0028-기본-편집과-출력-계약.md). Windows 신규 기능의 실기 판정은 별도 대기다.
 개발 진행과 오너 검증을 분리한다 ([ADR-0027](adr/ADR-0027-개발-로드맵과-오너-검증-분리.md)).

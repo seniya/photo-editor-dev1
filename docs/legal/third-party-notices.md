@@ -6,7 +6,8 @@
 > 고지 파일은 이 내용을 반영해야 한다. 의존성이 추가·변경될 때마다 갱신한다.
 >
 > `libraw` 피처를 켠 앱은 이미 LibRaw를 링크한다. 아래는 배포 고지 **초안**이며,
-> 전체 전이 의존성의 라이선스 원문·저작권 고지 수집과 실제 배포물 대조는 미완료다.
+> 타깃별 전이 의존성 원문·소스 수집 도구를 구현했다. Linux의 Windows 계획 목록은
+> 외부 157개이며 실제 Windows 배포물 대조와 법률 판정은 미완료다. [수집 범위](notice-inventory.md).
 > 문서 정리는 법률 검토나 배포 준비 완료 판정을 대체하지 않는다.
 > 미완료 조치는 [OWNER-ACTIONS #5·#6](../OWNER-ACTIONS.md)에 유지한다.
 
@@ -164,3 +165,11 @@ This software is based in part on the work of the Independent JPEG Group.
 이 고지는 배포물에도 포함한다. JPEG 인코더는 로컬 CPU에서 실행하며 RAW·메타데이터를
 외부로 전송하지 않는다. tempfile 3은 기존 의존성을 출력 파일의 안전한 공개에도 사용한다.
 독립 JPEG 디코더는 테스트 의존성이다. 앱 내 전체 고지와 배포 검토는 기존 후속 범위를 유지한다.
+
+
+## 8. 로드맵 06 타깃별 고지 묶음
+
+실제 패키지는 `notices/inventory.json`, 패키지별 원문, 원본 `.crate`, Rust 라이브러리
+저작권과 고지를 포함한다. egui 내장 폰트의 OFL/UFL 등도 수집하며 시스템 한글 폰트를
+실행본에 새로 번들하지 않는다. [수집/보완/검증 범위](notice-inventory.md)와
+[고정 원문 출처](notice-supplements.json)를 따른다. 기존 외부 배포 체크리스트는 별도 판정이다.

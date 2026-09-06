@@ -18,7 +18,7 @@ $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 function Test-PackageInputs {
     param([string]$Root, [string]$Binary)
     $required = @(
-        'Cargo.lock', 'docs/guides/beta-guide.md', 'docs/legal/third-party-notices.md',
+        'Cargo.lock', 'docs/guides/beta-guide.md', 'docs/guides/update-rollback.md', 'docs/legal/third-party-notices.md',
         'docs/legal/licenses/jpeg-encoder-0.7.1-mit.txt',
         'docs/legal/licenses/jpeg-encoder-0.7.1-apache.txt',
         'docs/legal/licenses/jpeg-encoder-0.7.1-ijg.txt',
@@ -42,6 +42,9 @@ function Test-PackageInputs {
 
 if (-not $ValidateOnly) {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw '실제 빌드/ZIP 생성은 Windows 오너 PC에서 실행하세요. Linux에서는 -ValidateOnly를 사용합니다.' }
+    if (-not (Get-Command python -ErrorAction SilentlyContinue)) { throw '패키징 도구에 Python 3.11 이상이 필요합니다. 앱 실행에는 필요 없습니다.' }
+    & python -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)'
+    if ($LASTEXITCODE -ne 0) { throw 'Python 3.11 이상을 사용하세요.' }
     # 소스 커밋과 바이너리의 관계를 추적할 수 있도록 커밋된 트리만 묶는다.
     Push-Location $Repository
     try {
@@ -49,8 +52,27 @@ if (-not $ValidateOnly) {
         if ($LASTEXITCODE -ne 0 -or $dirty) { throw '깨끗한 Git 작업 트리에서 패키징하세요.' }
         $revision = (& git rev-parse HEAD)
         if ($LASTEXITCODE -ne 0) { throw 'Git 커밋 조회 실패' }
-        & cargo build --locked --release -p studio --features libraw --target $target
-        if ($LASTEXITCODE -ne 0) { throw 'Windows release 빌드 실패' }
+        $rustSysroot = (& rustc --print sysroot | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $rustSysroot 'share/doc/rust/COPYRIGHT-library.html'))) { throw '이 Rust 도구체인의 rust-docs가 필요합니다: rustup component add rust-docs' }
+        $buildInfo = Join-Path $Repository 'target/package-build-records'
+        $null = New-Item -ItemType Directory -Path $buildInfo -Force
+        $sourceRoot = Join-Path $buildInfo 'LibRaw-0.22.2-pristine'
+        & python scripts/collect-notices.py --repository $Repository --prepare-source --output $sourceRoot
+        if ($LASTEXITCODE -ne 0) { throw '고정 LibRaw 빌드 소스 검사 실패' }
+        $previousSource = $env:LIBRAW_SRC_DIR
+        $previousInstall = $env:LIBRAW_INSTALL_DIR
+        try {
+            $env:LIBRAW_SRC_DIR = $sourceRoot
+            $env:LIBRAW_INSTALL_DIR = Join-Path $buildInfo 'no-prebuilt'
+            if (Test-Path -LiteralPath $env:LIBRAW_INSTALL_DIR) { throw '패키지는 미리 빌드된 LibRaw를 사용하지 않습니다.' }
+            & cargo build --locked --release -p studio --features libraw --target $target --target-dir (Join-Path $Repository 'target') --message-format=json | Set-Content -LiteralPath (Join-Path $buildInfo 'artifacts.jsonl') -Encoding UTF8
+            if ($LASTEXITCODE -ne 0) { throw 'Windows release 빌드 실패' }
+        } finally { $env:LIBRAW_SRC_DIR = $previousSource; $env:LIBRAW_INSTALL_DIR = $previousInstall }
+        & cargo metadata --locked --format-version 1 --filter-platform $target --features studio/libraw | Set-Content -LiteralPath (Join-Path $buildInfo 'metadata.json') -Encoding UTF8
+        if ($LASTEXITCODE -ne 0) { throw 'Cargo 의존성 조회 실패' }
+        $noticeDirectory = Join-Path $buildInfo ('notices-' + [Guid]::NewGuid().ToString('N'))
+        & python scripts/collect-notices.py --repository $Repository --metadata (Join-Path $buildInfo 'metadata.json') --artifacts (Join-Path $buildInfo 'artifacts.jsonl') --rust-sysroot $rustSysroot --output $noticeDirectory
+        if ($LASTEXITCODE -ne 0) { throw '실제 빌드 고지/원본 소스 수집 실패' }
         # 임의 실행 파일을 새 빌드로 오인하지 않도록 실제 산출물 위치를 고정한다.
         $Executable = Join-Path $Repository "target/$target/release/studio.exe"
     } finally { Pop-Location }
@@ -68,6 +90,7 @@ $tempZip = $stage + '.zip'
 try {
     $null = New-Item -ItemType Directory -Path $stage
     Copy-Item -LiteralPath $Executable -Destination (Join-Path $stage 'studio.exe')
+    Copy-Item -LiteralPath $noticeDirectory -Destination (Join-Path $stage 'notices') -Recurse
     Copy-Item -LiteralPath (Join-Path $Repository 'Cargo.lock') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $Repository 'docs') -Destination $stage -Recurse
     $sources = Join-Path $stage 'sources'
@@ -80,10 +103,13 @@ try {
         [ordered]@{ path = $_.FullName.Substring($stage.Length + 1).Replace('\','/'); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     })
     [ordered]@{ schema = 1; kind = 'owner-local-test'; commit = $revision; identity = $identity; target = $target; files = $files } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $stage 'manifest.json') -Encoding UTF8
+    & python (Join-Path $Repository 'scripts/package-integrity.py') verify $stage
+    if ($LASTEXITCODE -ne 0) { throw '완성 패키지 무결성 검사 실패' }
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $tempZip
     [IO.File]::Move($tempZip, $zip)
     Get-FileHash -LiteralPath $zip -Algorithm SHA256
 } finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force }
+    if ($noticeDirectory -and (Test-Path -LiteralPath $noticeDirectory)) { Remove-Item -LiteralPath $noticeDirectory -Recurse -Force }
 }

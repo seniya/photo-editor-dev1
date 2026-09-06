@@ -1,0 +1,44 @@
+# 타깃별 고지 수집과 패키지 대조
+
+2026-09-06 · 06-B 도구 구현·Linux 계획 목록 수집 완료. Windows 실물 대조·법률 판정 별도.
+
+`collect-notices.py`는 studio의 일반/빌드 의존성 경로를 따르고 dev-only 경로는 제외한다.
+Cargo가 워크스페이스에서 해석한 피처는 보수적 상위 집합일 수 있다. 실제 빌드 JSON을
+함께 주면 관측된 패키지/피처도 보존하고 성공한 Windows release·LibRaw 실행본을 확인한다.
+계획 목록과 관측 빌드는 `inventory.json`의 mode로 구분한다.
+
+Linux에서 해석한 Windows 대상은 162개(workspace 5개 + 외부 157개)였다. 원본 `.crate`
+157개는 합계 37,273,111바이트이며 Cargo.lock checksum을 대조해 함께 제공한다.
+루트·중첩 고지, 폰트 OFL/UFL/Hack/emoji 고지와 Rust 라이브러리 저작권·라이선스를
+따로 수집한다. bundled SQLite 등 소스 헤더의 고지는 원본 archive에서 보존한다.
+이는 원문 수집 범위이며 패키지 안의 모든 코드가 실행본에 링크됐다는 뜻은 아니다.
+
+크레이트 archive에 빠진 egui 계열 등 16개 패키지의 루트 원문은
+[보완 목록](notice-supplements.json)의 정확한 VCS 커밋·원문 URL·SHA256으로 보존한다.
+`upstream/` 원문은 Git의 줄바꿈 변환에서 제외하여 Windows에서도 해시가 같다.
+hexf-parse는 CC0-1.0 선언은 있지만 업스트림에 전체 원문이 없다. 공식 CC0 웹 문서를
+확인했으며 로컬 다운로드가 HTTP 403으로 막혀 고정된 SPDX 원문을 수집했다. 출처와
+대체 이유를 보완 목록에 남겼다. 원문 수집을 저작권자·법률 검토 완료로 확대하지 않는다.
+
+Windows 담당자는 저장소 루트의 PowerShell에서:
+
+```powershell
+python --version
+rustup component add rust-docs
+powershell -ExecutionPolicy Bypass -File scripts\package-studio.ps1
+```
+
+패키징은 고정 LibRaw 소스 준비→실제 Windows release JSON→타깃 metadata→고지/원본
+수집→manifest→무결성 검사→ZIP 순서로 수행한다. `notices/`에 inventory와 모든 원문,
+`sources/`에 빌드에 사용한 고정 LibRaw tarball·CDDL·COPYRIGHT가 포함된다.
+의존성 추가/버전 변경으로 고지가 빠지면 패키징은 실패하며 출처를 확인해 보완한다.
+
+Linux 조사 명령(실제 Windows 빌드/배포 판정이 아님):
+
+```bash
+cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc --features studio/libraw > target/windows-metadata.json
+python3 scripts/collect-notices.py --metadata target/windows-metadata.json --output target/windows-notices
+```
+
+실제 Windows PE 실행·MSVC/시스템 런타임·활성 native 기능과 고지 대조, LibRaw 소스
+공개 경로와 상용 법률 검토는 여전히 오너 작업이다. [설계 결정](../adr/ADR-0030-출시-근거와-검증된-버전-폴더.md).

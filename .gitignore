@@ -21,3 +21,6 @@
 Thumbs.db
 .idea/
 .vscode/
+
+# Python 유지보수 도구의 바이트코드
+**/__pycache__/
