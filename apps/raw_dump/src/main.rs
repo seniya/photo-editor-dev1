@@ -415,6 +415,11 @@ fn dump_one(path: &Path) -> bool {
         cal.color.camera_multipliers[3],
         cal.color.has_usable_multipliers()
     );
+    println!(
+        "  WB 적용됨  : {} (디코더 반환 픽셀)",
+        cal.color.white_balance_applied
+    );
+    println!("  적용할 WB  : {:?}", cal.color.effective_multipliers());
     // 카메라가 기록한 계수는 정규화되어 있지 않다. 녹색 기준으로 나눈 값을 함께
     // 보여주어 다른 브랜드와 비교 가능하게 한다.
     let g = cal.color.camera_multipliers[1];

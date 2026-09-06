@@ -148,6 +148,11 @@ fn sony_lossless_arw_decodes() {
     let frame = file.unpack().expect("무손실 압축 ARW는 언팩되어야 한다");
     assert_eq!(frame.metadata.make, "Sony");
     assert_eq!(frame.metadata.model, "ILCE-1");
+    assert!(!frame.metadata.color.white_balance_applied);
+    assert_eq!(
+        frame.metadata.color.effective_multipliers(),
+        frame.metadata.color.camera_multipliers
+    );
     assert_eq!(frame.metadata.black_level.global, 512);
     assert!(
         (49.0..51.0).contains(&frame.metadata.megapixels()),
@@ -602,5 +607,35 @@ fn embedded_preview_path_works_across_corpus() {
     assert!(
         usable.contains(&"Nikon_Z8_high_efficiency.NEF".to_string()),
         "센서를 못 읽는 파일도 프리뷰는 나와야 한다: {usable:?}"
+    );
+}
+
+/// 오너 제공 α7 IV 축소 YCC RAW는 이미 WB가 적용된 RGB이며 촬영 계수는 진단용으로 보존한다.
+#[test]
+fn sony_owner_ycc_white_balance_is_not_applied_twice() {
+    let path = corpus_dir().join("Sony_A4_owner_sample.ARW");
+    if !path.exists() {
+        eprintln!(
+            "건너뜀: 비공개 오너 표본 Sony_A4_owner_sample.ARW 없음; 공개 다운로드 대상 아님"
+        );
+        return;
+    }
+    let mut file = LibRawFile::open(&path).expect("오너 ARW 열기");
+    let before = file.metadata().unwrap();
+    assert_eq!(before.model, "ILCE-7M4");
+    assert!(before.color.white_balance_applied);
+    let frame = file.unpack().expect("Sony YCC 언팩");
+    assert_eq!(frame.metadata.cfa, CfaPattern::NoCfa);
+    assert_eq!(frame.channels(), 4);
+    assert_eq!(frame.metadata.black_level.global, 1024);
+    assert_eq!(
+        frame.metadata.color.camera_multipliers,
+        [1692.0, 1024.0, 2622.0, 1024.0]
+    );
+    assert!(frame.metadata.color.white_balance_applied);
+    assert_eq!(frame.metadata.color.effective_multipliers(), [1.0; 4]);
+    assert_eq!(
+        frame.metadata.color.rgb_from_camera,
+        before.color.rgb_from_camera
     );
 }

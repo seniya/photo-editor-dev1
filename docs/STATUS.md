@@ -31,9 +31,11 @@ Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화
 기본 열기 보고는 [첫 기록](state/20260906_091033.md)에 남겼다. 이어 두 사진의 서로 다른
 노출·별점 저장→정상 종료→재실행 후 각 값 유지도 오너가 확인했다
 ([저장·복원 보고](state/20260906_091405.md)). XMP 충돌·장애 복구·전체 시나리오 판정은 남았다.
-**새 Windows 오너 보고: 썸네일은 정상이나 편집 화면에서 사진 전체가 파랑·보라색으로 변한다.**
-오너 비교에서 Canon PowerShot은 썸네일과 거의 비슷하고 Sony “알파4”는 강한 변색이
-나타난다. 정확한 모델·RAW 형식·원인은 미확인이다. 기본 열기/저장 확인을 색 정상 판정으로 확대하지 않는다.
+**Sony α7 IV(ILCE-7M4) 오너 ARW의 파랑·보라 변색을 Linux에서 재현하고 수정했다.**
+축소 YCC RAW에 이미 적용된 촬영 화이트밸런스를 다시 곱하던 오류였다. 디코더의 적용 완료
+정보를 전달해 재적용을 막고 썸네일/큰 프리뷰 캐시 키를 v2로 갱신했다.
+기본·실제 LibRaw/Vulkan 검사와 원본 PNG 비교를 확인했다. Windows 수정본 오너 확인은 남았다.
+[검증 근거](validation/sony-ycc-color.md). 기본 열기/저장 확인을 색 정확도 전체 판정으로 확대하지 않는다.
 [조사 과제](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06).
 
 **개발은 Linux에서, 사용자 테스트(오너 테스트)는 Windows에서 진행한다.**
@@ -75,7 +77,7 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 
 | 못 하는 것 | 원인 | 다룬 곳 |
 |---|---|---|
-| Windows Sony “알파4” 편집 화면 전체 파랑·보라 변색 (오너 보고) | PowerShot은 근접, 소니 썸네일 정상. 정확한 모델·원인 미확인 | [연구 과제 §17](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06) |
+| Sony α7 IV 축소 YCC RAW의 Windows 수정본 색 확인 | WB 중복 적용을 Linux에서 수정·검증, Windows 재확인 대기 | [연구 과제 §17](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06) |
 | Nikon Z8/Z9 **High Efficiency** 센서 현상 | 코퍼스 Z8 HE는 메타·JPEG 프리뷰만 가능, 센서 디코딩 불가 | [camera-matrix §3.1](validation/camera-matrix.md), [OWNER-ACTIONS #7](OWNER-ACTIONS.md) |
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
@@ -270,6 +272,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0020](adr/ADR-0020-개발-시간-기록과-검증-범위.md) | 개발 시간·검증 범위 | 단계별 시간, 변경에 맞는 로컬 검사 |
 | [0021](adr/ADR-0021-큰-프리뷰-캐시와-가시-요청-폐기.md) | 큰 프리뷰·요청 폐기 | 1600px·별도 2GiB LRU, 작업 전후 세대 검사 |
 | [0022](adr/ADR-0022-Windows-CI-중단과-오너-PC-검증.md) | Windows CI 중단 | Linux CI 유지, Windows는 오너 PC에서 검증 |
+| [0023](adr/ADR-0023-촬영-WB-적용-상태와-캐시-무효화.md) | 촬영 WB 적용 상태 | 원래 계수 보존·재적용 방지, 현상 캐시 v2 |
 
 ADR-0008은 결번이다.
 

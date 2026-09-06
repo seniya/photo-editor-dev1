@@ -135,6 +135,12 @@ Windows에서는 시스템 한글 폰트를 사용하며, 누락 시 시작 로�
 
 ## 5. 실행 문제 확인
 
+Sony α7 IV의 축소 YCC RAW에서 편집 화면이 파랑·보라색으로 변하던 WB 중복 적용을
+수정했다. [수정본 Windows 재확인 절차](../validation/sony-ycc-color.md)를 따른다.
+`git pull --ff-only` 후 `cargo run --release -p studio --features libraw`로 재빌드하며
+기존 썸네일/큰 프리뷰 캐시는 v2 키로 자동 재생성한다. 저장한 DB·XMP를 삭제할 필요는 없다.
+
+
 - `LibRaw 백엔드 없이 빌드되었습니다`: `--features libraw`를 붙인다.
 - LibRaw 소스를 찾지 못함: Windows에서는 `fetch-libraw.ps1`을 먼저 실행한다.
   별도 소스 경로를 사용할 때는 `LIBRAW_SRC_DIR`을 설정한다.

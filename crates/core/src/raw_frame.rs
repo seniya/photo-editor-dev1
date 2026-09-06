@@ -221,6 +221,9 @@ impl BlackLevel {
 /// 촬영 시점의 화이트밸런스 계수와 카메라 색공간 변환 행렬.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColorCalibration {
+    /// 디코더가 반환한 픽셀에 촬영 화이트밸런스가 이미 적용되었는지 여부.
+    /// 원래 계수는 진단용으로 보존하며 실제 현상에서는 다시 곱하지 않는다.
+    pub white_balance_applied: bool,
     /// 카메라가 기록한 화이트밸런스 계수 (채널별 승수).
     pub camera_multipliers: [f32; 4],
     /// 카메라 기준(주광) 화이트밸런스 계수.
@@ -255,11 +258,14 @@ impl ColorCalibration {
 
     /// 실제로 곱할 화이트밸런스 계수.
     ///
+    /// 이미 촬영 WB가 적용된 픽셀은 중성(모두 1)을 반환한다. 그 외에는
     /// 촬영 시 계수가 있으면 그것을, 없으면 기준 계수를, 둘 다 없으면 중성(모두 1)을
     /// 쓴다. **중성으로 곧장 되돌리면 안 된다** — 채널별 감도가 크게 다른 센서에서는
     /// 중성 승수가 곧 잘못된 색이다. Foveon이 그 경우이며 적색이 음수로 떨어졌다.
     pub fn effective_multipliers(&self) -> [f32; 4] {
-        if self.has_usable_multipliers() {
+        if self.white_balance_applied {
+            [1.0; 4]
+        } else if self.has_usable_multipliers() {
             self.camera_multipliers
         } else if self.has_usable_reference() {
             self.reference_multipliers
@@ -570,6 +576,7 @@ mod tests {
             black_level: BlackLevel::uniform(512, [0, 2, 2, 0]),
             white_level: 16383,
             color: ColorCalibration {
+                white_balance_applied: false,
                 camera_multipliers: [2.1, 1.0, 1.5, 0.0],
                 reference_multipliers: [2.1, 1.0, 1.5, 0.0],
                 rgb_from_camera: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
@@ -727,11 +734,39 @@ mod tests {
     #[test]
     fn effective_multipliers_prefer_camera_values() {
         let cal = ColorCalibration {
+            white_balance_applied: false,
             camera_multipliers: [2.1, 1.0, 1.5, 0.0],
             reference_multipliers: [2.5, 1.0, 1.3, 0.0],
             rgb_from_camera: [0.0; 12],
         };
         assert_eq!(cal.effective_multipliers(), [2.1, 1.0, 1.5, 0.0]);
+    }
+
+    /// 이미 WB가 적용된 픽셀은 유효/누락 촬영 계수나 기준 계수를 다시 곱하지 않는다.
+    #[test]
+    fn applied_white_balance_preserves_metadata_and_uses_identity() {
+        for camera in [[1692.0, 1024.0, 2622.0, 1024.0], [0.0; 4]] {
+            let cal = ColorCalibration {
+                white_balance_applied: true,
+                camera_multipliers: camera,
+                reference_multipliers: [2.4, 1.0, 1.3, 0.0],
+                rgb_from_camera: [0.0; 12],
+            };
+            assert_eq!(cal.effective_multipliers(), [1.0; 4]);
+            assert_eq!(cal.camera_multipliers, camera);
+            let unapplied = ColorCalibration {
+                white_balance_applied: false,
+                ..cal
+            };
+            assert_eq!(
+                unapplied.effective_multipliers(),
+                if camera[0] > 0.0 {
+                    camera
+                } else {
+                    cal.reference_multipliers
+                }
+            );
+        }
     }
 
     /// 촬영 시 계수가 비어 있으면 기준 계수로 넘어가야 한다.
@@ -743,6 +778,7 @@ mod tests {
     fn effective_multipliers_fall_back_to_reference() {
         let cal = ColorCalibration {
             // LibRaw가 이 파일에서 실제로 보고한 값이다.
+            white_balance_applied: false,
             camera_multipliers: [0.0, 1.0, 0.0, 0.0],
             reference_multipliers: [3.8470, 1.7755, 1.0267, 0.0],
             rgb_from_camera: [0.0; 12],
@@ -756,6 +792,7 @@ mod tests {
     #[test]
     fn effective_multipliers_end_at_neutral() {
         let cal = ColorCalibration {
+            white_balance_applied: false,
             camera_multipliers: [0.0; 4],
             reference_multipliers: [f32::NAN, 1.0, 1.0, 0.0],
             rgb_from_camera: [0.0; 12],
@@ -767,6 +804,7 @@ mod tests {
     #[test]
     fn multipliers_with_bad_values_are_rejected() {
         let bad = |m: [f32; 4]| ColorCalibration {
+            white_balance_applied: false,
             camera_multipliers: m,
             reference_multipliers: [1.0; 4],
             rgb_from_camera: [0.0; 12],
@@ -849,6 +887,7 @@ mod tests {
     #[test]
     fn wb_multiplier_validity_is_checked() {
         let mut color = ColorCalibration {
+            white_balance_applied: false,
             camera_multipliers: [2.0, 1.0, 1.5, 0.0],
             reference_multipliers: [2.0, 1.0, 1.5, 0.0],
             rgb_from_camera: [0.0; 12],

@@ -84,6 +84,7 @@ fn frame(scene: &Scene) -> RawFrame {
         black_level: BlackLevel::uniform(0, [0; 4]),
         white_level: WHITE_LEVEL,
         color: ColorCalibration {
+            white_balance_applied: false,
             camera_multipliers: [scene.wb[0], scene.wb[1], scene.wb[2], 0.0],
             reference_multipliers: [scene.wb[0], scene.wb[1], scene.wb[2], 0.0],
             // 항등 행렬. 색 변환을 끼우면 하이라이트 처리만 따로 볼 수 없다.

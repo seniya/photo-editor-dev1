@@ -1251,12 +1251,31 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        // 공개 매니페스트의 고정된 file 행만 검사한다. 로컬 오너 표본 추가가
+        // 기존 13장 기준선의 개수/경로 기대값을 바꾸지 않아야 한다.
+        let baseline: std::collections::HashSet<_> =
+            include_str!("../../../assets/test-raw/manifest.toml")
+                .lines()
+                .filter_map(|line| line.strip_prefix("file = \"")?.strip_suffix('"'))
+                .collect();
+        assert_eq!(
+            baseline.len(),
+            13,
+            "공개 코퍼스 변경 시 기대 경로 수도 갱신할 것"
+        );
         let mut scan = Scan::new(&corpus).unwrap();
         let (mut total, mut camera, mut sensor) = (0, 0, 0);
         while let Some(step) = scan.next() {
             let Some(path) = step.unwrap() else {
                 continue;
             };
+            if !path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| baseline.contains(name))
+            {
+                continue;
+            }
             let photo = register(&mut catalog, &path).unwrap();
             assert!(photo.metadata.width > 0 && !photo.metadata.model.is_empty());
             assert!(photo.metadata.capture.as_ref().unwrap().iso.is_some());

@@ -433,6 +433,7 @@ fn synthetic_frame(width: u32, height: u32) -> RawFrame {
         color: ColorCalibration {
             // 주광에 가까운 배수를 준다. 항등으로 두면 화이트밸런스 곱셈이
             // 최적화로 사라질 여지가 생겨 재는 값이 실제보다 낙관적이 된다.
+            white_balance_applied: false,
             camera_multipliers: [2.0, 1.0, 1.5, 1.0],
             reference_multipliers: [2.0, 1.0, 1.5, 1.0],
             rgb_from_camera: [

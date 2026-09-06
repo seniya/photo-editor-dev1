@@ -131,6 +131,8 @@ pub struct PrRawMetadata {
     pub cblack: [c_uint; 4],
     /// 화이트 레벨.
     pub maximum: c_uint,
+    /// 디코더 반환 픽셀에 촬영 WB가 이미 적용되었으면 1.
+    pub white_balance_applied: c_uint,
     /// 촬영 시 화이트밸런스 계수.
     pub cam_mul: [f32; 4],
     /// 카메라 기준(주광) 화이트밸런스 계수.
@@ -274,7 +276,7 @@ mod tests {
 
         // 필드 크기 합계: make(64) + model(64) + u32*7(28) + filters(4) + cdesc(8)
         // + xtrans(36) + colors(4) + is_foveon(4) + dng_version(4) + black(4)
-        // + cblack(16) + maximum(4) + cam_mul(16) + pre_mul(16) + rgb_cam(48)
+        // + cblack(16) + maximum(4) + white_balance_applied(4) + cam_mul(16) + pre_mul(16) + rgb_cam(48)
         // + black_pattern_rows(4) + cols(4) + black_pattern(144) + truncated(4)
         // + dng_black(4) + dng_cblack(16) + dng_whitelevel(16) + is_dng(4)
         // + thumb 4개(16) + 촬영 숫자(16) + lens(128) + 날짜(64) + 오프셋(32) + flags(4)
@@ -293,6 +295,7 @@ mod tests {
             + 16
             + 16
             + 48
+            + 4 // white_balance_applied
             + 4
             + 4
             + 144
@@ -313,7 +316,7 @@ mod tests {
             unsafe { pr_metadata_size() } as usize,
             "Rust/C ABI 크기 불일치"
         );
-        assert_eq!(field_bytes, 776, "필드 합계 계산이 바뀌었다");
+        assert_eq!(field_bytes, 780, "필드 합계 계산이 바뀌었다");
 
         // 정렬 패딩이 붙어도 합계보다 작아질 수는 없다.
         assert!(

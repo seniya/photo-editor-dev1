@@ -83,6 +83,7 @@ fn test_metadata(width: u32, height: u32, black: BlackLevel, white: u32) -> RawM
         black_level: black,
         white_level: white,
         color: ColorCalibration {
+            white_balance_applied: false,
             camera_multipliers: [1.0, 1.0, 1.0, 1.0],
             reference_multipliers: [1.0, 1.0, 1.0, 1.0],
             rgb_from_camera: identity_matrix(),
@@ -2874,4 +2875,60 @@ fn levels_preserve_channel_ratios() {
         leveled[center + 1],
         "레벨이 밝기를 바꾸지 않았다 — 검사가 무의미하다"
     );
+}
+
+/// WB 적용 완료 플래그는 실제 GPU의 RGB/베이어 양쪽에서 중복 보정을 막고 색 행렬은 유지한다.
+#[test]
+fn applied_white_balance_avoids_color_cast_on_gpu() {
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+    for separated in [false, true] {
+        for applied in [false, true] {
+            let mut metadata = test_metadata(16, 16, BlackLevel::uniform(1024, [0; 4]), 17408);
+            metadata.color.white_balance_applied = applied;
+            metadata.color.camera_multipliers = [1692.0, 1024.0, 2622.0, 1024.0];
+            // 행렬도 건너뛰는 잘못된 수정은 빨강 기대값에서 실패한다.
+            metadata.color.rgb_from_camera[0] = 0.8;
+            let f = if separated {
+                metadata.cfa = CfaPattern::NoCfa;
+                let data = [3072, 3072, 3072, 0].repeat(16 * 16);
+                RawFrame::new_interleaved(metadata, data, 16 * 4, 4).unwrap()
+            } else {
+                RawFrame::new(metadata, vec![3072; 16 * 16], 16).unwrap()
+            };
+            let pixels = pipeline
+                .render_tile(
+                    ctx,
+                    &f,
+                    DevelopParams::default(),
+                    Tile {
+                        x: 0,
+                        y: 0,
+                        width: 16,
+                        height: 16,
+                    },
+                )
+                .unwrap();
+            let expected = if applied {
+                [0.125 * 0.8, 0.125, 0.125]
+            } else {
+                [
+                    0.125 * (1692.0 / 1024.0) * 0.8,
+                    0.125,
+                    0.125 * (2622.0 / 1024.0),
+                ]
+            };
+            for rgba in pixels.as_chunks::<4>().0 {
+                for channel in 0..3 {
+                    assert_close(
+                        rgba[channel],
+                        expected_byte(expected[channel]),
+                        2,
+                        "WB 적용 여부·색 행렬",
+                    );
+                }
+                assert_eq!(rgba[3], 255);
+            }
+        }
+    }
 }

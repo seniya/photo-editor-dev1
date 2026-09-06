@@ -81,6 +81,7 @@ typedef struct pr_raw_metadata {
     uint32_t black;       /**< 전역 블랙 레벨. */
     uint32_t cblack[4];   /**< 채널별 블랙 레벨 보정값. */
     uint32_t maximum;     /**< 화이트 레벨 (센서 포화값). */
+    uint32_t white_balance_applied; /**< 반환 픽셀에 촬영 WB 적용 완료. 계수 재적용 금지. */
     float cam_mul[4];     /**< 촬영 시 화이트밸런스 계수. */
 
     /** 카메라 기준(주광) 화이트밸런스 계수.

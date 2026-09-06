@@ -67,6 +67,7 @@ fn frame(width: u32, height: u32, data: Vec<u16>) -> RawFrame {
         black_level: BlackLevel::uniform(0, [0; 4]),
         white_level: 1000,
         color: ColorCalibration {
+            white_balance_applied: false,
             camera_multipliers: [1.0, 1.0, 1.0, 1.0],
             reference_multipliers: [1.0, 1.0, 1.0, 1.0],
             rgb_from_camera: identity_matrix(),

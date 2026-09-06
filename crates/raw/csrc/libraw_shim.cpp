@@ -225,6 +225,10 @@ int32_t pr_metadata(const pr_processor *proc, pr_raw_metadata *out) {
         out->cblack[i] = d.color.cblack[i];
     }
     out->maximum = d.color.maximum;
+    // Sony YCC 등은 촬영 WB를 이미 적용한 픽셀을 반환한다. 모델명으로 추측하지
+    // 않고 LibRaw의 의미 플래그를 전달해 자체 현상에서 두 번 곱하지 않게 한다.
+    out->white_balance_applied =
+        (d.color.as_shot_wb_applied & LIBRAW_ASWB_APPLIED) != 0 ? 1u : 0u;
     for (int i = 0; i < 4; ++i) {
         out->cam_mul[i] = d.color.cam_mul[i];
         out->pre_mul[i] = d.color.pre_mul[i];

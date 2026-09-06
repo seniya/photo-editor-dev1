@@ -15,14 +15,15 @@ pub const PREVIEW_DISK_BUDGET: u64 = 2 * DISK_BUDGET;
 pub const PREVIEW_EDGE: u32 = 1600;
 
 /// 처리 버전·사진·편집 버전·빠른 원본 지문이 포함된 캐시 키.
+/// v2는 WB 적용 완료 정보를 반영한다. 이전 변색 픽셀은 정본을 건드리지 않고 재생성한다.
 #[derive(Clone, Debug)]
 pub struct Key(String);
 impl Key {
     /// 출력 크기가 다른 프리뷰는 기존 256px 키와 분리한다.
     pub fn for_preview(photo: &Photo) -> Result<Self> {
         Ok(Self(Self::for_photo(photo)?.0.replacen(
-            "thumb-rgba-v1",
-            "preview-1600-rgba-v1",
+            "thumb-rgba-v2",
+            "preview-1600-rgba-v2",
             1,
         )))
     }
@@ -35,7 +36,7 @@ impl Key {
             Err(error) => format!("-{}", error.duration().as_nanos()),
         };
         Ok(Self(format!(
-            "thumb-rgba-v1/{}/{}/{}/{stamp}",
+            "thumb-rgba-v2/{}/{}/{}/{stamp}",
             photo.id.as_str(),
             photo.revision,
             stat.len()
@@ -302,6 +303,59 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// v1의 변색 썸네일/큰 프리뷰를 재사용하지 않고 새 픽셀만 읽으며 편집 정본을 보존한다.
+    #[test]
+    fn old_render_cache_is_missed_without_changing_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("sample.ARW");
+        std::fs::write(&raw, b"raw").unwrap();
+        let mut catalog = crate::Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        let mut photo = catalog
+            .register(&raw, &crate::PhotoMetadata::default())
+            .unwrap();
+        photo.spec.set_exposure_ev(0.5);
+        photo.revision = catalog
+            .save(&photo.id, photo.revision, &photo.spec, &photo.selection)
+            .unwrap();
+        let image = Image {
+            width: 1,
+            height: 1,
+            rgba: vec![180, 40, 200, 255],
+            camera: false,
+        };
+        let updated = Image {
+            rgba: vec![120, 110, 100, 255],
+            ..image.clone()
+        };
+        let thumb = Key::for_photo(&photo).unwrap();
+        let preview = Key::for_preview(&photo).unwrap();
+        let legacy_thumb = Key(thumb.0.replacen("thumb-rgba-v2", "thumb-rgba-v1", 1));
+        let legacy_preview =
+            Key(preview
+                .0
+                .replacen("preview-1600-rgba-v2", "preview-1600-rgba-v1", 1));
+        let path = dir.path().join("cache.sqlite");
+        let mut cache = Cache::open(&path, 128 * 1024).unwrap();
+        for legacy in [&legacy_thumb, &legacy_preview] {
+            cache.put(legacy, &image).unwrap();
+        }
+        drop(cache);
+        let mut cache = Cache::open(&path, 128 * 1024).unwrap();
+        for key in [&thumb, &preview] {
+            assert!(
+                cache.get(key).unwrap().is_none(),
+                "이전 현상 픽셀은 cache miss여야 한다"
+            );
+            cache.put(key, &updated).unwrap();
+            assert_eq!(cache.get(key).unwrap(), Some(updated.clone()));
+        }
+        let restored = catalog.load(&photo.id).unwrap();
+        assert_eq!(restored.spec, photo.spec);
+        assert_eq!(restored.revision, photo.revision);
+        assert_eq!(restored.selection, photo.selection);
+        assert_eq!(std::fs::read(&raw).unwrap(), b"raw");
     }
 
     /// 픽셀 손상·과대 입력과 정본 DB의 오인 사용을 거부한다.
