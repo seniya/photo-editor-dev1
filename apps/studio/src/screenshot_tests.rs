@@ -183,6 +183,7 @@ fn capture_workspaces() {
             "preset-recent",
             "precision",
             "curve",
+            "replay",
         ] {
             if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name != workspace) {
                 continue;
@@ -206,13 +207,22 @@ fn capture_workspaces() {
                 draft.choice = Some(3);
                 draft.strength = 65;
             }
-            if workspace == "precision" || workspace == "curve" {
+            if workspace == "precision" || workspace == "curve" || workspace == "replay" {
                 preset_state.precision(photos[0].id.clone(), spec);
                 let edit = preset_state.precision.as_mut().unwrap();
                 edit.values = photo_core::preset::Field::all()
                     .map(|f| f.value(&candidate).unwrap().to_string())
                     .collect();
                 edit.changes_only = true;
+                if workspace == "replay" {
+                    edit.replay_note = Some(
+                        "원본 SHA-256 일치 · 별도 카탈로그
+기록: NVIDIA GeForce GTX 1070 / Vulkan · Png / 품질 90 / 긴 변 320
+현재: NVIDIA GeForce GTX 1070 / Vulkan · Jpeg / 품질 90 / 긴 변 0
+출력 조건은 출력 창에서 직접 맞추세요."
+                            .into(),
+                    );
+                }
                 if workspace == "curve" {
                     edit.group = precision::Group::Curve;
                     edit.changes_only = false;

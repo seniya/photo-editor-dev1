@@ -53,6 +53,8 @@ fn required_curve<'de, D: serde::Deserializer<'de>>(
 }
 
 pub struct Precision {
+    pub(crate) replay: Option<crate::replay::Proof>,
+    pub(crate) replay_note: Option<String>,
     pub(crate) id: PhotoId,
     pub(crate) base: EditSpec,
     pub(crate) values: Vec<String>,
@@ -67,6 +69,8 @@ impl Precision {
     /// 현재 사진과 곡선 기반을 고정하고 모든 숫자를 정확한 왕복 문자열로 연다.
     pub fn new(id: PhotoId, base: EditSpec) -> Self {
         Self {
+            replay: None,
+            replay_note: None,
             id,
             base,
             curve: crate::curve_editor::CurveEditor::new(base.camera_look()),
@@ -214,7 +218,8 @@ impl Precision {
         egui::Window::new("정밀 값").id(egui::Id::new("precision-dialog")).anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO)
             .default_width(510.0).resizable(false).collapsible(false).show(ctx,|ui| {
                 ui.add_enabled_ui(!busy,|ui| {
-                    egui::ScrollArea::vertical().id_salt("precision-values").max_height((ctx.content_rect().height()-190.0).max(100.0)).show(ui,|ui| {
+                    egui::ScrollArea::vertical().id_salt("precision-values").max_height((ctx.content_rect().height()-225.0).max(100.0)).show(ui,|ui| {
+                        if let Some(note) = &self.replay_note {ui.collapsing("원본 확인 완료 · 출력 조건 확인", |ui| {ui.label(note);});}
                         ui.label("보기와 관계없이 모든 입력값을 함께 반영합니다.");
                         ui.horizontal_wrapped(|ui| {
                             for (group,label) in [(Group::All,"전체"),(Group::Tone,"노출·톤"),(Group::Wb,"WB"),(Group::Hsl,"HSL"),(Group::Crop,"구도"),(Group::Curve,"카메라 곡선")] {ui.selectable_value(&mut self.group,group,label);}
@@ -251,6 +256,10 @@ impl Precision {
                         if theme::primary(ui,"반영",true).clicked() {action=Action::PrecisionApply;}
                         if ui.button("닫기").clicked() {action=Action::PrecisionClose;}
                         if ui.button("재현 기록 저장…").clicked() {action=Action::Reproduction;}
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("재현 JSON 저장…").clicked() {action=Action::ReplayExport;}
+                        if ui.button("재현 JSON 불러오기…").clicked() {action=Action::ReplayRead;}
                     });
                     ui.weak("재현 기록은 반영을 마친 현재 보정만 기록합니다.");
                 });
@@ -458,6 +467,8 @@ mod input_tests {
         let output = frame(&ctx, &mut edit, vec![]);
         position(&output, "반영");
         position(&output, "닫기");
+        position(&output, "재현 JSON 저장…");
+        position(&output, "재현 JSON 불러오기…");
         ctx.memory_mut(|m| m.request_focus(egui::Id::new("curve-input").with((1, 2))));
         frame(
             &ctx,
@@ -530,6 +541,8 @@ mod input_tests {
         let output = frame(&ctx, &mut edit, vec![]);
         position(&output, "반영");
         position(&output, "닫기");
+        position(&output, "재현 JSON 저장…");
+        position(&output, "재현 JSON 불러오기…");
     }
 }
 

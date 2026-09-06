@@ -42,6 +42,7 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    Replay(Box<super::replay::Job>),
     Reproduction {
         photo: Photo,
         destination: PathBuf,
@@ -110,6 +111,10 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    Replay {
+        id: u64,
+        result: Result<Option<super::replay::Record>, String>,
+    },
     ExportPlan {
         generation: u64,
         result: Result<super::export::Plan, String>,
@@ -457,6 +462,12 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::Replay(job) => {
+                    let id = job.id;
+                    let result = super::replay::run(&mut catalog, *job, stop);
+                    output.send(Event::Replay { id, result });
+                    Ok(())
+                }
                 Command::Reproduction {
                     photo,
                     destination,

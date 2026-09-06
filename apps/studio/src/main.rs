@@ -47,6 +47,7 @@ mod preset_browser;
 mod preset_gpu_tests;
 mod presets;
 mod render;
+mod replay;
 mod resume;
 #[cfg(test)]
 mod scale_tests;
@@ -185,6 +186,7 @@ struct App {
     clipboard: Option<EditSpec>,
     copy_groups: photo_core::copy_edits::CopyGroups,
     presets: presets::State,
+    replay: replay::State,
     batch_undo: Vec<library::Save>,
     view: view::ViewState,
     histogram_pending: bool,
@@ -250,6 +252,7 @@ impl App {
             clipboard: None,
             copy_groups: Default::default(),
             presets: Default::default(),
+            replay: Default::default(),
             batch_undo: Vec::new(),
             view: view::ViewState::default(),
             histogram_pending: false,
@@ -393,6 +396,7 @@ impl App {
             AfterSave::None | AfterSave::Opening => {}
             AfterSave::PresetBatch { choice, strength } => self.preset_batch(choice, strength),
             AfterSave::Reproduction => self.save_reproduction(),
+            AfterSave::ReplayExport => self.export_replay(),
             AfterSave::PasteBatch => self.paste_batch(),
             AfterSave::UndoBatch => self.undo_batch(),
             AfterSave::ExportBatch => self.export_batch(),
@@ -523,6 +527,7 @@ impl App {
                     photo.histogram = result.ok().map(|h| (spec, *h));
                 }
             }
+            library::Event::Replay { id, result } => self.receive_replay(id, result),
             library::Event::Maintenance(message) => {
                 self.busy = false;
                 self.info(message);
@@ -785,6 +790,9 @@ impl App {
                 }
             }
             library::Event::Error { message, operation } => {
+                if operation == library::Operation::Fatal {
+                    self.replay.abort();
+                }
                 if matches!(
                     operation,
                     library::Operation::Prepare | library::Operation::Fatal
@@ -1152,6 +1160,7 @@ impl App {
             batch_undo,
             copy_groups,
             presets,
+            replay,
             view,
             grid,
             worker,
@@ -1289,6 +1298,8 @@ impl App {
                         ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
                     });
             }
+            let next = replay.ui(ui_ctx);
+            if !matches!(next,Action::None) {action=next;}
             let next = presets.precision_ui(ui_ctx,*busy);
             if !matches!(next,Action::None) {action=next;}
             if matches!(action, Action::None) {
@@ -1311,6 +1322,7 @@ impl App {
                 Action::None
                     | Action::Support
                     | Action::SaveDiagnostics
+                    | Action::ReplayCancel
                     | Action::ExportCancel
                     | Action::CancelImport
                     | Action::Page(_)
@@ -1358,6 +1370,12 @@ impl App {
                     self.presets.precision(photo.id.clone(), self.spec);
                     self.dirty = true;
                 }
+            }
+            Action::ReplayCancel => self.cancel_replay(),
+            Action::ReplayRead => self.browse_replay(),
+            Action::ReplayExport => {
+                self.presets.precision = None;
+                self.save(AfterSave::ReplayExport);
             }
             Action::PrecisionApply => self.apply_precision(),
             Action::PrecisionClose => self.presets.precision = None,
@@ -1969,6 +1987,7 @@ fn clear(ctx: &GpuContext, view: &wgpu::TextureView) {
 /// 저장 응답을 받은 뒤 진행할 화면 전환.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AfterSave {
+    ReplayExport,
     PresetBatch { choice: usize, strength: u8 },
     Reproduction,
     PasteBatch,
@@ -1984,6 +2003,9 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    ReplayRead,
+    ReplayExport,
+    ReplayCancel,
     Presets,
     PresetPreview,
     PresetApply,

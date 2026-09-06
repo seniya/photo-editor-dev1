@@ -266,6 +266,17 @@ impl App {
         }
         match result {
             Ok(result) => {
+                if let Some(proof) = &edit.replay {
+                    if !self.current.as_ref().is_some_and(|p| {
+                        p.revision == proof.photo.revision && p.path == proof.photo.path
+                    }) {
+                        edit.error = Some("검토 후 사진이 바뀌었습니다. 다시 불러오세요.".into());
+                        return;
+                    }
+                    let record = proof.record.clone();
+                    self.start_replay(crate::replay::Task::Verify(record), Some(result));
+                    return;
+                }
                 self.history.observe(&edit.id, self.spec, false);
                 self.spec = result;
                 self.history.observe(&edit.id, self.spec, false);

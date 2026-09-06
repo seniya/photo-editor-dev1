@@ -69,9 +69,13 @@ fn real_corpus_manual_replay_and_repeat_probe() {
     ];
     let database = tempfile::tempdir().unwrap();
     let mut catalog = photo_catalog::Catalog::open(&database.path().join("corpus.sqlite")).unwrap();
+    let second_db = database.path().join("replay.sqlite");
+    let mut second_catalog = photo_catalog::Catalog::open(&second_db).unwrap();
     for name in names {
         let raw = root.join(name);
         let id = catalog.register(&raw, &Default::default()).unwrap().id;
+        let mut second = second_catalog.register(&raw, &Default::default()).unwrap();
+        assert_ne!(id, second.id);
         let source = std::fs::metadata(&raw).unwrap();
         let frame = Arc::new(decode(&raw).unwrap());
         let mut base = EditSpec::neutral();
@@ -113,8 +117,86 @@ fn real_corpus_manual_replay_and_repeat_probe() {
             assert_eq!(restored, spec);
             let xmp = photo_core::xmp::from_xmp(&photo_core::xmp::to_xmp(&spec)).unwrap();
             assert_eq!(xmp, spec);
+            let replay_start = std::time::Instant::now();
+            let snapshot = catalog.load(&id).unwrap();
+            let record_path = directory.join(format!("{name}-{phase}.json"));
+            let options = export::Options {
+                format: export::Format::Png,
+                long_edge: 320,
+                ..Default::default()
+            };
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let job = |photo: &photo_catalog::Photo, task| crate::replay::Job {
+                id: 1,
+                photo: photo.clone(),
+                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                task,
+            };
+            crate::replay::run(
+                &mut catalog,
+                job(
+                    &snapshot,
+                    crate::replay::Task::Save {
+                        destination: record_path.clone(),
+                        record: crate::replay::Record::new(&spec, &gpu.summary(), &options),
+                    },
+                ),
+                &stop,
+            )
+            .unwrap();
+            let record = crate::replay::run(
+                &mut second_catalog,
+                job(&second, crate::replay::Task::Read(record_path)),
+                &stop,
+            )
+            .unwrap()
+            .unwrap();
+            let record = crate::replay::run(
+                &mut second_catalog,
+                job(&second, crate::replay::Task::Verify(record)),
+                &stop,
+            )
+            .unwrap()
+            .unwrap();
+            let replayed = record.spec().unwrap();
+            assert_eq!(replayed, spec);
+            second.revision = second_catalog
+                .save(&second.id, second.revision, &replayed, &second.selection)
+                .unwrap();
+            second = photo_catalog::Catalog::open(&second_db)
+                .unwrap()
+                .load(&second.id)
+                .unwrap();
+            assert_eq!(second.spec, spec);
+            assert_eq!(
+                photo_core::xmp::from_xmp(&photo_core::xmp::to_xmp(&second.spec)).unwrap(),
+                spec
+            );
+            println!(
+                "structured={name} phase={phase} verify_and_save_ms={:.3}",
+                replay_start.elapsed().as_secs_f64() * 1000.0
+            );
+            if name == "DJI_FC6310.DNG" {
+                let mut renderer = render::ThumbnailRenderer::default();
+                for (label, output_spec) in [("source", spec), ("imported", replayed)] {
+                    let image = renderer.export(&frame, &output_spec, 320, &stop).unwrap();
+                    export::write(
+                        &directory.join(format!("structured-{phase}-{label}.png")),
+                        image,
+                        &options,
+                        &stop,
+                    )
+                    .unwrap();
+                }
+                assert_eq!(
+                    std::fs::read(directory.join(format!("structured-{phase}-source.png")))
+                        .unwrap(),
+                    std::fs::read(directory.join(format!("structured-{phase}-imported.png")))
+                        .unwrap()
+                );
+            }
             let pixels = render::preview(&gpu, &pipeline, &frame, &spec, 256).unwrap();
-            for replay in [exact, restored, xmp] {
+            for replay in [exact, restored, xmp, replayed] {
                 assert_eq!(
                     pixels.rgba,
                     render::preview(&gpu, &pipeline, &frame, &replay, 256)
