@@ -309,3 +309,10 @@ Windows 실기 미판정을 구분하며 GitHub CI는 실행하지 않는다.
 적용 후 일반 보정·undo/redo·정밀 숫자 입력과 체크 사진 일괄 적용을 제공한다.
 원본 해시·실제 보정 숫자·전체 XMP를 담은 재현 기록은 새 파일에 저장한다.
 [쉬운 사용법과 Windows O9 절차](presets.md), [Linux 개발 근거](../validation/presets.md).
+
+
+## 14. 최근 사전 설정과 정밀 숫자 검토
+
+‘사전 설정’의 즐겨찾기/최근 적용은 같은 카탈로그에서 정상 종료 뒤 복원된다. ‘정밀 값’에서
+그룹/변경 값을 대조하고 동일 사진의 숫자 묶음을 복사·검토한 뒤 반영할 수 있다.
+[Windows O10 안내](preset-repeat.md), [Linux 검사·화면](../validation/preset-repeat.md)를 참고한다.
