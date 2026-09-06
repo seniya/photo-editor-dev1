@@ -1,6 +1,6 @@
 # 문서 안내
 
-> 최종 갱신: 2026-09-05 · 개발 Linux / 오너 테스트 Windows
+> 최종 갱신: 2026-09-06 · 개발 Linux / 오너 테스트 Windows
 
 문서는 역할별로 분류한다. 제품 목표, 실행 계획, 설계 설명, 검증 근거를 각각 찾을 수
 있도록 구성했으며, 현재 상태와 오너 작업은 세션 진입점으로 최상위에 둔다.
@@ -13,7 +13,7 @@ docs/
 ├── product/              제품 목표·범위·성공 기준
 │   └── project.md
 ├── roadmaps/             단계별 개발 계획과 진행 이력
-│   └── roadmap_01.md ~ roadmap_03.md
+│   └── roadmap_01.md ~ roadmap_04.md
 ├── design/               설계 원리·형식·호환성 설명
 │   ├── working-color-space.md
 │   └── xmp-compatibility.md
@@ -39,8 +39,8 @@ docs/
 | 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
 | 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
 | 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_03](roadmaps/roadmap_03.md) | 03-A 저장 계약 → 작은 사용 흐름 → 영속성 → 대량 확장 → 실패 복구 |
-| 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
+| 다음 개발 순서 | [roadmap_04](roadmaps/roadmap_04.md) | 계약 → WB/히스토그램 → 확대/구도 → 이력/복사 → JPEG/일괄 출력 → 통합 |
+| 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md), [roadmap_03](roadmaps/roadmap_03.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
 | 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
 | 개발 시간·검증 생략 기준 | [운영 안내](guides/development-timing.md), [첫 측정](validation/development-timing.md) | 시간은 기존 state에 기록, CI와 실제 대기 구분 |
 | 실패·보류·재개 조건 | [research-agenda](research/research-agenda.md) | 부정적 결과와 보류 이유를 보존 |
@@ -49,11 +49,13 @@ docs/
 | 특정 시점의 작업 내용 | `state/날짜_시간.md` | 당시 기록. 현재 사실을 찾는 첫 문서로 사용하지 않음 |
 
 현재 채택한 방향은 [ADR-0012](adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md)의
-**DB 정본 + XMP 동기화**와 단계별 Windows 오너 검증이다. 현재 studio는 소량 라이브러리와 SQLite 편집 저장을 제공한다.
+**DB 정본 + XMP 동기화**다. [ADR-0027](adr/ADR-0027-개발-로드맵과-오너-검증-분리.md)에 따라
+개발 계획과 Windows 오너 검증은 별도 관리하며, 오너 결과 대기만으로 다음 개발을 막지 않는다. 현재 studio는 소량 라이브러리와 SQLite 편집 저장을 제공한다.
 03-C에서 XMP 보존 동기화·선별/기본 검색·편집 썸네일을 연결했고 촬영정보 추출·검색과 DB v2 이행까지 구현했다. [저장 계약](design/catalog-storage.md)을 참고한다.
 03-D는 [디스크 캐시와 1만 행 질의](validation/library-benchmark.md)와 [백그라운드 전체 준비](validation/background-thumbnail.md)까지 진행했다. 1600px 큰 프리뷰·별도 캐시와 가시 요청 폐기도 연결했다. 전체 화면·자원 판정은 남았다.
 03-D 정렬·03-E 재연결/복구 UI도 구현했고 [Linux 검증](validation/library-completion.md)과
-[Windows 종합 실행/측정 절차](guides/library-owner-validation.md)를 준비했다. Windows 종합 판정은 남았다.
+[Windows 종합 실행/측정 절차](guides/library-owner-validation.md)를 준비했다. 로드맵 03은 개발 완료이며 Windows 종합 판정은
+[오너 검증 #10](OWNER-ACTIONS.md#로드맵-03에서-이관한-검증)에서 추적한다. 로드맵 04는 계획 수립·구현 미착수다.
 C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책은 여전히 미완료다.
 
 검증 근거와 관련 설계 문서는 다음과 같이 나뉜다.

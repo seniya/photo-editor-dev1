@@ -1,5 +1,8 @@
 # 라이브러리 정렬·대량 작업·복구 — Windows 오너 검증
 
+2026-09-06 남은 검증은 [OWNER-ACTIONS #10](../OWNER-ACTIONS.md#로드맵-03에서-이관한-검증)으로
+이관했다. 로드맵 03은 개발 완료이며 이 문서의 실기 미판정 상태와 구분한다.
+
 > 2026-09-06 · 03-D/E · 오너 대부분 정상 동작 보고, 항목별 실기/수치 판정은 남음
 > [Linux 검증 근거](../validation/library-completion.md) · [저장 계약](../design/catalog-storage.md)
 

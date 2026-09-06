@@ -145,8 +145,8 @@ RAW 파일 → LibRaw(추출기 역할만) → RawFrame(중립 데이터 모델)
 |---|---|---|
 | roadmap_01 | Phase 0 기반 검증 | 종료 기록. C1 수치 확보는 이월 |
 | roadmap_02 | Phase 1 단일 사진 현상 | 주요 구현 종료. E2a/b·하네스 충족, E2c 판정 이월 |
-| roadmap_03 | Phase 2 라이브러리·저장·복구 | 03-A 저장 계약·카탈로그 API 구현 중 |
-| roadmap_04 (향후) | Phase 3 기본 편집·일괄 출력·실무 작업 | 상세 계획 미작성. 로컬 보정은 기본 완주 뒤 |
+| [roadmap_03](../roadmaps/roadmap_03.md) | Phase 2 라이브러리·저장·복구 | 개발 완료. 남은 실기 판정은 오너 검증으로 이관 |
+| [roadmap_04](../roadmaps/roadmap_04.md) | Phase 3 기본 편집·일괄 출력·실무 작업 | 04-A~F 계획 수립, 구현 미착수. 오너 검증은 별도 관리 |
 | roadmap_05 (향후) | Phase 4 Windows 베타·품질·사용성 | 상세 계획 미작성 |
 | roadmap_06 (향후) | Phase 5 정식 출시 | 상세 계획 미작성 |
 
@@ -158,7 +158,8 @@ Phase 3에서는 WB 조절·확대/팬·히스토그램·자르기/수평·undo/
 일괄 내보내기를 우선한다. 필요한 TIFF·노이즈/렌즈 보정 수준은 v1 사용 시나리오와 함께
 상세화하며, 마스크·브러시·AI를 기본 작업 완주보다 앞세우지 않는다.
 
-> **현재 상태**: Phase 1 구현 성과를 유지하며 Phase 2로 진행한다. C1은 Windows
+> **현재 상태**: Phase 2 개발을 마치고 Phase 3 계획을 수립했다. 남은 실기 판정은
+> [오너 작업](../OWNER-ACTIONS.md)에서 개발 로드맵과 별도로 추적한다. C1은 Windows
 > 통과 보고 후 수치 미기록, E2c는 기준값 대기로 미판정이다. 그 둘을 완료 처리한 것은
 > 아니다. [ADR-0012](../adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md), [STATUS](../STATUS.md) 참고.
 
@@ -198,7 +199,8 @@ Phase 3에서는 WB 조절·확대/팬·히스토그램·자르기/수평·undo/
 |---|---|
 | [문서 안내](../README.md) | 현재 사실·결정·역사 기록의 읽는 순서 |
 | [STATUS](../STATUS.md) | 구현 및 검증의 현재 사실 |
-| [로드맵 03](../roadmaps/roadmap_03.md) | 다음 실행 계획과 완료 기준 |
+| [로드맵 03](../roadmaps/roadmap_03.md) | 라이브러리 개발 완료 기록 |
+| [로드맵 04](../roadmaps/roadmap_04.md) | 다음 개발 계획과 Linux 완료 기준 |
 | [연구 과제](../research/research-agenda.md) | 실패·보류·미검증 과제 |
 | [오너 조치](../OWNER-ACTIONS.md) | Windows 테스트·하드웨어·외부 결정 |
 | [실행 안내](../guides/run-studio.md) | Windows 오너 테스트와 Linux 개발 명령 |
