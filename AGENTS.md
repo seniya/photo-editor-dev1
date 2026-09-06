@@ -2,6 +2,7 @@
 - 기능 작성 후 테스트를 작성한다.
 - 작업 시간과 검증 범위는 `docs/guides/development-timing.md`에 따라 기록한다. 문서·주석만 바꾸면 로컬 코드 테스트를 생략하고, 작은 기능 수정은 관련 테스트를 우선한다. 저장·복구·GPU·동시성·빌드 설정 변경은 영향 범위에 맞춰 넓게 검증한다. 통과 후 변경이나 새 근거 없이 전체 검사를 반복하지 않는다.
 - 주요 변경점이 생기면 commit 및 push 를 진행한다.
+- GitHub Actions의 Windows CI는 실행하지 않는다. Windows 검증은 오너 PC에서 진행하고, Linux CI는 유지한다. 다른 Windows CI 서비스나 self-hosted runner로 자동 대체하지 않는다 (docs/adr/ADR-0022-Windows-CI-중단과-오너-PC-검증.md).
 - 개발은 Linux 시스템에서 진행하고, 사용자 테스트(오너 테스트)는 Windows 시스템에서 진행한다. 오너에게 실행·재현·검증 방법을 안내할 때는 Windows/PowerShell 기준으로 작성하며, Linux 개발 환경의 검증 결과와 Windows 오너 테스트 결과를 구분한다.
 - docs/product/project.md 는 프로젝트의 목표이다.
 - docs/roadmaps/roadmap_XX.md 는 프로젝트 개발 진행에 대한 계획이다. 단계별로 진행하고, 완료 후 다시 다음 계획을 작성한다.

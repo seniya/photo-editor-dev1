@@ -192,9 +192,9 @@ Windows 실기 통과 보고는 받았으나 커밋·GPU·실제 Dx12 백엔드�
 함께 고정한 기록이 없다. 기존 조건 C1은 완료 처리하지 않는다. ADR-0012에 따라
 Phase 2 개발은 진행하고, C1 증빙과 단계별 사용자 테스트(#10)를 별도로 추적한다.
 
-CI에는 Windows 검사 잡이 있으나 `gpu-d3d12`는 현재 GPU 존재만 강제한다.
-Dx12 강제 및 실제 백엔드 확인은 개발 측 후속 과제다. Linux 엔진 수치나 잡 이름만으로
-Windows 실기 성능·전체 UI 동작이 검증되었다고 판정하지 않는다.
+2026-09-06 오너 요청으로 Windows CI는 중단했다. Windows 검증은 오너 PC에서
+진행한다. Linux 검사나 과거 Windows CI 결과만으로 Windows 실기 성능·전체 UI
+동작이 검증되었다고 판정하지 않는다.
 
 ### 측정 방법
 
@@ -489,13 +489,17 @@ cargo run -p colorcheck --release -- "현상된.png" --chart assets/charts/canon
 
 ## 11. GitHub Actions 계정 결제/지출 한도 확인
 
-- [ ] **미완료** — 2026-09-06 발견
+- [ ] **미완료 — Linux CI 범위만 유지** (2026-09-06)
 
 코드 `bb609e9`의 [CI 실행](https://github.com/seniya/photo-editor-dev1/actions/runs/33999806748)은
 8개 잡 모두 step 없이 시작 전에 실패했다. GitHub 주석은 최근 계정 결제 실패 또는
 지출 한도 증액 필요를 안내한다. 어느 조건이 해당하는지는 계정 소유자가 확인해야 한다.
 
-GitHub 계정/저장소 소유 조직의 Settings → Billing & plans에서 결제 상태와 Actions
-사용 한도를 확인한다. 비용 변경은 오너가 판단한다. 해소 후 위 코드 커밋 또는 이를
-포함하는 최신 dev CI를 재실행하고 커밋·결과 URL을 남긴다. Linux 검증은 통과했지만
-이번 변경의 Windows CI는 실행되지 않았다. 같은 설정으로 반복 재시도하지 않는다.
+2026-09-06 오너 요청으로 Windows CI를 중단했다 ([ADR-0022](adr/ADR-0022-Windows-CI-중단과-오너-PC-검증.md)).
+Windows CI 재개를 위한 결제·한도 변경은 요청하지 않는다. 과거 Windows 잡이 포함된
+실행은 재실행하지 않는다.
+
+당시 차단은 Linux 잡에도 발생했으므로 이 항목은 Linux CI에 한해 남긴다. 계정 소유자가
+결제 상태와 Actions 사용 한도를 확인하며 비용 변경은 오너가 판단한다. 해소 후에는
+Windows 잡을 제거한 최신 dev 커밋의 Linux CI만 확인하고 커밋·결과 URL을 남긴다.
+같은 조건으로 반복 재시도하지 않는다. Windows 오너 테스트는 이 문제와 별개다.

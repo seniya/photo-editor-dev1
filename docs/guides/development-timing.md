@@ -47,7 +47,8 @@ $taskTimer.Stop()
 "elapsed_seconds=$($taskTimer.Elapsed.TotalSeconds) exit_code=$taskExit"
 ```
 
-환경·커밋·캐시 상태·명령을 함께 남긴다. Windows CI, Windows 오너 테스트, Linux 개발을 구분한다.
+환경·커밋·캐시 상태·명령을 함께 남긴다. Linux 개발·CI와 Windows 오너 테스트를 구분한다.
+Windows CI는 2026-09-06 오너 요청으로 중단했으며 과거 결과만 이력으로 보존한다.
 
 ## 검증 선택
 
@@ -65,7 +66,8 @@ $taskTimer.Stop()
 통과 뒤 변경·실패·미해결 우려가 없으면 반복하지 않는다. 생략은 state에 범위와 이유를
 한 줄로 남기며 통과로 보고하지 않는다.
 
-CI 설정은 현재 유지한다. 로컬 생략과 CI 생략은 별개다. 푸시 후 유용한 독립 작업이 있으면
+CI는 Linux 잡만 유지한다. [ADR-0022](../adr/ADR-0022-Windows-CI-중단과-오너-PC-검증.md)에 따라
+GitHub Windows CI는 실행하지 않으며 다른 서비스나 self-hosted runner로 자동 대체하지 않는다. 로컬 생략과 CI 생략은 별개다. 푸시 후 유용한 독립 작업이 있으면
 함께 진행한다. 완료 전 보고할 경우 실행 URL과 대기 상태를 명시한다.
 단계 완료에 필요한 CI 판정은 확인하며 실패는 수정한다.
 
