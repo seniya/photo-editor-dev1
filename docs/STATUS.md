@@ -83,6 +83,9 @@ GPU 관측 최대 276MiB를 기록했다. **Windows 전체 UI·대량 자원·�
 선택적 기종 스타일의 분리, ILCE-7M4 기본 행렬 일치, 축소 YCC 비교 제한을 확인했다.
 밝은 영역 채택 조건과 JPEG 근사의 학습/적용 위치 차이를 후속 후보로 남겼다.
 제품 코드는 바꾸지 않았으며 darktable 실사진 현상 비교·새 밝은 문제 재현은 미실행이다.
+후속 [M/S 분석 대조](research/darktable-camera-rendering.md#8-전달받은-ms-raw-분석과-우리-결함의-구분-2026-09-06-후속)에서
+darktable의 축소 RAW 입력 미지원과 우리 앱의 맞추기 적용 후 밝기 문제를 별도로 유지했다.
+M/S 형식만으로 과도한 밝기의 원인을 확정하지 않는다.
 [검증 근거](validation/sony-ycc-color.md). 새 기능 `70b3d8c`의 [Linux CI](https://github.com/seniya/photo-editor-dev1/actions/runs/34005233025)는
 기존 결제/한도 안내로 5잡 모두 step 실행 전 차단됐다. 기본 열기/저장 확인을 색 정확도 전체 판정으로 확대하지 않는다.
 이전 색감 기능의 Linux 전체 범위 361개·기본 피처 studio/raw 42개 검사, 양쪽 clippy/fmt,
