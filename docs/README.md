@@ -13,7 +13,7 @@ docs/
 ├── product/              제품 목표·범위·성공 기준
 │   └── project.md
 ├── roadmaps/             단계별 개발 계획과 진행 이력
-│   └── roadmap_01.md ~ roadmap_11.md
+│   └── roadmap_01.md ~ roadmap_12.md
 ├── design/               설계 원리·형식·호환성 설명
 │   ├── working-color-space.md
 │   └── xmp-compatibility.md
@@ -39,7 +39,7 @@ docs/
 | 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
 | 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
 | 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_11](roadmaps/roadmap_11.md) | 곡선 제어 계약 → 읽기/수정/해제 → 정밀 재현 → 실제 사진·통합 |
+| 다음 개발 순서 | [roadmap_12](roadmaps/roadmap_12.md) | 재현 형식 계약 → 원본 확인·불러오기 검토 → 원자 반영 → 실제 사진·통합 |
 | 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md), [roadmap_03](roadmaps/roadmap_03.md), [roadmap_04](roadmaps/roadmap_04.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
 | 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
 | 개발 시간·검증 생략 기준 | [운영 안내](guides/development-timing.md), [첫 측정](validation/development-timing.md) | 시간은 기존 state에 기록, CI와 실제 대기 구분 |
@@ -59,7 +59,8 @@ docs/
 [기본 편집·출력 Windows 절차](guides/editing-owner-validation.md)를 준비했다. 로드맵 05의 베타 준비도 개발·Linux 검증 완료이며 로드맵 06의 출시 근거/설치 도구·축소 화질 개선도 개발 완료했다.
 로드맵 07의 출력/UI 개발·Linux 통합 검증과 최종 측정/전후 화면을 완료했다. 로드맵 08의 작업 재개·출력 재사용·보정 연결도 개발·Linux 검증을 마쳤다. 로드맵 09의 기본 제공 사전 설정·비교/강도·정밀 값·재현 기록도 개발·Linux 검증을 완료했다.
 [09 사용 안내](guides/presets.md), [검증·화면](validation/presets.md). 로드맵 10의 최근/즐겨찾기·정밀 그룹/차이·숫자 묶음 검토도 개발·Linux 검증 완료다.
-[10 안내](guides/preset-repeat.md), [검사/화면](validation/preset-repeat.md). Windows/외부 출시 판정은 별도이며 다음 계획은 로드맵 11이다.
+[10 안내](guides/preset-repeat.md), [검사/화면](validation/preset-repeat.md). 카메라 곡선의 공개 정밀 입력·수정/해제·v2 재현은 로드맵 11에서 개발했다.
+[11 안내](guides/camera-curve.md), [검증·화면](validation/camera-curve.md). Windows/외부 출시 판정은 별도이며 다음 계획은 로드맵 12이다.
 [Windows 베타 안내](guides/beta-guide.md)와 [검증 근거](validation/beta-readiness.md)를 제공한다.
 C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책은 여전히 미완료다.
 

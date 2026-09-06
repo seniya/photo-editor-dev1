@@ -316,3 +316,9 @@ Windows 실기 미판정을 구분하며 GitHub CI는 실행하지 않는다.
 ‘사전 설정’의 즐겨찾기/최근 적용은 같은 카탈로그에서 정상 종료 뒤 복원된다. ‘정밀 값’에서
 그룹/변경 값을 대조하고 동일 사진의 숫자 묶음을 복사·검토한 뒤 반영할 수 있다.
 [Windows O10 안내](preset-repeat.md), [Linux 검사·화면](../validation/preset-repeat.md)를 참고한다.
+
+## 15. 카메라 곡선 확인·수정·해제
+
+‘정밀 값 → 카메라 곡선’에서 RGB 33점의 기준/입력을 확인하고 정수로 수정한다. 해제도
+반영 전에는 초안이며 undo/redo·저장 재개가 가능하다. 같은 사진용 숫자 묶음 v2는 곡선도 검토한다.
+[Windows O11 안내](camera-curve.md), [Linux 검증](../validation/camera-curve.md).
