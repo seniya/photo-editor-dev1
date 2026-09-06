@@ -42,3 +42,9 @@ mod tests {
         assert!(!version().is_empty());
     }
 }
+
+pub mod histogram;
+
+pub mod geometry;
+
+pub mod copy_edits;

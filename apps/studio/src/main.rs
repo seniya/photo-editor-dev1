@@ -29,8 +29,14 @@
 
 #[cfg(test)]
 mod background_tests;
+#[cfg(test)]
+mod batch_tests;
+mod export;
+#[cfg(all(test, feature = "libraw"))]
+mod export_tests;
 mod fonts;
 mod grid;
+mod history;
 mod library;
 mod metrics;
 mod render;
@@ -38,6 +44,7 @@ mod render;
 mod scale_tests;
 #[cfg(test)]
 mod session_tests;
+mod view;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -139,6 +146,19 @@ struct Live {
 }
 
 struct App {
+    export_selection: Option<Vec<photo_catalog::Photo>>,
+    export_options: export::Options,
+    exporting: bool,
+    export_failed: Vec<export::Item>,
+    export_progress: String,
+    history: history::History,
+    clipboard: Option<EditSpec>,
+    copy_groups: photo_core::copy_edits::CopyGroups,
+    batch_undo: Vec<library::Save>,
+    view: view::ViewState,
+    histogram_pending: bool,
+    histogram_generation: u64,
+    histogram_requested: Option<(PathBuf, EditSpec)>,
     catalog_override: Option<PathBuf>,
     metrics: metrics::Metrics,
     pending_input: Option<std::time::Instant>,
@@ -178,6 +198,19 @@ impl App {
     fn new(initial: Option<PathBuf>) -> Self {
         Self {
             catalog_override: None,
+            export_selection: None,
+            export_options: Default::default(),
+            exporting: false,
+            export_failed: Vec::new(),
+            export_progress: String::new(),
+            history: Default::default(),
+            clipboard: None,
+            copy_groups: Default::default(),
+            batch_undo: Vec::new(),
+            view: view::ViewState::default(),
+            histogram_pending: false,
+            histogram_generation: 0,
+            histogram_requested: None,
             metrics: metrics::Metrics::from_environment(),
             pending_input: None,
             ctx: None,
@@ -226,6 +259,9 @@ impl App {
         if self.busy {
             return;
         }
+        self.view = view::ViewState::default();
+        self.histogram_requested = None;
+        self.histogram_generation = self.histogram_generation.wrapping_add(1);
         let save = self.pending_edit();
         if self.request(library::Command::Open {
             path: path.clone(),
@@ -306,6 +342,7 @@ impl App {
                 });
             }
             AfterSave::Close => self.close_ready = true,
+            AfterSave::Export => self.export_selection = self.current.clone().map(|p| vec![p]),
         }
     }
 
@@ -339,6 +376,65 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::Export {
+                completed,
+                total,
+                failed,
+                finished,
+                canceled,
+            } => {
+                self.exporting = !finished;
+                self.export_progress = format!(
+                    "출력 {completed}/{total} · 실패 {} · 취소 {canceled}{}",
+                    failed.len(),
+                    if finished { " · 종료" } else { "" }
+                );
+                self.export_failed = failed.iter().map(|(item, _)| item.clone()).collect();
+                if let Some((item, error)) = failed.last() {
+                    self.export_progress
+                        .push_str(&format!("\n{}: {error}", item.destination.display()));
+                }
+            }
+            library::Event::Batch {
+                photos,
+                failed,
+                undo,
+            } => {
+                self.busy = false;
+                self.batch_undo = undo;
+                for photo in &photos {
+                    self.grid.saved(photo);
+                    if self.current.as_ref().is_some_and(|p| p.id == photo.id) {
+                        self.spec = photo.spec;
+                        self.selection = photo.selection.clone();
+                        self.current = Some(photo.clone());
+                        self.dirty = true;
+                    }
+                }
+                if failed.is_empty() {
+                    self.info(format!("{}사진 보정 적용 완료", photos.len()));
+                } else {
+                    self.fail(format!(
+                        "{}사진 완료 · {}사진 실패: {}",
+                        photos.len(),
+                        failed.len(),
+                        failed.join("; ")
+                    ));
+                }
+            }
+            library::Event::Histogram {
+                path,
+                spec,
+                result,
+                generation,
+            } => {
+                self.histogram_pending = false;
+                if let Some(photo) = self.photo.as_mut().filter(|p| {
+                    p.path == path && self.spec == spec && generation == self.histogram_generation
+                }) {
+                    photo.histogram = result.ok().map(|h| (spec, *h));
+                }
+            }
             library::Event::Maintenance(message) => {
                 self.busy = false;
                 self.info(message);
@@ -348,6 +444,10 @@ impl App {
                 self.xmp_review = Some((photo, bytes));
             }
             library::Event::Restored(path) => {
+                self.history = Default::default();
+                self.batch_undo.clear();
+                self.histogram_requested = None;
+                self.histogram_generation = self.histogram_generation.wrapping_add(1);
                 self.busy = false;
                 self.current = None;
                 self.photo = None;
@@ -810,6 +910,11 @@ impl App {
 
     /// 이미지 영역의 폭 (물리 픽셀). 표시 자원의 목표 폭이 된다.
     fn image_target_width(&self) -> u32 {
+        if let Some(photo) = &self.photo
+            && (self.view.native || self.view.zoom > 1.5)
+        {
+            return photo.frame.metadata.active_area.width;
+        }
         let Some(live) = &self.live else {
             return INITIAL_SIZE.0;
         };
@@ -831,6 +936,9 @@ impl App {
     fn draw(&mut self) {
         let start = std::time::Instant::now();
         self.poll_worker();
+        if let Some(photo) = &self.current {
+            self.history.observe(&photo.id, self.spec, true);
+        }
         if self.close_requested && !self.busy {
             self.close_requested = false;
             self.save(AfterSave::Close);
@@ -842,10 +950,20 @@ impl App {
             return;
         };
         self.handle(action);
+        if let Some(photo) = &self.current {
+            let dragging = self
+                .live
+                .as_ref()
+                .is_some_and(|l| l.egui_ctx.input(|i| i.pointer.any_down()));
+            self.history.observe(&photo.id, self.spec, dragging);
+        }
         self.rebuild_if_window_changed();
         self.render_if_dirty();
+        self.request_histogram();
         self.present(output);
-        let phase = if self.grid.importing {
+        let phase = if self.exporting {
+            "export"
+        } else if self.grid.importing {
             "import"
         } else if self.grid.preparing {
             "prepare"
@@ -878,6 +996,14 @@ impl App {
             status_is_error,
             hsl_band,
             xmp_review,
+            export_selection,
+            export_options,
+            exporting,
+            export_failed,
+            export_progress,
+            clipboard,
+            copy_groups,
+            view,
             grid,
             worker,
             busy,
@@ -904,11 +1030,105 @@ impl App {
                 selection,
                 current.as_ref().and_then(|p| p.metadata.capture.as_ref()),
             );
+            if !grid.shown {
+                view.ui(ui_ctx);
+            }
             if grid.shown {
                 let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy || xmp_review.is_some());
                 if !matches!(grid_action, Action::None) {
                     action = grid_action;
                 }
+            }
+            if let Some(photos) = export_selection.as_ref() {
+                egui::Window::new("사진 내보내기")
+                    .resizable(false)
+                    .collapsible(false)
+                    .show(ui_ctx, |ui| {
+                        ui.label(format!("{}사진 · 저장된 편집으로 출력", photos.len()));
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut export_options.format,
+                                export::Format::Jpeg,
+                                "JPEG",
+                            );
+                            ui.selectable_value(
+                                &mut export_options.format,
+                                export::Format::Png,
+                                "PNG",
+                            );
+                        });
+                        if export_options.format == export::Format::Jpeg {
+                            ui.add(
+                                egui::Slider::new(&mut export_options.quality, 1..=100)
+                                    .text("품질"),
+                            );
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("긴 변 (0: 원본)");
+                            ui.add(
+                                egui::DragValue::new(&mut export_options.long_edge)
+                                    .range(0..=65535),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("파일명 접미사");
+                            ui.text_edit_singleline(&mut export_options.suffix);
+                        });
+                        ui.label("sRGB · 원본 EXIF/GPS 제외 · 같은 이름은 덮어쓰지 않음");
+                        if ui
+                            .add_enabled(!*exporting, egui::Button::new("출력 폴더 선택 후 시작…"))
+                            .clicked()
+                        {
+                            action = Action::ExportStart;
+                        }
+                        if ui.button("닫기").clicked() {
+                            action = Action::ExportClose;
+                        }
+                    });
+            }
+            if !export_progress.is_empty() || *exporting {
+                egui::Window::new("출력 진행")
+                    .resizable(true)
+                    .show(ui_ctx, |ui| {
+                        ui.label(export_progress.as_str());
+                        if *exporting && ui.button("출력 취소").clicked() {
+                            action = Action::ExportCancel;
+                        }
+                        if !*exporting
+                            && !export_failed.is_empty()
+                            && ui.button("실패 항목만 재시도").clicked()
+                        {
+                            action = Action::ExportRetry;
+                        }
+                        if !*exporting && ui.button("기록 닫기").clicked() {
+                            export_progress.clear();
+                        }
+                    });
+            }
+            if clipboard.is_some() && grid.shown {
+                egui::Window::new("복사할 보정")
+                    .resizable(false)
+                    .show(ui_ctx, |ui| {
+                        ui.checkbox(&mut copy_groups.wb, "WB");
+                        ui.checkbox(&mut copy_groups.tone, "노출·톤");
+                        ui.checkbox(&mut copy_groups.hsl, "HSL");
+                        ui.checkbox(&mut copy_groups.crop, "자르기·수평 (기본 제외)");
+                        ui.label("선별 값·카메라 색감 곡선은 유지합니다.");
+                    });
+            }
+            if !*busy && !grid.shown && !ui_ctx.wants_keyboard_input() {
+                ui_ctx.input_mut(|i| {
+                    if i.consume_key(
+                        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                        egui::Key::Z,
+                    ) {
+                        action = Action::Redo;
+                    } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z) {
+                        action = Action::Undo;
+                    } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y) {
+                        action = Action::Redo;
+                    }
+                });
             }
             if let Some((photo, bytes)) = xmp_review.as_ref() {
                 egui::Window::new("XMP 충돌 검토")
@@ -1117,6 +1337,74 @@ impl App {
                 let width = self.image_target_width();
                 self.open(path, width);
             }
+            Action::Copy => {
+                self.clipboard = Some(self.spec);
+                self.info(
+                    "보정을 복사했습니다. 라이브러리에서 대상 사진과 보정 그룹을 선택하세요."
+                        .into(),
+                );
+            }
+            Action::Paste => {
+                if let Some(source) = self.clipboard {
+                    self.spec = self.copy_groups.apply(&source, &self.spec);
+                    self.dirty = true;
+                } else {
+                    self.info("먼저 보정을 복사하세요.".into());
+                }
+            }
+            Action::Undo | Action::Redo => {
+                if let Some(photo) = &self.current {
+                    let value = if matches!(action, Action::Undo) {
+                        self.history.undo(&photo.id)
+                    } else {
+                        self.history.redo(&photo.id)
+                    };
+                    if let Some(spec) = value {
+                        self.spec = spec;
+                        self.dirty = true;
+                    }
+                }
+            }
+            Action::PasteBatch => {
+                if let Some(source) = self.clipboard {
+                    let saves = self
+                        .grid
+                        .photos
+                        .iter()
+                        .filter(|p| self.grid.selected.contains(&p.id))
+                        .map(|p| library::Save {
+                            photo: p.clone(),
+                            spec: self.copy_groups.apply(&source, &p.spec),
+                            selection: p.selection.clone(),
+                        })
+                        .collect();
+                    if self.request(library::Command::Batch {
+                        saves,
+                        undoing: false,
+                    }) {
+                        self.busy = true;
+                    }
+                } else {
+                    self.info("편집 화면에서 먼저 보정을 복사하세요.".into());
+                }
+            }
+            Action::UndoBatch => {
+                if !self.batch_undo.is_empty()
+                    && self.request(library::Command::Batch {
+                        saves: self.batch_undo.clone(),
+                        undoing: true,
+                    })
+                {
+                    self.busy = true;
+                }
+            }
+            Action::Fit => self.view = view::ViewState::default(),
+            Action::Native => {
+                self.view = view::ViewState {
+                    native: true,
+                    ..Default::default()
+                }
+            }
             Action::None => {}
             Action::Changed => self.dirty = true,
             Action::Reset => {
@@ -1130,7 +1418,32 @@ impl App {
                 self.open(path, width);
             }
             Action::Save => self.save(AfterSave::None),
-            Action::Export => self.export(),
+            Action::Export => self.save(AfterSave::Export),
+            Action::ExportBatch => {
+                self.export_selection = Some(
+                    self.grid
+                        .photos
+                        .iter()
+                        .filter(|p| self.grid.selected.contains(&p.id))
+                        .cloned()
+                        .collect(),
+                );
+            }
+            Action::ExportStart => self.start_export(),
+            Action::ExportClose => self.export_selection = None,
+            Action::ExportCancel => {
+                if let Some(w) = &self.worker {
+                    w.cancel_export();
+                }
+            }
+            Action::ExportRetry => {
+                if !self.exporting
+                    && self.request(library::Command::Export(self.export_failed.clone()))
+                {
+                    self.exporting = true;
+                    self.export_progress = "실패 항목 재시도 중…".into();
+                }
+            }
         }
     }
 
@@ -1160,22 +1473,29 @@ impl App {
         self.open(path, width);
     }
 
-    /// 전체 해상도로 현상해 PNG로 내보낸다.
-    fn export(&mut self) {
-        let (Some(ctx), Some(pipeline), Some(photo)) = (&self.ctx, &self.pipeline, &self.photo)
+    /// 파일 대화상자로 목적지를 고른 뒤 제한된 작업 큐에 스냅숏을 전달한다.
+    fn start_export(&mut self) {
+        if self.exporting {
+            return;
+        }
+        let Some(photos) = self.export_selection.clone() else {
+            return;
+        };
+        let Some(directory) = rfd::FileDialog::new()
+            .set_title("출력 폴더 선택")
+            .pick_folder()
         else {
             return;
         };
-        let dest = photo.path.with_extension("png");
-        let start = std::time::Instant::now();
-        let result = render::export_png(ctx, pipeline, photo, &self.spec, &dest);
-        match result {
-            Ok((w, h)) => self.info(format!(
-                "내보냄: {} ({w}x{h}, {:.0}ms)",
-                dest.display(),
-                start.elapsed().as_secs_f64() * 1000.0
-            )),
-            Err(e) => self.fail(format!("내보내기 실패: {e}")),
+        match export::items(photos, &directory, &self.export_options) {
+            Ok(items) => {
+                if self.request(library::Command::Export(items)) {
+                    self.exporting = true;
+                    self.export_selection = None;
+                    self.export_progress = "출력 준비 중…".into();
+                }
+            }
+            Err(error) => self.fail(error),
         }
     }
 
@@ -1191,6 +1511,7 @@ impl App {
         if now / built <= REBUILD_RATIO && built / now <= REBUILD_RATIO {
             return;
         }
+        let histogram = photo.histogram.clone();
         if let (Some(ctx), Some(pipeline)) = (&self.ctx, &self.pipeline) {
             match OpenPhoto::build(
                 ctx,
@@ -1199,11 +1520,15 @@ impl App {
                 photo.frame.clone(),
                 width,
             ) {
-                Ok(photo) => {
+                Ok(mut photo) => {
+                    photo.histogram = histogram;
                     self.photo = Some(photo);
                     self.dirty = true;
                 }
-                Err(e) => self.fail(e),
+                Err(e) => {
+                    self.view = Default::default();
+                    self.fail(e);
+                }
             }
         }
     }
@@ -1224,12 +1549,42 @@ impl App {
         self.dirty = false;
     }
 
+    /// 동시에 표본 작업 하나만 요청한다. 작업 도중 바뀐 명세는 완료 후 다시 요청한다.
+    fn request_histogram(&mut self) {
+        if self.histogram_pending || self.grid.shown || self.busy {
+            return;
+        }
+        let Some(photo) = self.photo.as_ref() else {
+            return;
+        };
+        let key = (photo.path.clone(), self.spec);
+        if self.histogram_requested.as_ref() == Some(&key) {
+            return;
+        }
+        let command = library::Command::Histogram {
+            generation: self.histogram_generation,
+            path: photo.path.clone(),
+            frame: photo.frame.clone(),
+            spec: self.spec,
+        };
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.request(command).is_ok())
+        {
+            self.histogram_pending = true;
+            self.histogram_requested = Some(key);
+        }
+    }
+
     /// 이미지와 UI를 화면에 올린다.
     fn present(&mut self, output: egui::FullOutput) {
         let Self {
             ctx,
             live,
             photo,
+            spec,
+            view: image_view,
             status,
             status_is_error,
             ..
@@ -1265,20 +1620,16 @@ impl App {
         if let Some(photo) = photo.as_ref() {
             let avail_w = (live.config.width as f32 - panel_px).max(1.0);
             let avail_h = live.config.height as f32;
-            let (ow, oh) = photo
-                .orientation
-                .output_size(photo.plan.out_width(), photo.plan.out_height());
-            let (ow, oh) = (ow as f32, oh as f32);
-            // 비율을 유지하며 축소만 한다. 확대하면 흐린 그림을 크게 보여주게 된다.
-            let s = (avail_w / ow).min(avail_h / oh).min(1.0);
-            let (dw, dh) = (ow * s, oh * s);
-            let rect = (
-                panel_px + (avail_w - dw) * 0.5,
-                (avail_h - dh) * 0.5,
-                dw,
-                dh,
+            let (ow, oh) = photo.orientation.output_size(
+                photo.frame.metadata.active_area.width,
+                photo.frame.metadata.active_area.height,
             );
-            let result = live.blit.draw_oriented(
+            let dimensions = photo_core::geometry::Geometry::new(ow, oh, spec).output_size();
+            let area =
+                egui::Rect::from_min_size(egui::pos2(panel_px, 0.0), egui::vec2(avail_w, avail_h));
+            let r = image_view.rect(area, dimensions, ppp);
+            let rect = (r.left(), r.top(), r.width(), r.height());
+            let result = live.blit.draw_edited(
                 ctx,
                 &photo.targets,
                 &view,
@@ -1286,6 +1637,13 @@ impl App {
                 &photo.plan.placements(),
                 ((photo.plan.out_width(), photo.plan.out_height()), rect),
                 photo.orientation,
+                spec,
+                (
+                    panel_px as u32,
+                    0,
+                    live.config.width.saturating_sub(panel_px as u32),
+                    live.config.height,
+                ),
             );
             if let Err(error) = result {
                 *status = format!("표시 실패: {error}");
@@ -1393,11 +1751,25 @@ enum AfterSave {
     Library,
     Close,
     Opening,
+    Export,
 }
 
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    ExportBatch,
+    ExportStart,
+    ExportClose,
+    ExportCancel,
+    ExportRetry,
+    Undo,
+    Redo,
+    Copy,
+    Paste,
+    PasteBatch,
+    UndoBatch,
+    Fit,
+    Native,
     Backup,
     Restore,
     VerifySources,
@@ -1538,6 +1910,49 @@ fn ui(
                     {
                         spec.set_exposure_ev(exposure);
                         changed = true;
+                    }
+
+                    ui.horizontal(|ui| {
+                        if ui.button("화면 맞춤").clicked() {
+                            action = Action::Fit;
+                        }
+                        if ui.button("100%").clicked() {
+                            action = Action::Native;
+                        }
+                    });
+                    ui.label("휠: 확대 · 드래그: 이동 · 더블클릭: 맞춤");
+                    if let Some(photo) = photo {
+                        let m = &photo.frame.metadata;
+                        changed |= view::crop_ui(
+                            ui,
+                            spec,
+                            m.orientation
+                                .output_size(m.active_area.width, m.active_area.height),
+                        );
+                    }
+                    ui.label("화이트밸런스 · 촬영값 기준");
+                    let [mut warmth, mut tint, ..] = spec.adjustments();
+                    let wb_changed = ui
+                        .add(egui::Slider::new(&mut warmth, -1.0..=1.0).text("차갑게 ↔ 따뜻하게"))
+                        .changed()
+                        | ui.add(egui::Slider::new(&mut tint, -1.0..=1.0).text("녹색 ↔ 자홍"))
+                            .changed();
+                    if wb_changed {
+                        spec.set_wb(warmth, tint);
+                        changed = true;
+                    }
+                    if ui.button("촬영 WB로 초기화").clicked() {
+                        spec.set_wb(0.0, 0.0);
+                        changed = true;
+                    }
+                    if let Some((hist_spec, histogram)) = photo
+                        .and_then(|p| p.histogram.as_ref())
+                        .filter(|(s, _)| s == spec)
+                    {
+                        let _ = hist_spec;
+                        histogram_ui(ui, histogram);
+                    } else {
+                        ui.label("히스토그램 갱신 중…");
                     }
 
                     let mut contrast = spec.contrast();
@@ -1710,6 +2125,22 @@ fn ui(
 
                     ui.separator();
                     ui.horizontal(|ui| {
+                        if ui.button("되돌리기").clicked() {
+                            action = Action::Undo;
+                        }
+                        if ui.button("다시 실행").clicked() {
+                            action = Action::Redo;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("보정 복사").clicked() {
+                            action = Action::Copy;
+                        }
+                        if ui.button("보정 붙여넣기").clicked() {
+                            action = Action::Paste;
+                        }
+                    });
+                    ui.horizontal(|ui| {
                         if ui.button("초기화").clicked() {
                             action = Action::Reset;
                         }
@@ -1721,7 +2152,7 @@ fn ui(
                         action = Action::Sync;
                     }
                     if ui
-                        .add_enabled(photo.is_some(), egui::Button::new("PNG로 내보내기"))
+                        .add_enabled(photo.is_some(), egui::Button::new("JPEG/PNG로 내보내기…"))
                         .clicked()
                     {
                         action = Action::Export;
@@ -1836,6 +2267,40 @@ fn capture_text(capture: Option<&photo_core::capture::CaptureMetadata>) -> Strin
         text.push_str(&format!("\n오류: {error}"));
     }
     text
+}
+
+/// 현재 sRGB 표본의 RGB·휘도 분포를 같은 높이 기준으로 표시한다.
+fn histogram_ui(ui: &mut egui::Ui, histogram: &photo_core::histogram::Histogram) {
+    ui.label(format!("히스토그램 · sRGB 표본 {}픽셀", histogram.samples));
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 70.0), egui::Sense::hover());
+    let max = histogram
+        .bins
+        .iter()
+        .flatten()
+        .copied()
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+    for (bins, color) in histogram.bins.iter().zip([
+        egui::Color32::RED,
+        egui::Color32::GREEN,
+        egui::Color32::BLUE,
+        egui::Color32::LIGHT_GRAY,
+    ]) {
+        let points = bins
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                egui::pos2(
+                    rect.left() + rect.width() * i as f32 / 255.0,
+                    rect.bottom() - rect.height() * *n as f32 / max,
+                )
+            })
+            .collect();
+        ui.painter()
+            .add(egui::Shape::line(points, egui::Stroke::new(1.0_f32, color)));
+    }
 }
 
 #[cfg(test)]

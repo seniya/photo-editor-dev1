@@ -448,6 +448,12 @@ fn synthetic_frame(width: u32, height: u32) -> RawFrame {
     RawFrame::new(metadata, data, width).expect("합성 프레임은 항상 정합한다")
 }
 
+/// studio가 저장한 속성별 네임스페이스와 기존 자체 XMP를 같은 검증 파서로 읽는다.
+#[cfg(any(test, feature = "libraw"))]
+fn read_edit_xmp(text: &str) -> Result<photo_core::edit::EditSpec, String> {
+    photo_catalog::xmp::parse(text.as_bytes()).map(|state| state.spec)
+}
+
 /// 현상 결과를 PNG로 저장한다.
 #[cfg(feature = "libraw")]
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
@@ -962,7 +968,7 @@ fn main() -> ExitCode {
     if let Some(path) = &args.load_xmp {
         match std::fs::read_to_string(path)
             .map_err(|e| format!("읽기 실패: {e}"))
-            .and_then(|text| photo_core::xmp::from_xmp(&text).map_err(|e| e.to_string()))
+            .and_then(|text| read_edit_xmp(&text))
         {
             Ok(loaded) => {
                 spec = loaded;
@@ -982,18 +988,7 @@ fn main() -> ExitCode {
         }
     }
 
-    let params = DevelopParams {
-        camera_look: spec.camera_look(),
-        exposure_ev: spec.exposure_ev(),
-        contrast: spec.contrast(),
-        shadows: spec.shadows(),
-        highlights: spec.highlights(),
-        highlight_headroom: spec.highlight_headroom(),
-        scale,
-        hsl: spec.hsl(),
-        black_point: spec.black_point(),
-        white_point: spec.white_point(),
-    };
+    let params = DevelopParams::from_edit(&spec, scale);
 
     println!(
         "\n현상       : 노출 {:+.2} EV / 대비 {:.2} / 섀도 {:+.2} / 하이라이트 {:+.2} / 여유 {:.2}{}",
@@ -1096,6 +1091,12 @@ fn main() -> ExitCode {
     // 픽셀에 건다 — 90도 계열에서는 폭과 높이가 뒤바뀐다.
     let orientation = frame.metadata.orientation;
     let (out_pixels, out_w, out_h) = orientation.apply_rgba8(rendered, rendered_w, rendered_h);
+    let Some((out_pixels, out_w, out_h)) =
+        photo_core::geometry::Geometry::new(out_w, out_h, &spec).apply(out_pixels, out_w, out_h)
+    else {
+        eprintln!("출력 구도 변환 실패");
+        return ExitCode::FAILURE;
+    };
     if !orientation.is_identity() {
         println!(
             "방향       : 적용 (교환={} 좌우={} 상하={}) → {} x {}",
@@ -1192,5 +1193,20 @@ mod tests {
         let min = *frame.data().iter().min().expect("비어 있지 않다");
         let max = *frame.data().iter().max().expect("비어 있지 않다");
         assert!(max - min > (white - black) / 4, "값의 폭이 너무 좁다");
+    }
+}
+
+#[cfg(test)]
+mod editing_tests {
+    /// 네임스페이스를 각 속성에 쓰는 studio XMP의 WB·구도가 CLI에서도 보존된다.
+    #[test]
+    fn studio_sidecar_keeps_wb_and_geometry() {
+        let mut spec = photo_core::edit::EditSpec::neutral();
+        spec.set_adjustments([0.4, -0.2, 0.1, 0.2, 0.8, 0.9, 12.0]);
+        let xmp = photo_catalog::xmp::merge(None, &spec, &Default::default()).unwrap();
+        assert_eq!(
+            super::read_edit_xmp(std::str::from_utf8(&xmp).unwrap()).unwrap(),
+            spec
+        );
     }
 }

@@ -51,3 +51,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     // 확대·축소가 없는 경로에서 선형 보간은 이득 없이 흐릿함만 만든다.
     return textureSample(src, samp, in.uv);
 }
+
+// CPU의 공통 구도 변환이 만든 위치와 원본 타일 UV를 그대로 전달한다.
+@vertex
+fn vs_edit(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>) -> VsOut {
+    var out: VsOut;
+    out.pos = vec4<f32>(position, 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}

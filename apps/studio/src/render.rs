@@ -5,7 +5,9 @@
 //! 다시 만든다. 섞어 두면 슬라이더를 움직일 때마다 87MB를 다시 올리게 된다 —
 //! Phase 0에서 실제로 겪은 문제이며 그것이 4~13배 느렸던 원인이다.
 
-use std::path::{Path, PathBuf};
+#[cfg(all(test, feature = "libraw"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use photo_core::edit::EditSpec;
@@ -16,6 +18,8 @@ use photo_gpu::{DevelopParams, DevelopPipeline, DevelopTargets, GpuContext, Tile
 
 /// 열려 있는 사진 하나.
 pub struct OpenPhoto {
+    /// 현재 표시 명세에 대응하는 512px 이하 표본 히스토그램.
+    pub histogram: Option<(EditSpec, photo_core::histogram::Histogram)>,
     pub path: PathBuf,
     pub frame: Arc<RawFrame>,
     /// 표시용 계획과 상주 자원. 창 크기가 크게 바뀌면 다시 만든다.
@@ -43,14 +47,26 @@ impl OpenPhoto {
     ) -> Result<Self, String> {
         let area = frame.metadata.active_area;
         let cost = RenderCost::of(&frame.metadata);
-        let scale = scale_for_display(
-            area.width,
-            area.height,
-            target_width,
-            cost,
-            PREVIEW_BUDGET_MS,
-        );
+        let scale = if target_width >= area.width {
+            1
+        } else {
+            scale_for_display(
+                area.width,
+                area.height,
+                target_width,
+                cost,
+                PREVIEW_BUDGET_MS,
+            )
+        };
 
+        if scale == 1
+            && frame.data().len() as u64 * 4 + area.width as u64 * area.height as u64 * 8
+                > 512 * 1024 * 1024
+        {
+            return Err(
+                "100% 표시의 GPU 자원 예산(512MiB)을 넘습니다. 화면 맞춤을 사용하세요.".into(),
+            );
+        }
         let params = DevelopParams {
             scale,
             ..DevelopParams::default()
@@ -70,6 +86,7 @@ impl OpenPhoto {
             .map_err(|e| format!("렌더 대상: {e}"))?;
 
         Ok(Self {
+            histogram: None,
             path,
             orientation: frame.metadata.orientation,
             frame,
@@ -82,18 +99,7 @@ impl OpenPhoto {
 
     /// 편집 명세를 파이프라인 파라미터로 옮긴다.
     pub fn params(&self, spec: &EditSpec) -> DevelopParams {
-        DevelopParams {
-            camera_look: spec.camera_look(),
-            exposure_ev: spec.exposure_ev(),
-            contrast: spec.contrast(),
-            shadows: spec.shadows(),
-            highlights: spec.highlights(),
-            highlight_headroom: spec.highlight_headroom(),
-            hsl: spec.hsl(),
-            black_point: spec.black_point(),
-            white_point: spec.white_point(),
-            scale: self.plan.scale(),
-        }
+        DevelopParams::from_edit(spec, self.plan.scale())
     }
 
     /// 현상한다. 결과는 GPU에 남고 읽어오지 않는다.
@@ -116,6 +122,7 @@ impl OpenPhoto {
 ///
 /// 표시용 자원과 **따로** 만든다. 표시용은 축소 배율이라 그대로 저장하면 작은 그림이
 /// 나온다. 내보내기는 사용자가 대기를 감수하는 작업이므로 시간을 들여도 된다.
+#[cfg(all(test, feature = "libraw"))]
 pub fn export_png(
     ctx: &GpuContext,
     pipeline: &DevelopPipeline,
@@ -123,76 +130,69 @@ pub fn export_png(
     spec: &EditSpec,
     dest: &Path,
 ) -> Result<(u32, u32), String> {
-    let params = DevelopParams {
-        camera_look: spec.camera_look(),
-        exposure_ev: spec.exposure_ev(),
-        contrast: spec.contrast(),
-        shadows: spec.shadows(),
-        highlights: spec.highlights(),
-        highlight_headroom: spec.highlight_headroom(),
-        hsl: spec.hsl(),
-        black_point: spec.black_point(),
-        white_point: spec.white_point(),
-        scale: 1,
-    };
-    let plan = TilePlan::build(ctx, &photo.frame, params).map_err(|e| format!("타일 계획: {e}"))?;
-
-    let mut uploads = Vec::with_capacity(plan.tiles().len());
-    for tile in plan.render_tiles() {
-        uploads.push(
-            pipeline
-                .upload(ctx, &photo.frame, tile, 1)
-                .map_err(|e| format!("센서 업로드: {e}"))?,
-        );
-    }
-    let targets = pipeline
-        .create_targets(ctx, &photo.frame.metadata, &plan.render_tiles(), &uploads)
-        .map_err(|e| format!("렌더 대상: {e}"))?;
-
-    pipeline
-        .render_frame(ctx, &photo.frame.metadata, params, &targets)
-        .map_err(|e| format!("현상: {e}"))?;
-    let tiles = pipeline
-        .read_frame(ctx, &targets)
-        .map_err(|e| format!("결과 읽기: {e}"))?;
-
-    // 타일을 하나의 버퍼로 조립한다.
-    let (w, h) = (plan.out_width(), plan.out_height());
-    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-    for (tile, data) in plan.tiles().iter().zip(&tiles) {
-        for row in 0..tile.height {
-            let src = (row * tile.width * 4) as usize;
-            let dst = (((tile.y + row) * w + tile.x) * 4) as usize;
-            let len = (tile.width * 4) as usize;
-            if dst + len <= rgba.len() && src + len <= data.len() {
-                rgba[dst..dst + len].copy_from_slice(&data[src..src + len]);
-            }
-        }
-    }
-
-    // 방향은 표시 단계의 일이다. 파이프라인이 아니라 여기서 적용한다.
-    let (oriented, out_w, out_h) = photo.orientation.apply_rgba8(rgba, w, h);
-
-    write_png(dest, out_w, out_h, &oriented)?;
-    Ok((out_w, out_h))
+    let pixels = render_export(
+        ctx,
+        pipeline,
+        &photo.frame,
+        spec,
+        &std::sync::atomic::AtomicBool::new(false),
+    )?;
+    super::export::write(
+        dest,
+        pixels,
+        &super::export::Options {
+            format: super::export::Format::Png,
+            ..Default::default()
+        },
+        &std::sync::atomic::AtomicBool::new(false),
+    )
 }
 
-/// RGBA8 버퍼를 PNG로 쓴다.
-fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
-    let file = std::fs::File::create(path).map_err(|e| format!("파일 생성 실패: {e}"))?;
-    let writer = std::io::BufWriter::new(file);
-    let mut encoder = png::Encoder::new(writer, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    // 출력은 이미 sRGB 전달 함수를 적용한 상태다. 뷰어가 다시 변환하지 않게 명시한다.
-    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-    let mut writer = encoder
-        .write_header()
-        .map_err(|e| format!("PNG 헤더: {e}"))?;
-    writer
-        .write_image_data(rgba)
-        .map_err(|e| format!("PNG 데이터: {e}"))?;
-    Ok(())
+/// 원본 해상도는 한 타일씩 처리해 GPU 피크를 줄이며 취소 사이에 파일을 공개하지 않는다.
+fn render_export(
+    ctx: &GpuContext,
+    pipeline: &DevelopPipeline,
+    frame: &RawFrame,
+    spec: &EditSpec,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<super::library::Pixels, String> {
+    use std::sync::atomic::Ordering;
+    let params = DevelopParams::from_edit(spec, 1);
+    let plan = TilePlan::build(ctx, frame, params).map_err(|e| e.to_string())?;
+    let (w, h) = (plan.out_width(), plan.out_height());
+    // 작업 버퍼에 1GiB 미만을 배정하고 UI·디코더의 상주량을 위한 여유를 남긴다.
+    let estimate = frame.data().len() as u64 * 2 + w as u64 * h as u64 * 12;
+    if estimate > 768 * 1024 * 1024 {
+        return Err("원본 해상도 출력의 작업 메모리 예산(768MiB)을 넘습니다.".into());
+    }
+    let mut rgba = vec![0; w as usize * h as usize * 4];
+    for (tile, render_tile) in plan.tiles().iter().zip(plan.render_tiles()) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("출력 취소됨".into());
+        }
+        let data = pipeline
+            .render_tile(ctx, frame, params, render_tile)
+            .map_err(|e| e.to_string())?;
+        photo_gpu::tiling::blit(
+            &mut rgba,
+            w,
+            h,
+            tile.x,
+            tile.y,
+            tile.width,
+            tile.height,
+            &data,
+        );
+    }
+    let (rgba, w, h) = frame.metadata.orientation.apply_rgba8(rgba, w, h);
+    let (rgba, width, height) = photo_core::geometry::Geometry::new(w, h, spec)
+        .apply(rgba, w, h)
+        .ok_or("출력 구도 오류")?;
+    Ok(super::library::Pixels {
+        width,
+        height,
+        rgba,
+    })
 }
 
 /// UI 디바이스의 readback/poll과 경쟁하지 않는 작업 스레드 전용 현상 디바이스다.
@@ -201,6 +201,22 @@ pub struct ThumbnailRenderer {
     gpu: Option<(GpuContext, DevelopPipeline)>,
 }
 impl ThumbnailRenderer {
+    /// 작업 스레드 디바이스에서 출력하며 UI의 map/poll과 분리한다.
+    pub fn export(
+        &mut self,
+        frame: &RawFrame,
+        spec: &EditSpec,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<super::library::Pixels, String> {
+        if self.gpu.is_none() {
+            let ctx = GpuContext::new().map_err(|e| e.to_string())?;
+            let pipeline = DevelopPipeline::new(&ctx);
+            self.gpu = Some((ctx, pipeline));
+        }
+        let (ctx, pipeline) = self.gpu.as_ref().unwrap();
+        render_export(ctx, pipeline, frame, spec, cancel)
+    }
+
     /// JPEG/캐시에는 GPU를 만들지 않는다. 센서 폴백은 같은 스레드에서 한 장씩 현상한다.
     pub fn finish(
         &mut self,
@@ -269,18 +285,7 @@ pub fn preview(
     }
     let area = frame.metadata.active_area;
     let scale = area.width.max(area.height).div_ceil(edge).max(1);
-    let params = DevelopParams {
-        scale,
-        camera_look: spec.camera_look(),
-        exposure_ev: spec.exposure_ev(),
-        contrast: spec.contrast(),
-        shadows: spec.shadows(),
-        highlights: spec.highlights(),
-        highlight_headroom: spec.highlight_headroom(),
-        hsl: spec.hsl(),
-        black_point: spec.black_point(),
-        white_point: spec.white_point(),
-    };
+    let params = DevelopParams::from_edit(spec, scale);
     let plan = TilePlan::build(ctx, frame, params).map_err(|e| e.to_string())?;
     let uploads = plan
         .render_tiles()
@@ -308,6 +313,10 @@ pub fn preview(
         }
     }
     let (rgba, width, height) = frame.metadata.orientation.apply_rgba8(rgba, width, height);
+    let geometry = photo_core::geometry::Geometry::new(width, height, spec);
+    let (rgba, width, height) = geometry
+        .apply(rgba, width, height)
+        .ok_or("프리뷰 구도 오류")?;
     Ok(super::library::Pixels {
         width,
         height,

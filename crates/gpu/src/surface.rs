@@ -99,6 +99,7 @@ pub fn choose_surface_setup(
 /// 파이프라인은 서피스 포맷에 묶이므로, 포맷이 바뀌면 다시 만들어야 한다.
 pub struct BlitPipeline {
     pipeline: wgpu::RenderPipeline,
+    edited: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
@@ -168,6 +169,36 @@ impl BlitPipeline {
             multiview: None,
             cache: None,
         });
+        let edited = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blit pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_edit"),
+                compilation_options: Default::default(),
+                // 정점 버퍼가 없다. 정점 좌표를 셰이더가 인덱스로부터 만든다.
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 16,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
 
         // 확대·축소가 없는 1:1 경로이므로 nearest다. 선형 보간은 이득 없이 흐릿함만
         // 만든다.
@@ -180,6 +211,7 @@ impl BlitPipeline {
 
         Self {
             pipeline,
+            edited,
             layout,
             sampler,
             format,
@@ -271,6 +303,134 @@ impl BlitPipeline {
             true,
             orientation,
         )
+    }
+
+    /// 자르기·회전·확대된 타일을 공통 좌표 변환으로 그리고 이미지 영역에 클립한다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_edited(
+        &self,
+        ctx: &GpuContext,
+        targets: &DevelopTargets,
+        dest: &wgpu::TextureView,
+        size: (u32, u32),
+        placements: &[(u32, u32)],
+        fit: BlitFit,
+        orientation: Orientation,
+        spec: &photo_core::edit::EditSpec,
+        clip: (u32, u32, u32, u32),
+    ) -> Result<(), GpuError> {
+        use wgpu::util::DeviceExt;
+        if targets.tile_count() != placements.len() {
+            return Err(GpuError::DeviceUnavailable("타일 수 오류".into()));
+        }
+        let ((sw, sh), (rx, ry, rw, rh)) = fit;
+        let (ow, oh) = orientation.output_size(sw, sh);
+        let geometry = photo_core::geometry::Geometry::new(ow, oh, spec);
+        let mut slots = Vec::new();
+        for ((texture, w, h), &(x, y)) in targets.outputs().zip(placements) {
+            let mut vertices: Vec<[f32; 4]> = Vec::with_capacity(6);
+            for [u, v] in [
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [0.0, 1.0],
+                [0.0, 1.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+            ] {
+                let mut point = [
+                    (x as f32 + u * w as f32) / sw as f32,
+                    (y as f32 + v * h as f32) / sh as f32,
+                ];
+                if orientation.flip_x {
+                    point[0] = 1.0 - point[0];
+                }
+                if orientation.flip_y {
+                    point[1] = 1.0 - point[1];
+                }
+                if orientation.swap_xy {
+                    point.swap(0, 1);
+                }
+                let point = geometry.forward(point);
+                vertices.push([
+                    (rx + point[0] * rw) * 2.0 / size.0 as f32 - 1.0,
+                    1.0 - (ry + point[1] * rh) * 2.0 / size.1 as f32,
+                    u,
+                    v,
+                ]);
+            }
+            let buffer = ctx
+                .device()
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("구도 정점"),
+                    contents: &vertices
+                        .iter()
+                        .flatten()
+                        .flat_map(|v| v.to_le_bytes())
+                        .collect::<Vec<_>>(),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+            let view = texture.create_view(&Default::default());
+            let group = ctx.device().create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            slots.push((buffer, group));
+        }
+        let mut encoder = ctx.device().create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("편집 구도 표시"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: dest,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.05,
+                            g: 0.05,
+                            b: 0.06,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            // 이미지 사각형과 창/패널 경계의 교집합만 표시한다.
+            let x0 = rx.max(clip.0 as f32).max(0.0).ceil() as u32;
+            let y0 = ry.max(clip.1 as f32).max(0.0).ceil() as u32;
+            let x1 = (rx + rw)
+                .min((clip.0 + clip.2).min(size.0) as f32)
+                .floor()
+                .max(0.0) as u32;
+            let y1 = (ry + rh)
+                .min((clip.1 + clip.3).min(size.1) as f32)
+                .floor()
+                .max(0.0) as u32;
+            if x1 > x0 && y1 > y0 {
+                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                pass.set_pipeline(&self.edited);
+                for (buffer, group) in &slots {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.set_bind_group(0, group, &[]);
+                    pass.draw(0..6, 0..1);
+                }
+            }
+        }
+        ctx.queue().submit(Some(encoder.finish()));
+        Ok(())
     }
 
     /// 방향 없는 기존 경로와 방향 적용 표시가 같은 블릿 구현을 공유한다.

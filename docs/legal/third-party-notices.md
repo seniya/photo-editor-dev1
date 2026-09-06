@@ -150,3 +150,17 @@ digest 0.10.7, crypto-common 0.1.7, block-buffer 0.10.4, cpufeatures 0.2.17,
 typenum 1.20.1은 각 Cargo.toml의 `MIT OR Apache-2.0`, generic-array 0.14.7은 `MIT`로
 확인했다. 해당 라이선스/고지 원문은 배포물 전체 고지에 함께 포함한다. 원문 근거는 로컬
 Cargo 레지스트리의 각 크레이트 LICENSE 파일이며 이 추가가 배포 검토 완료를 뜻하지 않는다.
+
+
+## 7. JPEG 출력 (로드맵 04)
+
+`jpeg-encoder` 0.7.1의 Cargo.toml은 `(MIT OR Apache-2.0) AND IJG`를 선언한다.
+[MIT 원문](licenses/jpeg-encoder-0.7.1-mit.txt), [Apache 원문](licenses/jpeg-encoder-0.7.1-apache.txt),
+[패키지 IJG 고지](licenses/jpeg-encoder-0.7.1-ijg.txt)를 수령한 크레이트에서 그대로 보존했다.
+IJG 파일에는 Chromium에서 정리한 유래 설명도 포함되어 있으며 원문을 수정하지 않았다.
+
+This software is based in part on the work of the Independent JPEG Group.
+
+이 고지는 배포물에도 포함한다. JPEG 인코더는 로컬 CPU에서 실행하며 RAW·메타데이터를
+외부로 전송하지 않는다. tempfile 3은 기존 의존성을 출력 파일의 안전한 공개에도 사용한다.
+독립 JPEG 디코더는 테스트 의존성이다. 앱 내 전체 고지와 배포 검토는 기존 후속 범위를 유지한다.

@@ -42,6 +42,17 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    Export(Vec<super::export::Item>),
+    Batch {
+        saves: Vec<Save>,
+        undoing: bool,
+    },
+    Histogram {
+        generation: u64,
+        path: PathBuf,
+        frame: Arc<RawFrame>,
+        spec: EditSpec,
+    },
     Backup(PathBuf),
     Restore {
         source: PathBuf,
@@ -83,6 +94,24 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    Export {
+        completed: usize,
+        total: usize,
+        failed: Vec<(super::export::Item, String)>,
+        finished: bool,
+        canceled: usize,
+    },
+    Batch {
+        photos: Vec<Photo>,
+        failed: Vec<String>,
+        undo: Vec<Save>,
+    },
+    Histogram {
+        generation: u64,
+        path: PathBuf,
+        spec: EditSpec,
+        result: Result<Box<photo_core::histogram::Histogram>, String>,
+    },
     Maintenance(String),
     Restored(PathBuf),
     XmpReview {
@@ -176,6 +205,7 @@ pub struct Pixels {
 
 /// UI가 소유하는 비차단 작업 창구. 취소는 큐를 기다리지 않는다.
 pub struct Worker {
+    export_cancel: Arc<AtomicBool>,
     commands: SyncSender<Command>,
     thumbnails: SyncSender<ImageRequest>,
     epochs: Arc<ImageEpochs>,
@@ -190,6 +220,8 @@ impl Worker {
         let (thumbnails, thumbs) = mpsc::sync_channel(8);
         let (tx, events) = mpsc::sync_channel(2);
         let cancel = Arc::new(AtomicBool::new(false));
+        let export_cancel = Arc::new(AtomicBool::new(false));
+        let worker_export_cancel = export_cancel.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let epochs = Arc::new(ImageEpochs::default());
         let worker_epochs = epochs.clone();
@@ -202,6 +234,7 @@ impl Worker {
                 rx,
                 thumbs,
                 &worker_cancel,
+                &worker_export_cancel,
                 &worker_stop,
                 &worker_epochs,
                 &output,
@@ -213,6 +246,7 @@ impl Worker {
             }
         });
         Self {
+            export_cancel,
             commands,
             thumbnails,
             epochs,
@@ -222,8 +256,16 @@ impl Worker {
         }
     }
 
+    /// 현재 파일/타일이 끝나는 경계에서 출력 큐를 취소한다.
+    pub fn cancel_export(&self) {
+        self.export_cancel.store(true, Ordering::Relaxed);
+    }
+
     /// 대기열이 차면 호출자가 입력을 유지하고 재시도 안내를 표시한다.
     pub fn request(&self, command: Command) -> Result<(), String> {
+        if matches!(command, Command::Export(_)) {
+            self.export_cancel.store(false, Ordering::Relaxed);
+        }
         if matches!(
             command,
             Command::Import(_) | Command::Prepare | Command::VerifySources | Command::Relink { .. }
@@ -323,6 +365,7 @@ fn run(
     commands: Receiver<Command>,
     thumbs: Receiver<ImageRequest>,
     cancel: &AtomicBool,
+    export_cancel: &AtomicBool,
     stop: &AtomicBool,
     epochs: &ImageEpochs,
     output: &Output,
@@ -341,6 +384,7 @@ fn run(
     let mut offset = 0;
     let mut filter = Filter::default();
     let mut resume_sync = true;
+    let mut exports: Option<ExportJob> = None;
     publish_page(&catalog, offset, &filter, output)?;
     while !stop.load(Ordering::Relaxed) {
         let command = match commands.try_recv() {
@@ -350,6 +394,9 @@ fn run(
         };
         if let Some(command) = command {
             let shutdown = matches!(command, Command::Shutdown(_));
+            if shutdown {
+                export_cancel.store(true, Ordering::Relaxed);
+            }
             let operation = match &command {
                 Command::Page { .. } => Operation::Page,
                 Command::Sync { .. } => Operation::Sync,
@@ -359,6 +406,81 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::Export(items) => {
+                    if exports.is_some() || items.is_empty() || items.len() > 100 {
+                        output.send(Event::Export {
+                            completed: 0,
+                            total: items.len(),
+                            failed: items
+                                .into_iter()
+                                .map(|item| {
+                                    (item, "진행 중인 출력 또는 큐 크기를 확인하세요.".into())
+                                })
+                                .collect(),
+                            finished: true,
+                            canceled: 0,
+                        });
+                    } else {
+                        let total = items.len();
+                        let mut pending = VecDeque::new();
+                        let mut failed = Vec::new();
+                        for item in items {
+                            match catalog.load(&item.photo.id) {
+                                Ok(photo)
+                                    if photo.revision == item.photo.revision
+                                        && photo.path == item.photo.path =>
+                                {
+                                    pending.push_back(item)
+                                }
+                                _ => failed.push((
+                                    item,
+                                    "출력 요청 전 편집이나 원본 위치가 바뀌었습니다.".into(),
+                                )),
+                            }
+                        }
+                        exports = Some(ExportJob {
+                            pending,
+                            total,
+                            completed: failed.len(),
+                            failed,
+                        });
+                    }
+                    Ok(())
+                }
+                Command::Batch { saves, undoing } => {
+                    if saves.len() > 100 {
+                        Err("한 번에 최대 100사진만 적용할 수 있습니다.".into())
+                    } else {
+                        let (photos, failed, undo) = batch_save(&mut catalog, saves, undoing);
+                        resume_sync = true;
+                        output.send(Event::Batch {
+                            photos,
+                            failed,
+                            undo,
+                        });
+                        publish_page(&catalog, offset, &filter, output)
+                    }
+                }
+                Command::Histogram {
+                    path,
+                    frame,
+                    spec,
+                    generation,
+                } => {
+                    let result = renderer
+                        .finish_sized(Thumb::Sensor { frame, spec }, 512)
+                        .and_then(|image| {
+                            photo_core::histogram::Histogram::from_rgba(&image.rgba)
+                                .ok_or("히스토그램 픽셀 오류".into())
+                        });
+                    output.send(Event::Histogram {
+                        generation,
+                        path,
+                        spec,
+                        result: result.map(Box::new),
+                    });
+                    Ok(())
+                }
                 Command::Backup(destination) => catalog
                     .backup(&destination)
                     .map_err(|e| e.to_string())
@@ -372,7 +494,7 @@ fn run(
                     source,
                     destination,
                 } => {
-                    if scan.is_some() || preparation.is_some() {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
                         Err("진행 중인 가져오기/준비를 마친 뒤 복원하세요.".into())
                     } else {
                         Catalog::restore_backup(&source, &destination)
@@ -394,7 +516,7 @@ fn run(
                     }
                 }
                 Command::VerifySources => {
-                    if scan.is_some() || preparation.is_some() {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
                         Err("진행 중인 작업을 마친 뒤 원본을 확인하세요.".into())
                     } else {
                         let mut job = Preparation::new(catalog.count().map_err(|e| e.to_string())?);
@@ -405,7 +527,7 @@ fn run(
                     }
                 }
                 Command::Relink { photo, candidate } => {
-                    if scan.is_some() || preparation.is_some() {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
                         Err("진행 중인 작업을 마친 뒤 재연결하세요.".into())
                     } else {
                         catalog
@@ -553,6 +675,32 @@ fn run(
                     return Ok(());
                 }
                 Ok(()) => {}
+            }
+            continue;
+        }
+        if let Some(job) = exports.as_mut() {
+            if export_cancel.load(Ordering::Relaxed) || job.pending.is_empty() {
+                output.send(Event::Export {
+                    completed: job.completed,
+                    total: job.total,
+                    failed: std::mem::take(&mut job.failed),
+                    finished: true,
+                    canceled: job.pending.len(),
+                });
+                exports = None;
+            } else if let Some(item) = job.pending.pop_front() {
+                let result = export_one(&mut catalog, &mut renderer, &item, export_cancel);
+                job.completed += 1;
+                if let Err(error) = result {
+                    job.failed.push((item, error));
+                }
+                output.send(Event::Export {
+                    completed: job.completed,
+                    total: job.total,
+                    failed: job.failed.clone(),
+                    finished: false,
+                    canceled: 0,
+                });
             }
             continue;
         }
@@ -1268,6 +1416,69 @@ impl Scan {
             last_error: self.last_error.clone(),
         }
     }
+}
+
+struct ExportJob {
+    pending: VecDeque<super::export::Item>,
+    total: usize,
+    completed: usize,
+    failed: Vec<(super::export::Item, String)>,
+}
+
+/// 원본 식별 상태를 재확인하고 스냅숏 명세로 한 사진만 완성한다.
+fn export_one(
+    catalog: &mut Catalog,
+    renderer: &mut super::render::ThumbnailRenderer,
+    item: &super::export::Item,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("출력 취소됨".into());
+    }
+    if item.destination.exists() {
+        return Err("같은 이름의 출력 파일이 이미 있습니다.".into());
+    }
+    let current = catalog.load(&item.photo.id).map_err(|e| e.to_string())?;
+    if current.path != item.photo.path {
+        return Err("원본 연결 위치가 변경되었습니다.".into());
+    }
+    validate_source(catalog, &item.photo)?;
+    let frame = crate::decode(&item.photo.path)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("출력 취소됨".into());
+    }
+    let pixels = renderer.export(&frame, &item.photo.spec, cancel)?;
+    validate_source(catalog, &item.photo)?;
+    super::export::write(&item.destination, pixels, &item.options, cancel)?;
+    Ok(())
+}
+
+/// 사진별 버전 검사와 커밋으로 부분 성공을 보존하며 되돌릴 때도 버전 충돌을 검사한다.
+pub(crate) fn batch_save(
+    catalog: &mut Catalog,
+    saves: Vec<Save>,
+    undoing: bool,
+) -> (Vec<Photo>, Vec<String>, Vec<Save>) {
+    let mut photos = Vec::new();
+    let mut failed = Vec::new();
+    let mut undo = Vec::new();
+    for save in saves {
+        let before = save.photo.clone();
+        match save_edit(catalog, save) {
+            Ok(photo) => {
+                if !undoing {
+                    undo.push(Save {
+                        photo: photo.clone(),
+                        spec: before.spec,
+                        selection: before.selection,
+                    });
+                }
+                photos.push(photo);
+            }
+            Err(error) => failed.push(format!("{}: {error}", before.path.display())),
+        }
+    }
+    (photos, failed, undo)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 photo-core.workspace = true
+photo-catalog.workspace = true
 photo-gpu.workspace = true
 photo-raw.workspace = true
 # PNG 인코딩. MIT/Apache-2.0으로 CDDL 선택과 충돌하지 않는다.

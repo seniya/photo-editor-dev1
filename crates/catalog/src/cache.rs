@@ -15,15 +15,15 @@ pub const PREVIEW_DISK_BUDGET: u64 = 2 * DISK_BUDGET;
 pub const PREVIEW_EDGE: u32 = 1600;
 
 /// 처리 버전·사진·편집 버전·빠른 원본 지문이 포함된 캐시 키.
-/// v2는 WB 적용 완료 정보를 반영한다. 이전 변색 픽셀은 정본을 건드리지 않고 재생성한다.
+/// v3는 사용자 WB/구도 명세를 포함한다. 이전 변색 픽셀은 정본을 건드리지 않고 재생성한다.
 #[derive(Clone, Debug)]
 pub struct Key(String);
 impl Key {
     /// 출력 크기가 다른 프리뷰는 기존 256px 키와 분리한다.
     pub fn for_preview(photo: &Photo) -> Result<Self> {
         Ok(Self(Self::for_photo(photo)?.0.replacen(
-            "thumb-rgba-v2",
-            "preview-1600-rgba-v2",
+            "thumb-rgba-v3",
+            "preview-1600-rgba-v3",
             1,
         )))
     }
@@ -36,10 +36,11 @@ impl Key {
             Err(error) => format!("-{}", error.duration().as_nanos()),
         };
         Ok(Self(format!(
-            "thumb-rgba-v2/{}/{}/{}/{stamp}",
+            "thumb-rgba-v3/{}/{}/{}/{stamp}/{:x}",
             photo.id.as_str(),
             photo.revision,
-            stat.len()
+            stat.len(),
+            <sha2::Sha256 as sha2::Digest>::digest(crate::codec::encode(&photo.spec))
         )))
     }
 }
@@ -331,11 +332,11 @@ mod tests {
         };
         let thumb = Key::for_photo(&photo).unwrap();
         let preview = Key::for_preview(&photo).unwrap();
-        let legacy_thumb = Key(thumb.0.replacen("thumb-rgba-v2", "thumb-rgba-v1", 1));
+        let legacy_thumb = Key(thumb.0.replacen("thumb-rgba-v3", "thumb-rgba-v1", 1));
         let legacy_preview =
             Key(preview
                 .0
-                .replacen("preview-1600-rgba-v2", "preview-1600-rgba-v1", 1));
+                .replacen("preview-1600-rgba-v3", "preview-1600-rgba-v1", 1));
         let path = dir.path().join("cache.sqlite");
         let mut cache = Cache::open(&path, 128 * 1024).unwrap();
         for legacy in [&legacy_thumb, &legacy_preview] {

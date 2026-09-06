@@ -208,7 +208,7 @@ Linux의 헤드리스 테스트 통과를 이 시나리오의 Windows 통과로 
 
 ## 8. 03-C 촬영정보와 기존 DB 이행
 
-1. 기존 v1/v2 시험 카탈로그로 새 빌드를 실행한다. 같은 폴더에 `.photo-catalog-before-v3-*.sqlite`가
+1. 기존 v1/v2/v3 시험 카탈로그로 새 빌드를 실행한다. 같은 폴더에 `.photo-catalog-before-v4-*.sqlite`가
    생기고 터미널에 경로가 표시되어야 한다. 기존 별점·편집·XMP 상태가 유지되는지 확인한다.
 2. 기존 사진의 촬영정보는 처음에 `미수집`이다. 해당 폴더를 다시 가져오거나 사진을 열어 수집한다.
    새 사진은 첫 가져오기 때 수집한다. 사진 수가 늘어나거나 편집이 초기화되어서는 안 된다.
@@ -295,3 +295,9 @@ cargo run -p studio --features libraw
 [Windows 종합 절차](library-owner-validation.md)에 실행·기대 결과·새 CSV 측정 도구를 정리했다.
 새로 만든 복원 사본은 `studio --catalog 경로`로 다시 선택할 수 있다. 현재 Linux 검증과
 Windows 실기 미판정을 구분하며 GitHub CI는 실행하지 않는다.
+
+
+## 12. 기본 편집·JPEG/PNG 일괄 출력
+
+상대 WB·히스토그램·확대/팬·자르기/수평·이력·보정 복사·출력 큐의 실행과 기대 결과는
+[Windows 편집·출력 안내](editing-owner-validation.md)를 따른다. 현재 카탈로그 버전은 v4다.

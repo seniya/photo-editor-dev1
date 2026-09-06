@@ -22,6 +22,7 @@ struct Preview {
 }
 
 pub struct Grid {
+    pub selected: std::collections::HashSet<PhotoId>,
     pub shown: bool,
     pub photos: Vec<Photo>,
     pub offset: u32,
@@ -42,6 +43,7 @@ impl Default for Grid {
     /// 시작 화면은 DB 목록이며 사진은 선택했을 때만 센서 디코딩한다.
     fn default() -> Self {
         Self {
+            selected: Default::default(),
             shown: true,
             photos: Vec::new(),
             offset: 0,
@@ -88,6 +90,7 @@ impl Grid {
             .retain(|id, thumb| ids.get(id) == Some(&thumb.revision));
         self.requested
             .retain(|id, revision| ids.get(id) == Some(revision));
+        self.selected.retain(|id| ids.contains_key(id));
         self.photos = photos;
     }
 
@@ -153,6 +156,14 @@ impl Grid {
         let mut preview_photo = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("라이브러리");
+            ui.horizontal(|ui| {
+                if ui.button("현재 페이지 모두 선택").clicked() { self.selected=self.photos.iter().map(|p|p.id.clone()).collect(); }
+                if ui.button("선택 해제").clicked() { self.selected.clear(); }
+                ui.label(format!("{}사진 선택",self.selected.len()));
+                if ui.add_enabled(!busy && !self.selected.is_empty(),egui::Button::new("선택 사진 내보내기…")).clicked() {action=Action::ExportBatch;}
+                if ui.add_enabled(!busy && !self.selected.is_empty(),egui::Button::new("선택 사진에 보정 붙여넣기")).clicked() { action=Action::PasteBatch; }
+                if ui.add_enabled(!busy,egui::Button::new("마지막 일괄 적용 되돌리기")).clicked() { action=Action::UndoBatch; }
+            });
             ui.horizontal_wrapped(|ui| {
                 let input = ui.add(egui::TextEdit::singleline(&mut self.query.text).hint_text("이름·카메라·라벨 검색"));
                 ui.add(egui::Slider::new(&mut self.query.rating_min, 0..=5).text("최소 별점"));
@@ -237,7 +248,7 @@ impl Grid {
                 .id_salt("library-grid")
                 .show_rows(
                     ui,
-                    348.0,
+                    374.0,
                     self.photos.len().div_ceil(columns),
                     |ui, rows| {
                         for row in rows {
@@ -245,10 +256,14 @@ impl Grid {
                                 for photo in self.photos.iter().skip(row * columns).take(columns) {
                                     visible.push((photo.id.clone(), photo.revision));
                                     ui.allocate_ui_with_layout(
-                                        egui::vec2(190.0, 344.0),
+                                        egui::vec2(190.0, 370.0),
                                         egui::Layout::top_down(egui::Align::Center),
                                         |ui| {
                                             ui.set_max_width(190.0);
+                                            let mut checked=self.selected.contains(&photo.id);
+                                            if ui.add_enabled(!busy,egui::Checkbox::new(&mut checked,"일괄 작업 선택")).changed() {
+                                                if checked { self.selected.insert(photo.id.clone()); } else { self.selected.remove(&photo.id); }
+                                            }
                                             let response = match self.textures.get(&photo.id).map(|thumb| &thumb.pixels) {
                                                 Some(Ok((texture, camera))) => {
                                                     let image = egui::Image::from_texture(texture)

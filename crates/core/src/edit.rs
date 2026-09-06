@@ -4,7 +4,7 @@
 //! 이 프로젝트의 확정된 원칙이다(project.md §4.3). 이 모듈은 그 명세의 최소 형태를
 //! 정의한다.
 //!
-//! 현재는 노출과 대비를 담는다 — 현상 파이프라인이 실제로 지원하는 파라미터와 일치한다.
+//! 노출·톤·HSL·카메라 곡선·상대 WB·구도를 담는다. 표시 배율과 팬은 편집에 포함하지 않는다.
 //! 컬러 그레이딩·마스크 등은 각각 이후 과제이며, 이 구조체를 확장하는 방식으로 추가한다.
 //!
 //! 명세를 파일로 남기는 형식은 [`crate::xmp`]가 담당한다.
@@ -83,6 +83,8 @@ pub const HEADROOM_MAX: f32 = 4.0;
 pub struct EditSpec {
     /// 선택한 카메라 참조 곡선. 없음은 기존 중립 현상이다.
     camera_look: Option<crate::camera_look::CameraLook>,
+    /// 따뜻함·색조·정규화 자르기 사각형·수평 각도.
+    adjustments: [f32; 7],
     /// 노출 보정량 (EV, exposure value). 0.0이 원본 그대로를 뜻한다.
     exposure_ev: f32,
     /// 톤 곡선의 로그 공간 기울기. 1.0에서 곡선이 항등이다 (ADR-0007 D2).
@@ -126,6 +128,7 @@ impl EditSpec {
     pub fn neutral() -> Self {
         Self {
             camera_look: None,
+            adjustments: [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
             exposure_ev: 0.0,
             contrast: CONTRAST_NEUTRAL,
             shadows: 0.0,
@@ -135,6 +138,44 @@ impl EditSpec {
             white_point: 1.0,
             highlight_headroom: HEADROOM_NEUTRAL,
         }
+    }
+
+    /// 버전 저장용 WB·구도 값을 반환한다.
+    pub fn adjustments(&self) -> [f32; 7] {
+        self.adjustments
+    }
+
+    /// 전체 확장 명세를 검증하며 잘못된 사각형을 부분 적용하지 않는다.
+    pub fn set_adjustments(&mut self, values: [f32; 7]) -> bool {
+        let [warmth, tint, left, top, right, bottom, angle] = values;
+        if values.iter().any(|v| !v.is_finite())
+            || !(-1.0..=1.0).contains(&warmth)
+            || !(-1.0..=1.0).contains(&tint)
+            || !(-45.0..=45.0).contains(&angle)
+            || [left, top, right, bottom]
+                .iter()
+                .any(|v| !(0.0..=1.0).contains(v))
+            || right - left < 0.01
+            || bottom - top < 0.01
+        {
+            return false;
+        }
+        self.adjustments = values;
+        true
+    }
+
+    /// 촬영 WB에 상대적인 조절을 안전한 범위로 설정한다.
+    pub fn set_wb(&mut self, warmth: f32, tint: f32) {
+        if warmth.is_finite() && tint.is_finite() {
+            self.adjustments[0] = warmth.clamp(-1.0, 1.0);
+            self.adjustments[1] = tint.clamp(-1.0, 1.0);
+        }
+    }
+
+    /// 촬영 WB 적용 상태와 별도로 한 번 곱할 채널 승수다.
+    pub fn wb_gains(&self) -> [f32; 4] {
+        let [w, t, ..] = self.adjustments;
+        [w.exp2(), (-t).exp2(), (-w).exp2(), (-t).exp2()]
     }
 
     /// 현재 노출 보정량(EV)을 반환한다.
@@ -282,7 +323,8 @@ impl EditSpec {
     /// 참이면 렌더링 계층이 보정 단계를 건너뛸 수 있어, 임포트 직후 그리드를 그릴 때
     /// 불필요한 연산을 피할 수 있다.
     pub fn is_neutral(&self) -> bool {
-        self.camera_look.is_none()
+        self.adjustments == Self::neutral().adjustments
+            && self.camera_look.is_none()
             && self.exposure_ev == 0.0
             && self.contrast == CONTRAST_NEUTRAL
             && self.shadows == 0.0

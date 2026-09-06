@@ -1,9 +1,22 @@
-//! 카탈로그 편집 명세. PED1은 기존 보정, PED2는 카메라 곡선을 추가하며 f32 비트를 보존한다.
+//! 카탈로그 편집 명세. PED1/PED2와 WB·구도를 추가한 PED3를 엄격하게 읽는다.
 use crate::{CatalogError, Result};
 use photo_core::edit::EditSpec;
 
-/// 곡선이 없으면 기존 PED1, 있으면 PED2와 99개 u16 곡선 값을 함께 기록한다.
+/// 확장 보정이 없으면 PED1/PED2를 유지하고 WB·구도가 있으면 PED3로 감싼다.
 pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
+    let neutral = EditSpec::neutral().adjustments();
+    if spec.adjustments() != neutral {
+        let mut base = *spec;
+        base.set_adjustments(neutral);
+        let legacy = encode(&base);
+        let mut bytes = b"PED3".to_vec();
+        bytes.extend_from_slice(&(legacy.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&legacy);
+        for value in spec.adjustments() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        return bytes;
+    }
     let mut bytes = b"PED1".to_vec();
     let values = [
         spec.exposure_ev(),
@@ -28,6 +41,30 @@ pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
 
 /// 길이·버전·유한 값·허용 범위를 확인하고 잘못된 DB 값을 조용히 클램프하지 않는다.
 pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
+    if bytes.starts_with(b"PED3") {
+        if ![138, 336].contains(&bytes.len()) {
+            return Err(CatalogError::InvalidData("잘린 PED3".into()));
+        }
+        let size = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        if ![104, 302].contains(&size)
+            || size + 34 != bytes.len()
+            || (&bytes[6..10] != b"PED1" && &bytes[6..10] != b"PED2")
+        {
+            return Err(CatalogError::InvalidData("잘못된 PED3 기반 형식".into()));
+        }
+        let mut spec = decode(&bytes[6..6 + size])?;
+        let values = std::array::from_fn(|i| {
+            f32::from_le_bytes(
+                bytes[6 + size + i * 4..10 + size + i * 4]
+                    .try_into()
+                    .unwrap(),
+            )
+        });
+        if !spec.set_adjustments(values) || encode(&spec) != bytes {
+            return Err(CatalogError::InvalidData("잘못된 WB/구도 값".into()));
+        }
+        return Ok(spec);
+    }
     let with_look = bytes.len() == 302 && bytes.starts_with(b"PED2");
     if !with_look && !(bytes.len() == 104 && bytes.starts_with(b"PED1")) {
         return Err(CatalogError::InvalidData("지원하지 않는 편집 형식".into()));
@@ -98,5 +135,25 @@ mod tests {
         assert!(decode(&bad).is_err());
         spec.set_camera_look(None);
         assert_eq!(encode(&spec), legacy);
+    }
+}
+
+#[cfg(test)]
+mod adjustment_tests {
+    use super::*;
+    /// 확장 명세의 정확한 왕복과 악성 중첩·잘린 버퍼·비유한 수를 거부한다.
+    #[test]
+    fn extension_payload_validation() {
+        let mut spec = EditSpec::neutral();
+        spec.set_wb(0.5, -0.25);
+        let bytes = encode(&spec);
+        assert_eq!(decode(&bytes).unwrap(), spec);
+        let mut nested = bytes.clone();
+        nested[6..10].copy_from_slice(b"PED3");
+        assert!(decode(&nested).is_err());
+        let mut invalid = bytes.clone();
+        invalid[110..114].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(decode(&invalid).is_err());
+        assert!(decode(&bytes[..bytes.len() - 1]).is_err());
     }
 }

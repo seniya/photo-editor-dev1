@@ -241,6 +241,7 @@ fn exposure_doubles_linear_value() {
             ctx,
             &f,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -261,6 +262,7 @@ fn exposure_doubles_linear_value() {
             ctx,
             &f,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 1.0,
                 contrast: 1.0,
@@ -509,6 +511,7 @@ fn scale_produces_decimated_output() {
             ctx,
             &f,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -571,6 +574,7 @@ fn reused_targets_reflect_parameter_changes() {
     };
 
     let params = DevelopParams {
+        wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,
@@ -648,6 +652,7 @@ fn batched_tiles_match_individual_rendering() {
         },
     ];
     let params = DevelopParams {
+        wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.3,
         contrast: 1.0,
@@ -717,6 +722,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
             ctx,
             &f,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -739,6 +745,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
                 ctx,
                 &f,
                 DevelopParams {
+                    wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: 0.0,
                     contrast: bad,
@@ -796,6 +803,7 @@ fn contrast_preserves_neutrality() {
                     ctx,
                     &f,
                     DevelopParams {
+                        wb_adjust: [1.0; 4],
                         camera_look: None,
                         exposure_ev: 0.0,
                         contrast,
@@ -857,6 +865,7 @@ fn contrast_preserves_tonal_order() {
                     ctx,
                     &f,
                     DevelopParams {
+                        wb_adjust: [1.0; 4],
                         camera_look: None,
                         exposure_ev: 0.0,
                         contrast,
@@ -916,6 +925,7 @@ fn white_stays_white_across_contrast() {
                 ctx,
                 &f,
                 DevelopParams {
+                    wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: 0.0,
                     contrast,
@@ -979,6 +989,7 @@ fn highlight_desaturates_instead_of_shifting_hue() {
                 ctx,
                 &f,
                 DevelopParams {
+                    wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: ev,
                     contrast: 1.0,
@@ -1049,6 +1060,7 @@ fn directional_demosaic_reconstructs_one_dimensional_pattern() {
             ctx,
             &f,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1131,6 +1143,7 @@ fn chroma_does_not_bleed_across_color_edge() {
             ctx,
             &f,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1213,6 +1226,7 @@ fn separated_channels_pass_through_without_demosaic() {
             ctx,
             &f,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1284,6 +1298,7 @@ fn region_adjustments_never_invert_tonal_order() {
                         ctx,
                         &f,
                         DevelopParams {
+                            wb_adjust: [1.0; 4],
                             camera_look: None,
                             exposure_ev: 0.0,
                             contrast: 1.0,
@@ -1345,6 +1360,7 @@ fn region_adjustments_preserve_black_and_white() {
                         ctx,
                         &f,
                         DevelopParams {
+                            wb_adjust: [1.0; 4],
                             camera_look: None,
                             exposure_ev: 0.0,
                             contrast: 1.0,
@@ -1404,6 +1420,7 @@ fn region_adjustments_preserve_neutrality() {
                     ctx,
                     &f,
                     DevelopParams {
+                        wb_adjust: [1.0; 4],
                         camera_look: None,
                         exposure_ev: 0.0,
                         contrast: 1.0,
@@ -1462,6 +1479,7 @@ fn shadow_lift_affects_dark_tones_more() {
                 ctx,
                 &f,
                 DevelopParams {
+                    wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: 0.0,
                     contrast: 1.0,
@@ -1555,6 +1573,7 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
             ctx,
             &f,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1655,6 +1674,7 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
             ctx,
             &frame,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1848,6 +1868,7 @@ fn xtrans_reconstructs_one_dimensional_pattern() {
             ctx,
             &frame,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1908,6 +1929,7 @@ fn xtrans_uniform_sensor_stays_neutral() {
             ctx,
             &frame,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1973,6 +1995,7 @@ fn xtrans_nyquist_pattern_collapses_toward_neutral() {
             ctx,
             &frame,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -2055,6 +2078,7 @@ fn neutral_headroom_changes_nothing() {
         height: h,
     };
     let base = DevelopParams {
+        wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,
@@ -2116,6 +2140,7 @@ fn headroom_preserves_channel_ratios() {
         height: h,
     };
     let params = |headroom: f32| DevelopParams {
+        wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,
@@ -2198,6 +2223,7 @@ fn headroom_never_inverts_tonal_order() {
                 ctx,
                 &frame,
                 DevelopParams {
+                    wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: 0.0,
                     contrast: 1.0,
@@ -2294,6 +2320,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
             ctx,
             &frame,
             DevelopParams {
+                wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -2326,6 +2353,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                 ctx,
                 &frame,
                 DevelopParams {
+                    wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: 0.0,
                     contrast,
@@ -3036,4 +3064,49 @@ fn camera_look_gpu_matches_cpu_and_restores_neutral() {
             .render_tile(ctx, &frame, DevelopParams::default(), tile)
             .unwrap()
     );
+}
+
+/// 촬영 WB가 적용된 입력에도 사용자 WB는 한 번 적용되고 중립 결과는 변하지 않는다.
+#[test]
+fn user_wb_with_applied_capture_balance() {
+    let Some(ctx) = context() else {
+        return;
+    };
+    let pipeline = pipeline(ctx);
+    let mut metadata = test_metadata(8, 8, BlackLevel::uniform(0, [0; 4]), 10000);
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.color.white_balance_applied = true;
+    metadata.color.camera_multipliers = [3.0, 1.0, 4.0, 1.0];
+    let frame = RawFrame::new(metadata, vec![1000; 8 * 8 * 3], 8 * 3).unwrap();
+    let mut spec = photo_core::edit::EditSpec::neutral();
+    let baseline = pipeline
+        .render_tile(
+            ctx,
+            &frame,
+            DevelopParams::from_edit(&spec, 1),
+            Tile {
+                x: 0,
+                y: 0,
+                width: 8,
+                height: 8,
+            },
+        )
+        .unwrap();
+    spec.set_wb(1.0, 0.0);
+    let warm = pipeline
+        .render_tile(
+            ctx,
+            &frame,
+            DevelopParams::from_edit(&spec, 1),
+            Tile {
+                x: 0,
+                y: 0,
+                width: 8,
+                height: 8,
+            },
+        )
+        .unwrap();
+    assert!(baseline[0].abs_diff(baseline[2]) <= 1);
+    assert!(warm[0] > baseline[0] + 15 && warm[2] + 15 < baseline[2]);
+    assert!(warm[1].abs_diff(baseline[1]) <= 1);
 }

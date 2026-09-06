@@ -54,6 +54,8 @@ const HALO: u32 = 4;
 /// 이 구조체만 갱신해 다시 실행한다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DevelopParams {
+    /// 유효 촬영 WB 뒤에 한 번 적용할 사용자 채널 승수.
+    pub wb_adjust: [f32; 4],
     /// 선택적 카메라 프리뷰 근사 곡선. 사용자 노출·톤 앞에 적용한다.
     pub camera_look: Option<photo_core::camera_look::CameraLook>,
     /// 노출 보정 (EV).
@@ -121,6 +123,7 @@ impl Default for DevelopParams {
     fn default() -> Self {
         Self {
             camera_look: None,
+            wb_adjust: [1.0; 4],
             exposure_ev: 0.0,
             contrast: 1.0,
             shadows: 0.0,
@@ -135,6 +138,23 @@ impl Default for DevelopParams {
 }
 
 impl DevelopParams {
+    /// 모든 앱의 화면·썸네일·출력이 같은 편집 필드를 전달하도록 변환한다.
+    pub fn from_edit(spec: &photo_core::edit::EditSpec, scale: u32) -> Self {
+        Self {
+            wb_adjust: spec.wb_gains(),
+            camera_look: spec.camera_look(),
+            exposure_ev: spec.exposure_ev(),
+            contrast: spec.contrast(),
+            shadows: spec.shadows(),
+            highlights: spec.highlights(),
+            highlight_headroom: spec.highlight_headroom(),
+            hsl: spec.hsl(),
+            black_point: spec.black_point(),
+            white_point: spec.white_point(),
+            scale,
+        }
+    }
+
     /// 유효한 축소 배율. 0이 들어와도 1로 보정한다.
     fn effective_scale(&self) -> u32 {
         self.scale.max(1)
@@ -498,7 +518,12 @@ fn build_shader_params(
     // 촬영 시 계수가 없으면 카메라 기준(주광) 계수로 넘어간다. **중성으로 되돌리면
     // 안 된다** — 채널별 감도가 크게 다른 센서에서는 중성 승수가 곧 잘못된 색이다.
     // Sigma SD1 Merrill의 X3F가 그 경우이며 적색이 음수로 떨어져 죽어 있었다.
-    let wb = normalized_wb(&meta.color.effective_multipliers());
+    let mut wb = normalized_wb(&meta.color.effective_multipliers());
+    for (gain, adjustment) in wb.iter_mut().zip(params.wb_adjust) {
+        if adjustment.is_finite() && adjustment > 0.0 {
+            *gain *= adjustment.clamp(0.25, 4.0);
+        }
+    }
     let m = &meta.color.rgb_from_camera;
 
     ShaderParams {

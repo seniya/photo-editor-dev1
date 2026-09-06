@@ -114,7 +114,18 @@ pub fn to_xmp(spec: &EditSpec) -> String {
     let headroom = format!("{:.6}", spec.highlight_headroom());
     // 색상 밴드는 한 줄에 하나씩, 밴드 이름을 태그에 넣는다. 사람이 열어 볼 수 있는
     // 파일이므로 `Hsl0`보다 `HslRed`가 낫다.
-    let hsl = hsl_elements(spec);
+    let mut hsl = hsl_elements(spec);
+    if spec.adjustments() != EditSpec::neutral().adjustments() {
+        let values = spec
+            .adjustments()
+            .iter()
+            .map(f32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        hsl.push_str(&format!(
+            "   <{NS_PREFIX}:AdjustmentsV1>{values}</{NS_PREFIX}:AdjustmentsV1>\n"
+        ));
+    }
     let black_point = format!("{:.6}", spec.black_point());
     let white_point = format!("{:.6}", spec.white_point());
     let camera_look = spec
@@ -272,6 +283,25 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
     let black_name = format!("{NS_PREFIX}:BlackPoint");
     if let Some(raw) = find_property(text, &black_name) {
         spec.set_black_point(parse_number(&black_name, &raw)?);
+        found = true;
+    }
+
+    let tag = format!("{NS_PREFIX}:AdjustmentsV1");
+    if let Some(raw) = find_property(text, &tag) {
+        let values = raw
+            .split_whitespace()
+            .map(|v| parse_number(&tag, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let valid = values
+            .try_into()
+            .ok()
+            .is_some_and(|v| spec.set_adjustments(v));
+        if !valid {
+            return Err(XmpError::InvalidValue {
+                property: tag,
+                value: raw,
+            });
+        }
         found = true;
     }
 

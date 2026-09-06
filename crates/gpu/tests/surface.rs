@@ -196,6 +196,7 @@ fn blit_matches_pipeline_output() {
     let (w, h) = (48u32, 32u32);
     let f = frame(w, h, positional_data(w, h));
     let params = DevelopParams {
+        wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,
@@ -305,6 +306,7 @@ fn blit_works_for_rgba_target() {
         height: h,
     };
     let params = DevelopParams {
+        wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,
@@ -453,5 +455,108 @@ fn oriented_blit_matches_export_for_all_eight_orientations() {
                 .all(|(a, b)| a.abs_diff(*b) <= 1),
             "방향 {flip} 표시 불일치"
         );
+    }
+}
+
+/// 여덟 방향의 회전·자르기 표시가 공통 CPU 출력과 일치한다.
+#[test]
+fn edited_blit_matches_rotated_cropped_export() {
+    let _readback = READBACK_LOCK.lock().expect("블릿 readback 직렬화");
+    let Some(owned_ctx) = context() else {
+        return;
+    };
+    let ctx = &owned_ctx;
+    let pipeline = DevelopPipeline::new(ctx);
+    let (w, h) = (48, 32);
+    let frame = frame(w, h, positional_data(w, h));
+    let tiles = [
+        Tile {
+            x: 0,
+            y: 0,
+            width: 16,
+            height: h,
+        },
+        Tile {
+            x: 16,
+            y: 0,
+            width: 32,
+            height: h,
+        },
+    ];
+    let uploads = tiles
+        .iter()
+        .map(|tile| pipeline.upload(ctx, &frame, *tile, 1).unwrap())
+        .collect::<Vec<_>>();
+    let targets = pipeline
+        .create_targets(ctx, &frame.metadata, &tiles, &uploads)
+        .unwrap();
+    pipeline
+        .render_frame(ctx, &frame.metadata, DevelopParams::default(), &targets)
+        .unwrap();
+    let pixels = pipeline.read_frame(ctx, &targets).unwrap();
+    let mut full = vec![0; (w * h * 4) as usize];
+    for (tile, data) in tiles.iter().zip(pixels) {
+        tiling::blit(
+            &mut full,
+            w,
+            h,
+            tile.x,
+            tile.y,
+            tile.width,
+            tile.height,
+            &data,
+        );
+    }
+    let blit = BlitPipeline::new(ctx, wgpu::TextureFormat::Rgba8Unorm);
+    for angle in [-23.0, 0.0, 17.0] {
+        for flip in 0..8 {
+            let orientation = photo_core::orientation::Orientation::from_libraw_flip(flip);
+            let (expected, ow, oh) = orientation.apply_rgba8(full.clone(), w, h);
+            let mut spec = photo_core::edit::EditSpec::neutral();
+            spec.set_adjustments([0.0, 0.0, 0.1, 0.15, 0.9, 0.85, angle]);
+            let (expected, ow, oh) = photo_core::geometry::Geometry::new(ow, oh, &spec)
+                .apply(expected, ow, oh)
+                .unwrap();
+            let dest = render_target(ctx, ow, oh, wgpu::TextureFormat::Rgba8Unorm);
+            let view = dest.create_view(&Default::default());
+            blit.draw_edited(
+                ctx,
+                &targets,
+                &view,
+                (ow, oh),
+                &[(0, 0), (16, 0)],
+                ((w, h), (0.0, 0.0, ow as f32, oh as f32)),
+                orientation,
+                &spec,
+                (0, 0, ow, oh),
+            )
+            .unwrap();
+            let actual = read_texture(ctx, &dest);
+            let (source_w, source_h) = orientation.output_size(w, h);
+            let geometry = photo_core::geometry::Geometry::new(source_w, source_h, &spec);
+            for (index, (a, b)) in actual
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(expected.as_chunks::<4>().0.iter())
+                .enumerate()
+            {
+                if a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1) {
+                    continue;
+                }
+                // 최근접 표본 경계에서는 GPU 보간 오차로 양옆 픽셀 중 어느 쪽도 가능하다.
+                let uv = geometry.inverse([
+                    ((index as u32 % ow) as f32 + 0.5) / ow as f32,
+                    ((index as u32 / ow) as f32 + 0.5) / oh as f32,
+                ]);
+                let on_boundary = [uv[0] * source_w as f32, uv[1] * source_h as f32]
+                    .iter()
+                    .any(|p| (p - p.round()).abs() < 0.0001);
+                assert!(
+                    on_boundary,
+                    "방향 {flip} 각도 {angle} 픽셀 {index}: {a:?} != {b:?}"
+                );
+            }
+        }
     }
 }

@@ -202,7 +202,7 @@ pub struct Catalog {
 }
 
 const APPLICATION_ID: i64 = 1346913329;
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
     s.rating,s.flag,s.label,l.online,x.state,x.last_error,
     p.capture_read,p.iso,p.exposure_seconds,p.aperture,p.focal_length_mm,p.lens,p.shot_original,p.offset_original,p.capture_flags,p.capture_errors FROM photos p
@@ -220,7 +220,9 @@ impl Catalog {
         let tables: i64 =
             connection.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
         let empty = application == 0 && version == 0 && tables == 0;
-        if !empty && (application != APPLICATION_ID || !matches!(version, 1 | 2 | SCHEMA_VERSION)) {
+        if !empty
+            && (application != APPLICATION_ID || !matches!(version, 1 | 2 | 3 | SCHEMA_VERSION))
+        {
             return Err(CatalogError::UnsupportedDatabase);
         }
         connection.pragma_update(None, "foreign_keys", "ON")?;
@@ -237,6 +239,7 @@ impl Catalog {
             tx.execute_batch(include_str!("schema.sql"))?;
             tx.execute_batch(include_str!("migrations/0002_capture.sql"))?;
             migrate_sort(&tx)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
         let mut catalog = Self {
@@ -265,9 +268,11 @@ impl Catalog {
             }
             if matches!(current, 1 | 2) {
                 migrate_sort(&tx)?;
-            } else if current != SCHEMA_VERSION {
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            } else if current != 3 && current != SCHEMA_VERSION {
                 return Err(CatalogError::UnsupportedDatabase);
             }
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
             catalog.migration_backup = Some(backup);
         }
