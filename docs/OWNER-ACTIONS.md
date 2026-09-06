@@ -524,3 +524,7 @@ Windows 잡을 제거한 최신 dev 커밋의 Linux CI만 확인하고 커밋·�
 Windows 잡 제거 커밋 `7678ae5`의 [실행](https://github.com/seniya/photo-editor-dev1/actions/runs/34000170983)에서도
 Linux 5개 잡 모두 step 없이 차단됐다. 기본 빌드 잡 주석에서 같은 결제/지출 한도 안내를
 확인했다. Windows 잡은 생성되지 않았다.
+
+카메라 색감 근사 코드 `70b3d8c`의 [최신 Linux 실행](https://github.com/seniya/photo-editor-dev1/actions/runs/34005233025)도
+같은 결제/지출 한도 주석으로 5잡 모두 step 실행 전에 차단됐다(2026-09-06).
+이 실행에도 Windows 잡은 없으며 재시도하지 않았다.

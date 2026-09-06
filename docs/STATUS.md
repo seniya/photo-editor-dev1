@@ -41,8 +41,10 @@ Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화
 맞추기**를 구현했다. Sony 표본의 미사용 영역 RGB MAE가 32.198→10.128로 줄었고
 저장/복원·전체 PNG를 Linux에서 확인했다. 기본값은 기존 중립 현상이며 Windows에서
 새 기능의 외관 확인은 남았다. 제조사 프로파일 재현이나 E2c 정확도 통과가 아니다.
-[검증 근거](validation/sony-ycc-color.md). 수정 코드 `de1b26b`의 [Linux CI](https://github.com/seniya/photo-editor-dev1/actions/runs/34001847456)는
+[검증 근거](validation/sony-ycc-color.md). 새 기능 `70b3d8c`의 [Linux CI](https://github.com/seniya/photo-editor-dev1/actions/runs/34005233025)는
 기존 결제/한도 안내로 5잡 모두 step 실행 전 차단됐다. 기본 열기/저장 확인을 색 정확도 전체 판정으로 확대하지 않는다.
+새 기능의 Linux 전체 범위 361개·기본 피처 studio/raw 42개 검사, 양쪽 clippy/fmt,
+core wasm32와 release 빌드를 확인했다 ([실행 범위·중단 후 재검증](state/20260906_102425.md)).
 [조사 과제](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06).
 
 **개발은 Linux에서, 사용자 테스트(오너 테스트)는 Windows에서 진행한다.**
