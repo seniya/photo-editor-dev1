@@ -84,7 +84,8 @@ cargo run --release -p studio --features libraw
 밝기·색감을 가깝게 맞춘다. 기본 열기에는 자동 적용하지 않는다. 선택 결과는
 **편집 저장**으로 보관하며 PNG에도 적용된다. **중립 RAW**는 이 곡선만 해제하고
 다른 보정은 유지한다. 프리뷰가 없거나 비교가 부적합하면 기존 편집을 유지한다.
-Windows 새 기능 확인은 [Sony 검증 절차](../validation/sony-ycc-color.md#Windows-결과와-남은-확인)를 따른다.
+Sony의 잔여 회색 느낌은 오너 요청으로 장기 과제로 보류했다.
+재개 후 Windows 확인은 [Sony 검증 절차](../validation/sony-ycc-color.md#Windows-결과와-남은-확인)를 따른다.
 
 ## 3. 무엇을 검증했나
 

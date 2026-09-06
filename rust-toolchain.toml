@@ -1,8 +1,8 @@
-# 툴체인 버전 고정 — 로컬과 CI가 동일한 컴파일러를 쓰도록 강제한다.
+# 툴체인 버전 고정 — Linux 개발과 Windows 오너가 동일한 컴파일러를 사용한다.
 # 버전 변경은 ADR로 남긴다.
 [toolchain]
 channel = "1.98.0"
 components = ["rustfmt", "clippy"]
-# wasm32: crates/core의 플랫폼 독립성을 CI에서 지속 검증하기 위한 타겟 (ADR-0001 D4-1)
+# wasm32: crates/core의 플랫폼 독립성을 로컬에서 검증하는 타겟 (ADR-0025)
 targets = ["wasm32-unknown-unknown"]
 profile = "default"

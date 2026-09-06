@@ -1,7 +1,7 @@
 # ADR-0022: Windows CI 중단과 오너 PC 검증
 
 - 날짜: 2026-09-06
-- 상태: Accepted — 오너 명시 요청
+- 상태: Accepted — Windows 중단 유지. Linux CI 유지·결제 조치는 [ADR-0025](ADR-0025-CI-중단과-로컬-Linux-검증.md)로 대체
 
 ## 배경
 

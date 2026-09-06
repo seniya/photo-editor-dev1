@@ -39,8 +39,9 @@ Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화
 현상이 남는다고 보고했다. Linux에서 자동 밝기를 끈 LibRaw 기준 출력과 자체 출력은
 거의 일치했지만 카메라 JPEG와 밝기·색감 차이는 남는다. 후속으로 선택적 **카메라 색감
 맞추기**를 구현했다. Sony 표본의 미사용 영역 RGB MAE가 32.198→10.128로 줄었고
-저장/복원·전체 PNG를 Linux에서 확인했다. 기본값은 기존 중립 현상이며 Windows에서
-새 기능의 외관 확인은 남았다. 제조사 프로파일 재현이나 E2c 정확도 통과가 아니다.
+저장/복원·전체 PNG를 Linux에서 확인했다. 이후 Windows 오너가 여전히 회색 느낌을
+보고했다. **잔여 색감은 미해결 장기 과제로 보류하며 03-D 진행을 막지 않는다.**
+새 보고의 정확한 실행 단계·커밋·PNG 비교는 미기록이다. 기본값은 기존 중립 현상이다. 제조사 프로파일 재현이나 E2c 정확도 통과가 아니다.
 [검증 근거](validation/sony-ycc-color.md). 새 기능 `70b3d8c`의 [Linux CI](https://github.com/seniya/photo-editor-dev1/actions/runs/34005233025)는
 기존 결제/한도 안내로 5잡 모두 step 실행 전 차단됐다. 기본 열기/저장 확인을 색 정확도 전체 판정으로 확대하지 않는다.
 새 기능의 Linux 전체 범위 361개·기본 피처 studio/raw 42개 검사, 양쪽 clippy/fmt,
@@ -51,8 +52,9 @@ core wasm32와 release 빌드를 확인했다 ([실행 범위·중단 후 재검
 오너가 실행할 명령과 재현 절차는 Windows/PowerShell 기준으로 안내한다.
 Linux 개발 환경의 테스트 통과와 Windows 오너 테스트 완료는 별도로 기록한다.
 이 운영 방식은 2026-09-05 오너가 명시했다.
-**2026-09-06 오너 요청으로 GitHub Windows CI를 중단했다.** Linux CI만 유지하며
-Windows 검증은 오너 PC에서 진행한다. [ADR-0022](adr/ADR-0022-Windows-CI-중단과-오너-PC-검증.md).
+**2026-09-06 오너 요청으로 GitHub Linux/Windows CI를 모두 중단했다.**
+필요한 빌드·테스트는 현재 Linux 개발 시스템에서 수행하고 Windows 검증은 오너 PC에서
+진행한다. 다른 자동 검사 서비스로 대체하지 않는다. [ADR-0025](adr/ADR-0025-CI-중단과-로컬-Linux-검증.md).
 설정 변경 `7678ae5`의 [CI](https://github.com/seniya/photo-editor-dev1/actions/runs/34000170983)에서
 Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한도 안내로 실행 전 차단됐다.
 
@@ -70,7 +72,7 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 | X-Trans 전용 데모자이킹 | `develop.wgsl` | 경계 폭 1.35px. 육안 판정 통과(E3) |
 | 비CFA 입력 (linear DNG, Foveon) | `develop.wgsl` | 데모자이킹을 건너뛰는 별도 경로 |
 | 노출·대비·섀도·하이라이트 | `photo-core::edit` | 모두 중립값에서 항등 |
-| 선택적 카메라 색감 맞추기 | `studio`, `photo-core::camera_look` | JPEG 참조의 장면별 곡선을 RAW에 적용. DB/XMP·화면·PNG 공통, Windows 확인 전 |
+| 선택적 카메라 색감 맞추기 | `studio`, `photo-core::camera_look` | JPEG 참조의 장면별 곡선을 RAW에 적용. DB/XMP·화면·PNG 공통. 오너 잔여 회색 느낌 보고, 품질 개선 장기 보류 |
 | 레벨 (블랙/화이트 포인트) | 〃 | |
 | HSL 6밴드 | 〃 | 색상·채도·명도 |
 | 하이라이트 여유 | 〃 | 화이트 레벨을 넘는 밝기를 담는다 |
@@ -87,7 +89,7 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 
 | 못 하는 것 | 원인 | 다룬 곳 |
 |---|---|---|
-| Sony α7 IV 기본 현상의 카메라 색감 재현 | 선택적 근사 기능으로 Linux 표본 개선. 기본 자동 적용·제조사 처리 재현·Windows 새 기능 판정은 남음 | [검증](validation/sony-ycc-color.md) |
+| Sony α7 IV 기본 현상의 카메라 색감 재현 | Linux 근사 개선에도 오너 회색 느낌 잔존 보고. 미해결 장기 과제, 03-D 선행 조건에서 제외 | [검증](validation/sony-ycc-color.md) |
 | Nikon Z8/Z9 **High Efficiency** 센서 현상 | 코퍼스 Z8 HE는 메타·JPEG 프리뷰만 가능, 센서 디코딩 불가 | [camera-matrix §3.1](validation/camera-matrix.md), [OWNER-ACTIONS #7](OWNER-ACTIONS.md) |
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
@@ -121,8 +123,8 @@ apps/raw_dump        RAW 메타데이터 진단
 큰 프리뷰 JPEG/센서/보정·재열기·LRU·취소 세대·늦은 결과를 포함한다. 두 구성 clippy/fmt 통과.
 전체 워크스페이스·릴리스 재빌드는 영향 범위를 고려해 생략했다. 코드 `bb609e9`의 [CI](https://github.com/seniya/photo-editor-dev1/actions/runs/33999806748)는 계정 결제/지출 한도 안내로
 8잡 모두 실행 전에 실패했다. 해당 Windows 검사는 미실행 이력으로 남긴다.
-이후 오너 요청으로 Windows CI를 제거했으며 재실행하지 않는다. 결제/한도 문제는
-Linux CI에도 영향을 준 기록이므로 [오너 조치 #11](OWNER-ACTIONS.md#11-github-actions-계정-결제지출-한도-확인)은 Linux CI 범위로 남긴다.
+이후 오너 요청으로 Linux/Windows CI를 모두 중단했다.
+[오너 조치 #11](OWNER-ACTIONS.md#11-github-actions-계정-결제지출-한도-확인)은 조치 불필요로 종결했다. 계정 문제가 해소되어도 자동 재개하지 않는다.
 
 이전 03-D 2차 Linux 검증: LibRaw·실제 Vulkan GPU·모든 타깃 포함 **336개**, 기본 피처 **286개** 통과.
 카탈로그 39개·벤치마크 2개·studio 36개(LibRaw 구성)를 포함한다. fmt/clippy와 release 진단 빌드를 확인했다.
@@ -261,7 +263,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 
 | # | 결정 | 한 줄 |
 |---|---|---|
-| [0001](adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) | 개발 OS와 출시 타겟 | Linux에서 개발하고 Windows로 출시. Windows CI 정책은 ADR-0022로 변경, Windows 오너 PC 검증 유지 |
+| [0001](adr/ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) | 개발 OS와 출시 타겟 | Linux에서 개발하고 Windows로 출시. CI 정책은 ADR-0025로 변경, Windows 오너 PC 검증 유지 |
 | [0002](adr/ADR-0002-저장소-및-크레이트-구조.md) | 크레이트 구조 | core는 GPU를 모르고 raw는 LibRaw를 가둔다 |
 | [0003](adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) | LibRaw 라이선스 | CDDL-1.0 수령 → 정적 링크 + 독점 상용 배포 가능. 금지 컴포넌트는 **매크로를 정의하지 않아** 켜질 수 없다 |
 | [0004](adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md) | 디코더 추상화 | 좁은 C ABI 심. `dcraw_process()`가 헤더에 없어 호출 경로가 존재하지 않는다 |
@@ -281,9 +283,10 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0019](adr/ADR-0019-백그라운드-GPU-썸네일과-전체-준비.md) | 백그라운드 GPU·전체 준비 | 작업 디바이스·작은 결과 큐·100 ID 페이지·취소/실패 집계 |
 | [0020](adr/ADR-0020-개발-시간-기록과-검증-범위.md) | 개발 시간·검증 범위 | 단계별 시간, 변경에 맞는 로컬 검사 |
 | [0021](adr/ADR-0021-큰-프리뷰-캐시와-가시-요청-폐기.md) | 큰 프리뷰·요청 폐기 | 1600px·별도 2GiB LRU, 작업 전후 세대 검사 |
-| [0022](adr/ADR-0022-Windows-CI-중단과-오너-PC-검증.md) | Windows CI 중단 | Linux CI 유지, Windows는 오너 PC에서 검증 |
+| [0022](adr/ADR-0022-Windows-CI-중단과-오너-PC-검증.md) | Windows CI 중단 | 당시 Linux CI 유지 결정은 ADR-0025로 대체, Windows 오너 검증 유지 |
 | [0023](adr/ADR-0023-촬영-WB-적용-상태와-캐시-무효화.md) | 촬영 WB 적용 상태 | 원래 계수 보존·재적용 방지, 현상 캐시 v2 |
 | [0024](adr/ADR-0024-선택적-카메라-색감-근사.md) | 선택적 카메라 색감 근사 | 장면별 RGB 곡선·PED2/XMP 저장, 기존 중립 현상 유지 |
+| [0025](adr/ADR-0025-CI-중단과-로컬-Linux-검증.md) | CI 전체 중단 | 필요한 검사는 현재 Linux 시스템에서 실행, Windows 오너 검증 유지 |
 
 ADR-0008은 결번이다.
 
@@ -302,7 +305,7 @@ ADR-0008은 결번이다.
 | 6 | 변호사 검토 | 상용 배포 전 |
 | 7 | Nikon HE 대응 방침 | 결정 필요 |
 | 10 | Windows 단계별 오너 테스트 | 기능 산출물 준비에 맞춰 실행·기록 |
-| 11 | GitHub Actions 결제/지출 한도 | Linux CI 범위로 유지. Windows CI 재개는 제외 |
+| 11 | GitHub Actions 결제/지출 한도 | CI 전체 중단으로 조치 불필요·종결. 결제 문제 해결 판정은 아님 |
 
 ### 5.2 외부 코퍼스 확보의 제약
 
@@ -359,7 +362,7 @@ PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --workspace --features studio
 # 기본 피처 경로
 cargo test --workspace
 
-# 정적 검사 — CI와 같은 기준
+# 로컬 정적 검사
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --features studio/libraw,photo-raw/libraw -- -D warnings
 
@@ -407,7 +410,8 @@ Windows에서 백엔드를 고르려면 `$env:WGPU_BACKEND = "dx12"`. 자세한 
 2026-09-06부터 [작업 시간·검증 범위](guides/development-timing.md)를 적용한다.
 시간은 state에 기록하며 문서·주석 변경의 로컬 코드 테스트는 생략한다.
 작은 기능 수정은 관련 검사부터, 저장·GPU·동시성 등은 영향 범위에 맞춰 검증한다.
-CI는 유지하며 [첫 시간 조사](validation/development-timing.md)의 10분 56초는 CI 한 표본이다.
+CI는 중단하고 현재 Linux 시스템에서 범위별로 검증한다 ([ADR-0025](adr/ADR-0025-CI-중단과-로컬-Linux-검증.md)).
+[첫 시간 조사](validation/development-timing.md)의 10분 56초는 과거 CI 한 표본이다.
 순수 모델 추론 비율은 미측정이다. [ADR-0020](adr/ADR-0020-개발-시간-기록과-검증-범위.md).
 
 문서에 반복해서 나타나는 규칙을 명시해 둔다.
