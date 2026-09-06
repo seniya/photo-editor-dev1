@@ -182,6 +182,7 @@ fn capture_workspaces() {
             "presets",
             "preset-recent",
             "precision",
+            "curve",
         ] {
             if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name != workspace) {
                 continue;
@@ -205,13 +206,19 @@ fn capture_workspaces() {
                 draft.choice = Some(3);
                 draft.strength = 65;
             }
-            if workspace == "precision" {
+            if workspace == "precision" || workspace == "curve" {
                 preset_state.precision(photos[0].id.clone(), spec);
                 let edit = preset_state.precision.as_mut().unwrap();
                 edit.values = photo_core::preset::Field::all()
                     .map(|f| f.value(&candidate).unwrap().to_string())
                     .collect();
                 edit.changes_only = true;
+                if workspace == "curve" {
+                    edit.group = precision::Group::Curve;
+                    edit.changes_only = false;
+                    edit.curve.enabled = true;
+                    edit.curve.values[16][0] = "33000".into();
+                }
             }
             let egui_ctx = egui::Context::default();
             fonts::install_korean(&egui_ctx).expect("한글 폰트 필요");
@@ -257,7 +264,7 @@ fn capture_workspaces() {
             let mut selection = photo_catalog::Selection::default();
             let mut path = String::new();
             let mut band = 0;
-            for pass in 0..3 {
+            for pass in 0..6 {
                 let output = egui_ctx.run(
                     egui::RawInput {
                         time: Some(pass as f64 * 0.25),
@@ -352,7 +359,7 @@ fn capture_workspaces() {
                     &mut renderer,
                     output,
                     [(width as f32 * ppp) as u32, (height as f32 * ppp) as u32],
-                    if pass == 2 { &path } else { &temp },
+                    if pass == 5 { &path } else { &temp },
                 );
             }
         }

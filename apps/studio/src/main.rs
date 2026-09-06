@@ -31,6 +31,7 @@
 mod background_tests;
 #[cfg(test)]
 mod batch_tests;
+mod curve_editor;
 mod diagnostics;
 mod export;
 #[cfg(all(test, feature = "libraw"))]

@@ -277,9 +277,15 @@ mod repeat_tests {
             let start = std::time::Instant::now();
             let choice = cycle % 6;
             let strength = (cycle % 101) as u8;
-            let spec = BUILT_INS[choice]
+            let mut spec = BUILT_INS[choice]
                 .apply(&EditSpec::neutral(), strength)
                 .unwrap();
+            if cycle % 3 != 2 {
+                let mut curve = crate::curve_editor::CurveEditor::new(None);
+                curve.enabled = true;
+                curve.values[16][cycle % 3] = "33000".into();
+                spec.set_camera_look(curve.result().unwrap());
+            }
             photo.revision = catalog
                 .save(&photo.id, photo.revision, &spec, &photo.selection)
                 .unwrap();

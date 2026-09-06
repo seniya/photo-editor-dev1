@@ -1,13 +1,19 @@
 //! 실제 RAW에서 사전 설정/정밀 수동 재현/XMP 출력 픽셀과 반복 자원 재사용을 검사한다.
 use crate::*;
-use photo_core::preset::{self, BUILT_INS, Field};
+use photo_core::preset::{BUILT_INS, Field};
 
 /// 수동 숫자와 사진별 복사/검토 묶음을 거쳐 중립에서 최종 명세를 정확히 복원한다.
 fn manual(spec: &EditSpec, id: &photo_catalog::PhotoId) -> EditSpec {
     let values: Vec<_> = Field::all()
         .map(|f| f.value(spec).unwrap().to_string().parse().unwrap())
         .collect();
-    let exact = preset::from_values(&EditSpec::neutral(), &values).unwrap();
+    let mut input = precision::Precision::new(id.clone(), EditSpec::neutral());
+    input.values = values.iter().map(f32::to_string).collect();
+    input.curve.enabled = spec.camera_look().is_some();
+    if let Some(curve) = spec.camera_look() {
+        input.curve.values = curve.samples().map(|p| p.map(|v| v.to_string()));
+    }
+    let exact = input.result().unwrap();
     let source = precision::Precision::new(id.clone(), exact);
     let mut target = precision::Precision::new(id.clone(), EditSpec::neutral());
     target.paste = source.copy().unwrap();
@@ -72,8 +78,110 @@ fn real_corpus_manual_replay_and_repeat_probe() {
         base.set_exposure_ev(0.13);
         base.set_wb(-0.07, 0.03);
         let baseline = render::preview(&gpu, &pipeline, &frame, &base, 256).unwrap();
+        // 실제 RAW 위에서 수동 곡선의 생성·점 수정·해제와 DB/XMP/숫자 묶음 픽셀을 비교한다.
+        let curve_start = std::time::Instant::now();
+        let mut curve_input = precision::Precision::new(id.clone(), base);
+        curve_input.curve.enabled = true;
+        curve_input.curve.values = std::array::from_fn(|i| {
+            [0.85_f32, 0.9, 0.95].map(|gamma| {
+                ((i as f32 / 32.0).powf(gamma) * 65535.0)
+                    .round()
+                    .to_string()
+            })
+        });
+        let curve_spec = curve_input.result().unwrap();
+        let mut photo = catalog.load(&id).unwrap();
+        let mut curve_renders = vec![];
+        for phase in 0..3 {
+            if phase == 1 {
+                curve_input.curve.values[16][0] = curve_input.curve.values[15][0].clone();
+            }
+            if phase == 2 {
+                curve_input.curve.enabled = false;
+            }
+            let spec = curve_input.result().unwrap();
+            let exact = manual(&spec, &id);
+            assert_eq!(exact, spec);
+            photo.revision = catalog
+                .save(&id, photo.revision, &spec, &photo.selection)
+                .unwrap();
+            let restored = photo_catalog::Catalog::open(&database.path().join("corpus.sqlite"))
+                .unwrap()
+                .load(&id)
+                .unwrap()
+                .spec;
+            assert_eq!(restored, spec);
+            let xmp = photo_core::xmp::from_xmp(&photo_core::xmp::to_xmp(&spec)).unwrap();
+            assert_eq!(xmp, spec);
+            let pixels = render::preview(&gpu, &pipeline, &frame, &spec, 256).unwrap();
+            for replay in [exact, restored, xmp] {
+                assert_eq!(
+                    pixels.rgba,
+                    render::preview(&gpu, &pipeline, &frame, &replay, 256)
+                        .unwrap()
+                        .rgba,
+                    "{name} curve phase {phase}"
+                );
+            }
+            if phase == 2 {
+                assert_eq!(pixels.rgba, baseline.rgba);
+            }
+            let (black, white, spread) = stats(&pixels);
+            println!("curve={name} phase={phase} black={black} white={white} spread={spread}");
+            curve_renders.push(pixels);
+        }
+        println!(
+            "curve={name} generation_edit_clear_ms={:.3}",
+            curve_start.elapsed().as_secs_f64() * 1000.0
+        );
+        if name == "DJI_FC6310.DNG" {
+            let options = export::Options {
+                format: export::Format::Png,
+                long_edge: 320,
+                ..Default::default()
+            };
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let mut renderer = render::ThumbnailRenderer::default();
+            for (file, spec) in [
+                ("curve-output.png", curve_spec),
+                ("curve-replay.png", manual(&curve_spec, &id)),
+            ] {
+                let pixels = renderer.export(&frame, &spec, 320, &stop).unwrap();
+                export::write(&directory.join(file), pixels, &options, &stop).unwrap();
+            }
+            assert_eq!(
+                std::fs::read(directory.join("curve-output.png")).unwrap(),
+                std::fs::read(directory.join("curve-replay.png")).unwrap()
+            );
+        }
         let width = baseline.width;
         let height = baseline.height;
+        let mut curve_sheet = vec![0; (width * 4 * height * 4) as usize];
+        for (index, pixels) in std::iter::once(&baseline)
+            .chain(curve_renders.iter())
+            .enumerate()
+        {
+            for y in 0..height as usize {
+                let from = y * width as usize * 4;
+                let to = (y * width as usize * 4 + index * width as usize) * 4;
+                curve_sheet[to..to + width as usize * 4]
+                    .copy_from_slice(&pixels.rgba[from..from + width as usize * 4]);
+            }
+        }
+        export::write(
+            &directory.join(format!("curve-{name}.png")),
+            library::Pixels {
+                width: width * 4,
+                height,
+                rgba: curve_sheet,
+            },
+            &export::Options {
+                format: export::Format::Png,
+                ..Default::default()
+            },
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
         let mut sheet = vec![0; (width * 7 * height * 4) as usize];
         let mut copies = vec![baseline];
         for preset in BUILT_INS {

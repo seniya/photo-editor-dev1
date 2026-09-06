@@ -179,9 +179,15 @@ impl State {
             text.push_str("\n사전 설정 출처는 이 실행에 없습니다. 아래 최종 숫자는 출처와 독립적으로 재현할 수 있습니다.\n");
         }
         if photo.spec.camera_look().is_some() {
-            text.push_str("\n카메라 색감 곡선 의존성이 있습니다. 32개 숫자만으로 중립 초기 상태에서 완전 수동 재현할 수 없습니다. 같은 곡선 기반과 아래 XMP를 보존하세요.\n");
+            text.push_str("\n카메라 곡선이 있습니다. 중립부터 정밀 값의 카메라 곡선을 켜고 아래 33점 RGB 정수와 32개 숫자를 입력해 함께 반영하세요. 입력축은 i/32, 출력은 정수/65535입니다.\n");
         } else {
             text.push_str("\n중립 초기 현상에서 ‘정밀 값’에 아래 32개 최종 숫자를 입력하고 함께 반영하세요.\n");
+        }
+        if let Some(curve) = photo.spec.camera_look() {
+            text.push_str("\n## 카메라 곡선 점\n\n| i/32 | R | G | B |\n|---|---:|---:|---:|\n");
+            for (i, [r, g, b]) in curve.samples().iter().enumerate() {
+                text.push_str(&format!("| {i}/32 | {r} | {g} | {b} |\n"));
+            }
         }
         text.push_str("\n## 최종 값\n\n");
         append_values(&mut text, &photo.spec);
@@ -382,6 +388,71 @@ mod tests {
         app.handle(Action::PresetPreview);
     }
 
+    /// 곡선 입력·취소·실패·한 번의 undo/redo·해제와 실제 저장 재개는 전체 명세를 보존한다.
+    #[test]
+    fn curve_edit_lifecycle_and_restart() {
+        let (_dir, db, mut app) = fixture();
+        let base = app.spec;
+        app.handle(Action::Precision);
+        let edit = app.presets.precision.as_mut().unwrap();
+        edit.curve.enabled = true;
+        edit.curve.values[16][0] = "33000".into();
+        let expected = edit.result().unwrap();
+        assert_eq!(app.spec, base);
+        app.handle(Action::PrecisionClose);
+        assert_eq!(app.spec, base);
+        app.handle(Action::Precision);
+        let edit = app.presets.precision.as_mut().unwrap();
+        edit.curve.enabled = true;
+        edit.curve.values[16][0] = "0".into();
+        app.handle(Action::PrecisionApply);
+        assert_eq!(app.spec, base);
+        assert!(app.presets.precision.as_ref().unwrap().error.is_some());
+        app.presets.precision.as_mut().unwrap().curve.values[16][0] = "33000".into();
+        app.handle(Action::PrecisionApply);
+        assert_eq!(app.spec, expected);
+        app.handle(Action::Undo);
+        assert_eq!(app.spec, base);
+        app.handle(Action::Redo);
+        assert_eq!(app.spec, expected);
+        app.save(crate::AfterSave::None);
+        wait(&mut app);
+        let photo = Catalog::open(&db)
+            .unwrap()
+            .load(&app.current.as_ref().unwrap().id)
+            .unwrap();
+        assert_eq!(photo.spec, expected);
+        let report = app
+            .presets
+            .report(&photo, &app.environment, &app.export_options);
+        assert!(report.contains("| 16/32 | 33000 | 32768 | 32768 |"));
+        assert_eq!(
+            photo_core::xmp::from_xmp(&photo_core::xmp::to_xmp(&photo.spec)).unwrap(),
+            expected
+        );
+        app.handle(Action::Precision);
+        app.presets.precision.as_mut().unwrap().curve.enabled = false;
+        app.handle(Action::PrecisionApply);
+        assert_eq!(app.spec, base);
+        app.handle(Action::Undo);
+        assert_eq!(app.spec, expected);
+        app.handle(Action::Redo);
+        app.save(crate::AfterSave::None);
+        wait(&mut app);
+        assert_eq!(
+            Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
+            base
+        );
+        assert_eq!(std::fs::read(photo.path).unwrap(), b"raw fixture");
+        app.handle(Action::Precision);
+        app.presets.precision.as_mut().unwrap().curve.enabled = true;
+        app.spec.set_exposure_ev(0.5);
+        let newer = app.spec;
+        app.handle(Action::PrecisionApply);
+        assert_eq!(app.spec, newer);
+        assert!(app.presets.precision.as_ref().unwrap().error.is_some());
+    }
+
     /// 후보 왕복/강도/전후 비교는 정본과 이력을 바꾸지 않으며 확정은 한 번 되돌린다.
     #[test]
     fn preview_is_transient_and_apply_is_one_undo() {
@@ -508,6 +579,10 @@ mod tests {
         let mut spec = EditSpec::neutral();
         spec.set_exposure_ev(-0.5);
         spec.set_wb(0.4, 0.2);
+        let mut curve = crate::curve_editor::CurveEditor::new(None);
+        curve.enabled = true;
+        curve.values[16][1] = "33000".into();
+        spec.set_camera_look(curve.result().unwrap());
         let second = catalog
             .initialize_state(
                 &second.id,
@@ -544,6 +619,39 @@ mod tests {
         assert!(app.status_is_error);
         assert_eq!(app.spec, first_base);
         assert_eq!(catalog.load(&second.id).unwrap().spec, later);
+    }
+
+    /// 그룹 복사의 실제 worker 저장과 일괄 취소는 대상의 장면별 곡선을 유지한다.
+    #[test]
+    fn group_batch_preserves_target_curve() {
+        let (_dir, db, mut app) = fixture();
+        app.poll_worker();
+        let mut curve = crate::curve_editor::CurveEditor::new(None);
+        curve.enabled = true;
+        app.spec.set_camera_look(curve.result().unwrap());
+        let target = app.spec;
+        let mut source = EditSpec::neutral();
+        source.set_exposure_ev(0.7);
+        app.clipboard = Some(source);
+        app.grid
+            .selected
+            .insert(app.current.as_ref().unwrap().id.clone());
+        app.handle(Action::PasteBatch);
+        wait(&mut app);
+        assert!(!app.status_is_error, "{}", app.status);
+        assert_eq!(app.spec.camera_look(), target.camera_look());
+        assert_eq!(app.spec.exposure_ev(), 0.7);
+        assert_eq!(
+            Catalog::open(&db)
+                .unwrap()
+                .load(&app.current.as_ref().unwrap().id)
+                .unwrap()
+                .spec,
+            app.spec
+        );
+        app.handle(Action::UndoBatch);
+        wait(&mut app);
+        assert_eq!(app.spec, target);
     }
 
     /// 재현 기록은 RAW 해시·정밀 값·최종 XMP를 보존하고 덮어쓰기/충돌/취소를 거부한다.

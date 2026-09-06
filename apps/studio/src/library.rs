@@ -2197,6 +2197,17 @@ mod camera_look_tests {
         assert!(result.error_after < result.error_before * 0.5);
         let mut spec = EditSpec::neutral();
         spec.set_camera_look(Some(result.look));
+        // 기존 JPEG 추정 곡선의 모든 점을 공개 정밀 입력과 v2 검토로 중립부터 복원한다.
+        let mut manual =
+            super::super::precision::Precision::new(photo.id.clone(), EditSpec::neutral());
+        manual.curve.enabled = true;
+        manual.curve.values = result.look.samples().map(|p| p.map(|v| v.to_string()));
+        assert_eq!(manual.result().unwrap(), spec);
+        let mut reviewed =
+            super::super::precision::Precision::new(photo.id.clone(), EditSpec::neutral());
+        reviewed.paste = manual.copy().unwrap();
+        reviewed.review().unwrap();
+        assert_eq!(reviewed.result().unwrap(), spec);
         let saved = catalog
             .save(&photo.id, photo.revision, &spec, &Selection::default())
             .unwrap();
