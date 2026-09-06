@@ -143,3 +143,10 @@ bundled SQLite 소스는 libsqlite3-sys에 포함된다. Windows/Linux에 같은
 
 03-C의 XML 구조/원문 범위 검증은 roxmltree 0.21.1(MIT 또는 Apache-2.0)을 사용한다.
 정확한 버전은 Cargo.lock, 고지 원문은 해당 크레이트의 LICENSE-MIT/LICENSE-APACHE를 기준으로 한다.
+
+
+03-D/E의 원본 내용 지문은 sha2 0.10.9를 사용한다. Cargo.lock에 새로 고정된 sha2,
+digest 0.10.7, crypto-common 0.1.7, block-buffer 0.10.4, cpufeatures 0.2.17,
+typenum 1.20.1은 각 Cargo.toml의 `MIT OR Apache-2.0`, generic-array 0.14.7은 `MIT`로
+확인했다. 해당 라이선스/고지 원문은 배포물 전체 고지에 함께 포함한다. 원문 근거는 로컬
+Cargo 레지스트리의 각 크레이트 LICENSE 파일이며 이 추가가 배포 검토 완료를 뜻하지 않는다.

@@ -65,7 +65,7 @@ v1 완료 시나리오: **Windows에서 한 촬영분을 가져와 선별·보�
 ### 4.1 전체 스택
 ```
 UI/창     egui + winit (현재 및 Phase 2, ADR-0011·0012)
-코어      Rust photo-core (wasm32 빌드 CI)
+코어      Rust photo-core (로컬 wasm32 빌드 검증)
 RAW       LibRaw 0.22.2 + 좁은 C ABI 심
 GPU       wgpu 27 + WGSL (Linux/Vulkan 개발, Windows/D3D12 오너 검증)
 카탈로그  로컬 SQLite (WAL) — 소량 studio 통합 구현

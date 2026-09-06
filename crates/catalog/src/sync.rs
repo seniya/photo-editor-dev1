@@ -228,6 +228,9 @@ impl Catalog {
             "SELECT x.baseline,l.byte_size,l.modified_stamp FROM xmp_sync x JOIN locations l ON l.photo_id=x.photo_id WHERE x.photo_id=?1",
             [id.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
+        if !photo.online {
+            return Err(CatalogError::SourceChanged);
+        }
         let result = source_unchanged(&photo.path, size, &stamp)
             .and_then(|_| write(&photo, baseline.as_deref()));
         let (status, message, backup) = match result {

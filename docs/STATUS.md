@@ -25,7 +25,12 @@ Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화
 촬영일·렌즈·ISO 검색까지 구현한 03-C의 Linux/Windows CI도 통과했다.
 03-D는 디스크 썸네일 LRU·합성 1만 행 질의·백그라운드 GPU 현상·전체 썸네일 준비까지 연결했다.
 03-D 3차에서 1600px 큰 프리뷰·별도 2GiB 캐시와 오래된 가시 요청 폐기를 연결했다.
-정렬 확장과 전체 Windows UI·자원 실측은 남았다.
+03-D 정렬 확장과 03-E 원본 내용 확인·재연결·XMP 충돌 선택·백업 복원 UI를 구현했다.
+카탈로그는 v3이며 v1/v2 이행 전 백업을 남긴다. Linux 전체 LibRaw 366개·기본 313개 검사와
+별도 1만 행 규모 측정을 통과했다. 14개 질의 p95 최대 47.244ms, Worker 페이지 p95
+40.764ms, 논리 썸네일 캐시 최대 25MiB였다. 실제 RAW 동시 작업의 최대 RSS 747.75MiB,
+GPU 관측 최대 276MiB를 기록했다. **Windows 전체 UI·대량 자원·복구 종합 판정은 남았다.**
+[검증](validation/library-completion.md), [Windows 실행/측정 절차](guides/library-owner-validation.md).
 2026-09-06 Windows 오너가 빌드·실행, 단일 사진 열기, 폴더 가져오기 정상 동작을 보고했다.
 폴더 가져오기는 “매우 빠르다”는 체감 평가이며 사진 수·소요 시간·캐시 상태는 미기록이다.
 기본 열기 보고는 [첫 기록](state/20260906_091033.md)에 남겼다. 이어 두 사진의 서로 다른
@@ -44,7 +49,7 @@ Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화
 새 보고의 정확한 실행 단계·커밋·PNG 비교는 미기록이다. 기본값은 기존 중립 현상이다. 제조사 프로파일 재현이나 E2c 정확도 통과가 아니다.
 [검증 근거](validation/sony-ycc-color.md). 새 기능 `70b3d8c`의 [Linux CI](https://github.com/seniya/photo-editor-dev1/actions/runs/34005233025)는
 기존 결제/한도 안내로 5잡 모두 step 실행 전 차단됐다. 기본 열기/저장 확인을 색 정확도 전체 판정으로 확대하지 않는다.
-새 기능의 Linux 전체 범위 361개·기본 피처 studio/raw 42개 검사, 양쪽 clippy/fmt,
+이전 색감 기능의 Linux 전체 범위 361개·기본 피처 studio/raw 42개 검사, 양쪽 clippy/fmt,
 core wasm32와 release 빌드를 확인했다 ([실행 범위·중단 후 재검증](state/20260906_102425.md)).
 [조사 과제](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06).
 
@@ -83,6 +88,9 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 | 편집 DB 저장·복원 | `photo-catalog`, `studio` | 전환 전 커밋·XMP 보존 병합/충돌·정상 종료 전 작업 마무리 |
 | 창에 표시하고 편집 | `apps/studio` | egui + wgpu, 우리 GPU 디바이스를 공유 |
 | PNG 내보내기 | 〃 | 전체 해상도 |
+| 라이브러리 정렬 | `photo-catalog`, `studio` | 파일명/촬영일/가져온 시간/별점, 누락 마지막·동점 고정 |
+| 원본 내용 확인·재연결 | 〃 | 지연 SHA-256 일치 후보만 연결, 편집·ID 유지 |
+| XMP 충돌 선택·카탈로그 복원 | 〃 | 이전 편집/원문 보존, 검증된 복원 사본을 새 경로에 공개 |
 | 합성 프레임으로 성능 측정 | `develop --synthetic` | RAW 파일 없이 잰다 |
 
 ### 안 된다 (알고 있는 것)
@@ -94,7 +102,7 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
 | 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | [OWNER-ACTIONS #9](OWNER-ACTIONS.md) |
-| 대량 라이브러리의 전체 성능 판정 | 1만 행 질의·디스크 캐시 구현, 실제 RAW/화면·자원 피크 실측 남음 | [roadmap_03.md](roadmaps/roadmap_03.md) |
+| 대량 라이브러리의 전체 성능 판정 | Linux 1만 행/큐·캐시·RAW 동시 작업 표본 확인. Windows 전체 화면·자원 피크 실측 남음 | [roadmap_03.md](roadmaps/roadmap_03.md) |
 | 로컬 보정 (브러시·그라디언트) | Phase 3 | |
 | 색 그레이딩, 곡선 UI | 의도적으로 미루었다 | [research-agenda.md](research/research-agenda.md) |
 
@@ -287,6 +295,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0023](adr/ADR-0023-촬영-WB-적용-상태와-캐시-무효화.md) | 촬영 WB 적용 상태 | 원래 계수 보존·재적용 방지, 현상 캐시 v2 |
 | [0024](adr/ADR-0024-선택적-카메라-색감-근사.md) | 선택적 카메라 색감 근사 | 장면별 RGB 곡선·PED2/XMP 저장, 기존 중립 현상 유지 |
 | [0025](adr/ADR-0025-CI-중단과-로컬-Linux-검증.md) | CI 전체 중단 | 필요한 검사는 현재 Linux 시스템에서 실행, Windows 오너 검증 유지 |
+| [0026](adr/ADR-0026-라이브러리-정렬과-안전한-복구.md) | 정렬·안전한 복구 | v3, 지연 내용 증거·명시적 XMP 선택·새 카탈로그 복원, 측정 범위 분리 |
 
 ADR-0008은 결번이다.
 
@@ -337,11 +346,12 @@ RAW 디코딩·카탈로그·캐시 파일·폴더 탐색·센서 썸네일 GPU 
 현상 화면 사진의 GPU 업로드·PNG 내보내기·파일 대화상자는 아직 UI 스레드에서 처리한다.
 큰 프리뷰는 라이브러리 카드에서 요청하며 저장된 보정 결과 또는 출처를 표시한 카메라 JPEG를 제공한다.
 별도 `.preview-cache.sqlite`는 2GiB LRU이고 최대 1600px다. 가시 요청과 프리뷰를 세대별로 폐기한다.
-정렬 확장과 전체 자원 피크 판정은 남았다. 이번 Linux 세션은 그래픽
-DISPLAY가 없어 실제 창의 조작·지연을 측정하지 못했다. egui 가시 행/실제 텍스처 구성과
+정렬 확장·재연결/복원 UI를 구현했고 v3 이행/복구와 Linux 자원 표본을 확인했다.
+Windows 전체 자원 피크 판정은 남았다. Linux 헤드리스 측정은 실제 창의 조작·지연과 별도다. egui 가시 행/실제 텍스처 구성과
 GPU 표시 픽셀은 헤드리스로 검증했다. Windows 빌드·실행·단일/폴더 가져오기는 오너 정상
 동작 보고를 받았으며 두 사진의 노출·별점 저장과 정상 종료 후 재실행 복원도 확인했다.
-Windows 표시 색·전체 UI 지연과 03-B 전체 시나리오 판정은 미완료다.
+Windows 표시 색·전체 UI 지연과 03-B~E 종합 시나리오 판정은 미완료다.
+[정렬/복구/측정 도구](guides/library-owner-validation.md)를 준비했으며 실제 오너 결과를 기다린다.
 E3는 기록된 Fujifilm 크롭의 오너 판정 범위로 유지한다.
 문서 역할과 현재 기준은 [문서 안내](README.md), 정합성 수정 내역은
 [점검 보고서](reviews/20260905-documentation-audit.md)를 참고한다.

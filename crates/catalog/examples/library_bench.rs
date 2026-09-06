@@ -231,6 +231,62 @@ fn run(root: &Path, rows: usize, runs: usize) -> Result<(), Box<dyn std::error::
         runs,
         &[],
     )?;
+    // 정렬 결과는 SQL과 독립적인 Rust 비교로 검증한다. 경로순 ID가 원래 입력 순서다.
+    for sort in [
+        photo_catalog::SortKey::FileName,
+        photo_catalog::SortKey::Captured,
+        photo_catalog::SortKey::Imported,
+        photo_catalog::SortKey::Rating,
+    ] {
+        for descending in [false, true] {
+            let mut indices: Vec<usize> = (0..rows).collect();
+            indices.sort_by(|&a, &b| {
+                let date_a = metadata(a).capture.and_then(|c| c.time.local);
+                let date_b = metadata(b).capture.and_then(|c| c.time.local);
+                let order = match sort {
+                    photo_catalog::SortKey::Captured => match (&date_a, &date_b) {
+                        (None, Some(_)) => return std::cmp::Ordering::Greater,
+                        (Some(_), None) => return std::cmp::Ordering::Less,
+                        _ => date_a.cmp(&date_b),
+                    },
+                    photo_catalog::SortKey::Rating => (a % 6).cmp(&(b % 6)),
+                    // 가져온 시각의 동점 처리 정확성은 sorting 통합 검사에서 별도 검증한다.
+                    _ => a.cmp(&b),
+                };
+                (if descending { order.reverse() } else { order }).then(a.cmp(&b))
+            });
+            // 실제 가져온 밀리초가 같은 인접 행은 경로순을 유지하므로 별도 값으로 대조한다.
+            if sort == photo_catalog::SortKey::Imported {
+                let connection = rusqlite::Connection::open(&db)?;
+                let mut statement =
+                    connection.prepare("SELECT imported_ms FROM photos ORDER BY file_name")?;
+                let times = statement
+                    .query_map([], |r| r.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                indices.sort_by(|&a, &b| {
+                    let order = times[a].cmp(&times[b]);
+                    (if descending { order.reverse() } else { order }).then(a.cmp(&b))
+                });
+            }
+            let expected: Vec<String> = indices.iter().map(|&i| all[i].clone()).collect();
+            measure(
+                &catalog,
+                &format!(
+                    "{} {}",
+                    sort.label(),
+                    if descending { "내림" } else { "오름" }
+                ),
+                &Filter {
+                    sort,
+                    descending,
+                    ..Default::default()
+                },
+                rows.saturating_sub(100) as u32,
+                runs,
+                &expected,
+            )?;
+        }
+    }
     Ok(())
 }
 

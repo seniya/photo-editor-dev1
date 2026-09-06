@@ -230,3 +230,78 @@ fn camera_match_result_is_scoped_and_durable() {
     assert!(restored.camera_look().is_none());
     assert_eq!(restored.exposure_ev(), 0.75);
 }
+
+/// 원본 확인·이동·재연결·백업·새 DB 복원은 작업 스레드에서 완료하고 이전 편집을 보존한다.
+#[test]
+fn worker_verification_relink_backup_and_restore_are_durable() {
+    let (dir, db, mut app) = fixture();
+    app.spec.set_exposure_ev(1.75);
+    app.save(AfterSave::Library);
+    wait_for_edit(&mut app);
+    let before = app.current.clone().unwrap();
+    app.handle(Action::VerifySources);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.grid.preparing && Instant::now() < deadline {
+        app.poll_worker();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!app.grid.preparing);
+    assert!(app.grid.preparation_error.is_none());
+    let moved = dir.path().join("이동 사진.raw");
+    std::fs::rename(&before.path, &moved).unwrap();
+    app.request(library::Command::Relink {
+        photo: before.clone(),
+        candidate: moved.clone(),
+    });
+    app.busy = true;
+    wait_for_edit(&mut app);
+    assert_eq!(
+        Catalog::open(&db).unwrap().load(&before.id).unwrap().path,
+        std::fs::canonicalize(&moved).unwrap()
+    );
+    let backup = dir.path().join("backup.sqlite");
+    app.request(library::Command::Backup(backup.clone()));
+    app.busy = true;
+    wait_for_edit(&mut app);
+    assert!(backup.exists());
+    let restored = dir.path().join("restored.sqlite");
+    app.request(library::Command::Restore {
+        source: backup,
+        destination: restored.clone(),
+    });
+    app.busy = true;
+    wait_for_edit(&mut app);
+    assert!(app.current.is_none());
+    assert!(app.photo.is_none());
+    assert!(app.grid.shown);
+    assert_eq!(
+        Catalog::open(&restored)
+            .unwrap()
+            .load(&before.id)
+            .unwrap()
+            .spec,
+        before.spec
+    );
+    app.save(AfterSave::Close);
+    wait_for_edit(&mut app);
+    assert!(app.close_ready);
+}
+
+/// 복원 사본의 명시적 경로는 RAW 인자와 독립적이며 알 수 없는 옵션을 파일로 열지 않는다.
+#[test]
+fn startup_supports_explicit_catalog_and_rejects_missing_values() {
+    let args = [
+        "--catalog",
+        "C:\\사진 DB\\restored.sqlite",
+        "D:\\사진\\a.ARW",
+    ]
+    .map(str::to_owned);
+    let (raw, catalog) = startup_arguments(args.into_iter()).unwrap();
+    assert_eq!(raw.unwrap(), PathBuf::from("D:\\사진\\a.ARW"));
+    assert_eq!(
+        catalog.unwrap(),
+        PathBuf::from("C:\\사진 DB\\restored.sqlite")
+    );
+    assert!(startup_arguments(["--catalog".into()].into_iter()).is_err());
+    assert!(startup_arguments(["--unknown".into()].into_iter()).is_err());
+}

@@ -32,7 +32,10 @@ mod background_tests;
 mod fonts;
 mod grid;
 mod library;
+mod metrics;
 mod render;
+#[cfg(test)]
+mod scale_tests;
 #[cfg(test)]
 mod session_tests;
 
@@ -68,7 +71,13 @@ const REBUILD_RATIO: f32 = 1.4;
 
 /// 창과 카탈로그 작업 스레드를 시작한다.
 fn main() -> ExitCode {
-    let initial = std::env::args().nth(1).map(PathBuf::from);
+    let (initial, catalog) = match startup_arguments(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let event_loop = match EventLoop::new() {
         Ok(el) => el,
@@ -84,6 +93,7 @@ fn main() -> ExitCode {
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = App::new(initial);
+    app.catalog_override = catalog;
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("이벤트 루프 오류: {e}");
         return ExitCode::FAILURE;
@@ -93,6 +103,28 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// 복원 사본을 명시적으로 다시 열 수 있도록 카탈로그 경로와 선택 RAW 인자를 분리한다.
+fn startup_arguments(
+    args: impl Iterator<Item = String>,
+) -> Result<(Option<PathBuf>, Option<PathBuf>), String> {
+    let mut args = args;
+    let mut initial = None;
+    let mut catalog = None;
+    while let Some(arg) = args.next() {
+        if arg == "--catalog" && catalog.is_none() {
+            catalog = Some(PathBuf::from(
+                args.next()
+                    .ok_or("--catalog 뒤에 파일 경로가 필요합니다.")?,
+            ));
+        } else if arg.starts_with("--") || initial.is_some() {
+            return Err("사용법: studio [--catalog 카탈로그.sqlite] [사진.RAW]".into());
+        } else {
+            initial = Some(PathBuf::from(arg));
+        }
+    }
+    Ok((initial, catalog))
 }
 
 /// 창과 GPU가 준비된 뒤의 상태.
@@ -107,6 +139,9 @@ struct Live {
 }
 
 struct App {
+    catalog_override: Option<PathBuf>,
+    metrics: metrics::Metrics,
+    pending_input: Option<std::time::Instant>,
     ctx: Option<GpuContext>,
     pipeline: Option<DevelopPipeline>,
     live: Option<Live>,
@@ -135,12 +170,16 @@ struct App {
     /// 사용자에게는 "버튼이 아무 일도 하지 않는 것"으로 보인다.
     status_is_error: bool,
     fatal: Option<String>,
+    xmp_review: Option<(photo_catalog::Photo, Option<Vec<u8>>)>,
 }
 
 impl App {
     /// 시작 인자는 창을 만든 뒤 비동기로 연다.
     fn new(initial: Option<PathBuf>) -> Self {
         Self {
+            catalog_override: None,
+            metrics: metrics::Metrics::from_environment(),
+            pending_input: None,
             ctx: None,
             pipeline: None,
             live: None,
@@ -166,6 +205,7 @@ impl App {
             hsl_band: 0,
             status_is_error: false,
             fatal: None,
+            xmp_review: None,
         }
     }
 
@@ -299,6 +339,26 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::Maintenance(message) => {
+                self.busy = false;
+                self.info(message);
+            }
+            library::Event::XmpReview { photo, bytes } => {
+                self.busy = false;
+                self.xmp_review = Some((photo, bytes));
+            }
+            library::Event::Restored(path) => {
+                self.busy = false;
+                self.current = None;
+                self.photo = None;
+                self.spec = EditSpec::neutral();
+                self.selection = Default::default();
+                self.grid = Default::default();
+                self.xmp_review = None;
+                self.path_input.clear();
+                self.dirty = false;
+                self.info(format!("복원한 카탈로그를 열었습니다: {}", path.display()));
+            }
             library::Event::Page {
                 offset,
                 total,
@@ -310,6 +370,7 @@ impl App {
                 }
             }
             library::Event::Preparing {
+                verifying,
                 last_error,
                 completed,
                 total,
@@ -319,7 +380,12 @@ impl App {
                 self.grid.preparing = !done;
                 self.grid.preparation_error = last_error;
                 self.grid.preparation_progress = format!(
-                    "썸네일 준비 {completed}/{total} · 실패 {failed}{}",
+                    "{} {completed}/{total} · 실패 {failed}{}",
+                    if verifying {
+                        "원본 연결 확인"
+                    } else {
+                        "썸네일 준비"
+                    },
                     if done { " · 완료/중지" } else { "" }
                 );
             }
@@ -597,6 +663,16 @@ impl ApplicationHandler for App {
 
     /// 입력·그리기·종료 요청을 처리한다. 정상 종료는 편집 커밋 응답을 기다린다.
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if matches!(
+            event,
+            WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::KeyboardInput { .. }
+                | WindowEvent::DroppedFile(_)
+        ) {
+            self.pending_input
+                .get_or_insert_with(std::time::Instant::now);
+        }
         let Some(live) = &mut self.live else { return };
 
         // egui가 먼저 본다. UI가 소비한 입력은 우리가 다시 처리하지 않는다.
@@ -707,7 +783,11 @@ impl App {
             egui_wgpu::RendererOptions::default(),
         );
 
-        let catalog_path = library::catalog_path()?;
+        let catalog_path = self
+            .catalog_override
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(library::catalog_path)?;
         println!("카탈로그   : {}", catalog_path.display());
         let repaint_window = window.clone();
         self.worker = Some(library::Worker::start(
@@ -749,6 +829,7 @@ impl App {
     /// 순서 자체도 중요하다. **UI를 먼저 구성해 이미지 영역의 크기를 알아낸 뒤** 그
     /// 크기에 맞춰 이미지를 블릿한다. 반대로 하면 패널 폭이 바뀔 때 한 프레임 어긋난다.
     fn draw(&mut self) {
+        let start = std::time::Instant::now();
         self.poll_worker();
         if self.close_requested && !self.busy {
             self.close_requested = false;
@@ -764,6 +845,23 @@ impl App {
         self.rebuild_if_window_changed();
         self.render_if_dirty();
         self.present(output);
+        let phase = if self.grid.importing {
+            "import"
+        } else if self.grid.preparing {
+            "prepare"
+        } else if self.grid.shown {
+            "library"
+        } else {
+            "develop"
+        };
+        self.metrics.record(
+            phase,
+            start.elapsed().as_secs_f64() * 1000.0,
+            self.pending_input
+                .take()
+                .map(|time| time.elapsed().as_secs_f64() * 1000.0),
+            self.grid.texture_bytes(),
+        );
     }
 
     /// UI를 구성하고 사용자 요청과 그릴 것을 함께 반환한다.
@@ -779,6 +877,7 @@ impl App {
             status,
             status_is_error,
             hsl_band,
+            xmp_review,
             grid,
             worker,
             busy,
@@ -806,10 +905,60 @@ impl App {
                 current.as_ref().and_then(|p| p.metadata.capture.as_ref()),
             );
             if grid.shown {
-                let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy);
+                let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy || xmp_review.is_some());
                 if !matches!(grid_action, Action::None) {
                     action = grid_action;
                 }
+            }
+            if let Some((photo, bytes)) = xmp_review.as_ref() {
+                egui::Window::new("XMP 충돌 검토")
+                    .collapsible(false)
+                    .show(ui_ctx, |ui| {
+                        ui.label(photo.path.display().to_string());
+                        ui.label(format!(
+                            "카탈로그: 노출 {:.2} EV · 별점 {}",
+                            photo.spec.exposure_ev(),
+                            photo.selection.rating
+                        ));
+                        let parsed = bytes.as_deref().map(photo_catalog::xmp::parse).transpose();
+                        match &parsed {
+                            Ok(Some(state)) => {
+                                ui.label(format!(
+                                    "외부 XMP: 노출 {:.2} EV · 별점 {}",
+                                    state.spec.exposure_ev(),
+                                    state.selection.rating
+                                ));
+                            }
+                            Ok(None) => {
+                                ui.label("외부 XMP가 없습니다.");
+                            }
+                            Err(error) => {
+                                ui.label(error);
+                            }
+                        }
+                        ui.label("선택 전 편집과 외부 원문은 복구 이력에 보관됩니다.");
+                        if ui
+                            .add_enabled(
+                                !*busy && parsed.is_ok(),
+                                egui::Button::new("카탈로그 편집 유지"),
+                            )
+                            .clicked()
+                        {
+                            action = Action::ResolveXmp(photo_catalog::XmpChoice::Catalog);
+                        }
+                        if ui
+                            .add_enabled(
+                                !*busy && matches!(parsed, Ok(Some(_))),
+                                egui::Button::new("외부 XMP 가져오기"),
+                            )
+                            .clicked()
+                        {
+                            action = Action::ResolveXmp(photo_catalog::XmpChoice::External);
+                        }
+                        if ui.button("닫기").clicked() {
+                            action = Action::CloseReview;
+                        }
+                    });
             }
         });
         live.egui_state
@@ -828,6 +977,70 @@ impl App {
             return;
         }
         match action {
+            Action::Backup => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("새 카탈로그 백업 파일")
+                    .set_file_name("catalog-backup.sqlite")
+                    .save_file()
+                    && self.request(library::Command::Backup(path))
+                {
+                    self.busy = true;
+                }
+            }
+            Action::Restore => {
+                if let Some(source) = rfd::FileDialog::new()
+                    .set_title("복원할 카탈로그 백업 선택")
+                    .pick_file()
+                    && let Some(destination) = rfd::FileDialog::new()
+                        .set_title("복원 사본을 새 파일에 저장")
+                        .set_file_name("catalog-restored.sqlite")
+                        .save_file()
+                    && self.request(library::Command::Restore {
+                        source,
+                        destination,
+                    })
+                {
+                    self.busy = true;
+                    self.info("백업을 검사하고 새 카탈로그로 복원합니다…".into());
+                }
+            }
+            Action::VerifySources => {
+                if self.request(library::Command::VerifySources) {
+                    self.grid.preparing = true;
+                    self.grid.preparation_progress = "원본 연결 확인 준비 중…".into();
+                }
+            }
+            Action::Relink(photo) => {
+                if let Some(candidate) = rfd::FileDialog::new()
+                    .set_title("같은 내용의 원본 파일 선택")
+                    .pick_file()
+                    && self.request(library::Command::Relink {
+                        photo: *photo,
+                        candidate,
+                    })
+                {
+                    self.busy = true;
+                    self.info("원본 내용을 대조하고 있습니다…".into());
+                }
+            }
+            Action::ReviewXmp(id) => {
+                if self.request(library::Command::ReviewXmp(id)) {
+                    self.busy = true;
+                }
+            }
+            Action::ResolveXmp(choice) => {
+                if let Some((photo, reviewed)) = self.xmp_review.clone()
+                    && self.request(library::Command::ResolveXmp {
+                        photo,
+                        reviewed,
+                        choice,
+                    })
+                {
+                    self.busy = true;
+                    self.xmp_review = None;
+                }
+            }
+            Action::CloseReview => self.xmp_review = None,
             Action::MatchCamera => {
                 if let (Some(photo), Some(opened)) = (&self.current, &self.photo) {
                     let command = library::Command::MatchCamera {
@@ -1185,6 +1398,13 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    Backup,
+    Restore,
+    VerifySources,
+    Relink(Box<photo_catalog::Photo>),
+    ReviewXmp(photo_catalog::PhotoId),
+    ResolveXmp(photo_catalog::XmpChoice),
+    CloseReview,
     MatchCamera,
     None,
     /// 파일 선택 대화상자를 연다.

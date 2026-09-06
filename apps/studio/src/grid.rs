@@ -3,7 +3,7 @@ use super::{
     Action,
     library::{PAGE_SIZE, Pixels, Worker},
 };
-use photo_catalog::{Filter, Photo, PhotoId};
+use photo_catalog::{Filter, Photo, PhotoId, SortKey};
 use std::collections::HashMap;
 
 /// 페이지 안의 썸네일만 유지한다. 최악의 RGBA8 텍스처 합계는 25 MiB다.
@@ -61,6 +61,24 @@ impl Default for Grid {
     }
 }
 impl Grid {
+    /// 논리 RGBA8 텍스처 크기만 합산한다. 드라이버·현상 버퍼의 전체 VRAM과 별개다.
+    pub fn texture_bytes(&self) -> (u64, u64) {
+        let thumbs = self
+            .textures
+            .values()
+            .filter_map(|t| t.pixels.as_ref().ok())
+            .map(|(t, _)| t.size()[0] as u64 * t.size()[1] as u64 * 4)
+            .sum();
+        let preview = self
+            .preview
+            .as_ref()
+            .and_then(|p| p.image.as_ref())
+            .and_then(|p| p.as_ref().ok())
+            .map(|(t, _)| t.size()[0] as u64 * t.size()[1] as u64 * 4)
+            .unwrap_or(0);
+        (thumbs, preview)
+    }
+
     /// 페이지 밖 자원을 즉시 해제하며 같은 페이지의 가져오기 갱신에서는 재사용한다.
     pub fn page(&mut self, offset: u32, total: u64, photos: Vec<Photo>) {
         self.offset = offset;
@@ -155,6 +173,25 @@ impl Grid {
                 ui.label("0: 제한 없음");
                 ui.add(egui::TextEdit::singleline(&mut self.query.lens).desired_width(130.0).hint_text("렌즈 이름"));
             });
+            ui.horizontal_wrapped(|ui| {
+                let previous = (self.query.sort, self.query.descending);
+                egui::ComboBox::from_id_salt("library-sort").selected_text(self.query.sort.label()).show_ui(ui, |ui| {
+                    for key in [SortKey::Path, SortKey::FileName, SortKey::Captured, SortKey::Imported, SortKey::Rating] {
+                        ui.selectable_value(&mut self.query.sort, key, key.label());
+                    }
+                });
+                ui.checkbox(&mut self.query.descending, "내림차순");
+                ui.small("미기록은 마지막 · 같은 값은 경로순");
+                if previous != (self.query.sort, self.query.descending) {
+                    action = Action::Search(self.query.clone());
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let idle = !busy && !self.importing && !self.preparing;
+                if ui.add_enabled(idle, egui::Button::new("원본 연결 확인")).on_hover_text("원본 상태와 내용을 확인해 이동 후 재연결에 사용할 기록을 만듭니다.").clicked() { action = Action::VerifySources; }
+                if ui.add_enabled(idle, egui::Button::new("카탈로그 백업…")).clicked() { action = Action::Backup; }
+                if ui.add_enabled(idle, egui::Button::new("백업 복원…")).clicked() { action = Action::Restore; }
+            });
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(!self.importing && !busy, egui::Button::new("폴더 가져오기…"))
@@ -200,7 +237,7 @@ impl Grid {
                 .id_salt("library-grid")
                 .show_rows(
                     ui,
-                    280.0,
+                    348.0,
                     self.photos.len().div_ceil(columns),
                     |ui, rows| {
                         for row in rows {
@@ -208,7 +245,7 @@ impl Grid {
                                 for photo in self.photos.iter().skip(row * columns).take(columns) {
                                     visible.push((photo.id.clone(), photo.revision));
                                     ui.allocate_ui_with_layout(
-                                        egui::vec2(190.0, 276.0),
+                                        egui::vec2(190.0, 344.0),
                                         egui::Layout::top_down(egui::Align::Center),
                                         |ui| {
                                             ui.set_max_width(190.0);
@@ -281,6 +318,11 @@ impl Grid {
                                                     let mut selection = photo.selection.clone(); selection.flag = match selection.flag { 0 => 1, 1 => -1, _ => 0 };
                                                     action = Action::Select(Box::new(library_save(photo, selection)));
                                                 }
+                                            });
+                                            if !photo.online { ui.small("원본 미연결/변경"); }
+                                            ui.horizontal(|ui| {
+                                                if ui.add_enabled(!busy && !self.importing && !self.preparing, egui::Button::new("재연결…")).clicked() { action = Action::Relink(Box::new(photo.clone())); }
+                                                if ui.add_enabled(!busy, egui::Button::new("XMP 검토")).clicked() { action = Action::ReviewXmp(photo.id.clone()); }
                                             });
                                             if matches!(photo.sync_state.as_str(), "conflict" | "failed") {
                                                 ui.small("XMP 동기화 확인 필요").on_hover_text(photo.sync_error.as_deref().unwrap_or(""));
@@ -603,6 +645,8 @@ mod tests {
     fn search_button_submits_capture_and_selection_filters() {
         let mut grid = Grid {
             query: Filter {
+                sort: SortKey::Rating,
+                descending: true,
                 date_from: "2024-02-29".into(),
                 iso_min: 400,
                 lens: "Prime".into(),

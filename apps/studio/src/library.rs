@@ -42,19 +42,53 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
-    Page { offset: u32, filter: Filter },
-    Sync { id: PhotoId, revision: i64 },
+    Backup(PathBuf),
+    Restore {
+        source: PathBuf,
+        destination: PathBuf,
+    },
+    VerifySources,
+    Relink {
+        photo: Photo,
+        candidate: PathBuf,
+    },
+    ReviewXmp(PhotoId),
+    ResolveXmp {
+        photo: Photo,
+        reviewed: Option<Vec<u8>>,
+        choice: photo_catalog::XmpChoice,
+    },
+    Page {
+        offset: u32,
+        filter: Filter,
+    },
+    Sync {
+        id: PhotoId,
+        revision: i64,
+    },
     Import(PathBuf),
     Prepare,
     Preview(ImageRequest),
-    Open { path: PathBuf, save: Option<Save> },
-    MatchCamera { photo: Photo, frame: Arc<RawFrame> },
+    Open {
+        path: PathBuf,
+        save: Option<Save>,
+    },
+    MatchCamera {
+        photo: Photo,
+        frame: Arc<RawFrame>,
+    },
     Save(Save),
     Shutdown(Option<Save>),
 }
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    Maintenance(String),
+    Restored(PathBuf),
+    XmpReview {
+        photo: Photo,
+        bytes: Option<Vec<u8>>,
+    },
     CameraMatched {
         id: PhotoId,
         revision: i64,
@@ -73,6 +107,7 @@ pub enum Event {
         last_error: Option<String>,
     },
     Preparing {
+        verifying: bool,
         last_error: Option<String>,
         completed: u64,
         total: u64,
@@ -189,7 +224,10 @@ impl Worker {
 
     /// 대기열이 차면 호출자가 입력을 유지하고 재시도 안내를 표시한다.
     pub fn request(&self, command: Command) -> Result<(), String> {
-        if matches!(command, Command::Import(_) | Command::Prepare) {
+        if matches!(
+            command,
+            Command::Import(_) | Command::Prepare | Command::VerifySources | Command::Relink { .. }
+        ) {
             self.cancel.store(false, Ordering::Relaxed);
         }
         self.commands
@@ -296,22 +334,7 @@ fn run(
     if let Some(backup) = catalog.migration_backup() {
         println!("카탈로그 이행 전 백업: {}", backup.display());
     }
-    let mut cache_path = path.as_os_str().to_os_string();
-    cache_path.push(".thumb-cache.sqlite");
-    let mut cache = match Cache::open(Path::new(&cache_path), DISK_BUDGET) {
-        Ok(cache) => Some(cache),
-        Err(error) => {
-            eprintln!("썸네일 디스크 캐시 비활성: {error}");
-            None
-        }
-    };
-    let mut preview_path = path.as_os_str().to_os_string();
-    preview_path.push(".preview-cache.sqlite");
-    let mut previews = Cache::open_preview(Path::new(&preview_path))
-        .map_err(|error| {
-            eprintln!("큰 프리뷰 캐시 비활성: {error}");
-        })
-        .ok();
+    let (mut cache, mut previews) = open_caches(&path);
     let mut renderer = super::render::ThumbnailRenderer::default();
     let mut scan: Option<Scan> = None;
     let mut preparation: Option<Preparation> = None;
@@ -331,11 +354,95 @@ fn run(
                 Command::Page { .. } => Operation::Page,
                 Command::Sync { .. } => Operation::Sync,
                 Command::Import(_) => Operation::Import,
-                Command::Prepare => Operation::Prepare,
+                Command::Prepare | Command::VerifySources => Operation::Prepare,
                 Command::Preview(_) => Operation::Page,
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::Backup(destination) => catalog
+                    .backup(&destination)
+                    .map_err(|e| e.to_string())
+                    .map(|()| {
+                        output.send(Event::Maintenance(format!(
+                            "카탈로그 백업 완료: {}",
+                            destination.display()
+                        )));
+                    }),
+                Command::Restore {
+                    source,
+                    destination,
+                } => {
+                    if scan.is_some() || preparation.is_some() {
+                        Err("진행 중인 가져오기/준비를 마친 뒤 복원하세요.".into())
+                    } else {
+                        Catalog::restore_backup(&source, &destination)
+                            .map_err(|e| e.to_string())
+                            .and_then(|restored| {
+                                catalog = restored;
+                                // 이전 카탈로그 요청과 텍스처는 새 카탈로그에 반영하지 않는다.
+                                epochs.thumbnails.fetch_add(1, Ordering::Relaxed);
+                                epochs.preview.fetch_add(1, Ordering::Relaxed);
+                                (cache, previews) = open_caches(&destination);
+                                renderer = super::render::ThumbnailRenderer::default();
+                                offset = 0;
+                                filter = Filter::default();
+                                // 복원 직후 과거 pending을 외부 XMP에 자동 기록하지 않는다.
+                                resume_sync = false;
+                                output.send(Event::Restored(destination));
+                                publish_page(&catalog, offset, &filter, output)
+                            })
+                    }
+                }
+                Command::VerifySources => {
+                    if scan.is_some() || preparation.is_some() {
+                        Err("진행 중인 작업을 마친 뒤 원본을 확인하세요.".into())
+                    } else {
+                        let mut job = Preparation::new(catalog.count().map_err(|e| e.to_string())?);
+                        job.verifying = true;
+                        output.send(job.progress(false));
+                        preparation = Some(job);
+                        Ok(())
+                    }
+                }
+                Command::Relink { photo, candidate } => {
+                    if scan.is_some() || preparation.is_some() {
+                        Err("진행 중인 작업을 마친 뒤 재연결하세요.".into())
+                    } else {
+                        catalog
+                            .relink(&photo.id, &photo.path, &candidate, || {
+                                cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                            })
+                            .map_err(|e| e.to_string())
+                            .and_then(|photo| {
+                                output.send(Event::Saved(photo));
+                                publish_page(&catalog, offset, &filter, output)
+                            })
+                    }
+                }
+                Command::ReviewXmp(id) => {
+                    catalog
+                        .load(&id)
+                        .map_err(|e| e.to_string())
+                        .and_then(|photo| {
+                            let bytes =
+                                photo_catalog::read_sidecar(&photo.path.with_extension("xmp"))?;
+                            output.send(Event::XmpReview { photo, bytes });
+                            Ok(())
+                        })
+                }
+                Command::ResolveXmp {
+                    photo,
+                    reviewed,
+                    choice,
+                } => catalog
+                    .resolve_xmp(&photo.id, photo.revision, reviewed.as_deref(), choice)
+                    .map_err(|e| e.to_string())
+                    .map(|updated| {
+                        output.send(Event::Saved(updated.clone()));
+                        if choice == photo_catalog::XmpChoice::Catalog {
+                            report_sync(&mut catalog, &updated, output);
+                        }
+                    }),
                 Command::Page {
                     offset: page,
                     filter: query,
@@ -525,19 +632,34 @@ fn run(
                 }
             }
         } else if let Some(job) = preparation.as_mut() {
-            if cancel.load(Ordering::Relaxed) || cache.is_none() {
+            if cancel.load(Ordering::Relaxed) || (!job.verifying && cache.is_none()) {
                 output.send(job.progress(true));
                 preparation = None;
                 continue;
             }
             match job.next(&catalog) {
                 Ok(Some(photo)) => {
-                    if let Err(error) =
+                    let result = if job.verifying {
+                        catalog
+                            .verify_source(&photo.id, || {
+                                cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                            })
+                            .map_err(|e| e.to_string())
+                            .and_then(|status| {
+                                if status == photo_catalog::SourceStatus::Online {
+                                    Ok(())
+                                } else {
+                                    Err(format!("원본 상태: {status:?}"))
+                                }
+                            })
+                    } else {
                         prepare_thumbnail(&mut catalog, &mut cache, &mut renderer, &photo)
-                    {
+                            .map(|_| ())
+                    };
+                    if let Err(error) = result {
                         job.failed += 1;
                         job.last_error = Some(format!("{}: {error}", photo.path.display()));
-                    } else if cache.is_none() {
+                    } else if !job.verifying && cache.is_none() {
                         job.failed += 1;
                         job.last_error =
                             Some("디스크 캐시를 사용할 수 없어 전체 준비를 중지했습니다.".into());
@@ -549,7 +671,11 @@ fn run(
                 }
                 Ok(None) => {
                     output.send(job.progress(true));
+                    let verifying = job.verifying;
                     preparation = None;
+                    if verifying {
+                        publish_page(&catalog, offset, &filter, output)?;
+                    }
                 }
                 Err(error) => {
                     output.send(Event::Error {
@@ -566,6 +692,21 @@ fn run(
         }
     }
     Ok(())
+}
+
+/// 카탈로그별 파생 캐시를 분리하며 실패해도 정본 작업은 계속한다.
+fn open_caches(path: &Path) -> (Option<Cache>, Option<Cache>) {
+    let mut thumb = path.as_os_str().to_os_string();
+    thumb.push(".thumb-cache.sqlite");
+    let mut preview = path.as_os_str().to_os_string();
+    preview.push(".preview-cache.sqlite");
+    let cache = Cache::open(Path::new(&thumb), DISK_BUDGET)
+        .map_err(|e| eprintln!("썸네일 캐시 비활성: {e}"))
+        .ok();
+    let previews = Cache::open_preview(Path::new(&preview))
+        .map_err(|e| eprintln!("큰 프리뷰 캐시 비활성: {e}"))
+        .ok();
+    (cache, previews)
 }
 
 /// 목록 조회는 파일 접근을 수반하지 않으며 한 페이지로 제한된다.
@@ -1011,6 +1152,7 @@ fn shrink_rgb_to(
 
 /// 전체 사진의 ID도 100개씩 읽는다. 캐시 준비 중 사진 목록·센서 프레임을 전량 상주시킬 수 없다.
 struct Preparation {
+    verifying: bool,
     ids: VecDeque<PhotoId>,
     offset: u32,
     completed: u64,
@@ -1022,6 +1164,7 @@ impl Preparation {
     /// 시작 시점의 수는 진행 표시용이며 처리 대상은 안정 경로 순서의 페이지다.
     fn new(total: u64) -> Self {
         Self {
+            verifying: false,
             ids: VecDeque::new(),
             offset: 0,
             completed: 0,
@@ -1050,6 +1193,7 @@ impl Preparation {
     /// 완료/취소와 성공/실패 수를 구별할 수 있는 작은 진행 이벤트다.
     fn progress(&self, done: bool) -> Event {
         Event::Preparing {
+            verifying: self.verifying,
             last_error: self.last_error.clone(),
             completed: self.completed,
             total: self.total,

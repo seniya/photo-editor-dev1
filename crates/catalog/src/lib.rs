@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 pub mod cache;
 mod codec;
+mod recovery;
+pub use recovery::{SourceStatus, XmpChoice};
 mod sync;
 pub mod xmp;
 pub use sync::{RAW_EXTENSIONS, SyncReport, SyncStatus, read_sidecar};
@@ -108,9 +110,48 @@ pub struct Selection {
     pub label: String,
 }
 
+/// 질의 정렬 키. 입력 문자열을 SQL에 삽입하지 않는다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortKey {
+    #[default]
+    Path,
+    FileName,
+    Captured,
+    Imported,
+    Rating,
+}
+
+impl SortKey {
+    /// UI와 측정 로그가 공유하는 정렬 이름이다.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Path => "경로",
+            Self::FileName => "파일명",
+            Self::Captured => "촬영일",
+            Self::Imported => "가져온 시간",
+            Self::Rating => "별점",
+        }
+    }
+
+    /// 누락 값은 방향과 무관하게 마지막, 동점은 경로·ID 오름차순이다.
+    fn order(self, descending: bool) -> String {
+        let column = match self {
+            Self::Path => "l.path",
+            Self::FileName => "p.file_name",
+            Self::Captured => "p.shot_local",
+            Self::Imported => "p.imported_ms",
+            Self::Rating => "s.rating",
+        };
+        let direction = if descending { "DESC" } else { "ASC" };
+        format!("{column} IS NULL ASC,{column} {direction},l.path ASC,p.id ASC")
+    }
+}
+
 /// 소량 라이브러리 검색 조건. 문자열 검색은 파일명·경로·카메라·라벨에 적용한다.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
+    pub sort: SortKey,
+    pub descending: bool,
     pub text: String,
     pub rating_min: u8,
     pub flag: Option<i8>,
@@ -161,7 +202,7 @@ pub struct Catalog {
 }
 
 const APPLICATION_ID: i64 = 1346913329;
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
     s.rating,s.flag,s.label,l.online,x.state,x.last_error,
     p.capture_read,p.iso,p.exposure_seconds,p.aperture,p.focal_length_mm,p.lens,p.shot_original,p.offset_original,p.capture_flags,p.capture_errors FROM photos p
@@ -169,7 +210,7 @@ const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.
     JOIN selections s ON s.photo_id=p.id JOIN xmp_sync x ON x.photo_id=p.id";
 
 impl Catalog {
-    /// DB를 열거나 v2로 초기화한다. v1은 백업 후 이행하며 알 수 없는 DB는 변경하지 않는다.
+    /// DB를 열거나 최신 스키마로 초기화한다. 이전 버전은 백업 후 이행한다.
     pub fn open(path: &Path) -> Result<Self> {
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_millis(250))?;
@@ -179,7 +220,7 @@ impl Catalog {
         let tables: i64 =
             connection.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
         let empty = application == 0 && version == 0 && tables == 0;
-        if !empty && (application != APPLICATION_ID || !matches!(version, 1 | SCHEMA_VERSION)) {
+        if !empty && (application != APPLICATION_ID || !matches!(version, 1 | 2 | SCHEMA_VERSION)) {
             return Err(CatalogError::UnsupportedDatabase);
         }
         connection.pragma_update(None, "foreign_keys", "ON")?;
@@ -195,13 +236,14 @@ impl Catalog {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(include_str!("schema.sql"))?;
             tx.execute_batch(include_str!("migrations/0002_capture.sql"))?;
+            migrate_sort(&tx)?;
             tx.commit()?;
         }
         let mut catalog = Self {
             connection,
             migration_backup: None,
         };
-        if !empty && version == 1 {
+        if !empty && version < SCHEMA_VERSION {
             let suffix: String =
                 catalog
                     .connection
@@ -210,7 +252,9 @@ impl Catalog {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            let backup = parent.join(format!(".photo-catalog-before-v2-{suffix}.sqlite"));
+            let backup = parent.join(format!(
+                ".photo-catalog-before-v{SCHEMA_VERSION}-{suffix}.sqlite"
+            ));
             catalog.backup(&backup)?;
             let tx = catalog
                 .connection
@@ -218,6 +262,9 @@ impl Catalog {
             let current: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
             if current == 1 {
                 tx.execute_batch(include_str!("migrations/0002_capture.sql"))?;
+            }
+            if matches!(current, 1 | 2) {
+                migrate_sort(&tx)?;
             } else if current != SCHEMA_VERSION {
                 return Err(CatalogError::UnsupportedDatabase);
             }
@@ -252,23 +299,23 @@ impl Catalog {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let found: Option<(String, i64, String)> = tx
+        let found: Option<(String, i64, String, bool)> = tx
             .query_row(
-                "SELECT photo_id,byte_size,modified_stamp FROM locations WHERE path=?1",
+                "SELECT photo_id,byte_size,modified_stamp,online FROM locations WHERE path=?1",
                 [path_text],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         let id = match found {
-            Some((id, old_size, old_stamp)) => {
-                if size != old_size || modified_stamp != old_stamp {
+            Some((id, old_size, old_stamp, online)) => {
+                if !online || size != old_size || modified_stamp != old_stamp {
                     return Err(CatalogError::SourceChanged);
                 }
                 id
             }
             None => {
                 let id: String =
-                    tx.query_row("INSERT INTO photos DEFAULT VALUES RETURNING id", [], |r| {
+                    tx.query_row("INSERT INTO photos(imported_ms) VALUES(CAST(unixepoch('subsec') * 1000 AS INTEGER)) RETURNING id", [], |r| {
                         r.get(0)
                     })?;
                 tx.execute(
@@ -285,13 +332,14 @@ impl Catalog {
             }
         };
         tx.execute(
-            "UPDATE photos SET make=?2,model=?3,width=?4,height=?5 WHERE id=?1",
+            "UPDATE photos SET make=?2,model=?3,width=?4,height=?5,file_name=?6 WHERE id=?1",
             params![
                 id,
                 metadata.make,
                 metadata.model,
                 metadata.width,
-                metadata.height
+                metadata.height,
+                path.file_name().and_then(|name| name.to_str())
             ],
         )?;
         let capture = metadata.capture.clone().unwrap_or_default();
@@ -460,7 +508,8 @@ impl Catalog {
             params![filter.rating_min, filter.flag, filter.label, filter.text, filter.date_from, filter.date_to, filter.iso_min, filter.iso_max, filter.lens], |row| row.get(0))?;
         let photos = {
             let mut statement = tx.prepare(&format!(
-                "{PHOTO_QUERY}{clause} ORDER BY l.path,p.id LIMIT ?10 OFFSET ?11"
+                "{PHOTO_QUERY}{clause} ORDER BY {} LIMIT ?10 OFFSET ?11",
+                filter.sort.order(filter.descending)
             ))?;
             let rows = statement.query_map(
                 params![
@@ -523,6 +572,28 @@ impl Catalog {
             .map_err(|e| CatalogError::Io(e.error))?;
         Ok(())
     }
+}
+
+/// 과거 가져온 시간은 NULL로 남기며 파일명은 저장된 경로에서만 추출한다.
+fn migrate_sort(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    tx.execute_batch(include_str!("migrations/0003_sort.sql"))?;
+    let rows = {
+        let mut statement = tx.prepare("SELECT photo_id,path FROM locations")?;
+        statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for (id, path) in rows {
+        // 다른 OS에서 만든 백업도 Windows와 Unix 경로 구분자를 모두 해석한다.
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+        tx.execute(
+            "UPDATE photos SET file_name=?2 WHERE id=?1",
+            params![id, name],
+        )?;
+    }
+    Ok(())
 }
 
 /// 파생 촬영시각과 유한한 측정 값만 DB 검색 열에 저장한다.
