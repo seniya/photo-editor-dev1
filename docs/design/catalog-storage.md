@@ -40,7 +40,10 @@ DB 스키마는 application_id와 user_version으로 구분한다. 빈 DB는 v2�
 기초 v1 스키마는 `crates/catalog/src/schema.sql`, v2 촬영정보 확장은 `crates/catalog/src/migrations/0002_capture.sql`이다.
 미수집과 미보고를 구분하고 촬영 현지 시각·원문 오프셋·ISO·렌즈 등을 저장한다. 날짜 범위는 UTC 환산 없이 카메라 현지 날짜로 검색한다.
 
-편집 payload는 PED1 헤더 + 25개 f32 little-endian 값이다. XMP 소수점 6자리와 별개로
+기존 편집 payload는 PED1 헤더 + 25개 f32 little-endian 값(104바이트)이다. 카메라 색감
+곡선을 선택한 편집만 PED2 헤더 + 같은 25개 f32 + 99개 u16 곡선 값(302바이트)을 쓴다.
+두 버전을 읽고 곡선 해제 시 PED1으로 저장한다. SQL 스키마 이행은 없으며 PED2를 모르는
+구버전은 해당 편집을 읽지 못한다 ([ADR-0024](../adr/ADR-0024-선택적-카메라-색감-근사.md)). XMP 소수점 6자리와 별개로
 기존 편집 비트를 정확히 보존한다. 길이·버전·유한성·범위를 검사하고 잘못된 값은 오류로
 알린다. 중립 편집으로 대체하지 않는다. 필드 추가는 새 payload 버전과 이행 테스트가 필요하다.
 

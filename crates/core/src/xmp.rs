@@ -117,6 +117,19 @@ pub fn to_xmp(spec: &EditSpec) -> String {
     let hsl = hsl_elements(spec);
     let black_point = format!("{:.6}", spec.black_point());
     let white_point = format!("{:.6}", spec.white_point());
+    let camera_look = spec
+        .camera_look()
+        .map(|look| {
+            let values = look
+                .samples()
+                .iter()
+                .flatten()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("   <{NS_PREFIX}:CameraLookV1>{values}</{NS_PREFIX}:CameraLookV1>\n")
+        })
+        .unwrap_or_default();
 
     format!(
         r#"<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
@@ -146,7 +159,7 @@ pub fn to_xmp(spec: &EditSpec) -> String {
    <!-- 색상 밴드별 조절. 값은 `색상회전 채도 휘도` 세 수다. 색상 회전은 회전 수이며
         1.0이 한 바퀴다. Adobe의 HSL 태그는 밴드 구성과 단위가 다르므로 그쪽에는
         기록하지 않는다 — §2.1의 원칙을 따른다. -->
-{hsl}
+{camera_look}{hsl}
   </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>
@@ -190,6 +203,23 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
 
     let mut spec = EditSpec::neutral();
     let mut found = false;
+    let look_name = format!("{NS_PREFIX}:CameraLookV1");
+    if let Some(raw) = find_property(text, &look_name) {
+        let values: Result<Vec<u16>, _> = raw.split_whitespace().map(str::parse).collect();
+        let look = values
+            .ok()
+            .filter(|v| v.len() == crate::camera_look::LOOK_POINTS * 3)
+            .and_then(|v| {
+                crate::camera_look::CameraLook::new(std::array::from_fn(|i| {
+                    [v[i * 3], v[i * 3 + 1], v[i * 3 + 2]]
+                }))
+            });
+        spec.set_camera_look(Some(look.ok_or(XmpError::InvalidValue {
+            property: look_name,
+            value: raw,
+        })?));
+        found = true;
+    }
 
     // 노출: 우리 속성을 우선하고 없으면 Adobe 속성을 쓴다.
     let exposure_name = format!("{NS_PREFIX}:ExposureEv");

@@ -402,6 +402,30 @@ impl App {
                     self.finish_save(after);
                 }
             }
+            library::Event::CameraMatched {
+                id,
+                revision,
+                result,
+            } => {
+                if self
+                    .current
+                    .as_ref()
+                    .is_some_and(|p| p.id == id && p.revision == revision)
+                {
+                    self.busy = false;
+                    match result {
+                        Ok(estimate) => {
+                            self.spec.set_camera_look(Some(estimate.look));
+                            self.dirty = true;
+                            self.info(
+                                "카메라 색감에 가깝게 맞췄습니다. ‘중립 RAW’로 되돌릴 수 있습니다."
+                                    .into(),
+                            );
+                        }
+                        Err(error) => self.fail(error),
+                    }
+                }
+            }
             library::Event::Opened { photo, frame } => {
                 let width = self.image_target_width();
                 let result = match (&self.ctx, &self.pipeline) {
@@ -804,6 +828,18 @@ impl App {
             return;
         }
         match action {
+            Action::MatchCamera => {
+                if let (Some(photo), Some(opened)) = (&self.current, &self.photo) {
+                    let command = library::Command::MatchCamera {
+                        photo: photo.clone(),
+                        frame: opened.frame.clone(),
+                    };
+                    if self.request(command) {
+                        self.busy = true;
+                        self.info("카메라 색감을 비교하고 있습니다.".into());
+                    }
+                }
+            }
             Action::Sync => {
                 if self.pending_edit().is_some() {
                     self.save(AfterSave::None);
@@ -1149,6 +1185,7 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    MatchCamera,
     None,
     /// 파일 선택 대화상자를 연다.
     Browse,
@@ -1241,12 +1278,35 @@ fn ui(
                     }
 
                     ui.separator();
-                    if photo.is_none() || !developing {
+                    if photo.is_none() || !developing || busy {
                         ui.disable();
                     }
                     ui.label(egui::RichText::new("보정").strong());
 
                     let mut changed = selection_ui(ui, selection);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("카메라 색감 맞추기"))
+                            .clicked()
+                        {
+                            action = Action::MatchCamera;
+                        }
+                        if ui
+                            .add_enabled(
+                                !busy && spec.camera_look().is_some(),
+                                egui::Button::new("중립 RAW"),
+                            )
+                            .clicked()
+                        {
+                            spec.set_camera_look(None);
+                            changed = true;
+                        }
+                    });
+                    ui.small(if spec.camera_look().is_some() {
+                        "카메라 색감 근사 적용 중 · 원본 RAW로 현상합니다."
+                    } else {
+                        "카메라 프리뷰의 밝기·색감을 참고해 보정할 수 있습니다."
+                    });
                     let mut exposure = spec.exposure_ev();
                     if ui
                         .add(

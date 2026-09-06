@@ -81,6 +81,8 @@ pub const HEADROOM_MAX: f32 = 4.0;
 /// 파이프라인 파라미터로 변환한다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EditSpec {
+    /// 선택한 카메라 참조 곡선. 없음은 기존 중립 현상이다.
+    camera_look: Option<crate::camera_look::CameraLook>,
     /// 노출 보정량 (EV, exposure value). 0.0이 원본 그대로를 뜻한다.
     exposure_ev: f32,
     /// 톤 곡선의 로그 공간 기울기. 1.0에서 곡선이 항등이다 (ADR-0007 D2).
@@ -123,6 +125,7 @@ impl EditSpec {
     /// 임포트 직후의 사진이 갖는 초기 상태이며, `Default`와 동일한 값을 돌려준다.
     pub fn neutral() -> Self {
         Self {
+            camera_look: None,
             exposure_ev: 0.0,
             contrast: CONTRAST_NEUTRAL,
             shadows: 0.0,
@@ -279,7 +282,8 @@ impl EditSpec {
     /// 참이면 렌더링 계층이 보정 단계를 건너뛸 수 있어, 임포트 직후 그리드를 그릴 때
     /// 불필요한 연산을 피할 수 있다.
     pub fn is_neutral(&self) -> bool {
-        self.exposure_ev == 0.0
+        self.camera_look.is_none()
+            && self.exposure_ev == 0.0
             && self.contrast == CONTRAST_NEUTRAL
             && self.shadows == 0.0
             && self.highlights == 0.0
@@ -287,6 +291,16 @@ impl EditSpec {
             && self.hsl.iter().flatten().all(|v| *v == 0.0)
             && self.black_point == 0.0
             && self.white_point == 1.0
+    }
+
+    /// 장면별 카메라 색감 근사 곡선을 반환한다.
+    pub fn camera_look(&self) -> Option<crate::camera_look::CameraLook> {
+        self.camera_look
+    }
+
+    /// 다른 사용자 보정값을 유지하며 카메라 색감만 선택하거나 해제한다.
+    pub fn set_camera_look(&mut self, look: Option<crate::camera_look::CameraLook>) {
+        self.camera_look = look;
     }
 }
 

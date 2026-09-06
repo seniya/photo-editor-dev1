@@ -241,6 +241,7 @@ fn exposure_doubles_linear_value() {
             ctx,
             &f,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -260,6 +261,7 @@ fn exposure_doubles_linear_value() {
             ctx,
             &f,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 1.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -507,6 +509,7 @@ fn scale_produces_decimated_output() {
             ctx,
             &f,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -568,6 +571,7 @@ fn reused_targets_reflect_parameter_changes() {
     };
 
     let params = DevelopParams {
+        camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,
         shadows: 0.0,
@@ -644,6 +648,7 @@ fn batched_tiles_match_individual_rendering() {
         },
     ];
     let params = DevelopParams {
+        camera_look: None,
         exposure_ev: 0.3,
         contrast: 1.0,
         shadows: 0.0,
@@ -712,6 +717,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
             ctx,
             &f,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -733,6 +739,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
                 ctx,
                 &f,
                 DevelopParams {
+                    camera_look: None,
                     exposure_ev: 0.0,
                     contrast: bad,
                     shadows: 0.0,
@@ -789,6 +796,7 @@ fn contrast_preserves_neutrality() {
                     ctx,
                     &f,
                     DevelopParams {
+                        camera_look: None,
                         exposure_ev: 0.0,
                         contrast,
                         shadows: 0.0,
@@ -849,6 +857,7 @@ fn contrast_preserves_tonal_order() {
                     ctx,
                     &f,
                     DevelopParams {
+                        camera_look: None,
                         exposure_ev: 0.0,
                         contrast,
                         shadows: 0.0,
@@ -907,6 +916,7 @@ fn white_stays_white_across_contrast() {
                 ctx,
                 &f,
                 DevelopParams {
+                    camera_look: None,
                     exposure_ev: 0.0,
                     contrast,
                     shadows: 0.0,
@@ -969,6 +979,7 @@ fn highlight_desaturates_instead_of_shifting_hue() {
                 ctx,
                 &f,
                 DevelopParams {
+                    camera_look: None,
                     exposure_ev: ev,
                     contrast: 1.0,
                     shadows: 0.0,
@@ -1038,6 +1049,7 @@ fn directional_demosaic_reconstructs_one_dimensional_pattern() {
             ctx,
             &f,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -1119,6 +1131,7 @@ fn chroma_does_not_bleed_across_color_edge() {
             ctx,
             &f,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -1200,6 +1213,7 @@ fn separated_channels_pass_through_without_demosaic() {
             ctx,
             &f,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -1270,6 +1284,7 @@ fn region_adjustments_never_invert_tonal_order() {
                         ctx,
                         &f,
                         DevelopParams {
+                            camera_look: None,
                             exposure_ev: 0.0,
                             contrast: 1.0,
                             shadows,
@@ -1330,6 +1345,7 @@ fn region_adjustments_preserve_black_and_white() {
                         ctx,
                         &f,
                         DevelopParams {
+                            camera_look: None,
                             exposure_ev: 0.0,
                             contrast: 1.0,
                             shadows,
@@ -1388,6 +1404,7 @@ fn region_adjustments_preserve_neutrality() {
                     ctx,
                     &f,
                     DevelopParams {
+                        camera_look: None,
                         exposure_ev: 0.0,
                         contrast: 1.0,
                         shadows,
@@ -1445,6 +1462,7 @@ fn shadow_lift_affects_dark_tones_more() {
                 ctx,
                 &f,
                 DevelopParams {
+                    camera_look: None,
                     exposure_ev: 0.0,
                     contrast: 1.0,
                     shadows,
@@ -1537,6 +1555,7 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
             ctx,
             &f,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -1636,6 +1655,7 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
             ctx,
             &frame,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -1828,6 +1848,7 @@ fn xtrans_reconstructs_one_dimensional_pattern() {
             ctx,
             &frame,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -1887,6 +1908,7 @@ fn xtrans_uniform_sensor_stays_neutral() {
             ctx,
             &frame,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -1951,6 +1973,7 @@ fn xtrans_nyquist_pattern_collapses_toward_neutral() {
             ctx,
             &frame,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -2032,6 +2055,7 @@ fn neutral_headroom_changes_nothing() {
         height: h,
     };
     let base = DevelopParams {
+        camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,
         shadows: 0.0,
@@ -2092,6 +2116,7 @@ fn headroom_preserves_channel_ratios() {
         height: h,
     };
     let params = |headroom: f32| DevelopParams {
+        camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,
         shadows: 0.0,
@@ -2173,6 +2198,7 @@ fn headroom_never_inverts_tonal_order() {
                 ctx,
                 &frame,
                 DevelopParams {
+                    camera_look: None,
                     exposure_ev: 0.0,
                     contrast: 1.0,
                     shadows: 0.0,
@@ -2268,6 +2294,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
             ctx,
             &frame,
             DevelopParams {
+                camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -2299,6 +2326,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                 ctx,
                 &frame,
                 DevelopParams {
+                    camera_look: None,
                     exposure_ev: 0.0,
                     contrast,
                     shadows,
@@ -2931,4 +2959,81 @@ fn applied_white_balance_avoids_color_cast_on_gpu() {
             }
         }
     }
+}
+
+/// RGB 곡선은 CPU 정의와 일치하고 XMP 복원/끄기 뒤에도 같은 픽셀을 만든다.
+#[test]
+fn camera_look_gpu_matches_cpu_and_restores_neutral() {
+    use photo_core::{camera_look::CameraLook, edit::EditSpec, xmp};
+    let Some(ctx) = context() else {
+        return;
+    };
+    let pipeline = pipeline(ctx);
+    let mut meta = test_metadata(32, 16, BlackLevel::uniform(0, [0; 4]), 65535);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    let data: Vec<u16> = (0..32 * 16)
+        .flat_map(|i| {
+            let v = ((i % 32) * 1600 + 1000) as u16;
+            [v, v, v]
+        })
+        .collect();
+    let frame = RawFrame::new_interleaved(meta, data, 32 * 3, 3).unwrap();
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 16,
+    };
+    let look = CameraLook::new(std::array::from_fn(|i| {
+        std::array::from_fn(|c| {
+            ((i as f32 / 32.0).powf(0.75 + c as f32 * 0.1) * 65535.0).round() as u16
+        })
+    }))
+    .unwrap();
+    let mut spec = EditSpec::neutral();
+    spec.set_camera_look(Some(look));
+    let neutral = pipeline
+        .render_tile(ctx, &frame, DevelopParams::default(), tile)
+        .unwrap();
+    let params = DevelopParams {
+        camera_look: Some(look),
+        ..DevelopParams::default()
+    };
+    let output = pipeline.render_tile(ctx, &frame, params, tile).unwrap();
+    for (a, b) in neutral
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(output.as_chunks::<4>().0)
+    {
+        for c in 0..3 {
+            let expected = (look.map(f32::from(a[c]) / 255.0, c) * 255.0).round();
+            assert!(
+                (f32::from(b[c]) - expected).abs() <= 2.0,
+                "{a:?} -> {b:?}, expected {expected}"
+            );
+        }
+    }
+    let restored = xmp::from_xmp(&xmp::to_xmp(&spec)).unwrap();
+    assert_eq!(
+        output,
+        pipeline
+            .render_tile(
+                ctx,
+                &frame,
+                DevelopParams {
+                    camera_look: restored.camera_look(),
+                    ..DevelopParams::default()
+                },
+                tile
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        neutral,
+        pipeline
+            .render_tile(ctx, &frame, DevelopParams::default(), tile)
+            .unwrap()
+    );
 }

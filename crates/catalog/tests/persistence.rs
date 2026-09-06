@@ -590,3 +590,23 @@ fn invalid_capture_does_not_replace_existing_metadata() {
     );
     assert!(catalog.load(&photo.id).unwrap().metadata.capture.is_none());
 }
+
+/// 카메라 곡선이 포함된 새 payload도 WAL 백업과 새 연결에서 비트 그대로 복원한다.
+#[test]
+fn camera_curve_survives_backup_restore() {
+    let (dir, _db, raw, mut catalog) = fixture();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    let mut spec = edited();
+    let look = photo_core::camera_look::CameraLook::new(std::array::from_fn(|i| {
+        [((i as f32 / 32.0).sqrt() * 65535.0).round() as u16; 3]
+    }))
+    .unwrap();
+    spec.set_camera_look(Some(look));
+    catalog
+        .save(&photo.id, photo.revision, &spec, &Selection::default())
+        .unwrap();
+    let backup = dir.path().join("look-backup.sqlite");
+    catalog.backup(&backup).unwrap();
+    let restored = Catalog::open(&backup).unwrap().load(&photo.id).unwrap();
+    assert_eq!(restored.spec, spec);
+}

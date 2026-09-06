@@ -37,8 +37,10 @@ Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화
 기본·실제 LibRaw/Vulkan 검사와 원본 PNG 비교를 확인했다. 2026-09-06 Windows 오너가
 편집 화면의 보랏빛 해소를 확인했다. 다만 Sony에서만 썸네일보다 어둡고 회색이 낀 듯한
 현상이 남는다고 보고했다. Linux에서 자동 밝기를 끈 LibRaw 기준 출력과 자체 출력은
-거의 일치했지만 카메라 JPEG와 밝기·색감 차이는 남는다. 기본 현상 품질은 미해결이며,
-Windows PNG 결과는 아직 보고되지 않았다.
+거의 일치했지만 카메라 JPEG와 밝기·색감 차이는 남는다. 후속으로 선택적 **카메라 색감
+맞추기**를 구현했다. Sony 표본의 미사용 영역 RGB MAE가 32.198→10.128로 줄었고
+저장/복원·전체 PNG를 Linux에서 확인했다. 기본값은 기존 중립 현상이며 Windows에서
+새 기능의 외관 확인은 남았다. 제조사 프로파일 재현이나 E2c 정확도 통과가 아니다.
 [검증 근거](validation/sony-ycc-color.md). 수정 코드 `de1b26b`의 [Linux CI](https://github.com/seniya/photo-editor-dev1/actions/runs/34001847456)는
 기존 결제/한도 안내로 5잡 모두 step 실행 전 차단됐다. 기본 열기/저장 확인을 색 정확도 전체 판정으로 확대하지 않는다.
 [조사 과제](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06).
@@ -66,6 +68,7 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 | X-Trans 전용 데모자이킹 | `develop.wgsl` | 경계 폭 1.35px. 육안 판정 통과(E3) |
 | 비CFA 입력 (linear DNG, Foveon) | `develop.wgsl` | 데모자이킹을 건너뛰는 별도 경로 |
 | 노출·대비·섀도·하이라이트 | `photo-core::edit` | 모두 중립값에서 항등 |
+| 선택적 카메라 색감 맞추기 | `studio`, `photo-core::camera_look` | JPEG 참조의 장면별 곡선을 RAW에 적용. DB/XMP·화면·PNG 공통, Windows 확인 전 |
 | 레벨 (블랙/화이트 포인트) | 〃 | |
 | HSL 6밴드 | 〃 | 색상·채도·명도 |
 | 하이라이트 여유 | 〃 | 화이트 레벨을 넘는 밝기를 담는다 |
@@ -82,7 +85,7 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 
 | 못 하는 것 | 원인 | 다룬 곳 |
 |---|---|---|
-| Sony α7 IV의 썸네일 대비 어둡고 탁한 기본 현상 | 보랏빛 해소는 Windows 오너 확인. 자동 밝기 없는 LibRaw와 일치하나 카메라 JPEG와 톤·색감 차이는 미해결 | [연구 과제 §17](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06) |
+| Sony α7 IV 기본 현상의 카메라 색감 재현 | 선택적 근사 기능으로 Linux 표본 개선. 기본 자동 적용·제조사 처리 재현·Windows 새 기능 판정은 남음 | [검증](validation/sony-ycc-color.md) |
 | Nikon Z8/Z9 **High Efficiency** 센서 현상 | 코퍼스 Z8 HE는 메타·JPEG 프리뷰만 가능, 센서 디코딩 불가 | [camera-matrix §3.1](validation/camera-matrix.md), [OWNER-ACTIONS #7](OWNER-ACTIONS.md) |
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
@@ -150,7 +153,7 @@ CPU→GPU 전송 전체가 사라졌다는 뜻은 아니다.
 ### 2.3 현상 파이프라인 단계 순서
 
 ```
-블랙 레벨 → 화이트밸런스 → 데모자이킹 → 카메라→sRGB 행렬
+블랙 레벨 → 화이트밸런스 → 데모자이킹 → 카메라→sRGB 행렬 → 선택적 카메라 색감 곡선
   → 노출 → 레벨 → 톤 곡선 → HSL → 하이라이트 여유 → 색역 맞춤 → 감마
 ```
 
@@ -278,6 +281,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0021](adr/ADR-0021-큰-프리뷰-캐시와-가시-요청-폐기.md) | 큰 프리뷰·요청 폐기 | 1600px·별도 2GiB LRU, 작업 전후 세대 검사 |
 | [0022](adr/ADR-0022-Windows-CI-중단과-오너-PC-검증.md) | Windows CI 중단 | Linux CI 유지, Windows는 오너 PC에서 검증 |
 | [0023](adr/ADR-0023-촬영-WB-적용-상태와-캐시-무효화.md) | 촬영 WB 적용 상태 | 원래 계수 보존·재적용 방지, 현상 캐시 v2 |
+| [0024](adr/ADR-0024-선택적-카메라-색감-근사.md) | 선택적 카메라 색감 근사 | 장면별 RGB 곡선·PED2/XMP 저장, 기존 중립 현상 유지 |
 
 ADR-0008은 결번이다.
 

@@ -48,12 +48,18 @@ pub enum Command {
     Prepare,
     Preview(ImageRequest),
     Open { path: PathBuf, save: Option<Save> },
+    MatchCamera { photo: Photo, frame: Arc<RawFrame> },
     Save(Save),
     Shutdown(Option<Save>),
 }
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    CameraMatched {
+        id: PhotoId,
+        revision: i64,
+        result: Result<photo_core::camera_look::LookEstimate, String>,
+    },
     Page {
         filter: Filter,
         offset: u32,
@@ -114,6 +120,8 @@ pub enum Operation {
 
 /// 작업 스레드 내부의 JPEG/캐시/센서 중간 결과. 센서는 UI에 보내기 전에 현상한다.
 #[cfg_attr(not(feature = "libraw"), allow(dead_code))]
+// 작업 스레드 내부의 최대 312바이트 값이다. 고정점 곡선 때문에 사진마다 heap을 할당하지 않는다.
+#[allow(clippy::large_enum_variant)]
 pub enum Thumb {
     Camera(Pixels),
     Cached(CachedImage),
@@ -411,6 +419,15 @@ fn run(
                     Ok(())
                 }
                 Command::Open { path, save } => open(&mut catalog, &path, save, output),
+                Command::MatchCamera { photo, frame } => {
+                    let result = match_camera(&mut catalog, &mut renderer, &photo, frame);
+                    output.send(Event::CameraMatched {
+                        id: photo.id,
+                        revision: photo.revision,
+                        result,
+                    });
+                    Ok(())
+                }
             };
             match result {
                 Err(error) => {
@@ -624,6 +641,86 @@ fn open(
     validate_source(catalog, &photo)?;
     output.send(Event::Opened { photo, frame });
     Ok(())
+}
+
+/// 중립 센서 출력과 카메라 JPEG를 비교한다. 선택 요청에만 실행하며 정본 편집은 바꾸지 않는다.
+fn match_camera(
+    catalog: &mut Catalog,
+    renderer: &mut super::render::ThumbnailRenderer,
+    photo: &Photo,
+    frame: Arc<RawFrame>,
+) -> Result<photo_core::camera_look::LookEstimate, String> {
+    validate_source(catalog, photo)?;
+    let live = catalog.load(&photo.id).map_err(|e| e.to_string())?;
+    if live.revision != photo.revision {
+        return Err("편집이 바뀌었습니다. 사진을 다시 열어 주세요.".into());
+    }
+    let camera = match image(&photo.path, None, 512)? {
+        Thumb::Camera(pixels) => pixels,
+        _ => return Err("이 사진에서 사용할 수 있는 카메라 JPEG를 찾지 못했습니다.".into()),
+    };
+    let source = renderer.finish_sized(
+        Thumb::Sensor {
+            frame,
+            spec: EditSpec::neutral(),
+        },
+        512,
+    )?;
+    let a = source.width as f32 / source.height as f32;
+    let b = camera.width as f32 / camera.height as f32;
+    if (a / b - 1.0).abs() > 0.02 {
+        return Err("카메라 JPEG와 RAW의 구도가 달라 색감을 맞추지 않았습니다.".into());
+    }
+    let height = ((128.0 / a).round() as usize).clamp(16, 512);
+    let source = look_samples(source.width, source.height, &source.rgba, 128, height)?;
+    let reference = look_samples(camera.width, camera.height, &camera.rgba, 128, height)?;
+    let result = photo_core::camera_look::estimate(&source, &reference, 128)
+        .ok_or("안정적인 색감 보정을 찾지 못했습니다. 기존 보정은 유지합니다.")?;
+    validate_source(catalog, photo)?;
+    Ok(result)
+}
+
+/// 방향 적용 RGBA8를 같은 격자로 면적 평균한다. 작은 위치·해상도 차이의 영향을 줄인다.
+fn look_samples(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    out_w: usize,
+    out_h: usize,
+) -> Result<Vec<[u8; 3]>, String> {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0
+        || h == 0
+        || out_w == 0
+        || out_h == 0
+        || out_w * out_h > 65536
+        || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(rgba.len())
+    {
+        return Err("색감 비교 이미지의 크기가 잘못되었습니다.".into());
+    }
+    let mut result = Vec::with_capacity(out_w * out_h);
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let (x0, y0) = (x * w / out_w, y * h / out_h);
+            let (x1, y1) = (
+                ((x + 1) * w / out_w).max(x0 + 1).min(w),
+                ((y + 1) * h / out_h).max(y0 + 1).min(h),
+            );
+            let mut sum = [0u64; 3];
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    for c in 0..3 {
+                        sum[c] += u64::from(rgba[(sy * w + sx) * 4 + c]);
+                    }
+                }
+            }
+            let count = ((x1 - x0) * (y1 - y0)) as u64;
+            result.push(std::array::from_fn(|c| {
+                ((sum[c] + count / 2) / count) as u8
+            }));
+        }
+    }
+    Ok(result)
 }
 
 /// 센서 디코딩·GPU 현상·디스크 기록을 한 작업 스레드에서 끝내고 작은 픽셀만 반환한다.
@@ -1581,5 +1678,86 @@ mod tests {
             Event::Stopped
         ));
         assert!(Catalog::open(&db).unwrap().load(&photo.id).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod camera_look_tests {
+    use super::*;
+
+    /// 평균 축소의 모서리와 잘못된 입력 처리를 고정한다.
+    #[test]
+    fn sampling_averages_pixels_and_checks_layout() {
+        let rgba = [
+            0, 20, 40, 255, 100, 120, 140, 255, 200, 220, 240, 255, 100, 120, 140, 255,
+        ];
+        assert_eq!(
+            look_samples(2, 2, &rgba, 1, 1).unwrap(),
+            vec![[100, 120, 140]]
+        );
+        assert!(look_samples(2, 2, &rgba[..4], 1, 1).is_err());
+        assert!(look_samples(0, 0, &[], 1, 1).is_err());
+    }
+
+    /// 오너 Sony 표본에서 미사용 블록의 차이가 줄고 전체 PNG까지 같은 저장 곡선을 사용한다.
+    #[cfg(feature = "libraw")]
+    #[test]
+    fn sony_camera_look_matches_and_exports() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/test-raw/Sony_A4_owner_sample.ARW");
+        if !source.is_file() {
+            eprintln!("SKIP: 비공개 Sony 오너 표본 없음");
+            return;
+        }
+        let Some(ctx) = photo_gpu::GpuContext::for_tests() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sony.ARW");
+        fs::copy(source, &path).unwrap();
+        let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        let photo = catalog.register(&path, &PhotoMetadata::default()).unwrap();
+        let frame = Arc::new(super::super::decode(&path).unwrap());
+        let mut renderer = super::super::render::ThumbnailRenderer::default();
+        let result = match_camera(&mut catalog, &mut renderer, &photo, frame.clone()).unwrap();
+        eprintln!(
+            "Sony camera look validation MAE: {:.3} -> {:.3}",
+            result.error_before, result.error_after
+        );
+        assert!(result.error_after < result.error_before * 0.5);
+        let mut spec = EditSpec::neutral();
+        spec.set_camera_look(Some(result.look));
+        let saved = catalog
+            .save(&photo.id, photo.revision, &spec, &Selection::default())
+            .unwrap();
+        let restored = catalog.load(&photo.id).unwrap();
+        assert_eq!(restored.spec, spec);
+        let merged = photo_catalog::xmp::merge(None, &spec, &Selection::default()).unwrap();
+        assert_eq!(photo_catalog::xmp::parse(&merged).unwrap().spec, spec);
+        let image = renderer
+            .finish(Thumb::Sensor {
+                frame: frame.clone(),
+                spec: restored.spec,
+            })
+            .unwrap();
+        assert!(!image.camera);
+        let pipeline = photo_gpu::DevelopPipeline::new(&ctx);
+        let opened =
+            super::super::render::OpenPhoto::build(&ctx, &pipeline, path, frame, 1600).unwrap();
+        let dest = std::env::var_os("PHOTO_LOOK_ARTIFACT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir.path().join("look.png"));
+        fs::write(
+            dest.with_extension("xmp"),
+            photo_core::xmp::to_xmp(&restored.spec),
+        )
+        .unwrap();
+        let dimensions =
+            super::super::render::export_png(&ctx, &pipeline, &opened, &restored.spec, &dest)
+                .unwrap();
+        assert_eq!(dimensions, (4624, 3080));
+        assert!(fs::metadata(dest).unwrap().len() > 10000);
+        // 처리 버전과 별개로 편집 revision이 증가해 기존 JPEG 캐시를 재사용하지 않는다.
+        assert!(saved > photo.revision);
     }
 }

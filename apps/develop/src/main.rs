@@ -983,6 +983,7 @@ fn main() -> ExitCode {
     }
 
     let params = DevelopParams {
+        camera_look: spec.camera_look(),
         exposure_ev: spec.exposure_ev(),
         contrast: spec.contrast(),
         shadows: spec.shadows(),

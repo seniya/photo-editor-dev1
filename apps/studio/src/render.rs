@@ -83,6 +83,7 @@ impl OpenPhoto {
     /// 편집 명세를 파이프라인 파라미터로 옮긴다.
     pub fn params(&self, spec: &EditSpec) -> DevelopParams {
         DevelopParams {
+            camera_look: spec.camera_look(),
             exposure_ev: spec.exposure_ev(),
             contrast: spec.contrast(),
             shadows: spec.shadows(),
@@ -123,6 +124,7 @@ pub fn export_png(
     dest: &Path,
 ) -> Result<(u32, u32), String> {
     let params = DevelopParams {
+        camera_look: spec.camera_look(),
         exposure_ev: spec.exposure_ev(),
         contrast: spec.contrast(),
         shadows: spec.shadows(),
@@ -258,6 +260,7 @@ pub fn preview(
 ) -> Result<super::library::Pixels, String> {
     if ![
         super::library::THUMB_EDGE,
+        512,
         photo_catalog::cache::PREVIEW_EDGE,
     ]
     .contains(&edge)
@@ -268,6 +271,7 @@ pub fn preview(
     let scale = area.width.max(area.height).div_ceil(edge).max(1);
     let params = DevelopParams {
         scale,
+        camera_look: spec.camera_look(),
         exposure_ev: spec.exposure_ev(),
         contrast: spec.contrast(),
         shadows: spec.shadows(),

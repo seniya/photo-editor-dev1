@@ -105,14 +105,17 @@ struct Params {
     // 입력의 어느 밝기를 검정과 흰색으로 볼지. (0, 1)이면 항등이다.
     black_point: f32,
     white_point: f32,
+    // Rust 유니폼의 기존 패딩 첫 슬롯을 사용한다.
+    look_active: u32,
 
     // 색상 밴드별 조절. `xyz`가 각각 색상 회전(회전 수) · 채도 · 휘도이고 `w`는 정렬용
     // 여백이다. 유니폼 배열의 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4다.
     //
-    // **구조체 끝에 둔다.** 배열의 정렬 때문에 앞에 두면 그 앞뒤로 패딩이 생기고,
+    // **배열들을 스칼라 뒤에 둔다.** 배열의 정렬 때문에 앞에 두면 그 앞뒤로 패딩이 생기고,
     // Rust 쪽 `#[repr(C)]`는 최대 정렬이 4라 같은 패딩을 자동으로 넣어 주지 않는다.
     // 끝에 두면 패딩 위치가 한 곳(`_pad3`)으로 모여 맞추기 쉽다.
     hsl: array<vec4<f32>, 6>,
+    camera_look: array<vec4<f32>, 33>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -1237,6 +1240,22 @@ fn linear_to_srgb(c: f32) -> f32 {
     return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
 }
 
+/// sRGB 축의 저장 곡선을 적용한 뒤 선형 작업 공간으로 되돌린다. HDR 범위는 보존한다.
+fn camera_look_channel(value: f32, channel: u32) -> f32 {
+    if value <= 0.0 || value >= 1.0 { return value; }
+    let pos = clamp(linear_to_srgb(value) * 32.0, 0.0, 32.0);
+    let index = min(u32(pos), 31u);
+    let a = params.camera_look[index];
+    let b = params.camera_look[index + 1u];
+    // D3D12에서도 벡터 동적 인덱싱을 피한다.
+    let va = select(select(a.x, a.y, channel == 1u), a.z, channel == 2u);
+    let vb = select(select(b.x, b.y, channel == 1u), b.z, channel == 2u);
+    let encoded = mix(va, vb, pos - f32(index));
+    if encoded <= 0.04045 { return encoded / 12.92; }
+    return pow((encoded + 0.055) / 1.055, 2.4);
+}
+
+/// 한 출력 픽셀의 센서 현상과 사용자 보정을 수행한다.
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= params.tile_size.x || gid.y >= params.tile_size.y {
@@ -1280,6 +1299,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         dot(params.matrix_g, src),
         dot(params.matrix_b, src),
     );
+
+    // 선택한 외관 곡선은 사용자 보정 앞에 적용한다. 끔이면 기존 산술을 그대로 유지한다.
+    if params.look_active != 0u {
+        srgb_linear = vec3<f32>(
+            camera_look_channel(srgb_linear.r, 0u),
+            camera_look_channel(srgb_linear.g, 1u),
+            camera_look_channel(srgb_linear.b, 2u),
+        );
+    }
 
     // 노출 보정. EV는 2의 거듭제곱이므로 선형 공간에서 곱셈이다.
     srgb_linear = srgb_linear * exp2(params.exposure_ev);

@@ -184,3 +184,49 @@ fn selection_controls_handle_real_pointer_input() {
     }
     assert_eq!(selection.flag, 1);
 }
+
+/// 오래된 결과는 현재 보정을 바꾸지 않으며 선택 곡선은 저장/재열기와 해제를 거친다.
+#[test]
+fn camera_match_result_is_scoped_and_durable() {
+    use photo_core::camera_look::{CameraLook, LookEstimate};
+    let (_dir, db, mut app) = fixture();
+    let photo = app.current.clone().unwrap();
+    let look = CameraLook::new(std::array::from_fn(|i| {
+        [((i as f32 / 32.0).sqrt() * 65535.0).round() as u16; 3]
+    }))
+    .unwrap();
+    let estimate = LookEstimate {
+        look,
+        error_before: 30.0,
+        error_after: 4.0,
+    };
+    app.spec.set_exposure_ev(0.75);
+    app.busy = true;
+    app.receive(library::Event::CameraMatched {
+        id: photo.id.clone(),
+        revision: photo.revision + 1,
+        result: Ok(estimate),
+    });
+    assert!(app.busy);
+    assert!(app.spec.camera_look().is_none());
+    app.receive(library::Event::CameraMatched {
+        id: photo.id.clone(),
+        revision: photo.revision,
+        result: Ok(estimate),
+    });
+    assert!(!app.busy);
+    assert_eq!(app.spec.exposure_ev(), 0.75);
+    assert_eq!(app.spec.camera_look(), Some(look));
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    assert_eq!(
+        Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
+        app.spec
+    );
+    app.spec.set_camera_look(None);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    let restored = Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec;
+    assert!(restored.camera_look().is_none());
+    assert_eq!(restored.exposure_ev(), 0.75);
+}

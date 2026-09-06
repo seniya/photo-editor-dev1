@@ -8,7 +8,8 @@ const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const X: &str = "adobe:ns:meta/";
-const EDIT_NAMES: [&str; 13] = [
+const EDIT_NAMES: [&str; 14] = [
+    "CameraLookV1",
     "ExposureEv",
     "ContrastSlope",
     "Shadows",
@@ -188,7 +189,13 @@ fn read_state(parsed: &Parsed<'_>) -> Result<State, String> {
                 .is_some_and(|name| EDIT_NAMES.contains(&name))
         {
             let components: Vec<_> = value.split_whitespace().collect();
-            let expected = if key.starts_with("pdev:Hsl") { 3 } else { 1 };
+            let expected = if key == "pdev:CameraLookV1" {
+                99
+            } else if key.starts_with("pdev:Hsl") {
+                3
+            } else {
+                1
+            };
             if components.len() != expected
                 || components
                     .iter()
@@ -530,5 +537,32 @@ mod tests {
             )
             .is_err()
         );
+    }
+    /// 외부 태그를 보존하며 곡선을 추가·해제하고 중복 없이 반복 동기화한다.
+    #[test]
+    fn camera_curve_merge_removal_preserves_foreign_properties() {
+        let input = external(
+            "<edit:FutureSetting>keep</edit:FutureSetting>",
+            "dc:rights='owner'",
+        );
+        let look = photo_core::camera_look::CameraLook::new(std::array::from_fn(|i| {
+            [((i as f32 / 32.0).sqrt() * 65535.0).round() as u16; 3]
+        }))
+        .unwrap();
+        let mut spec = EditSpec::neutral();
+        spec.set_camera_look(Some(look));
+        let merged = merge(Some(input.as_bytes()), &spec, &Selection::default()).unwrap();
+        assert_eq!(parse(&merged).unwrap().spec, spec);
+        assert_eq!(
+            merge(Some(&merged), &spec, &Selection::default()).unwrap(),
+            merged
+        );
+        spec.set_camera_look(None);
+        let removed = merge(Some(&merged), &spec, &Selection::default()).unwrap();
+        let text = String::from_utf8(removed.clone()).unwrap();
+        assert!(text.contains("FutureSetting>keep"));
+        assert!(text.contains("dc:rights='owner'"));
+        assert!(!text.contains("CameraLookV1"));
+        assert!(parse(&removed).unwrap().spec.camera_look().is_none());
     }
 }

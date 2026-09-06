@@ -193,6 +193,7 @@ fn run() -> Result<(), String> {
                 &ctx,
                 &f,
                 DevelopParams {
+                    camera_look: None,
                     exposure_ev,
                     contrast,
                     shadows: 0.0,

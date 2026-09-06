@@ -54,6 +54,8 @@ const HALO: u32 = 4;
 /// 이 구조체만 갱신해 다시 실행한다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DevelopParams {
+    /// 선택적 카메라 프리뷰 근사 곡선. 사용자 노출·톤 앞에 적용한다.
+    pub camera_look: Option<photo_core::camera_look::CameraLook>,
     /// 노출 보정 (EV).
     pub exposure_ev: f32,
     /// 톤 곡선의 로그 공간 기울기.
@@ -118,6 +120,7 @@ impl Default for DevelopParams {
     /// 보정 없이 원본 해상도로 처리한다.
     fn default() -> Self {
         Self {
+            camera_look: None,
             exposure_ev: 0.0,
             contrast: 1.0,
             shadows: 0.0,
@@ -273,24 +276,20 @@ struct ShaderParams {
     black_point: f32,
     /// 입력의 어느 밝기를 흰색으로 볼지 (선형). 1이 중립이다.
     white_point: f32,
-    /// `hsl` 배열을 16바이트 경계로 밀어 주는 여백.
-    ///
-    /// 여기까지가 196바이트다. WGSL의 `array<vec4<f32>, 6>`은 16바이트 정렬을
-    /// 요구하므로 배열이 208에서 시작해야 한다. Rust의 `#[repr(C)]`는 최대 정렬이
-    /// 4라 이 패딩을 자동으로 넣어 주지 않으므로 직접 적는다 — 없으면 셰이더가
-    /// 어긋난 곳을 읽고 **오류 없이 색이 틀어진다.**
-    _pad3: [u32; 3],
+    /// 기존 패딩 첫 슬롯을 사용하는 카메라 색감 곡선 활성화 플래그.
+    look_active: u32,
+    /// 200바이트의 스칼라/벡터 부분을 hsl의 208바이트 시작 위치에 맞춘다.
+    _pad3: [u32; 2],
     /// 색상 밴드별 (색상 회전, 채도, 휘도, 여백).
     ///
     /// 유니폼 배열의 원소는 16바이트 경계에 놓여야 하므로 `[f32; 3]`이 아니라 4다.
     hsl: [[f32; 4]; 6],
+    // WGSL과 같은 16바이트 배열 원소 정렬이다.
+    camera_look: [[f32; 4]; photo_core::camera_look::LOOK_POINTS],
     // WGSL 유니폼 구조체는 전체 크기가 16바이트의 배수여야 한다. Rust의
     // `#[repr(C)]`는 최대 정렬이 4라 그렇게 맞춰 주지 않으므로 직접 채운다.
     //
-    // `contrast`·`channels`가 원래 패딩에서 8바이트를 가져갔고, `shadows`·`highlights`가
-    // 8바이트를 더 쓴다. 그래서 전체 크기가 176 → 192바이트로 한 블록 늘어난다.
-    // `highlight_headroom`과 `hsl_active`가 남은 패딩 8바이트를 모두 가져갔고,
-    // `hsl`이 96바이트를 더한다. 192 + 96 = 288로 16의 배수다.
+    // 스칼라/벡터 및 패딩 208 + HSL 96 + 카메라 곡선 528 = 832바이트다.
     _pad2: [u32; 0],
 }
 
@@ -534,8 +533,21 @@ fn build_shader_params(
         hsl_active: u32::from(params.hsl_is_active()),
         black_point: params.effective_black_point(),
         white_point: params.effective_white_point(),
-        _pad3: [0; 3],
+        look_active: u32::from(params.camera_look.is_some()),
+        _pad3: [0; 2],
         hsl: params.hsl_rows(),
+        camera_look: std::array::from_fn(|i| match params.camera_look {
+            Some(look) => {
+                let p = look.samples()[i];
+                [
+                    f32::from(p[0]) / 65535.0,
+                    f32::from(p[1]) / 65535.0,
+                    f32::from(p[2]) / 65535.0,
+                    0.0,
+                ]
+            }
+            None => [0.0; 4],
+        }),
         _pad2: [],
     }
 }
@@ -1324,10 +1336,10 @@ mod tests {
     fn shader_params_layout_is_aligned() {
         let size = size_of::<ShaderParams>();
         assert_eq!(size % 16, 0, "유니폼 구조체는 16바이트 배수여야 한다");
-        // 스칼라·벡터 부분이 208바이트, 색상 밴드 배열(vec4 × 6)이 96바이트다.
+        // 스칼라·벡터 208바이트, HSL 96바이트, 카메라 곡선(vec4 × 33) 528바이트다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 304,
+            size, 832,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }
