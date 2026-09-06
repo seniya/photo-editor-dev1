@@ -41,7 +41,7 @@ Windows 실제 패키지/설치·실기·외부 고지/법률/지원 정책 판�
 DJI 1600 출력 관측 RSS 454.54→389.07MiB·GPU 139→25MiB, 실제 RAW 8회 저장/출력/재시작은
 4.848초·최대 RSS 446.68MiB·관측 GPU 25MiB였다. 합성/실제 및 논리 예산/프로세스 RSS를 구분한다.
 전체 폭 라이브러리·오른쪽 접이식 보정·하단 사진 이동·고정 저장/출력·공통 컨트롤/상태를 제공한다.
-최신 전체 검사는 LibRaw 410개/기본 354개·두 clippy/fmt/wasm/release 통과이며 후속 썸네일 출처 표시의
+07 완료 당시 전체 검사는 LibRaw 410개/기본 354개·두 clippy/fmt/wasm/release 통과이며 후속 썸네일 출처 표시의
 관련 7검사·clippy·화면도 확인했다. [07 검증·전후 화면](validation/large-export-ui.md),
 [Windows 안내](guides/workspace-large-export.md). Windows O7 실기는 #15로 별도 대기다.
 [로드맵 08](roadmaps/roadmap_08.md)의 08-A~F 개발·Linux 검증을 마쳤다.
@@ -54,10 +54,17 @@ DJI 1600 출력 관측 RSS 454.54→389.07MiB·GPU 139→25MiB, 실제 RAW 8회 
 작은 창의 출력 실행/취소 버튼도 고정하고 실제 입력·화면을 확인했다.
 [08 검증·화면](validation/workspace-resume.md), [저장 결정](adr/ADR-0034-작업-공간-재개와-명시적-출력-재사용.md),
 [Windows 안내](guides/workspace-resume.md). Windows O8은 오너 #16 대기다.
-[로드맵 09](roadmaps/roadmap_09.md)의 기본 제공 사전 설정·정밀 재현을 개발·검증 중이다.
-6개 후보·고정 기준 미리보기/강도·정밀 값·일괄 적용·원본 해시를 포함한 재현 기록을 연결했다.
-정밀 재현에서 발견한 XMP 소수점 반올림 손실을 수정했다. Linux 통합 LibRaw 442/기본 380과
-두 clippy/fmt/wasm·13종 실제 RAW 정밀 재현은 통과했으며 최적화 빌드·최종 정리를 진행한다.
+[로드맵 09](roadmaps/roadmap_09.md)의 09-A~F 개발·Linux 검증을 마쳤다. 기본 제공 6개·
+고정 기준 미리보기/강도·한 번의 적용/undo·32개 정밀 값·페이지 일괄 적용을 제공한다.
+저장한 최종 값은 정의 ID와 독립적이며 새 재현 기록에 RAW 해시·정밀 숫자·전체 XMP·환경을 담는다.
+XMP의 6자리 반올림 손실도 해결했다. 현재 통합 검사는 LibRaw 442/기본 380과 두 clippy/fmt/wasm/release
+통과다. 실제 13종×6개 후보의 수동/XMP 픽셀은 같고 기존 Nikon HE는 거부한다. release 표본은
+14.73초·최대 RSS 590.24MiB, DJI 120회 타깃 재사용의 현상 p95 1.377ms다. 창 전체 지연은 아니다.
+작은 창·DPI별 Linux 캡처와 실제 포인터/클리핑도 확인했다.
+[09 검증·화면](validation/presets.md), [적용·재현 결정](adr/ADR-0035-기본-사전-설정과-정밀-재현.md),
+[Windows 안내](guides/presets.md). Windows O9는 #17 대기다. CameraLook 기반과 기존 HSL의 작은
+흑백 잔색 한계를 명시하며 다른 엔진/드라이버의 픽셀 일치를 보장하지 않는다.
+다음은 [로드맵 10](roadmaps/roadmap_10.md)의 사전 설정 탐색·정밀 재현 작업 개선 계획(미착수)이다.
 편집 payload는 PED1/PED2를 읽고 WB/구도는 PED3로 저장한다. 현재 DB는 v4이며 이행 전 백업을 남긴다.
 [ADR-0028](adr/ADR-0028-기본-편집과-출력-계약.md). Windows 신규 기능의 실기 판정은 별도 대기다.
 개발 진행과 오너 검증을 분리한다 ([ADR-0027](adr/ADR-0027-개발-로드맵과-오너-검증-분리.md)).
