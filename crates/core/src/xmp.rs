@@ -106,12 +106,12 @@ pub fn sidecar_name(image_name: &str) -> String {
 /// 출력은 사람이 읽을 수 있는 형태로 정렬한다. 사이드카는 사용자가 열어 볼 수 있는
 /// 파일이고, 진단할 때 눈으로 확인하는 것이 중요하기 때문이다.
 pub fn to_xmp(spec: &EditSpec) -> String {
-    // 소수점 자릿수를 고정한다. `{}`로 쓰면 `1` 과 `1.0`이 섞여 파일 비교가 어렵다.
-    let exposure = format!("{:.6}", spec.exposure_ev());
-    let contrast = format!("{:.6}", spec.contrast());
-    let shadows = format!("{:.6}", spec.shadows());
-    let highlights = format!("{:.6}", spec.highlights());
-    let headroom = format!("{:.6}", spec.highlight_headroom());
+    // 기존 여섯 자리 표현을 유지하되 실제 f32를 손실시키는 경우 왕복 가능한 숫자를 쓴다.
+    let exposure = exact(spec.exposure_ev());
+    let contrast = exact(spec.contrast());
+    let shadows = exact(spec.shadows());
+    let highlights = exact(spec.highlights());
+    let headroom = exact(spec.highlight_headroom());
     // 색상 밴드는 한 줄에 하나씩, 밴드 이름을 태그에 넣는다. 사람이 열어 볼 수 있는
     // 파일이므로 `Hsl0`보다 `HslRed`가 낫다.
     let mut hsl = hsl_elements(spec);
@@ -126,8 +126,8 @@ pub fn to_xmp(spec: &EditSpec) -> String {
             "   <{NS_PREFIX}:AdjustmentsV1>{values}</{NS_PREFIX}:AdjustmentsV1>\n"
         ));
     }
-    let black_point = format!("{:.6}", spec.black_point());
-    let white_point = format!("{:.6}", spec.white_point());
+    let black_point = exact(spec.black_point());
+    let white_point = exact(spec.white_point());
     let camera_look = spec
         .camera_look()
         .map(|look| {
@@ -179,6 +179,19 @@ pub fn to_xmp(spec: &EditSpec) -> String {
     )
 }
 
+/// 기존 읽기 쉬운 표현이 값을 바꾸는 경우에만 f32의 정확한 최단 왕복 문자열을 쓴다.
+fn exact(value: f32) -> String {
+    let fixed = format!("{value:.6}");
+    if fixed
+        .parse::<f32>()
+        .is_ok_and(|v| v.to_bits() == value.to_bits())
+    {
+        fixed
+    } else {
+        value.to_string()
+    }
+}
+
 /// 색상 밴드 여섯 줄을 만든다.
 ///
 /// 밴드 이름을 태그에 넣는 이유는 사이드카가 **사람이 열어 볼 수 있는 파일**이기
@@ -188,8 +201,10 @@ fn hsl_elements(spec: &EditSpec) -> String {
     let mut out = String::new();
     for (name, v) in HSL_BAND_TAGS.iter().zip(&bands) {
         out.push_str(&format!(
-            "   <{NS_PREFIX}:Hsl{name}>{:.6} {:.6} {:.6}</{NS_PREFIX}:Hsl{name}>\n",
-            v[0], v[1], v[2]
+            "   <{NS_PREFIX}:Hsl{name}>{} {} {}</{NS_PREFIX}:Hsl{name}>\n",
+            exact(v[0]),
+            exact(v[1]),
+            exact(v[2])
         ));
     }
     // 마지막 줄바꿈은 템플릿이 넣는다.

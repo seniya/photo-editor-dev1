@@ -42,6 +42,11 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    Reproduction {
+        photo: Photo,
+        destination: PathBuf,
+        report: String,
+    },
     PlanExport {
         generation: u64,
         photos: Vec<Photo>,
@@ -452,6 +457,19 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::Reproduction {
+                    photo,
+                    destination,
+                    report,
+                } => {
+                    save_reproduction(&mut catalog, &photo, &destination, &report, stop).map(|()| {
+                        output.send(Event::Maintenance(format!(
+                            "재현 기록 저장: {}",
+                            destination.display()
+                        )));
+                    })
+                }
+
                 Command::PlanExport {
                     generation,
                     photos,
@@ -2212,4 +2230,30 @@ mod camera_look_tests {
         // 처리 버전과 별개로 편집 revision이 증가해 기존 JPEG 캐시를 재사용하지 않는다.
         assert!(saved > photo.revision);
     }
+}
+
+/// 저장 revision·원본 해시를 확인한 기록만 새 파일에 원자 공개한다.
+pub(crate) fn save_reproduction(
+    catalog: &mut Catalog,
+    photo: &Photo,
+    destination: &Path,
+    report: &str,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let check = |catalog: &Catalog| -> Result<(), String> {
+        let current = catalog.load(&photo.id).map_err(|e| e.to_string())?;
+        if current.revision != photo.revision
+            || current.path != photo.path
+            || current.spec != photo.spec
+        {
+            return Err("기록 준비 중 사진 또는 보정이 바뀌었습니다. 다시 저장하세요.".into());
+        }
+        Ok(())
+    };
+    check(catalog)?;
+    let hash = catalog
+        .verified_source_hash(&photo.id, || stop.load(Ordering::Relaxed))
+        .map_err(|e| e.to_string())?;
+    check(catalog)?;
+    super::diagnostics::save(destination, &format!("원본 SHA-256: {hash}\n\n{report}"))
 }

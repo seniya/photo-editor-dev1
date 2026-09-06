@@ -121,6 +121,23 @@ impl Catalog {
         Ok(SourceStatus::Online)
     }
 
+    /// 현재 원본 전체를 검증한 뒤 독립 재현 기록에 사용할 SHA-256을 반환한다.
+    pub fn verified_source_hash(
+        &mut self,
+        id: &PhotoId,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<String> {
+        if self.verify_source(id, cancelled)? != SourceStatus::Online {
+            return Err(CatalogError::SourceChanged);
+        }
+        let (path, expected, hash) = self.identity(id)?;
+        if stamp(&path)? != expected {
+            return Err(CatalogError::SourceChanged);
+        }
+        let hash = hash.ok_or(CatalogError::SourceChanged)?;
+        Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
     /// 저장된 내용 해시가 같은 후보만 연결한다. 편집·선별·ID는 유지하고 XMP는 검토 대기한다.
     pub fn relink(
         &mut self,

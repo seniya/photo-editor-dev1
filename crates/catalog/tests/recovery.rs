@@ -213,3 +213,31 @@ fn resolves_reviewed_xmp_and_keeps_recovery_history() {
         .unwrap();
     assert_eq!(first_rating, 4);
 }
+
+/// 재현용 해시는 전체 원본 확인 후 반환하며 재시작·취소·동일 크기 변조를 구분한다.
+#[test]
+fn verified_hash_matches_source_and_refuses_mutation() {
+    use sha2::{Digest, Sha256};
+    let (_dir, db, mut catalog, photo) = fixture();
+    let expected = format!("{:x}", Sha256::digest(std::fs::read(&photo.path).unwrap()));
+    assert!(catalog.verified_source_hash(&photo.id, || true).is_err());
+    assert_eq!(
+        catalog.verified_source_hash(&photo.id, || false).unwrap(),
+        expected
+    );
+    drop(catalog);
+    let mut catalog = Catalog::open(&db).unwrap();
+    assert_eq!(
+        catalog.verified_source_hash(&photo.id, || false).unwrap(),
+        expected
+    );
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&photo.path)
+        .unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    std::fs::write(&photo.path, b"changed raw bytes!").unwrap();
+    file.set_modified(modified).unwrap();
+    assert!(catalog.verified_source_hash(&photo.id, || false).is_err());
+    assert_eq!(catalog.load(&photo.id).unwrap().spec, photo.spec);
+}

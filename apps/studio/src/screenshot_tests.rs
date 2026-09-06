@@ -175,9 +175,26 @@ fn capture_workspaces() {
         (800, 600, 1.5),
         (800, 600, 2.0),
     ] {
-        for workspace in ["library", "develop", "export"] {
+        for workspace in ["library", "develop", "export", "presets", "precision"] {
             if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name != workspace) {
                 continue;
+            }
+            let candidate = photo_core::preset::BUILT_INS[3].apply(&spec, 65).unwrap();
+            let shown = if workspace == "presets" {
+                candidate
+            } else {
+                spec
+            };
+            let pixels = render::preview(&gpu, &pipeline, &frame, &shown, 1600).unwrap();
+            let mut preset_state = presets::State::default();
+            if workspace == "presets" {
+                preset_state.open(photos[0].id.clone(), spec);
+                let draft = preset_state.draft.as_mut().unwrap();
+                draft.choice = Some(3);
+                draft.strength = 65;
+            }
+            if workspace == "precision" {
+                preset_state.precision(photos[0].id.clone(), candidate);
             }
             let egui_ctx = egui::Context::default();
             fonts::install_korean(&egui_ctx).expect("한글 폰트 필요");
@@ -234,6 +251,12 @@ fn capture_workspaces() {
                         ..Default::default()
                     },
                     |ctx| {
+                        ctx.data_mut(|d| {
+                            d.insert_temp(
+                                egui::Id::new("preset-panel-open"),
+                                workspace == "presets",
+                            )
+                        });
                         ui(
                             ctx,
                             &mut spec,
@@ -247,6 +270,7 @@ fn capture_workspaces() {
                             &mut selection,
                             None,
                         );
+                        preset_state.panel(ctx, 2, false);
                         workflow::bar(
                             ctx,
                             "IMG_000.DNG",
@@ -281,6 +305,7 @@ fn capture_workspaces() {
                                 },
                             );
                         }
+                        preset_state.precision_ui(ctx, false);
                         if workspace == "export" {
                             theme::export_dialog(
                                 ctx,

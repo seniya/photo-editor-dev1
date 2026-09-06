@@ -40,6 +40,9 @@ mod grid;
 mod history;
 mod library;
 mod metrics;
+#[cfg(all(test, feature = "libraw"))]
+mod preset_gpu_tests;
+mod presets;
 mod render;
 mod resume;
 #[cfg(test)]
@@ -178,6 +181,7 @@ struct App {
     history: history::History,
     clipboard: Option<EditSpec>,
     copy_groups: photo_core::copy_edits::CopyGroups,
+    presets: presets::State,
     batch_undo: Vec<library::Save>,
     view: view::ViewState,
     histogram_pending: bool,
@@ -242,6 +246,7 @@ impl App {
             history: Default::default(),
             clipboard: None,
             copy_groups: Default::default(),
+            presets: Default::default(),
             batch_undo: Vec::new(),
             view: view::ViewState::default(),
             histogram_pending: false,
@@ -297,6 +302,8 @@ impl App {
         if self.busy {
             return;
         }
+        self.cancel_preset();
+        self.presets.precision = None;
         self.view = view::ViewState::default();
         self.histogram_requested = None;
         self.histogram_generation = self.histogram_generation.wrapping_add(1);
@@ -344,6 +351,7 @@ impl App {
         if self.busy {
             return;
         }
+        self.cancel_preset();
         if after == AfterSave::Close {
             let pending = self.pending_edit();
             if self.worker.is_none() && pending.is_none() {
@@ -380,6 +388,8 @@ impl App {
     fn finish_save(&mut self, after: AfterSave) {
         match after {
             AfterSave::None | AfterSave::Opening => {}
+            AfterSave::PresetBatch { choice, strength } => self.preset_batch(choice, strength),
+            AfterSave::Reproduction => self.save_reproduction(),
             AfterSave::PasteBatch => self.paste_batch(),
             AfterSave::UndoBatch => self.undo_batch(),
             AfterSave::ExportBatch => self.export_batch(),
@@ -498,8 +508,9 @@ impl App {
                 generation,
             } => {
                 self.histogram_pending = false;
+                let visible = self.display_spec();
                 if let Some(photo) = self.photo.as_mut().filter(|p| {
-                    p.path == path && self.spec == spec && generation == self.histogram_generation
+                    p.path == path && visible == spec && generation == self.histogram_generation
                 }) {
                     photo.histogram = result.ok().map(|h| (spec, *h));
                 }
@@ -528,6 +539,7 @@ impl App {
                 self.clipboard = None;
                 self.clipboard_source.clear();
                 self.history = Default::default();
+                self.presets = Default::default();
                 self.batch_undo.clear();
                 self.histogram_requested = None;
                 self.histogram_generation = self.histogram_generation.wrapping_add(1);
@@ -1130,6 +1142,7 @@ impl App {
             clipboard_source,
             batch_undo,
             copy_groups,
+            presets,
             view,
             grid,
             worker,
@@ -1141,13 +1154,15 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            let dialog_open = *support_open || xmp_review.is_some() || export_selection.is_some();
+            let dialog_open = *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some()));
+            let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             action = ui(
                 ui_ctx,
                 spec,
                 path_input,
                 photo.as_ref(),
-                &format!("{}   ·   {}",theme::save_state(current.as_ref(),spec,selection),status),
+                &format!("{}   ·   {}",theme::save_state(current.as_ref(),spec,selection),format_args!("{status}  {applied}")),
                 *status_is_error,
                 hsl_band,
                 *busy || dialog_open,
@@ -1155,6 +1170,10 @@ impl App {
                 selection,
                 current.as_ref().and_then(|p| p.metadata.capture.as_ref()),
             );
+            if presets.draft.is_some() {
+                let next = presets.panel(ui_ctx,grid.selected.len(),*busy || dialog_open);
+                if !matches!(next,Action::None) {action=next;}
+            }
             if clipboard.is_some() || !grid.selected.is_empty() {
                 let next = workflow::bar(ui_ctx,clipboard_source,copy_groups,grid.selected.len(),clipboard.is_some(),!batch_undo.is_empty(),*busy || dialog_open);
                 if !matches!(next,Action::None) {action=next;}
@@ -1261,8 +1280,10 @@ impl App {
                         ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
                     });
             }
+            let next = presets.precision_ui(ui_ctx,*busy);
+            if !matches!(next,Action::None) {action=next;}
             if matches!(action, Action::None) {
-                action = shortcuts::action(ui_ctx, *busy, dialog_open, !grid.shown && photo.is_some());
+                action = shortcuts::action(ui_ctx, *busy, dialog_open || presets.draft.is_some(), !grid.shown && photo.is_some());
             }
         });
         live.egui_state
@@ -1289,7 +1310,52 @@ impl App {
         {
             return;
         }
+        if !matches!(
+            action,
+            Action::None
+                | Action::Presets
+                | Action::PresetPreview
+                | Action::PresetApply
+                | Action::PresetCancel
+                | Action::PresetBatch
+                | Action::Fit
+                | Action::Native
+        ) {
+            self.cancel_preset();
+        }
         match action {
+            Action::Presets => {
+                if let Some(photo) = &self.current {
+                    self.presets.open(photo.id.clone(), self.spec);
+                    self.dirty = true;
+                }
+            }
+            Action::PresetPreview => self.dirty = true,
+            Action::PresetApply => self.apply_preset(),
+            Action::PresetCancel => self.cancel_preset(),
+            Action::PresetBatch => {
+                let selected = self
+                    .presets
+                    .draft
+                    .as_ref()
+                    .and_then(|d| d.choice.map(|choice| (choice, d.strength)));
+                self.cancel_preset();
+                if let Some((choice, strength)) = selected {
+                    self.save(AfterSave::PresetBatch { choice, strength });
+                }
+            }
+            Action::Precision => {
+                if let Some(photo) = &self.current {
+                    self.presets.precision(photo.id.clone(), self.spec);
+                    self.dirty = true;
+                }
+            }
+            Action::PrecisionApply => self.apply_precision(),
+            Action::PrecisionClose => self.presets.precision = None,
+            Action::Reproduction => {
+                self.presets.precision = None;
+                self.save(AfterSave::Reproduction);
+            }
             Action::Support => self.support_open = true,
             Action::SaveDiagnostics => {
                 let report = self.diagnostics.report(&self.environment);
@@ -1675,13 +1741,17 @@ impl App {
         if !self.dirty {
             return;
         }
+        let visible = self.display_spec();
         let (Some(ctx), Some(pipeline)) = (&self.ctx, &self.pipeline) else {
             return;
         };
         if let Some(photo) = self.photo.as_mut()
-            && let Err(e) = photo.render(ctx, pipeline, &self.spec)
+            && let Err(e) = photo.render(ctx, pipeline, &visible)
         {
+            // 실패한 임시 후보를 저장하지 않고 다음 프레임에 확정 편집으로 복귀한다.
+            self.dirty = self.presets.draft.take().is_some();
             self.fail(e);
+            return;
         }
         self.dirty = false;
     }
@@ -1694,7 +1764,8 @@ impl App {
         let Some(photo) = self.photo.as_ref() else {
             return;
         };
-        let key = (photo.path.clone(), self.spec);
+        let visible = self.display_spec();
+        let key = (photo.path.clone(), visible);
         if self.histogram_requested.as_ref() == Some(&key) {
             return;
         }
@@ -1702,7 +1773,7 @@ impl App {
             generation: self.histogram_generation,
             path: photo.path.clone(),
             frame: photo.frame.clone(),
-            spec: self.spec,
+            spec: visible,
         };
         if self
             .worker
@@ -1889,6 +1960,8 @@ fn clear(ctx: &GpuContext, view: &wgpu::TextureView) {
 /// 저장 응답을 받은 뒤 진행할 화면 전환.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AfterSave {
+    PresetBatch { choice: usize, strength: u8 },
+    Reproduction,
     PasteBatch,
     UndoBatch,
     ExportBatch,
@@ -1902,6 +1975,15 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    Presets,
+    PresetPreview,
+    PresetApply,
+    PresetCancel,
+    PresetBatch,
+    Precision,
+    PrecisionApply,
+    PrecisionClose,
+    Reproduction,
     Support,
     SaveDiagnostics,
     ExportBatch,
@@ -2067,6 +2149,8 @@ fn ui(
                     ("저장", "편집 저장 · Ctrl+S", Action::Save),
                     ("맞춤", "화면 맞춤", Action::Fit),
                     ("100%", "원본 픽셀 보기", Action::Native),
+                    ("사전 설정", "기본 제공 색감 비교", Action::Presets),
+                    ("정밀 값", "실제 보정 숫자와 재현 기록", Action::Precision),
                 ] {
                     let response = if label == "↶" || label == "↷" {
                         theme::history_button(ui, label == "↷")
@@ -2090,7 +2174,12 @@ fn ui(
         });
     });
     ctx.data_mut(|d| d.insert_temp(panel_id, panel_open));
-    if !panel_open {
+    if !panel_open
+        || ctx.data(|d| {
+            d.get_temp::<bool>(egui::Id::new("preset-panel-open"))
+                .unwrap_or(false)
+        })
+    {
         return action;
     }
     egui::SidePanel::right("develop-panel")

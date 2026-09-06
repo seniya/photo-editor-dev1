@@ -48,3 +48,5 @@ pub mod histogram;
 pub mod geometry;
 
 pub mod copy_edits;
+
+pub mod preset;

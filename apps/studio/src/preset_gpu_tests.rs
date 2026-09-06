@@ -1,0 +1,215 @@
+//! 실제 RAW에서 사전 설정/정밀 수동 재현/XMP 출력 픽셀과 반복 자원 재사용을 검사한다.
+use crate::*;
+use photo_core::preset::{self, BUILT_INS, Field};
+
+/// 재현 문자열을 공개 도구 입력으로 읽어 중립 상태에서 모든 최종 숫자를 복원한다.
+fn manual(spec: &EditSpec) -> EditSpec {
+    let values: Vec<_> = Field::all()
+        .map(|f| f.value(spec).unwrap().to_string().parse().unwrap())
+        .collect();
+    preset::from_values(&EditSpec::neutral(), &values).unwrap()
+}
+
+/// 렌더 결과의 클리핑과 흑백 채널 간격을 정량화한다. 미적 선호 판정은 하지 않는다.
+fn stats(pixels: &library::Pixels) -> (usize, usize, u8) {
+    pixels
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .fold((0, 0, 0), |(black, white, spread), p| {
+            let min = *p[..3].iter().min().unwrap();
+            let max = *p[..3].iter().max().unwrap();
+            (
+                black + usize::from(min == 0),
+                white + usize::from(max == 255),
+                spread.max(max - min),
+            )
+        })
+}
+
+/// 보유 14 RAW의 13 성공/HE 거부, 6개 정의의 수동·XMP 픽셀 동일성 및 전환 비용을 기록한다.
+#[test]
+#[ignore = "실제 전체 RAW 사전 설정 비교: PHOTO_PRESET_ARTIFACTS 폴더를 지정해 실행"]
+fn real_corpus_manual_replay_and_repeat_probe() {
+    let directory = PathBuf::from(std::env::var("PHOTO_PRESET_ARTIFACTS").expect("결과 폴더 필요"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw");
+    let gpu = GpuContext::for_tests().expect("GPU 필수");
+    let pipeline = DevelopPipeline::new(&gpu);
+    println!("GPU {}", gpu.summary());
+    let start = std::time::Instant::now();
+    let mut completed = 0;
+    let names = [
+        "DJI_FC6310.DNG",
+        "Sony_A4_owner_sample.ARW",
+        "Apple_iPhone12Pro.DNG",
+        "Canon_5D_Mark_IV.CR2",
+        "Canon_EOS_R5m2_CRAW.CR3",
+        "Fujifilm_X-T50_xtrans.RAF",
+        "Hasselblad_CFV-50c.3FR",
+        "Leica_SL2.DNG",
+        "Nikon_Z8_lossless_14bit.NEF",
+        "OM_System_OM-3.ORF",
+        "Panasonic_S5M2.RW2",
+        "Sigma_SD1_Merrill_foveon.X3F",
+        "Sony_A1_lossless_compressed.ARW",
+    ];
+    for name in names {
+        let raw = root.join(name);
+        let source = std::fs::metadata(&raw).unwrap();
+        let frame = Arc::new(decode(&raw).unwrap());
+        let mut base = EditSpec::neutral();
+        base.set_exposure_ev(0.13);
+        base.set_wb(-0.07, 0.03);
+        let baseline = render::preview(&gpu, &pipeline, &frame, &base, 256).unwrap();
+        let width = baseline.width;
+        let height = baseline.height;
+        let mut sheet = vec![0; (width * 7 * height * 4) as usize];
+        let mut copies = vec![baseline];
+        for preset in BUILT_INS {
+            let spec = preset.apply(&base, 100).unwrap();
+            let exact = manual(&spec);
+            assert_eq!(exact, spec);
+            let restored = photo_core::xmp::from_xmp(&photo_core::xmp::to_xmp(&spec)).unwrap();
+            assert_eq!(restored, spec);
+            let actual = render::preview(&gpu, &pipeline, &frame, &spec, 256).unwrap();
+            assert_eq!(
+                actual.rgba,
+                render::preview(&gpu, &pipeline, &frame, &exact, 256)
+                    .unwrap()
+                    .rgba,
+                "{name} {} manual",
+                preset.id
+            );
+            assert_eq!(
+                actual.rgba,
+                render::preview(&gpu, &pipeline, &frame, &restored, 256)
+                    .unwrap()
+                    .rgba,
+                "{name} {} XMP",
+                preset.id
+            );
+            let (black, white, spread) = stats(&actual);
+            println!(
+                "corpus={name} preset={} pixels={} black={black} white={white} channel_spread={spread}",
+                preset.id,
+                width * height
+            );
+            // 기존 HSL은 선형 색차 <0.001을 보존한다. sRGB 암부 증폭까지 채널 차이 12 이내다.
+            if preset.id.ends_with("mono") {
+                assert!(spread <= 12, "흑백 채널 차이 {name}: {spread}");
+            }
+            copies.push(actual);
+        }
+        for (index, pixels) in copies.into_iter().enumerate() {
+            for y in 0..height as usize {
+                let from = y * width as usize * 4;
+                let to = (y * width as usize * 7 + index * width as usize) * 4;
+                sheet[to..to + width as usize * 4]
+                    .copy_from_slice(&pixels.rgba[from..from + width as usize * 4]);
+            }
+        }
+        export::write(
+            &directory.join(format!("{name}.png")),
+            library::Pixels {
+                width: width * 7,
+                height,
+                rgba: sheet,
+            },
+            &export::Options {
+                format: export::Format::Png,
+                ..Default::default()
+            },
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        if name == "DJI_FC6310.DNG" {
+            let mut photo =
+                OpenPhoto::build(&gpu, &pipeline, raw.clone(), frame.clone(), 512).unwrap();
+            let tiles = photo.plan.tiles().len();
+            let mut times = Vec::new();
+            for i in 0..120 {
+                let spec = BUILT_INS[i % 6].apply(&base, (i % 101) as u8).unwrap();
+                photo.render(&gpu, &pipeline, &spec).unwrap();
+                times.push(photo.last_render_ms);
+                assert_eq!(photo.plan.tiles().len(), tiles);
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "repeat=120 reused_targets_tiles={tiles} gpu_render_p95_ms={:.3} scale={} out={}x{}",
+                times[113],
+                photo.plan.scale(),
+                photo.plan.out_width(),
+                photo.plan.out_height()
+            );
+            let temp = tempfile::tempdir().unwrap();
+            let current = photo_catalog::Catalog::open(&temp.path().join("histogram.sqlite"))
+                .unwrap()
+                .register(&raw, &Default::default())
+                .unwrap();
+            let mut app = App::new(None);
+            app.current = Some(current.clone());
+            app.spec = base;
+            app.photo = Some(photo);
+            app.presets.open(current.id, base);
+            app.presets.draft.as_mut().unwrap().choice = Some(0);
+            let stale = app.display_spec();
+            app.presets.draft.as_mut().unwrap().choice = Some(3);
+            let latest = app.display_spec();
+            let histogram =
+                photo_core::histogram::Histogram::from_rgba(&[10, 20, 30, 255]).unwrap();
+            app.receive(library::Event::Histogram {
+                path: raw.clone(),
+                spec: stale,
+                result: Ok(Box::new(histogram.clone())),
+                generation: app.histogram_generation,
+            });
+            assert!(app.photo.as_ref().unwrap().histogram.is_none());
+            app.receive(library::Event::Histogram {
+                path: raw.clone(),
+                spec: latest,
+                result: Ok(Box::new(histogram.clone())),
+                generation: app.histogram_generation,
+            });
+            assert_eq!(
+                app.photo.as_ref().unwrap().histogram.as_ref().unwrap().0,
+                latest
+            );
+            app.cancel_preset();
+            app.receive(library::Event::Histogram {
+                path: raw.clone(),
+                spec: latest,
+                result: Ok(Box::new(histogram)),
+                generation: app.histogram_generation,
+            });
+            assert_eq!(app.display_spec(), base);
+            let spec = BUILT_INS[2].apply(&base, 33).unwrap();
+            let options = export::Options {
+                format: export::Format::Png,
+                long_edge: 320,
+                ..Default::default()
+            };
+            let a = directory.join("precise-output.png");
+            let b = directory.join("manual-output.png");
+            let mut renderer = render::ThumbnailRenderer::default();
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            for (dest, spec) in [(&a, spec), (&b, manual(&spec))] {
+                let pixels = renderer
+                    .export(&frame, &spec, options.long_edge, &stop)
+                    .unwrap();
+                export::write(dest, pixels, &options, &stop).unwrap();
+            }
+            assert_eq!(std::fs::read(a).unwrap(), std::fs::read(b).unwrap());
+        }
+        let after = std::fs::metadata(raw).unwrap();
+        assert_eq!(source.len(), after.len());
+        assert_eq!(source.modified().unwrap(), after.modified().unwrap());
+        completed += 1;
+    }
+    assert!(decode(&root.join("Nikon_Z8_high_efficiency.NEF")).is_err());
+    println!(
+        "completed={completed} refused=1 elapsed_seconds={:.3}",
+        start.elapsed().as_secs_f64()
+    );
+}
