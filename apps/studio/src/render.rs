@@ -135,6 +135,7 @@ pub fn export_png(
         pipeline,
         &photo.frame,
         spec,
+        0,
         &std::sync::atomic::AtomicBool::new(false),
     )?;
     super::export::write(
@@ -148,51 +149,91 @@ pub fn export_png(
     )
 }
 
-/// 원본 해상도는 한 타일씩 처리해 GPU 피크를 줄이며 취소 사이에 파일을 공개하지 않는다.
+/// 출력 작업의 논리 메모리 상한. 디코더 내부·UI·드라이버의 전체 RSS 상한은 아니다.
+const EXPORT_BUDGET: u64 = 768 * 1024 * 1024;
+/// 1024² 타일의 센서 업로드/패딩·GPU 출력/readback과 행 인코딩에 여유를 둔다.
+const EXPORT_SCRATCH: u64 = 64 * 1024 * 1024;
+
+/// 센서·단일 원본 RGBA·최종 버퍼와 제한된 타일/인코더 여유를 함께 검산한다.
+fn export_budget(sensor_bytes: u64, source: (u32, u32), output: (u32, u32)) -> Result<u64, String> {
+    let pixels = (source.0 as u64 * source.1 as u64)
+        .checked_add(output.0 as u64 * output.1 as u64)
+        .ok_or("출력 크기 범위 오류")?;
+    let estimate = pixels
+        .checked_mul(4)
+        .and_then(|n| n.checked_add(sensor_bytes))
+        .and_then(|n| n.checked_add(EXPORT_SCRATCH))
+        .ok_or("출력 크기 범위 오류")?;
+    if estimate > EXPORT_BUDGET {
+        return Err(format!(
+            "출력 작업 메모리 예산(768MiB)을 넘습니다 (예상 {}MiB). 긴 변을 줄여 다시 시도하세요. 센서와 원본 현상 버퍼만으로 초과하면 지원할 수 없습니다.",
+            estimate.div_ceil(1024 * 1024)
+        ));
+    }
+    Ok(estimate)
+}
+
+/// 1024px 이하 타일과 단일 센서 방향 RGBA 뒤 구도·축소를 최종 버퍼로 바로 계산한다.
 fn render_export(
     ctx: &GpuContext,
     pipeline: &DevelopPipeline,
     frame: &RawFrame,
     spec: &EditSpec,
+    edge: u32,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<super::library::Pixels, String> {
     use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("출력 취소됨".into());
+    }
+    let area = frame.metadata.active_area;
+    let (w, h) = (area.width, area.height);
+    let (ow, oh) = frame.metadata.orientation.output_size(w, h);
+    let (gw, gh) = photo_core::geometry::Geometry::new(ow, oh, spec).output_size();
+    export_budget(
+        frame.data().len() as u64 * 2,
+        (w, h),
+        super::export::output_size(gw, gh, edge),
+    )?;
     let params = DevelopParams::from_edit(spec, 1);
-    let plan = TilePlan::build(ctx, frame, params).map_err(|e| e.to_string())?;
-    let (w, h) = (plan.out_width(), plan.out_height());
-    // 작업 버퍼에 1GiB 미만을 배정하고 UI·디코더의 상주량을 위한 여유를 남긴다.
-    let estimate = frame.data().len() as u64 * 2 + w as u64 * h as u64 * 12;
-    if estimate > 768 * 1024 * 1024 {
-        return Err("원본 해상도 출력의 작업 메모리 예산(768MiB)을 넘습니다.".into());
-    }
-    let mut rgba = vec![0; w as usize * h as usize * 4];
-    for (tile, render_tile) in plan.tiles().iter().zip(plan.render_tiles()) {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("출력 취소됨".into());
+    let tile_edge = 1024.min(DevelopPipeline::max_output_tile(ctx, 1));
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(w as usize * h as usize * 4)
+        .map_err(|_| "원본 현상 메모리 할당 실패")?;
+    rgba.resize(w as usize * h as usize * 4, 0);
+    for y in (0..h).step_by(tile_edge as usize) {
+        for x in (0..w).step_by(tile_edge as usize) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("출력 취소됨".into());
+            }
+            let (tw, th) = (tile_edge.min(w - x), tile_edge.min(h - y));
+            let data = pipeline
+                .render_tile(
+                    ctx,
+                    frame,
+                    params,
+                    photo_gpu::Tile {
+                        x: area.left + x,
+                        y: area.top + y,
+                        width: tw,
+                        height: th,
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            photo_gpu::tiling::blit(&mut rgba, w, h, x, y, tw, th, &data);
         }
-        let data = pipeline
-            .render_tile(ctx, frame, params, render_tile)
-            .map_err(|e| e.to_string())?;
-        photo_gpu::tiling::blit(
-            &mut rgba,
-            w,
-            h,
-            tile.x,
-            tile.y,
-            tile.width,
-            tile.height,
-            &data,
-        );
     }
-    let (rgba, w, h) = frame.metadata.orientation.apply_rgba8(rgba, w, h);
-    let (rgba, width, height) = photo_core::geometry::Geometry::new(w, h, spec)
-        .apply(rgba, w, h)
-        .ok_or("출력 구도 오류")?;
-    Ok(super::library::Pixels {
-        width,
-        height,
-        rgba,
-    })
+    super::export::transform(
+        super::library::Pixels {
+            width: w,
+            height: h,
+            rgba,
+        },
+        frame.metadata.orientation,
+        spec,
+        edge,
+        cancel,
+    )
 }
 
 /// UI 디바이스의 readback/poll과 경쟁하지 않는 작업 스레드 전용 현상 디바이스다.
@@ -206,6 +247,7 @@ impl ThumbnailRenderer {
         &mut self,
         frame: &RawFrame,
         spec: &EditSpec,
+        edge: u32,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<super::library::Pixels, String> {
         if self.gpu.is_none() {
@@ -214,7 +256,7 @@ impl ThumbnailRenderer {
             self.gpu = Some((ctx, pipeline));
         }
         let (ctx, pipeline) = self.gpu.as_ref().unwrap();
-        render_export(ctx, pipeline, frame, spec, cancel)
+        render_export(ctx, pipeline, frame, spec, edge, cancel)
     }
 
     /// JPEG/캐시에는 GPU를 만들지 않는다. 센서 폴백은 같은 스레드에서 한 장씩 현상한다.
@@ -422,6 +464,147 @@ mod tests {
                 Some(image),
                 "{name}: 재실행 캐시 픽셀"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod export_budget_tests {
+    use super::*;
+    /// 60MP 원본과 100MP 축소를 같은 768MiB 상한 안에 허용하고 큰 원본/산술 초과는 거부한다.
+    #[test]
+    fn budget_accounts_for_final_size_and_overflow() {
+        const {
+            assert!(120_000_000 + 60_000_000_u64 * 12 > EXPORT_BUDGET);
+        }
+        assert!(export_budget(120_000_000, (10000, 6000), (10000, 6000)).is_ok());
+        assert!(export_budget(200_000_000, (10000, 10000), (1600, 1600)).is_ok());
+        assert!(export_budget(200_000_000, (10000, 10000), (10000, 10000)).is_err());
+        assert!(export_budget(u64::MAX, (1, 1), (1, 1)).is_err());
+        assert!(export_budget(0, (u32::MAX, u32::MAX), (0, 0)).is_err());
+    }
+}
+
+#[cfg(all(test, feature = "libraw"))]
+mod export_gpu_tests {
+    use super::*;
+    /// 홀수 활성 원점과 1024 경계의 CFA·X-Trans·비CFA 현상을 단일 타일과 대조한다.
+    #[test]
+    fn bounded_tiles_match_single_tile_at_odd_sensor_origin() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let pipeline = DevelopPipeline::new(&ctx);
+        for name in [
+            "DJI_FC6310.DNG",
+            "Fujifilm_X-T50_xtrans.RAF",
+            "Apple_iPhone12Pro.DNG",
+        ] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/test-raw")
+                .join(name);
+            let mut frame = crate::decode(&path).unwrap();
+            frame.metadata.active_area.left += 3;
+            frame.metadata.active_area.top += 5;
+            frame.metadata.active_area.width = 1031;
+            frame.metadata.active_area.height = 1041;
+            frame.metadata.orientation = Orientation::NORMAL;
+            let a = frame.metadata.active_area;
+            let mut spec = EditSpec::neutral();
+            spec.set_wb(0.3, -0.1);
+            spec.set_exposure_ev(-0.7);
+            spec.set_hsl_band(2, 0.03, 0.1, -0.1);
+            let reference = pipeline
+                .render_tile(
+                    &ctx,
+                    &frame,
+                    DevelopParams::from_edit(&spec, 1),
+                    photo_gpu::Tile {
+                        x: a.left,
+                        y: a.top,
+                        width: a.width,
+                        height: a.height,
+                    },
+                )
+                .unwrap();
+            let actual = render_export(
+                &ctx,
+                &pipeline,
+                &frame,
+                &spec,
+                0,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap();
+            assert_eq!(actual.rgba, reference, "{name}: 타일 경계 결과");
+        }
+    }
+
+    /// 합성 60MP는 이전 예산에서 거부되지만 현재 경로에서 실제 GPU 원본·축소 출력이 가능하다.
+    #[test]
+    #[ignore = "release 대형 합성 RAW 예산·자원 검사"]
+    fn synthetic_large_export_probe() {
+        use photo_core::raw_frame::*;
+        let width = 10000;
+        let height = 6000;
+        let metadata = RawMetadata {
+            make: "Synthetic".into(),
+            model: "60MP budget boundary".into(),
+            orientation: Orientation::from_libraw_flip(6),
+            sensor_width: width,
+            sensor_height: height,
+            active_area: ActiveArea {
+                left: 0,
+                top: 0,
+                width,
+                height,
+            },
+            cfa: CfaPattern::Monochrome,
+            colors: 1,
+            black_level: BlackLevel::uniform(0, [0; 4]),
+            white_level: 65535,
+            color: ColorCalibration {
+                white_balance_applied: false,
+                camera_multipliers: [1.0; 4],
+                reference_multipliers: [1.0; 4],
+                rgb_from_camera: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            },
+            thumbnail: None,
+        };
+        let frame = RawFrame::new(
+            metadata,
+            vec![32768; width as usize * height as usize],
+            width,
+        )
+        .unwrap();
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let pipeline = DevelopPipeline::new(&ctx);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let dir = tempfile::tempdir().unwrap();
+        for edge in [0, 320, 1600] {
+            let pixels =
+                render_export(&ctx, &pipeline, &frame, &EditSpec::neutral(), edge, &cancel)
+                    .unwrap();
+            let expected = super::super::export::output_size(height, width, edge);
+            assert_eq!((pixels.width, pixels.height), expected);
+            assert!(
+                pixels
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| *p == [188, 188, 188, 255])
+            );
+            let size = super::super::export::write(
+                &dir.path().join(format!("{edge}.png")),
+                pixels,
+                &super::super::export::Options {
+                    format: super::super::export::Format::Png,
+                    ..Default::default()
+                },
+                &cancel,
+            )
+            .unwrap();
+            assert_eq!(size, expected);
+            println!("synthetic 60MP edge={edge} output={size:?}");
         }
     }
 }

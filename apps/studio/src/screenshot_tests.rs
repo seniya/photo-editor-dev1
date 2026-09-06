@@ -1,0 +1,280 @@
+//! Linux 오프스크린 실제 egui/Vulkan 화면 기록. Windows 창·DPI 실기 판정을 대체하지 않는다.
+use crate::*;
+
+/// 렌더러의 실제 UI 도형·폰트·사진 텍스처를 RGBA 타깃으로 그려 PNG에 보관한다.
+fn save_screen(
+    ctx: &GpuContext,
+    egui_ctx: &egui::Context,
+    renderer: &mut egui_wgpu::Renderer,
+    output: egui::FullOutput,
+    size: [u32; 2],
+    path: &std::path::Path,
+) {
+    let device = ctx.device();
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("UI screenshot"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target = texture.create_view(&Default::default());
+    for (id, delta) in &output.textures_delta.set {
+        renderer.update_texture(device, ctx.queue(), *id, delta);
+    }
+    let jobs = egui_ctx.tessellate(output.shapes, output.pixels_per_point);
+    let screen = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: size,
+        pixels_per_point: output.pixels_per_point,
+    };
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let extra = renderer.update_buffers(device, ctx.queue(), &mut encoder, &jobs, &screen);
+    {
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("UI screenshot pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.07,
+                            g: 0.07,
+                            b: 0.07,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            })
+            .forget_lifetime();
+        renderer.render(&mut pass, &jobs, &screen);
+    }
+    let row = (size[0] * 4).div_ceil(256) * 256;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("UI readback"),
+        size: row as u64 * size[1] as u64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(size[1]),
+            },
+        },
+        wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+    );
+    ctx.queue()
+        .submit(extra.into_iter().chain(Some(encoder.finish())));
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            tx.send(result).unwrap();
+        });
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .unwrap();
+    rx.recv().unwrap().unwrap();
+    let mapped = buffer.slice(..).get_mapped_range();
+    let rgba = mapped
+        .chunks(row as usize)
+        .flat_map(|r| r[..size[0] as usize * 4].iter().copied())
+        .collect();
+    drop(mapped);
+    buffer.unmap();
+    export::write(
+        path,
+        library::Pixels {
+            width: size[0],
+            height: size[1],
+            rgba,
+        },
+        &export::Options {
+            format: export::Format::Png,
+            ..Default::default()
+        },
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    for id in output.textures_delta.free {
+        renderer.free_texture(&id);
+    }
+}
+
+/// 같은 DJI 사진·12장 fixture·화면 크기를 전후 비교한다. 경로가 지정된 명시 실행만 파일을 쓴다.
+#[test]
+#[ignore = "PHOTO_UI_CAPTURE_DIR를 지정해 Linux Vulkan 오프스크린 화면 기록"]
+fn capture_workspaces() {
+    let directory =
+        PathBuf::from(std::env::var("PHOTO_UI_CAPTURE_DIR").expect("화면 출력 폴더 필요"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let gpu = GpuContext::for_tests().expect("실제 GPU 필요");
+    let pipeline = DevelopPipeline::new(&gpu);
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw/DJI_FC6310.DNG");
+    let frame = Arc::new(decode(&source).unwrap());
+    let mut photo = OpenPhoto::build(&gpu, &pipeline, source, frame.clone(), 1000).unwrap();
+    let spec = EditSpec::neutral();
+    let pixels = render::preview(&gpu, &pipeline, &frame, &spec, 1600).unwrap();
+    photo.histogram = Some((
+        spec,
+        photo_core::histogram::Histogram::from_rgba(&pixels.rgba).unwrap(),
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalog = photo_catalog::Catalog::open(&dir.path().join("fixture.sqlite")).unwrap();
+    let photos: Vec<_> = (0..12)
+        .map(|i| {
+            let path = dir.path().join(format!("IMG_{i:03}.DNG"));
+            std::fs::write(&path, b"fixture").unwrap();
+            catalog
+                .register(
+                    &path,
+                    &photo_catalog::PhotoMetadata {
+                        make: "DJI".into(),
+                        model: "FC6310".into(),
+                        width: 5472,
+                        height: 3648,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+        })
+        .collect();
+    for (width, height, ppp) in [
+        (1440, 900, 1.0),
+        (800, 600, 1.0),
+        (800, 600, 1.5),
+        (800, 600, 2.0),
+    ] {
+        for workspace in ["library", "develop"] {
+            let egui_ctx = egui::Context::default();
+            fonts::install_korean(&egui_ctx).expect("한글 폰트 필요");
+            egui_ctx.set_pixels_per_point(ppp);
+            let texture = egui_ctx.load_texture(
+                "photo",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [pixels.width as usize, pixels.height as usize],
+                    &pixels.rgba,
+                ),
+                egui::TextureOptions::LINEAR,
+            );
+            let mut renderer = egui_wgpu::Renderer::new(
+                gpu.device(),
+                wgpu::TextureFormat::Rgba8Unorm,
+                egui_wgpu::RendererOptions::default(),
+            );
+            let mut grid = grid::Grid::default();
+            grid.page(0, 12, photos.clone());
+            for p in &photos {
+                grid.thumbnail(
+                    &egui_ctx,
+                    p.id.clone(),
+                    p.revision,
+                    Ok((
+                        library::Pixels {
+                            width: pixels.width,
+                            height: pixels.height,
+                            rgba: pixels.rgba.clone(),
+                        },
+                        false,
+                    )),
+                );
+            }
+            let mut spec = spec;
+            let mut selection = photo_catalog::Selection::default();
+            let mut path = String::new();
+            let mut band = 0;
+            for pass in 0..3 {
+                let output = egui_ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width as f32, height as f32),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        ui(
+                            ctx,
+                            &mut spec,
+                            &mut path,
+                            Some(&photo),
+                            "저장됨",
+                            false,
+                            &mut band,
+                            false,
+                            workspace == "develop",
+                            &mut selection,
+                            None,
+                        );
+                        if workspace == "library" {
+                            grid.ui(ctx, None, false);
+                        } else {
+                            egui::CentralPanel::default().frame(egui::Frame::NONE).show(
+                                ctx,
+                                |ui| {
+                                    let area = ui.available_rect_before_wrap();
+                                    let rect = view::ViewState::default().rect(
+                                        area,
+                                        (pixels.width, pixels.height),
+                                        1.0,
+                                    );
+                                    ui.painter().image(
+                                        texture.id(),
+                                        rect,
+                                        egui::Rect::from_min_max(
+                                            egui::Pos2::ZERO,
+                                            egui::pos2(1.0, 1.0),
+                                        ),
+                                        egui::Color32::WHITE,
+                                    );
+                                },
+                            );
+                        }
+                    },
+                );
+                let path = directory.join(format!("{workspace}-{width}x{height}-{ppp}.png"));
+                let temp = dir
+                    .path()
+                    .join(format!("warm-{workspace}-{width}-{ppp}-{pass}.png"));
+                save_screen(
+                    &gpu,
+                    &egui_ctx,
+                    &mut renderer,
+                    output,
+                    [(width as f32 * ppp) as u32, (height as f32 * ppp) as u32],
+                    if pass == 2 { &path } else { &temp },
+                );
+            }
+        }
+    }
+}

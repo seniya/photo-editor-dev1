@@ -82,17 +82,69 @@ pub fn items(
         .collect()
 }
 
-/// 선형 sRGB의 면적 평균으로 축소한다. 정수 겹침 가중치와 premultiplied alpha로
-/// 비정수 축척의 에너지와 투명 경계를 보존하며 확대·무축소는 원래 바이트를 유지한다.
-fn resize(pixels: Pixels, edge: u32, cancel: &AtomicBool) -> Result<Pixels, String> {
-    let longest = pixels.width.max(pixels.height);
+/// 긴 변을 넘지 않는 반올림 치수. 0은 원본이며 확대하지 않는다.
+pub fn output_size(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let longest = width.max(height);
     if edge == 0 || longest <= edge {
+        return (width, height);
+    }
+    (
+        ((width as u64 * edge as u64 + longest as u64 / 2) / longest as u64).max(1) as u32,
+        ((height as u64 * edge as u64 + longest as u64 / 2) / longest as u64).max(1) as u32,
+    )
+}
+
+/// 방향·구도·축소를 gather 한 번으로 연결해 방향/구도용 전체 이미지 사본을 없앤다.
+pub fn transform(
+    pixels: Pixels,
+    orientation: photo_core::orientation::Orientation,
+    spec: &photo_core::edit::EditSpec,
+    edge: u32,
+    cancel: &AtomicBool,
+) -> Result<Pixels, String> {
+    let (ow, oh) = orientation.output_size(pixels.width, pixels.height);
+    let geometry = photo_core::geometry::Geometry::new(ow, oh, spec);
+    let (w, h) = geometry.output_size();
+    let neutral = spec.adjustments()[2..] == [0.0, 0.0, 1.0, 1.0, 0.0];
+    if neutral && orientation.is_identity() {
+        return resize(pixels, edge, cancel);
+    }
+    sample_resize(w, h, edge, cancel, |x, y| {
+        let (x, y) = if neutral {
+            (x, y)
+        } else {
+            let uv = geometry.inverse([(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32]);
+            (
+                (uv[0] * ow as f32).floor().clamp(0.0, (ow - 1) as f32) as u32,
+                (uv[1] * oh as f32).floor().clamp(0.0, (oh - 1) as f32) as u32,
+            )
+        };
+        let (sx, sy) = orientation.source_coords(x, y, pixels.width, pixels.height);
+        let from = (sy as usize * pixels.width as usize + sx as usize) * 4;
+        pixels.rgba[from..from + 4].try_into().unwrap()
+    })
+}
+
+/// 선형 sRGB의 면적 평균. 무축소는 숨은 RGB와 원래 버퍼를 그대로 보존한다.
+fn resize(pixels: Pixels, edge: u32, cancel: &AtomicBool) -> Result<Pixels, String> {
+    if output_size(pixels.width, pixels.height, edge) == (pixels.width, pixels.height) {
         return Ok(pixels);
     }
-    let w =
-        ((pixels.width as u64 * edge as u64 + longest as u64 / 2) / longest as u64).max(1) as u32;
-    let h =
-        ((pixels.height as u64 * edge as u64 + longest as u64 / 2) / longest as u64).max(1) as u32;
+    sample_resize(pixels.width, pixels.height, edge, cancel, |x, y| {
+        let from = (y as usize * pixels.width as usize + x as usize) * 4;
+        pixels.rgba[from..from + 4].try_into().unwrap()
+    })
+}
+
+/// 가상 원본의 픽셀을 읽어 최종 버퍼만 할당한다. 가중치·누적 순서는 기존 축소와 같다.
+fn sample_resize(
+    width: u32,
+    height: u32,
+    edge: u32,
+    cancel: &AtomicBool,
+    mut sample: impl FnMut(u32, u32) -> [u8; 4],
+) -> Result<Pixels, String> {
+    let (w, h) = output_size(width, height, edge);
     let linear: [f64; 256] = std::array::from_fn(|i| {
         let s = i as f64 / 255.0;
         if s <= 0.04045 {
@@ -101,32 +153,41 @@ fn resize(pixels: Pixels, edge: u32, cancel: &AtomicBool) -> Result<Pixels, Stri
             ((s + 0.055) / 1.055).powf(2.4)
         }
     });
-    let mut rgba = vec![0; w as usize * h as usize * 4];
-    let area = pixels.width as f64 * pixels.height as f64;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(w as usize * h as usize * 4)
+        .map_err(|_| "출력 메모리 할당 실패")?;
+    rgba.resize(w as usize * h as usize * 4, 0);
+    let area = width as f64 * height as f64;
     for y in 0..h as u64 {
-        let top = y * pixels.height as u64;
-        let bottom = (y + 1) * pixels.height as u64;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("출력 취소됨".into());
+        }
+        let top = y * height as u64;
+        let bottom = (y + 1) * height as u64;
         for x in 0..w as u64 {
-            let left = x * pixels.width as u64;
-            let right = (x + 1) * pixels.width as u64;
+            let to = (y * w as u64 + x) as usize * 4;
+            if (w, h) == (width, height) {
+                rgba[to..to + 4].copy_from_slice(&sample(x as u32, y as u32));
+                continue;
+            }
+            let left = x * width as u64;
+            let right = (x + 1) * width as u64;
             let mut sum = [0.0; 4];
             for sy in top / h as u64..bottom.div_ceil(h as u64) {
-                // 한 출력 픽셀이 원본 전체를 덮을 때에도 원본 행마다 취소를 확인한다.
                 if cancel.load(Ordering::Relaxed) {
                     return Err("출력 취소됨".into());
                 }
                 let wy = bottom.min((sy + 1) * h as u64) - top.max(sy * h as u64);
                 for sx in left / w as u64..right.div_ceil(w as u64) {
                     let wx = right.min((sx + 1) * w as u64) - left.max(sx * w as u64);
-                    let from = (sy * pixels.width as u64 + sx) as usize * 4;
-                    let alpha_weight = pixels.rgba[from + 3] as f64 / 255.0 * (wx * wy) as f64;
+                    let pixel = sample(sx as u32, sy as u32);
+                    let alpha_weight = pixel[3] as f64 / 255.0 * (wx * wy) as f64;
                     for c in 0..3 {
-                        sum[c] += linear[pixels.rgba[from + c] as usize] * alpha_weight;
+                        sum[c] += linear[pixel[c] as usize] * alpha_weight;
                     }
                     sum[3] += alpha_weight;
                 }
             }
-            let to = (y * w as u64 + x) as usize * 4;
             if sum[3] > 0.0 {
                 for c in 0..3 {
                     rgba[to + c] = linear_to_srgb(sum[c] / sum[3]);
@@ -180,19 +241,60 @@ pub fn write(
         return Err("출력 픽셀 배열 오류".into());
     }
     let pixels = resize(pixels, options.long_edge, cancel)?;
+    publish(destination, cancel, |file| {
+        encode(
+            CancelWriter {
+                inner: file,
+                cancel,
+            },
+            &pixels,
+            options,
+        )
+    })?;
+    Ok((pixels.width, pixels.height))
+}
+
+/// 완료한 파일만 공개한다. 인코더 실패·공간 부족·경합·취소는 RAII로 임시 파일을 지운다.
+fn publish(
+    destination: &Path,
+    cancel: &AtomicBool,
+    encode_file: impl FnOnce(&mut std::fs::File) -> Result<(), String>,
+) -> Result<(), String> {
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    encode(temp.as_file_mut(), &pixels, options)?;
+    encode_file(temp.as_file_mut())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
     }
     temp.persist_noclobber(destination)
         .map_err(|e| e.error.to_string())?;
-    Ok((pixels.width, pixels.height))
+    Ok(())
+}
+
+/// 인코더의 블록 쓰기마다 취소를 확인한다. Interrupted는 write_all이 재시도하므로 쓰지 않는다.
+struct CancelWriter<'a, W> {
+    inner: W,
+    cancel: &'a AtomicBool,
+}
+impl<W: Write> Write for CancelWriter<'_, W> {
+    /// 취소 뒤에는 새 압축 데이터를 기록하지 않는다.
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("출력 취소됨"));
+        }
+        self.inner.write(bytes)
+    }
+    /// 마지막 압축 블록 직후의 취소도 전달하고 실제 장치의 flush 오류를 보존한다.
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("출력 취소됨"));
+        }
+        self.inner.flush()
+    }
 }
 
 /// 인코딩과 flush 오류를 호출자에게 전달해 불완전한 파일의 공개를 막는다.
@@ -205,8 +307,11 @@ fn encode(destination: impl Write, pixels: &Pixels, options: &Options) -> Result
             encoder.set_depth(png::BitDepth::Eight);
             encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
             let mut png = encoder.write_header().map_err(|e| e.to_string())?;
-            png.write_image_data(&pixels.rgba)
-                .map_err(|e| e.to_string())?;
+            let mut stream = png.stream_writer().map_err(|e| e.to_string())?;
+            for row in pixels.rgba.chunks(pixels.width as usize * 4) {
+                stream.write_all(row).map_err(|e| e.to_string())?;
+            }
+            stream.finish().map_err(|e| e.to_string())?;
             png.finish().map_err(|e| e.to_string())?;
         }
         Format::Jpeg => {
@@ -477,5 +582,170 @@ mod tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(result.is_err(), "권한 검사에는 비관리자 계정이 필요합니다.");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod fused_tests {
+    use super::*;
+    use photo_core::{edit::EditSpec, geometry::Geometry, orientation::Orientation};
+
+    /// 8방향·비정수 축소·회전/자르기를 기존 순차 버퍼 경로와 바이트 단위로 대조한다.
+    #[test]
+    fn fused_geometry_matches_sequential_reference() {
+        let cancel = AtomicBool::new(false);
+        for (w, h) in [(33, 17), (1, 13), (1031, 19)] {
+            let rgba: Vec<u8> = (0..w * h)
+                .flat_map(|i| {
+                    [
+                        (i % 251) as u8,
+                        (i % 127) as u8,
+                        (i % 67) as u8,
+                        (i % 256) as u8,
+                    ]
+                })
+                .collect();
+            for flip in 0..8 {
+                let orientation = Orientation::from_libraw_flip(flip);
+                for angle in [0.0, -7.5, 31.0] {
+                    let mut spec = EditSpec::neutral();
+                    if angle != 0.0 {
+                        spec.set_adjustments([0.0, 0.0, 0.13, 0.07, 0.91, 0.84, angle]);
+                    }
+                    for edge in [0, 1, 7, 16, 2000] {
+                        let (oriented, ow, oh) = orientation.apply_rgba8(rgba.clone(), w, h);
+                        let (transformed, tw, th) = Geometry::new(ow, oh, &spec)
+                            .apply(oriented, ow, oh)
+                            .unwrap();
+                        let expected = resize(
+                            Pixels {
+                                width: tw,
+                                height: th,
+                                rgba: transformed,
+                            },
+                            edge,
+                            &cancel,
+                        )
+                        .unwrap();
+                        let actual = transform(
+                            Pixels {
+                                width: w,
+                                height: h,
+                                rgba: rgba.clone(),
+                            },
+                            orientation,
+                            &spec,
+                            edge,
+                            &cancel,
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            (actual.width, actual.height),
+                            (expected.width, expected.height)
+                        );
+                        assert_eq!(
+                            actual.rgba, expected.rgba,
+                            "size={w}x{h} flip={flip} angle={angle} edge={edge}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// 축소의 안쪽 반복에서 발생한 취소를 다음 원본 행에서 받아 중단한다.
+    #[test]
+    fn cancellation_during_sampling_stops_work() {
+        let cancel = AtomicBool::new(false);
+        let mut count = 0;
+        let result = sample_resize(2048, 2048, 1, &cancel, |_, _| {
+            count += 1;
+            if count == 10 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            [128, 128, 128, 255]
+        });
+        assert!(result.err().unwrap().contains("취소"));
+        assert_eq!(count, 2048);
+    }
+
+    /// 실제 임시 파일에 일부 쓴 뒤 실패/취소/동명 경합을 주입하고 공개·정리를 확인한다.
+    #[test]
+    fn partial_write_failure_cancel_and_publish_race_preserve_files() {
+        for failure in [0, 1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("사진.png");
+            let cancel = AtomicBool::new(false);
+            let result = publish(&dest, &cancel, |file| {
+                file.write_all(b"incomplete").unwrap();
+                match failure {
+                    0 => Err(std::io::Error::new(
+                        std::io::ErrorKind::StorageFull,
+                        "disk full injection",
+                    )
+                    .to_string()),
+                    1 => {
+                        cancel.store(true, Ordering::Relaxed);
+                        Ok(())
+                    }
+                    _ => {
+                        std::fs::write(&dest, b"concurrent owner output").unwrap();
+                        Ok(())
+                    }
+                }
+            });
+            assert!(result.is_err());
+            if failure == 2 {
+                assert_eq!(std::fs::read(&dest).unwrap(), b"concurrent owner output");
+            } else {
+                assert!(!dest.exists());
+            }
+            assert_eq!(
+                std::fs::read_dir(dir.path()).unwrap().count(),
+                usize::from(failure == 2)
+            );
+        }
+    }
+
+    /// JPEG/PNG의 실제 인코더가 취소 플래그를 확인하는 writer 오류를 전파한다.
+    #[test]
+    fn encoders_observe_mid_write_cancellation() {
+        struct CancelDisk<'a>(&'a AtomicBool);
+        impl Write for CancelDisk<'_> {
+            /// 첫 압축 블록만 수락하고 다음 쓰기에서 취소하도록 플래그를 바꾼다.
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.store(true, Ordering::Relaxed);
+                Ok(bytes.len())
+            }
+            /// 저장 완료 자체의 실패는 주입하지 않는다.
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let pixels = Pixels {
+            width: 512,
+            height: 512,
+            rgba: (0_u32..512 * 512 * 4)
+                .map(|i| {
+                    let n = i.wrapping_mul(0x9e3779b9);
+                    (n ^ (n >> 11) ^ (n >> 23)) as u8
+                })
+                .collect(),
+        };
+        for format in [Format::Jpeg, Format::Png] {
+            let cancel = AtomicBool::new(false);
+            let result = encode(
+                CancelWriter {
+                    inner: CancelDisk(&cancel),
+                    cancel: &cancel,
+                },
+                &pixels,
+                &Options {
+                    format,
+                    ..Default::default()
+                },
+            );
+            assert!(result.err().unwrap().contains("취소"));
+        }
     }
 }

@@ -1447,7 +1447,8 @@ fn export_one(
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
     }
-    let pixels = renderer.export(&frame, &item.photo.spec, cancel)?;
+    let pixels = renderer.export(&frame, &item.photo.spec, item.options.long_edge, cancel)?;
+    drop(frame); // 인코딩 전에 출력 디코더 센서 버퍼를 해제한다.
     validate_source(catalog, &item.photo)?;
     super::export::write(&item.destination, pixels, &item.options, cancel)?;
     Ok(())

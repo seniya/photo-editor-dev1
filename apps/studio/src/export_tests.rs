@@ -353,3 +353,67 @@ fn current_rss_mib() -> Option<f64> {
         .ok()
         .map(|kib| kib / 1024.0)
 }
+
+/// 별도 프로세스에서 지정 코퍼스의 디코더·현상·축소/인코더 시간과 예산을 기록한다.
+#[test]
+#[ignore = "로드맵 07 release 코퍼스 측정: PHOTO_EXPORT_PROBE/PHOTO_EXPORT_EDGE 지정"]
+fn large_raw_export_probe() {
+    let name = std::env::var("PHOTO_EXPORT_PROBE").expect("코퍼스 파일명 필요");
+    let edge = std::env::var("PHOTO_EXPORT_EDGE").unwrap().parse().unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/test-raw")
+        .join(&name);
+    let start = std::time::Instant::now();
+    let frame = match crate::decode(&path) {
+        Ok(frame) => frame,
+        Err(error) => {
+            println!("probe name={name} decode_error={error}");
+            return;
+        }
+    };
+    let decode_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let a = frame.metadata.active_area;
+    let sensor = frame.data().len() as u64 * 2;
+    println!(
+        "probe name={name} edge={edge} size={}x{} sensor_bytes={sensor} rgba_bytes={} old_budget_bytes={} decode_ms={decode_ms:.3} rss_mib={:?}",
+        a.width,
+        a.height,
+        a.width as u64 * a.height as u64 * 4,
+        sensor + a.width as u64 * a.height as u64 * 12,
+        current_rss_mib()
+    );
+    let mut renderer = crate::render::ThumbnailRenderer::default();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let start = std::time::Instant::now();
+    let pixels = match renderer.export(&frame, &EditSpec::neutral(), edge, &cancel) {
+        Ok(pixels) => pixels,
+        Err(error) => {
+            println!("probe rejected={error}");
+            return;
+        }
+    };
+    println!(
+        "probe render_ms={:.3} rss_mib={:?}",
+        start.elapsed().as_secs_f64() * 1000.0,
+        current_rss_mib()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let start = std::time::Instant::now();
+    let size = export::write(
+        &dir.path().join("output.jpg"),
+        pixels,
+        &export::Options {
+            long_edge: edge,
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap();
+    println!(
+        "probe output={}x{} resize_encode_ms={:.3} rss_mib={:?}",
+        size.0,
+        size.1,
+        start.elapsed().as_secs_f64() * 1000.0,
+        current_rss_mib()
+    );
+}

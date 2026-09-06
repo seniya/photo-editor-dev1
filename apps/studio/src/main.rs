@@ -43,6 +43,8 @@ mod metrics;
 mod render;
 #[cfg(test)]
 mod scale_tests;
+#[cfg(all(test, feature = "libraw"))]
+mod screenshot_tests;
 #[cfg(test)]
 mod session_tests;
 mod shortcuts;
