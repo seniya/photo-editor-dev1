@@ -35,7 +35,8 @@ Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화
 축소 YCC RAW에 이미 적용된 촬영 화이트밸런스를 다시 곱하던 오류였다. 디코더의 적용 완료
 정보를 전달해 재적용을 막고 썸네일/큰 프리뷰 캐시 키를 v2로 갱신했다.
 기본·실제 LibRaw/Vulkan 검사와 원본 PNG 비교를 확인했다. Windows 수정본 오너 확인은 남았다.
-[검증 근거](validation/sony-ycc-color.md). 기본 열기/저장 확인을 색 정확도 전체 판정으로 확대하지 않는다.
+[검증 근거](validation/sony-ycc-color.md). 수정 코드 `de1b26b`의 [Linux CI](https://github.com/seniya/photo-editor-dev1/actions/runs/34001847456)는
+기존 결제/한도 안내로 5잡 모두 step 실행 전 차단됐다. 기본 열기/저장 확인을 색 정확도 전체 판정으로 확대하지 않는다.
 [조사 과제](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06).
 
 **개발은 Linux에서, 사용자 테스트(오너 테스트)는 Windows에서 진행한다.**
