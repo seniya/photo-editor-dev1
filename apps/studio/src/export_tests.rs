@@ -342,7 +342,7 @@ fn repeated_edit_export_restart_probe() {
 }
 
 /// Linux 현재 프로세스 RSS를 읽고 다른 OS에서는 미측정으로 남긴다.
-fn current_rss_mib() -> Option<f64> {
+pub(crate) fn current_rss_mib() -> Option<f64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     status
         .lines()

@@ -78,6 +78,12 @@ impl From<std::io::Error> for CatalogError {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PhotoId(String);
 impl PhotoId {
+    /// 저장된 불투명 ID를 검증한다. 경로 등록이나 정본 변경은 수행하지 않는다.
+    pub fn parse(value: &str) -> Option<Self> {
+        (value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| Self(value.to_owned()))
+    }
+
     /// 진단·캐시 키에 사용하는 불투명 식별자다.
     pub fn as_str(&self) -> &str {
         &self.0

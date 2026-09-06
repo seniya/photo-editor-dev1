@@ -111,17 +111,29 @@ pub fn save_state(
     }
 }
 
+/// 파일 접근 없이 이미 확인한 출력 계획과 최근 폴더를 화면에 제공한다.
+#[derive(Default)]
+pub struct ExportContext<'a> {
+    pub directory: Option<&'a std::path::Path>,
+    pub recent: Option<&'a std::path::Path>,
+    pub plan: Option<&'a Result<export::Plan, String>>,
+    pub pending: bool,
+}
+
 /// 출력 대상을 먼저 보여 주고 크기 프리셋과 실제 파일명 예시로 반복 입력을 줄인다.
 pub fn export_dialog(
     ctx: &egui::Context,
     photos: &[photo_catalog::Photo],
     options: &mut export::Options,
+    context: ExportContext<'_>,
     exporting: bool,
 ) -> Action {
     let mut action = Action::None;
     egui::Window::new("사진 내보내기").id(egui::Id::new("export-dialog"))
-        .default_width(430.0).resizable(false).collapsible(false).vscroll(true)
+        .default_width(430.0).resizable(false).collapsible(false).vscroll(false)
         .anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO).show(ctx,|ui| {
+            egui::ScrollArea::vertical().id_salt("export-options")
+                .max_height((ctx.content_rect().height()-150.0).max(180.0)).show(ui,|ui| {
             ui.spacing_mut().item_spacing.y=6.0;
             ui.heading(format!("{}장의 사진 내보내기",photos.len()));
             ui.weak("저장된 보정 · 새 파일 · sRGB");
@@ -148,10 +160,37 @@ pub fn export_dialog(
                 let ext=if options.format==export::Format::Jpeg {"jpg"} else {"png"};
                 ui.add(egui::Label::new(format!("예: {stem}{}.{ext}",options.suffix)).truncate());
             }
-            ui.collapsing("출력 안내",|ui| {ui.label("sRGB · 원본 EXIF/GPS 제외\n같은 이름은 덮어쓰지 않습니다.\n대형 사진에서 메모리가 부족하면 긴 변을 줄여 다시 시도하세요.");});
+            ui.separator();
+            if let Some(directory) = context.directory {
+                ui.add(egui::Label::new(format!("폴더: {}", directory.display())).wrap());
+            } else { ui.weak("출력 폴더를 선택하세요."); }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!exporting && !context.pending,egui::Button::new("폴더 선택…")).clicked() {action=Action::ExportFolder;}
+                if let Some(recent) = context.recent
+                    && ui.add_enabled(!exporting && !context.pending,egui::Button::new("최근 폴더 사용")).on_hover_text(recent.display().to_string()).clicked() {action=Action::ExportRecent;}
+                if ui.add_enabled(!exporting && !context.pending && context.directory.is_some(),egui::Button::new("대상 다시 확인")).clicked() {action=Action::ExportPreview;}
+            });
+            if context.pending { ui.label("출력 대상 확인 중…"); }
+            match context.plan {
+                Some(Ok(plan)) => {
+                    ui.label(format!("{}개 대상 · 이름 충돌 {}개",plan.items.len(),plan.conflicts.len()));
+                    egui::ScrollArea::vertical().id_salt("export-targets").max_height(88.0).show(ui,|ui| {
+                        for item in &plan.items {
+                            let collision = plan.conflicts.contains(&item.destination);
+                            ui.colored_label(if collision {ERROR} else {MUTED},format!("{}{}",if collision {"충돌 · "} else {""},item.destination.display()));
+                        }
+                    });
+                    if !plan.conflicts.is_empty() {ui.colored_label(ERROR,"폴더나 접미사를 바꾼 뒤 대상을 다시 확인하세요.");}
+                }
+                Some(Err(error)) => {ui.colored_label(ERROR,error);}
+                None if context.directory.is_some() && !context.pending => {ui.weak("설정이 바뀌면 대상을 다시 확인하세요.");}
+                _ => {}
+            }
+            ui.collapsing("출력 안내",|ui| {ui.label("sRGB · 원본 EXIF/GPS 제외\n같은 이름은 덮어쓰지 않습니다.\n논리 출력 예산 768MiB · 실제 RAW 판독 후 검사합니다. 전체 RAM/VRAM 상한은 아닙니다.\n대형 사진에서 메모리가 부족하면 긴 변을 줄여 다시 시도하세요.");});
+            });
             ui.separator();
             ui.horizontal(|ui| {
-                if primary(ui,"폴더 선택 후 내보내기…",!exporting).clicked() {action=Action::ExportStart;}
+                if primary(ui,"내보내기",!exporting && !context.pending && matches!(context.plan,Some(Ok(plan)) if plan.conflicts.is_empty())).clicked() {action=Action::ExportStart;}
                 if ui.button("취소").clicked() {action=Action::ExportClose;}
             });
         });
@@ -284,23 +323,86 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    export_dialog(ctx, &photos, &mut options, false);
+                    export_dialog(ctx, &photos, &mut options, ExportContext::default(), false);
                 },
             ));
         }
         let pos = label_position(output.as_ref().unwrap(), "1600px");
         for pressed in [true, false] {
             let _ = ctx.run(pointer(pos, pressed), |ctx| {
-                export_dialog(ctx, &photos, &mut options, false);
+                export_dialog(ctx, &photos, &mut options, ExportContext::default(), false);
             });
         }
         assert_eq!(options.long_edge, 1600);
-        let pos = label_position(output.as_ref().unwrap(), "폴더 선택 후 내보내기…");
+        let pos = label_position(output.as_ref().unwrap(), "폴더 선택…");
         assert!(pos.y < 600.0);
         let mut action = Action::None;
         for pressed in [true, false] {
             let _ = ctx.run(pointer(pos, pressed), |ctx| {
-                action = export_dialog(ctx, &photos, &mut options, false);
+                action = export_dialog(ctx, &photos, &mut options, ExportContext::default(), false);
+            });
+        }
+        assert!(matches!(action, Action::ExportFolder));
+    }
+
+    /// 긴 대상 목록이 있어도 최소 창에서 고정 실행 버튼에 실제 클릭으로 도달한다.
+    #[test]
+    fn confirmed_export_footer_stays_visible_with_long_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let photos: Vec<_> = (0..12)
+            .map(|i| {
+                let path = dir.path().join(format!("긴 파일명 사진 {i}.DNG"));
+                std::fs::write(&path, b"raw").unwrap();
+                catalog.register(&path, &Default::default()).unwrap()
+            })
+            .collect();
+        let mut options = export::Options::default();
+        let plan = Ok(export::plan(photos.clone(), dir.path(), &options).unwrap());
+        let ctx = egui::Context::default();
+        let mut latest = None;
+        for _ in 0..3 {
+            latest = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    export_dialog(
+                        ctx,
+                        &photos,
+                        &mut options,
+                        ExportContext {
+                            directory: Some(dir.path()),
+                            recent: Some(dir.path()),
+                            plan: Some(&plan),
+                            pending: false,
+                        },
+                        false,
+                    );
+                },
+            ));
+        }
+        let pos = label_position(latest.as_ref().unwrap(), "내보내기");
+        assert!(pos.y < 580.0 && pos.y > 0.0);
+        let mut action = Action::None;
+        for pressed in [true, false] {
+            let _ = ctx.run(pointer(pos, pressed), |ctx| {
+                action = export_dialog(
+                    ctx,
+                    &photos,
+                    &mut options,
+                    ExportContext {
+                        directory: Some(dir.path()),
+                        recent: Some(dir.path()),
+                        plan: Some(&plan),
+                        pending: false,
+                    },
+                    false,
+                );
             });
         }
         assert!(matches!(action, Action::ExportStart));

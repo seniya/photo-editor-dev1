@@ -1,0 +1,324 @@
+//! 카탈로그별 UI 상태. 편집 정본과 독립적인 버전·원자적 교체·동시 실행 충돌 보호.
+use crate::{export, view::ViewState};
+use photo_catalog::{Filter, SortKey};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+const MAX_BYTES: u64 = 64 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "SortKey")]
+enum StoredSort {
+    Path,
+    FileName,
+    Captured,
+    Imported,
+    Rating,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(remote = "Filter", default)]
+struct StoredFilter {
+    #[serde(with = "StoredSort")]
+    sort: SortKey,
+    descending: bool,
+    text: String,
+    rating_min: u8,
+    flag: Option<i8>,
+    label: Option<String>,
+    date_from: String,
+    date_to: String,
+    iso_min: u32,
+    iso_max: u32,
+    lens: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    #[serde(default = "unsupported_version")]
+    pub version: u32,
+    pub catalog: PathBuf,
+    pub current: Option<String>,
+    pub library: bool,
+    #[serde(with = "StoredFilter")]
+    pub filter: Filter,
+    pub offset: u32,
+    pub selected: Vec<String>,
+    pub panel_open: bool,
+    pub hsl_band: usize,
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    pub native: bool,
+    pub export: export::Options,
+    pub recent_directory: Option<PathBuf>,
+    pub copy_groups: [bool; 4],
+}
+/// 버전 표시가 빠진 과거/수동 설정은 현재 버전으로 간주하지 않는다.
+fn unsupported_version() -> u32 {
+    0
+}
+
+impl Default for State {
+    /// UI 저장이 없는 카탈로그는 라이브러리·중립 보기로 시작한다.
+    fn default() -> Self {
+        Self {
+            version: 1,
+            catalog: PathBuf::new(),
+            current: None,
+            library: true,
+            filter: Filter::default(),
+            offset: 0,
+            selected: Vec::new(),
+            panel_open: true,
+            hsl_band: 0,
+            zoom: 1.0,
+            pan: [0.0; 2],
+            native: false,
+            export: export::Options::default(),
+            recent_directory: None,
+            copy_groups: [true, true, true, false],
+        }
+    }
+}
+impl State {
+    /// JSON이 유효해도 예상 밖 범위·미래 버전은 적용하지 않는다.
+    fn validate(&self) -> Result<(), String> {
+        if self.version != 1
+            || self.selected.len() > 100
+            || !self.offset.is_multiple_of(100)
+            || self.hsl_band >= 6
+            || !self.zoom.is_finite()
+            || !(0.1..=16.0).contains(&self.zoom)
+            || self
+                .pan
+                .iter()
+                .any(|v| !v.is_finite() || v.abs() > 1_000_000.0)
+            || self.filter.rating_min > 5
+            || self.filter.flag.is_some_and(|v| !(-1..=1).contains(&v))
+            || self
+                .current
+                .iter()
+                .chain(self.selected.iter())
+                .any(|id| photo_catalog::PhotoId::parse(id).is_none())
+            || !export::valid_options(&self.export)
+        {
+            return Err("작업 공간 설정 버전 또는 값이 지원 범위를 벗어났습니다.".into());
+        }
+        Ok(())
+    }
+
+    /// 사진을 성공적으로 연 다음에만 해당 사진의 보기를 적용한다.
+    pub fn view(&self) -> ViewState {
+        ViewState {
+            zoom: self.zoom,
+            pan: egui::vec2(self.pan[0], self.pan[1]),
+            native: self.native,
+        }
+    }
+}
+
+pub struct Store {
+    catalog: PathBuf,
+    path: PathBuf,
+    expected: Option<Vec<u8>>,
+    writable: bool,
+}
+impl Store {
+    /// 설정 실패는 경고로 반환하고 파일 원문은 이번 실행에서 덮지 않는다.
+    pub fn open(catalog: &Path) -> (Self, Result<Option<State>, String>) {
+        let catalog = fs::canonicalize(catalog).unwrap_or_else(|_| catalog.to_path_buf());
+        let path = catalog.with_file_name(format!(
+            "{}.workspace.json",
+            catalog.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let mut store = Self {
+            catalog,
+            path,
+            expected: None,
+            writable: false,
+        };
+        let result = store.read().and_then(|bytes| {
+            store.expected = bytes.clone();
+            bytes
+                .map(|bytes| {
+                    let state: State = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                    state.validate()?;
+                    if state.catalog != store.catalog {
+                        return Err("다른 카탈로그의 작업 공간 설정입니다.".into());
+                    }
+                    Ok(state)
+                })
+                .transpose()
+        });
+        store.writable = result.is_ok();
+        (store, result)
+    }
+
+    /// 크기를 제한한 읽기로 손상·악의적 대형 설정의 메모리 증가를 막는다.
+    fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        match fs::File::open(&self.path) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take(MAX_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| e.to_string())?;
+                if bytes.len() as u64 > MAX_BYTES {
+                    return Err("작업 공간 설정이 64KiB를 넘습니다.".into());
+                }
+                Ok(Some(bytes))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// 편집 커밋 이후 동일 디렉터리 임시 파일을 sync하고 교체한다. 실패 시 이전 파일을 유지한다.
+    pub fn save(&mut self, state: &State) -> Result<(), String> {
+        if !self.writable {
+            return Err("읽지 못한 작업 공간 설정을 보존했습니다.".into());
+        }
+        let mut state = state.clone();
+        state.catalog = self.catalog.clone();
+        state.validate()?;
+        let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("작업 공간 설정이 64KiB를 넘습니다.".into());
+        }
+        let lock_path = self.path.with_extension("json.lock");
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+            .map_err(|e| format!("작업 공간 저장 잠금 실패: {e}"))?;
+        let result = (|| {
+            if self.read()? != self.expected {
+                return Err("다른 실행이 변경한 작업 공간 설정을 보존했습니다.".into());
+            }
+            let mut temp = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())
+                .map_err(|e| e.to_string())?;
+            temp.write_all(&bytes)
+                .and_then(|()| temp.as_file().sync_all())
+                .map_err(|e| e.to_string())?;
+            temp.persist(&self.path).map_err(|e| e.to_string())?;
+            self.expected = Some(bytes);
+            Ok(())
+        })();
+        drop(lock);
+        let _ = fs::remove_file(lock_path);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 한글 경로·필터·보기·출력 설정 왕복과 다른 실행의 변경 보존을 확인한다.
+    #[test]
+    fn roundtrip_and_concurrent_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("사진.sqlite");
+        fs::write(&db, b"database untouched").unwrap();
+        let (mut a, loaded) = Store::open(&db);
+        assert!(loaded.unwrap().is_none());
+        let (mut b, _) = Store::open(&db);
+        let mut state = State {
+            zoom: 2.0,
+            pan: [42.0, -31.0],
+            offset: 100,
+            ..Default::default()
+        };
+        state.filter.text = "서울".into();
+        state.filter.sort = SortKey::Rating;
+        state.export.long_edge = 1600;
+        a.save(&state).unwrap();
+        assert!(b.save(&State::default()).is_err());
+        let (_, loaded) = Store::open(&db);
+        let loaded = loaded.unwrap().unwrap();
+        assert_eq!(loaded.filter, state.filter);
+        assert_eq!(loaded.view().pan, egui::vec2(42.0, -31.0));
+        assert_eq!(loaded.export.long_edge, 1600);
+        assert_eq!(loaded.offset, 100);
+        assert_eq!(fs::read(db).unwrap(), b"database untouched");
+    }
+
+    /// 손상·이전/미래 버전·다른 카탈로그·범위 초과·큰 파일을 거부하고 원문을 보존한다.
+    #[test]
+    fn invalid_state_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db");
+        fs::write(&db, b"db").unwrap();
+        let (store, _) = Store::open(&db);
+        let good = State {
+            catalog: fs::canonicalize(&db).unwrap(),
+            ..Default::default()
+        };
+        let mut missing_version = serde_json::to_value(&good).unwrap();
+        missing_version.as_object_mut().unwrap().remove("version");
+        let mut variants = vec![
+            serde_json::to_vec(&missing_version).unwrap(),
+            b"{".to_vec(),
+            vec![b' '; MAX_BYTES as usize + 1],
+        ];
+        for version in [0, 2] {
+            variants.push(
+                serde_json::to_vec(&State {
+                    version,
+                    ..good.clone()
+                })
+                .unwrap(),
+            );
+        }
+        variants.push(
+            serde_json::to_vec(&State {
+                catalog: dir.path().join("other"),
+                ..good.clone()
+            })
+            .unwrap(),
+        );
+        variants.push(
+            serde_json::to_vec(&State {
+                zoom: 0.0,
+                ..good.clone()
+            })
+            .unwrap(),
+        );
+        for bytes in variants {
+            fs::write(&store.path, &bytes).unwrap();
+            let (mut store, loaded) = Store::open(&db);
+            assert!(loaded.is_err());
+            assert!(store.save(&good).is_err());
+            assert_eq!(fs::read(&store.path).unwrap(), bytes);
+        }
+    }
+
+    /// 중단 뒤 잠금·쓰기 거부가 기존 설정과 DB를 변경하지 않는다.
+    #[test]
+    fn interrupted_writer_and_readonly_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db");
+        fs::write(&db, b"db").unwrap();
+        let (mut store, _) = Store::open(&db);
+        store.save(&State::default()).unwrap();
+        let before = fs::read(&store.path).unwrap();
+        let lock = store.path.with_extension("json.lock");
+        fs::write(&lock, b"interrupted").unwrap();
+        assert!(store.save(&State::default()).is_err());
+        assert_eq!(fs::read(&store.path).unwrap(), before);
+        fs::remove_file(lock).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+            let result = store.save(&State::default());
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(result.is_err());
+            assert_eq!(fs::read(&store.path).unwrap(), before);
+        }
+    }
+}

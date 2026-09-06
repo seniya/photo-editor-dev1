@@ -7,11 +7,16 @@ Cargo가 워크스페이스에서 해석한 피처는 보수적 상위 집합일
 함께 주면 관측된 패키지/피처도 보존하고 성공한 Windows release·LibRaw 실행본을 확인한다.
 계획 목록과 관측 빌드는 `inventory.json`의 mode로 구분한다.
 
-Linux에서 해석한 Windows 대상은 162개(workspace 5개 + 외부 157개)였다. 원본 `.crate`
+06 당시 Linux에서 해석한 Windows 대상은 162개(workspace 5개 + 외부 157개)였다. 원본 `.crate`
 157개는 합계 37,273,111바이트이며 Cargo.lock checksum을 대조해 함께 제공한다.
 루트·중첩 고지, 폰트 OFL/UFL/Hack/emoji 고지와 Rust 라이브러리 저작권·라이선스를
 따로 수집한다. bundled SQLite 등 소스 헤더의 고지는 원본 archive에서 보존한다.
 이는 원문 수집 범위이며 패키지 안의 모든 코드가 실행본에 링크됐다는 뜻은 아니다.
+
+08의 UI 설정 직렬화에 serde/serde_json을 직접 연결하고 itoa/serde_json/zmij가 잠금 파일에
+추가되었다. 2026-09-06 Linux의 Windows 대상 재수집은 외부 **160개**, `resolved-plan-only`로
+통과했다. 새 세 패키지의 원본 archive/checksum·고지도 수집했다. 실제 Windows 실행본의
+관측 링크/피처나 법률 판정은 아니다. 상세 [08 검증](../validation/workspace-resume.md).
 
 크레이트 archive에 빠진 egui 계열 등 16개 패키지의 루트 원문은
 [보완 목록](notice-supplements.json)의 정확한 VCS 커밋·원문 URL·SHA256으로 보존한다.

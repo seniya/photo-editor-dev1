@@ -172,7 +172,8 @@ RAW 파일 → LibRaw(추출기 역할만) → RawFrame(중립 데이터 모델)
 | [roadmap_05](../roadmaps/roadmap_05.md) | Phase 4 Windows 베타·품질·사용성 | 05-A~E 개발·Linux 검증 완료. Windows 오너/배포 판단 별도 |
 | [roadmap_06](../roadmaps/roadmap_06.md) | Phase 5 출시 후보 검증·배포 계약 | 06-A~E 개발·Linux 검증 완료. Windows/외부 출시 판정 별도 |
 | [roadmap_07](../roadmaps/roadmap_07.md) | 대형 RAW 출력·Lightroom 참고 UI/workflow 개선 | 07-A~H 개발·Linux 검증 완료. Windows 실기 별도 |
-| [roadmap_08](../roadmaps/roadmap_08.md) | 작업 재개·반복 작업 단축 | 08-A~F 계획, 미착수 |
+| [roadmap_08](../roadmaps/roadmap_08.md) | 작업 재개·반복 작업 단축 | 08-A~F 개발·Linux 검증 완료. Windows 실기 별도 |
+| [roadmap_09](../roadmaps/roadmap_09.md) | 기본 제공 사전 설정·정밀 재현 | 09-A~F 계획, 미착수 |
 
 초기 6+10+8+10+10주(약 44주)는 기획 추정이며 확정 납기가 아니다. 다음 단계만 상세화하고
 팀 규모·실측 작업량·Windows 오너 테스트 결과로 일정을 갱신한다. 5만 장 검증은 베타의
@@ -182,7 +183,7 @@ Phase 3에서는 WB 조절·확대/팬·히스토그램·자르기/수평·undo/
 일괄 내보내기를 우선한다. 필요한 TIFF·노이즈/렌즈 보정 수준은 v1 사용 시나리오와 함께
 상세화하며, 마스크·브러시·AI를 기본 작업 완주보다 앞세우지 않는다.
 
-> **현재 상태**: 로드맵 07의 대형 RAW 출력·사진 중심 UI/workflow까지 개발·Linux 검증을 마치고 로드맵 08의 작업 재개·반복 작업 단축 계획을 수립했다. 남은 실기 판정은
+> **현재 상태**: 로드맵 08의 작업 재개·출력 설정 재사용·보정 복사 연결까지 개발·Linux 검증을 마치고 로드맵 09의 기본 제공 사전 설정·정밀 재현 계획을 수립했다. 남은 실기 판정은
 > [오너 작업](../OWNER-ACTIONS.md)에서 개발 로드맵과 별도로 추적한다. C1은 Windows
 > 통과 보고 후 수치 미기록, E2c는 기준값 대기로 미판정이다. 그 둘을 완료 처리한 것은
 > 아니다. [ADR-0012](../adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md), [STATUS](../STATUS.md) 참고.
@@ -228,7 +229,8 @@ Phase 3에서는 WB 조절·확대/팬·히스토그램·자르기/수평·undo/
 | [로드맵 05](../roadmaps/roadmap_05.md) | 베타 준비 개발 완료 기록 |
 | [로드맵 06](../roadmaps/roadmap_06.md) | 출시 후보 개발 완료·실기/외부 판정 별도 |
 | [로드맵 07](../roadmaps/roadmap_07.md) | 대형 RAW 출력·사진 중심 UI/workflow 개발 완료 |
-| [로드맵 08](../roadmaps/roadmap_08.md) | 다음 작업 재개·반복 작업 단축 계획 |
+| [로드맵 08](../roadmaps/roadmap_08.md) | 작업 재개·반복 작업 단축 개발 완료 |
+| [로드맵 09](../roadmaps/roadmap_09.md) | 다음 기본 제공 사전 설정·정밀 재현 계획 |
 | [연구 과제](../research/research-agenda.md) | 실패·보류·미검증 과제 |
 | [오너 조치](../OWNER-ACTIONS.md) | Windows 테스트·하드웨어·외부 결정 |
 | [실행 안내](../guides/run-studio.md) | Windows 오너 테스트와 Linux 개발 명령 |

@@ -6,13 +6,13 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Format {
     Jpeg,
     Png,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     pub format: Format,
     pub quality: u8,
@@ -39,6 +39,17 @@ pub struct Item {
     pub options: Options,
 }
 
+/// 설정 복원과 실제 출력이 동일한 파일명·품질·크기 범위를 검사한다.
+pub fn valid_options(options: &Options) -> bool {
+    (1..=100).contains(&options.quality)
+        && options.long_edge <= 65535
+        && options.suffix.len() <= 80
+        && !options
+            .suffix
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+}
+
 /// 사진 순서와 식별을 고정하고 경로 구분자를 포함한 접미사를 거부한다.
 pub fn items(
     photos: Vec<photo_catalog::Photo>,
@@ -48,17 +59,8 @@ pub fn items(
     if photos.is_empty() || photos.len() > 100 {
         return Err("1~100사진을 선택하세요.".into());
     }
-    if !directory.is_dir()
-        || options
-            .suffix
-            .chars()
-            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
-        || options.suffix.len() > 80
-    {
-        return Err("출력 폴더 또는 파일명 접미사를 확인하세요.".into());
-    }
-    if !(1..=100).contains(&options.quality) {
-        return Err("JPEG 품질은 1~100입니다.".into());
+    if !directory.is_dir() || !valid_options(options) {
+        return Err("출력 폴더·품질·긴 변·접미사를 확인하세요.".into());
     }
     photos
         .into_iter()
@@ -747,5 +749,105 @@ mod fused_tests {
             );
             assert!(result.err().unwrap().contains("취소"));
         }
+    }
+}
+
+/// 아직 시작하지 않은 출력 계획. 경로 검사는 worker에서 한 번만 수행한다.
+pub struct Plan {
+    pub items: Vec<Item>,
+    pub conflicts: Vec<PathBuf>,
+}
+
+/// 출력 시작 전에 실제 경로와 기존 파일·선택 사진끼리의 동명을 확인한다.
+pub fn plan(
+    photos: Vec<photo_catalog::Photo>,
+    directory: &Path,
+    options: &Options,
+) -> Result<Plan, String> {
+    let items = items(photos, directory, options)?;
+    let targets: std::collections::HashSet<_> = items
+        .iter()
+        .map(|item| {
+            item.destination
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_lowercase()
+        })
+        .collect();
+    let mut occupied = std::collections::HashSet::new();
+    for entry in std::fs::read_dir(directory).map_err(|e| e.to_string())? {
+        let name = entry
+            .map_err(|e| e.to_string())?
+            .file_name()
+            .to_string_lossy()
+            .to_lowercase();
+        if targets.contains(&name) {
+            occupied.insert(name);
+        }
+    }
+    let mut names = std::collections::HashSet::new();
+    let conflicts = items
+        .iter()
+        .filter(|item| {
+            // Windows에서 대소문자만 다른 이름도 충돌하므로 Linux 사전 확인도 보수적으로 맞춘다.
+            let name = item
+                .destination
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_lowercase();
+            let duplicate = !names.insert(name.clone());
+            duplicate || occupied.contains(&name)
+        })
+        .map(|item| item.destination.clone())
+        .collect();
+    Ok(Plan { items, conflicts })
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+    /// 동명 RAW·기존 파일 대소문자·잘못된 접미사를 출력 전에 검출한다.
+    #[test]
+    fn preflight_reports_collisions_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let mut photos = Vec::new();
+        for folder in ["a", "b"] {
+            let folder = dir.path().join(folder);
+            std::fs::create_dir(&folder).unwrap();
+            let raw = folder.join("한글.DNG");
+            std::fs::write(&raw, b"raw").unwrap();
+            photos.push(catalog.register(&raw, &Default::default()).unwrap());
+        }
+        let options = Options::default();
+        let preview = plan(photos.clone(), dir.path(), &options).unwrap();
+        assert_eq!(preview.conflicts.len(), 1);
+        assert!(!preview.items[0].destination.exists());
+        std::fs::write(dir.path().join("한글_EDITED.JPG"), b"owner output").unwrap();
+        assert_eq!(
+            plan(photos.clone(), dir.path(), &options)
+                .unwrap()
+                .conflicts
+                .len(),
+            2
+        );
+        assert!(
+            plan(
+                photos.clone(),
+                dir.path(),
+                &Options {
+                    suffix: "../oops".into(),
+                    ..options.clone()
+                }
+            )
+            .is_err()
+        );
+        assert!(plan(photos, &dir.path().join("offline"), &options).is_err());
+        assert_eq!(
+            std::fs::read(dir.path().join("한글_EDITED.JPG")).unwrap(),
+            b"owner output"
+        );
     }
 }

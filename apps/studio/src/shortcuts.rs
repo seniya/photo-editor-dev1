@@ -30,6 +30,8 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
             }
             return match (key, modifiers.shift, developing) {
                 (egui::Key::O, false, _) => Action::Browse,
+                (egui::Key::C, true, true) => Action::Copy,
+                (egui::Key::V, true, true) => Action::Paste,
                 (egui::Key::L, true, _) => Action::Library,
                 (egui::Key::S, false, true) => Action::Save,
                 (egui::Key::E, false, true) => Action::Export,
@@ -162,6 +164,54 @@ mod navigation_tests {
                 },
             );
             assert_eq!(matches!(actual, Action::Navigate(1)), allowed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+    /// 복사/붙여넣기의 실제 키 이벤트도 입력칸과 모달에서 가로채지 않는다.
+    #[test]
+    fn copy_paste_keys_respect_text_and_modal() {
+        for key in [egui::Key::C, egui::Key::V] {
+            for (text_focus, dialog) in [(false, false), (true, false), (false, true)] {
+                let ctx = egui::Context::default();
+                let mut text = String::from("owner text");
+                if text_focus {
+                    let _ = ctx.run(Default::default(), |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            ui.text_edit_singleline(&mut text).request_focus();
+                        });
+                    });
+                }
+                let mut next = Action::None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        events: vec![egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers {
+                                shift: true,
+                                ..egui::Modifiers::COMMAND
+                            },
+                        }],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        next = action(ctx, false, dialog, true);
+                    },
+                );
+                if text_focus || dialog {
+                    assert!(matches!(next, Action::None));
+                } else if key == egui::Key::C {
+                    assert!(matches!(next, Action::Copy));
+                } else {
+                    assert!(matches!(next, Action::Paste));
+                }
+            }
         }
     }
 }

@@ -197,6 +197,13 @@ fn capture_workspaces() {
             );
             let mut grid = grid::Grid::default();
             grid.page(0, 12, photos.clone());
+            grid.selected = photos.iter().take(2).map(|p| p.id.clone()).collect();
+            let plan = export::plan(
+                photos.iter().take(2).cloned().collect(),
+                dir.path(),
+                &export::Options::default(),
+            )
+            .unwrap();
             for p in &photos {
                 grid.thumbnail(
                     &egui_ctx,
@@ -240,6 +247,15 @@ fn capture_workspaces() {
                             &mut selection,
                             None,
                         );
+                        workflow::bar(
+                            ctx,
+                            "IMG_000.DNG",
+                            &mut photo_core::copy_edits::CopyGroups::default(),
+                            grid.selected.len(),
+                            true,
+                            true,
+                            workspace == "export",
+                        );
                         if workspace == "library" {
                             grid.ui(ctx, None, false);
                         } else {
@@ -270,6 +286,15 @@ fn capture_workspaces() {
                                 ctx,
                                 &photos[..2],
                                 &mut export::Options::default(),
+                                theme::ExportContext {
+                                    directory: Some(dir.path()),
+                                    recent: Some(dir.path()),
+                                    plan: Some(&Ok(export::Plan {
+                                        items: plan.items.clone(),
+                                        conflicts: Vec::new(),
+                                    })),
+                                    pending: false,
+                                },
                                 false,
                             );
                         }

@@ -7,7 +7,7 @@
 >
 > `libraw` 피처를 켠 앱은 이미 LibRaw를 링크한다. 아래는 배포 고지 **초안**이며,
 > 타깃별 전이 의존성 원문·소스 수집 도구를 구현했다. Linux의 Windows 계획 목록은
-> 외부 157개이며 실제 Windows 배포물 대조와 법률 판정은 미완료다. [수집 범위](notice-inventory.md).
+> 08 재수집 기준 외부 160개이며 실제 Windows 배포물 대조와 법률 판정은 미완료다. [수집 범위](notice-inventory.md).
 > 문서 정리는 법률 검토나 배포 준비 완료 판정을 대체하지 않는다.
 > 미완료 조치는 [OWNER-ACTIONS #5·#6](../OWNER-ACTIONS.md)에 유지한다.
 

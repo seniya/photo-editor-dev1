@@ -63,6 +63,12 @@ impl Default for Grid {
     }
 }
 impl Grid {
+    /// 복원한 검색 조건을 적용된 조건과 입력 폼 양쪽에 반영한다.
+    pub fn restore_filter(&mut self, filter: Filter) {
+        self.query = filter.clone();
+        self.filter = filter;
+    }
+
     /// 논리 RGBA8 텍스처 크기만 합산한다. 드라이버·현상 버퍼의 전체 VRAM과 별개다.
     pub fn texture_bytes(&self) -> (u64, u64) {
         let thumbs = self
@@ -288,15 +294,6 @@ impl Grid {
                     .clicked()
                     {
                         action = Action::ExportBatch;
-                    }
-                    if ui
-                        .add_enabled(
-                            !busy && !self.selected.is_empty(),
-                            egui::Button::new("보정 붙여넣기"),
-                        )
-                        .clicked()
-                    {
-                        action = Action::PasteBatch;
                     }
                     if ui
                         .add_enabled(self.offset > 0, egui::Button::new("이전 100장"))
@@ -668,7 +665,7 @@ impl Grid {
         let focus = current.map(|p| p.as_str().to_owned());
         let changed = ctx.data(|d| d.get_temp::<Option<String>>(focus_id).flatten()) != focus;
         egui::TopBottomPanel::bottom("filmstrip")
-            .exact_height(112.0)
+            .exact_height(140.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     for (delta, label) in [(-1, "‹"), (1, "›")] {
@@ -695,6 +692,20 @@ impl Grid {
                             for photo in &self.photos {
                                 let response = ui
                                     .push_id(&photo.id, |ui| {
+                                        let mut checked = self.selected.contains(&photo.id);
+                                        if ui
+                                            .add_enabled(
+                                                !busy,
+                                                egui::Checkbox::new(&mut checked, "일괄 대상"),
+                                            )
+                                            .changed()
+                                        {
+                                            if checked {
+                                                self.selected.insert(photo.id.clone());
+                                            } else {
+                                                self.selected.remove(&photo.id);
+                                            }
+                                        }
                                         let button =
                                             match self.textures.get(&photo.id).map(|t| &t.pixels) {
                                                 Some(Ok((texture, _))) => egui::Button::image(

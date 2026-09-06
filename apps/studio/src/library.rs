@@ -42,6 +42,17 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    PlanExport {
+        generation: u64,
+        photos: Vec<Photo>,
+        directory: PathBuf,
+        options: super::export::Options,
+    },
+    Resume(String),
+    ShutdownWorkspace {
+        save: Option<Save>,
+        state: Box<super::workspace::State>,
+    },
     Export(Vec<super::export::Item>),
     Batch {
         saves: Vec<Save>,
@@ -94,6 +105,11 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    ExportPlan {
+        generation: u64,
+        result: Result<super::export::Plan, String>,
+    },
+    Workspace(Result<Option<Box<super::workspace::State>>, String>),
     Export {
         completed: usize,
         total: usize,
@@ -215,7 +231,18 @@ pub struct Worker {
 }
 impl Worker {
     /// DB와 썸네일 GPU는 새 스레드가 소유한다. 정상 종료는 Stopped 응답으로 확인한다.
+    #[cfg(test)]
     pub fn start(path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::start_mode(path, wake, false)
+    }
+
+    /// 실제 앱의 정상 종료/재실행에서는 카탈로그별 작업 공간도 다룬다.
+    pub fn start_session(path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::start_mode(path, wake, true)
+    }
+
+    /// 테스트의 기존 작업 이벤트 계약과 앱의 선택적 복원 이벤트를 분리한다.
+    fn start_mode(path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>, session: bool) -> Self {
         let (commands, rx) = mpsc::sync_channel(8);
         let (thumbnails, thumbs) = mpsc::sync_channel(8);
         let (tx, events) = mpsc::sync_channel(2);
@@ -231,6 +258,7 @@ impl Worker {
             let output = Output { tx, wake };
             if let Err(e) = run(
                 path,
+                session,
                 rx,
                 thumbs,
                 &worker_cancel,
@@ -362,6 +390,7 @@ pub fn catalog_path() -> Result<PathBuf, String> {
 #[allow(clippy::too_many_arguments)]
 fn run(
     path: PathBuf,
+    session: bool,
     commands: Receiver<Command>,
     thumbs: Receiver<ImageRequest>,
     cancel: &AtomicBool,
@@ -377,6 +406,14 @@ fn run(
     if let Some(backup) = catalog.migration_backup() {
         println!("카탈로그 이행 전 백업: {}", backup.display());
     }
+    let mut restored_workspace = false;
+    let mut workspace_store = session.then(|| {
+        let (store, state) = super::workspace::Store::open(&path);
+        restored_workspace = matches!(&state, Ok(Some(_)));
+        output.send(Event::Workspace(state.map(|state| state.map(Box::new))));
+        store
+    });
+    let mut workspace_pending = None;
     let (mut cache, mut previews) = open_caches(&path);
     let mut renderer = super::render::ThumbnailRenderer::default();
     let mut scan: Option<Scan> = None;
@@ -385,7 +422,9 @@ fn run(
     let mut filter = Filter::default();
     let mut resume_sync = true;
     let mut exports: Option<ExportJob> = None;
-    publish_page(&catalog, offset, &filter, output)?;
+    if !restored_workspace {
+        publish_page(&catalog, offset, &filter, output)?;
+    }
     while !stop.load(Ordering::Relaxed) {
         let command = match commands.try_recv() {
             Ok(command) => Some(command),
@@ -393,6 +432,13 @@ fn run(
             Err(TryRecvError::Empty) => None,
         };
         if let Some(command) = command {
+            let command = match command {
+                Command::ShutdownWorkspace { save, state } => {
+                    workspace_pending = Some(state);
+                    Command::Shutdown(save)
+                }
+                command => command,
+            };
             let shutdown = matches!(command, Command::Shutdown(_));
             if shutdown {
                 export_cancel.store(true, Ordering::Relaxed);
@@ -406,6 +452,20 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::PlanExport {
+                    generation,
+                    photos,
+                    directory,
+                    options,
+                } => {
+                    output.send(Event::ExportPlan {
+                        generation,
+                        result: super::export::plan(photos, &directory, &options),
+                    });
+                    Ok(())
+                }
+                Command::ShutdownWorkspace { .. } => unreachable!("위에서 Shutdown으로 정규화"),
+                Command::Resume(id) => resume_photo(&mut catalog, &id, output),
                 Command::Export(items) => {
                     if exports.is_some() || items.is_empty() || items.len() > 100 {
                         output.send(Event::Export {
@@ -501,6 +561,11 @@ fn run(
                             .map_err(|e| e.to_string())
                             .and_then(|restored| {
                                 catalog = restored;
+                                if session {
+                                    let (store, _) = super::workspace::Store::open(&destination);
+                                    workspace_store = Some(store);
+                                    workspace_pending = None;
+                                }
                                 // 이전 카탈로그 요청과 텍스처는 새 카탈로그에 반영하지 않는다.
                                 epochs.thumbnails.fetch_add(1, Ordering::Relaxed);
                                 epochs.preview.fetch_add(1, Ordering::Relaxed);
@@ -666,6 +731,14 @@ fn run(
                     });
                 }
                 Ok(()) if shutdown => {
+                    if let (Some(store), Some(state)) =
+                        (&mut workspace_store, workspace_pending.take())
+                        && let Err(error) = store.save(&state)
+                    {
+                        // UI 편의 상태 실패는 정본 커밋을 되돌리거나 종료를 막지 않는다.
+                        eprintln!("작업 공간 저장 실패 (편집 DB 저장 완료): {error}");
+                        output.send(Event::Workspace(Err(error)));
+                    }
                     drop(scan);
                     drop(catalog);
                     drop(cache);
@@ -864,9 +937,19 @@ fn publish_page(
     filter: &Filter,
     output: &Output,
 ) -> Result<(), String> {
-    let page = catalog
+    let mut page = catalog
         .search(filter, offset, PAGE_SIZE)
         .map_err(|e| e.to_string())?;
+    let offset = if offset > 0 && u64::from(offset) >= page.total {
+        let last =
+            (page.total.saturating_sub(1) / u64::from(PAGE_SIZE) * u64::from(PAGE_SIZE)) as u32;
+        page = catalog
+            .search(filter, last, PAGE_SIZE)
+            .map_err(|e| e.to_string())?;
+        last
+    } else {
+        offset
+    };
     output.send(Event::Page {
         filter: filter.clone(),
         offset,
@@ -910,6 +993,19 @@ fn save_edit(catalog: &mut Catalog, save: Save) -> Result<Photo, String> {
         )
         .map_err(|e| e.to_string())?;
     catalog.load(&save.photo.id).map_err(|e| e.to_string())
+}
+
+/// UI 상태의 ID를 정본에서 찾는다. 오래된 경로로 새 사진을 등록하지 않는다.
+fn resume_photo(catalog: &mut Catalog, id: &str, output: &Output) -> Result<(), String> {
+    let id = PhotoId::parse(id).ok_or("저장된 사진 ID가 유효하지 않습니다.")?;
+    let photo = catalog
+        .load(&id)
+        .map_err(|e| format!("작업 재개를 건너뜁니다: {e}"))?;
+    validate_source(catalog, &photo)?;
+    let frame = Arc::new(super::decode(&photo.path)?);
+    validate_source(catalog, &photo)?;
+    output.send(Event::Opened { photo, frame });
+    Ok(())
 }
 
 /// 이전 편집 커밋 후 새 사진을 디코딩한다. 실패 시 UI의 기존 사진을 교체하지 않는다.

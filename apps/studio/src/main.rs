@@ -41,6 +41,7 @@ mod history;
 mod library;
 mod metrics;
 mod render;
+mod resume;
 #[cfg(test)]
 mod scale_tests;
 #[cfg(all(test, feature = "libraw"))]
@@ -50,6 +51,8 @@ mod session_tests;
 mod shortcuts;
 mod theme;
 mod view;
+mod workflow;
+mod workspace;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -155,6 +158,15 @@ struct Live {
 }
 
 struct App {
+    resume_state: Option<workspace::State>,
+    workspace_enabled: bool,
+    workspace_restore_allowed: bool,
+    recent_directory: Option<PathBuf>,
+    export_directory: Option<PathBuf>,
+    export_plan: Option<Result<export::Plan, String>>,
+    export_plan_generation: u64,
+    export_plan_pending: bool,
+    clipboard_source: String,
     diagnostics: diagnostics::Diagnostics,
     support_open: bool,
     environment: String,
@@ -209,6 +221,15 @@ impl App {
     /// 시작 인자는 창을 만든 뒤 비동기로 연다.
     fn new(initial: Option<PathBuf>) -> Self {
         Self {
+            resume_state: None,
+            workspace_enabled: false,
+            workspace_restore_allowed: true,
+            recent_directory: None,
+            export_directory: None,
+            export_plan: None,
+            export_plan_generation: 0,
+            export_plan_pending: false,
+            clipboard_source: String::new(),
             diagnostics: Default::default(),
             support_open: false,
             environment: "GPU·카탈로그 초기화 전".into(),
@@ -329,7 +350,15 @@ impl App {
                 self.close_ready = true;
                 return;
             }
-            if self.request(library::Command::Shutdown(pending)) {
+            let command = if self.workspace_enabled {
+                library::Command::ShutdownWorkspace {
+                    save: pending,
+                    state: Box::new(self.workspace_snapshot()),
+                }
+            } else {
+                library::Command::Shutdown(pending)
+            };
+            if self.request(command) {
                 self.busy = true;
                 self.after_save = AfterSave::Close;
                 self.info("저장과 진행 중인 파일 작업을 마치고 종료합니다…".into());
@@ -351,6 +380,9 @@ impl App {
     fn finish_save(&mut self, after: AfterSave) {
         match after {
             AfterSave::None | AfterSave::Opening => {}
+            AfterSave::PasteBatch => self.paste_batch(),
+            AfterSave::UndoBatch => self.undo_batch(),
+            AfterSave::ExportBatch => self.export_batch(),
             AfterSave::Library => {
                 self.grid.shown = true;
                 self.request(library::Command::Page {
@@ -359,7 +391,11 @@ impl App {
                 });
             }
             AfterSave::Close => self.close_ready = true,
-            AfterSave::Export => self.export_selection = self.current.clone().map(|p| vec![p]),
+            AfterSave::Export => {
+                self.invalidate_export_plan();
+                self.export_directory = None;
+                self.export_selection = self.current.clone().map(|p| vec![p]);
+            }
         }
     }
 
@@ -393,6 +429,13 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::ExportPlan { generation, result } => {
+                if generation == self.export_plan_generation && self.export_selection.is_some() {
+                    self.export_plan = Some(result);
+                    self.export_plan_pending = false;
+                }
+            }
+            library::Event::Workspace(state) => self.restore_workspace(state),
             library::Event::Export {
                 completed,
                 total,
@@ -478,6 +521,12 @@ impl App {
                     .join("\n");
                 self.environment
                     .push_str(&format!("\n카탈로그: {}", path.display()));
+                self.resume_state = None;
+                self.recent_directory = None;
+                self.export_directory = None;
+                self.export_options = Default::default();
+                self.clipboard = None;
+                self.clipboard_source.clear();
                 self.history = Default::default();
                 self.batch_undo.clear();
                 self.histogram_requested = None;
@@ -661,6 +710,10 @@ impl App {
                         self.current = Some(photo);
                         self.photo = Some(opened);
                         self.grid.shown = false;
+                        if let Some(state) = self.resume_state.take() {
+                            self.grid.shown = state.library;
+                            self.view = state.view();
+                        }
                         self.dirty = true;
                         if warning {
                             self.fail("XMP를 완전히 읽지 못했습니다. 원문을 보존하고 카탈로그 편집을 열었습니다.".into());
@@ -724,6 +777,7 @@ impl App {
                 ) {
                     self.busy = false;
                     self.after_save = AfterSave::None;
+                    self.resume_state = None;
                     self.close_requested = false;
                 }
                 if matches!(
@@ -951,7 +1005,8 @@ impl App {
         self.diagnostics
             .record("시작", "GPU와 카탈로그 작업 창구 준비");
         let repaint_window = window.clone();
-        self.worker = Some(library::Worker::start(
+        self.workspace_enabled = true;
+        self.worker = Some(library::Worker::start_session(
             catalog_path,
             Arc::new(move || repaint_window.request_redraw()),
         ));
@@ -1064,10 +1119,16 @@ impl App {
             environment,
             export_selection,
             export_options,
+            export_directory,
+            recent_directory,
+            export_plan,
+            export_plan_pending,
             exporting,
             export_failed,
             export_progress,
             clipboard,
+            clipboard_source,
+            batch_undo,
             copy_groups,
             view,
             grid,
@@ -1094,6 +1155,10 @@ impl App {
                 selection,
                 current.as_ref().and_then(|p| p.metadata.capture.as_ref()),
             );
+            if clipboard.is_some() || !grid.selected.is_empty() {
+                let next = workflow::bar(ui_ctx,clipboard_source,copy_groups,grid.selected.len(),clipboard.is_some(),!batch_undo.is_empty(),*busy || dialog_open);
+                if !matches!(next,Action::None) {action=next;}
+            }
             if !grid.shown {
                 let next=grid.filmstrip(ui_ctx,worker.as_ref(),*busy || dialog_open,current.as_ref().map(|p|&p.id));
                 if !matches!(next,Action::None) {action=next;}
@@ -1106,8 +1171,12 @@ impl App {
                 }
             }
             if let Some(photos) = export_selection.as_ref() {
-                let next=theme::export_dialog(ui_ctx,photos,export_options,*exporting);
-                if !matches!(next,Action::None) {action=next;}
+                let before = export_options.clone();
+                let next=theme::export_dialog(ui_ctx,photos,export_options,
+                    theme::ExportContext { directory: export_directory.as_deref(), recent: recent_directory.as_deref(),
+                        plan: export_plan.as_ref(), pending: *export_plan_pending }, *exporting);
+                if *export_options != before { action = Action::ExportInvalidate; }
+                else if !matches!(next,Action::None) {action=next;}
             }
             if !export_progress.is_empty() || *exporting {
                 egui::Window::new("출력 진행")
@@ -1126,17 +1195,6 @@ impl App {
                         if !*exporting && ui.button("기록 닫기").clicked() {
                             export_progress.clear();
                         }
-                    });
-            }
-            if clipboard.is_some() && grid.shown {
-                egui::Window::new("복사할 보정")
-                    .resizable(false)
-                    .show(ui_ctx, |ui| {
-                        ui.checkbox(&mut copy_groups.wb, "WB");
-                        ui.checkbox(&mut copy_groups.tone, "노출·톤");
-                        ui.checkbox(&mut copy_groups.hsl, "HSL");
-                        ui.checkbox(&mut copy_groups.crop, "자르기·수평 (기본 제외)");
-                        ui.label("선별 값·카메라 색감 곡선은 유지합니다.");
                     });
             }
             if let Some((photo, bytes)) = xmp_review.as_ref() {
@@ -1200,7 +1258,7 @@ impl App {
                         if ui.button("진단 기록을 새 파일로 저장…").clicked() { action = Action::SaveDiagnostics; }
                         ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(diagnostics.report(environment)); });
                         ui.collapsing("서드파티 고지 (초안)", |ui| { ui.label(diagnostics::NOTICES); });
-                        ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
+                        ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
                     });
             }
             if matches!(action, Action::None) {
@@ -1214,6 +1272,9 @@ impl App {
 
     /// 사용자 요청을 처리한다.
     fn handle(&mut self, action: Action) {
+        if !matches!(action, Action::None) {
+            self.workspace_restore_allowed = false;
+        }
         if self.busy
             && !matches!(
                 action,
@@ -1402,8 +1463,19 @@ impl App {
             }
             Action::Copy => {
                 self.clipboard = Some(self.spec);
+                self.clipboard_source = self
+                    .current
+                    .as_ref()
+                    .map(|p| {
+                        p.path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .unwrap_or_default();
                 self.info(
-                    "보정을 복사했습니다. 라이브러리에서 대상 사진과 보정 그룹을 선택하세요."
+                    "보정을 복사했습니다. 사진의 체크박스로 대상을 고르고 위에서 그룹을 적용하세요."
                         .into(),
                 );
             }
@@ -1428,39 +1500,8 @@ impl App {
                     }
                 }
             }
-            Action::PasteBatch => {
-                if let Some(source) = self.clipboard {
-                    let saves = self
-                        .grid
-                        .photos
-                        .iter()
-                        .filter(|p| self.grid.selected.contains(&p.id))
-                        .map(|p| library::Save {
-                            photo: p.clone(),
-                            spec: self.copy_groups.apply(&source, &p.spec),
-                            selection: p.selection.clone(),
-                        })
-                        .collect();
-                    if self.request(library::Command::Batch {
-                        saves,
-                        undoing: false,
-                    }) {
-                        self.busy = true;
-                    }
-                } else {
-                    self.info("편집 화면에서 먼저 보정을 복사하세요.".into());
-                }
-            }
-            Action::UndoBatch => {
-                if !self.batch_undo.is_empty()
-                    && self.request(library::Command::Batch {
-                        saves: self.batch_undo.clone(),
-                        undoing: true,
-                    })
-                {
-                    self.busy = true;
-                }
-            }
+            Action::PasteBatch => self.save(AfterSave::PasteBatch),
+            Action::UndoBatch => self.save(AfterSave::UndoBatch),
             Action::Fit => self.view = view::ViewState::default(),
             Action::Native => {
                 self.view = view::ViewState {
@@ -1482,18 +1523,29 @@ impl App {
             }
             Action::Save => self.save(AfterSave::None),
             Action::Export => self.save(AfterSave::Export),
-            Action::ExportBatch => {
-                self.export_selection = Some(
-                    self.grid
-                        .photos
-                        .iter()
-                        .filter(|p| self.grid.selected.contains(&p.id))
-                        .cloned()
-                        .collect(),
-                );
+            Action::ExportBatch => self.save(AfterSave::ExportBatch),
+            Action::ExportInvalidate => self.invalidate_export_plan(),
+            Action::ExportFolder => {
+                let mut dialog = rfd::FileDialog::new().set_title("출력 폴더 선택");
+                if let Some(recent) = &self.recent_directory {
+                    dialog = dialog.set_directory(recent);
+                }
+                if let Some(directory) = dialog.pick_folder() {
+                    self.export_directory = Some(directory);
+                    self.plan_export();
+                }
             }
+            Action::ExportRecent => {
+                self.export_directory = self.recent_directory.clone();
+                self.plan_export();
+            }
+            Action::ExportPreview => self.plan_export(),
             Action::ExportStart => self.start_export(),
-            Action::ExportClose => self.export_selection = None,
+            Action::ExportClose => {
+                self.export_selection = None;
+                self.export_directory = None;
+                self.invalidate_export_plan();
+            }
             Action::ExportCancel => {
                 self.diagnostics.record("취소 요청", "출력 취소 요청");
                 if let Some(w) = &self.worker {
@@ -1542,24 +1594,45 @@ impl App {
         if self.exporting {
             return;
         }
-        let Some(photos) = self.export_selection.clone() else {
+        let Some(Ok(plan)) = self.export_plan.take() else {
             return;
         };
-        let Some(directory) = rfd::FileDialog::new()
-            .set_title("출력 폴더 선택")
-            .pick_folder()
+        if !plan.conflicts.is_empty() {
+            self.export_plan = Some(Ok(plan));
+            return;
+        }
+        if self.request(library::Command::Export(plan.items.clone())) {
+            self.recent_directory = self.export_directory.clone();
+            self.exporting = true;
+            self.export_selection = None;
+            self.export_directory = None;
+            self.export_progress = "출력 준비 중…".into();
+        } else {
+            self.export_plan = Some(Ok(plan));
+        }
+    }
+
+    /// 바뀐 설정으로 과거 경로/스냅숏을 실행하지 않도록 세대를 폐기한다.
+    fn invalidate_export_plan(&mut self) {
+        self.export_plan = None;
+        self.export_plan_pending = false;
+        self.export_plan_generation = self.export_plan_generation.wrapping_add(1);
+    }
+
+    /// 경로 확인은 파일 작업 스레드에서 수행하고 설정/사진을 스냅숏으로 고정한다.
+    fn plan_export(&mut self) {
+        self.invalidate_export_plan();
+        let (Some(photos), Some(directory)) = (&self.export_selection, &self.export_directory)
         else {
             return;
         };
-        match export::items(photos, &directory, &self.export_options) {
-            Ok(items) => {
-                if self.request(library::Command::Export(items)) {
-                    self.exporting = true;
-                    self.export_selection = None;
-                    self.export_progress = "출력 준비 중…".into();
-                }
-            }
-            Err(error) => self.fail(error),
+        if self.request(library::Command::PlanExport {
+            generation: self.export_plan_generation,
+            photos: photos.clone(),
+            directory: directory.clone(),
+            options: self.export_options.clone(),
+        }) {
+            self.export_plan_pending = true;
         }
     }
 
@@ -1816,6 +1889,9 @@ fn clear(ctx: &GpuContext, view: &wgpu::TextureView) {
 /// 저장 응답을 받은 뒤 진행할 화면 전환.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AfterSave {
+    PasteBatch,
+    UndoBatch,
+    ExportBatch,
     None,
     Library,
     Close,
@@ -1830,6 +1906,10 @@ enum Action {
     SaveDiagnostics,
     ExportBatch,
     ExportStart,
+    ExportFolder,
+    ExportRecent,
+    ExportPreview,
+    ExportInvalidate,
     ExportClose,
     ExportCancel,
     ExportRetry,

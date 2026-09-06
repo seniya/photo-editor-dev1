@@ -545,3 +545,44 @@ fn canvas_layout_and_panel_toggle_at_three_dpi_scales() {
         );
     }
 }
+
+/// 현상 중 일괄 적용은 현재 미저장 WB·선별을 먼저 저장하고 선택한 톤 그룹만 바꾼다.
+#[test]
+fn filmstrip_batch_preserves_unsaved_excluded_groups() {
+    let (_dir, db, mut app) = fixture();
+    let photo = app.current.clone().unwrap();
+    app.grid.page(0, 1, vec![photo.clone()]);
+    app.grid.selected.insert(photo.id.clone());
+    app.grid.shown = false;
+    app.spec.set_wb(0.4, -0.2);
+    app.selection.rating = 5;
+    let mut source = EditSpec::neutral();
+    source.set_exposure_ev(1.25);
+    app.clipboard = Some(source);
+    app.copy_groups.wb = false;
+    app.handle(Action::PasteBatch);
+    wait_for_edit(&mut app);
+    let stored = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
+    assert_eq!(stored.spec.adjustments()[..2], [0.4, -0.2]);
+    assert_eq!(stored.spec.exposure_ev(), 1.25);
+    assert_eq!(stored.selection.rating, 5);
+    assert_eq!(app.spec, stored.spec);
+    app.save(AfterSave::Close);
+    wait_for_edit(&mut app);
+}
+
+/// 선택 출력의 스냅숏도 현상 화면의 마지막 미저장 보정을 포함한다.
+#[test]
+fn selected_export_saves_current_before_snapshot() {
+    let (_dir, _db, mut app) = fixture();
+    let photo = app.current.clone().unwrap();
+    app.grid.page(0, 1, vec![photo.clone()]);
+    app.grid.selected.insert(photo.id);
+    app.grid.shown = false;
+    app.spec.set_exposure_ev(0.75);
+    app.handle(Action::ExportBatch);
+    wait_for_edit(&mut app);
+    assert_eq!(app.export_selection.as_ref().unwrap()[0].spec, app.spec);
+    app.save(AfterSave::Close);
+    wait_for_edit(&mut app);
+}
