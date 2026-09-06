@@ -32,7 +32,8 @@ Windows C1은 통과 보고 후 수치 미기록이며, 전체 UI 응답성·화
 노출·별점 저장→정상 종료→재실행 후 각 값 유지도 오너가 확인했다
 ([저장·복원 보고](state/20260906_091405.md)). XMP 충돌·장애 복구·전체 시나리오 판정은 남았다.
 **새 Windows 오너 보고: 썸네일은 정상이나 편집 화면에서 사진 전체가 파랑·보라색으로 변한다.**
-원인·영향 카메라·재현 범위는 미확인이다. 기본 열기/저장 확인을 색 정상 판정으로 확대하지 않는다.
+오너 비교에서 Canon PowerShot은 썸네일과 거의 비슷하고 Sony “알파4”는 강한 변색이
+나타난다. 정확한 모델·RAW 형식·원인은 미확인이다. 기본 열기/저장 확인을 색 정상 판정으로 확대하지 않는다.
 [조사 과제](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06).
 
 **개발은 Linux에서, 사용자 테스트(오너 테스트)는 Windows에서 진행한다.**
@@ -74,7 +75,7 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 
 | 못 하는 것 | 원인 | 다룬 곳 |
 |---|---|---|
-| Windows 편집 화면 전체 파랑·보라 변색 (오너 보고) | 원인·영향 파일 미확인, 썸네일 정상 보고 | [연구 과제 §17](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06) |
+| Windows Sony “알파4” 편집 화면 전체 파랑·보라 변색 (오너 보고) | PowerShot은 근접, 소니 썸네일 정상. 정확한 모델·원인 미확인 | [연구 과제 §17](research/research-agenda.md#17-windows-편집-화면-파랑보라-변색-2026-09-06) |
 | Nikon Z8/Z9 **High Efficiency** 센서 현상 | 코퍼스 Z8 HE는 메타·JPEG 프리뷰만 가능, 센서 디코딩 불가 | [camera-matrix §3.1](validation/camera-matrix.md), [OWNER-ACTIONS #7](OWNER-ACTIONS.md) |
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
