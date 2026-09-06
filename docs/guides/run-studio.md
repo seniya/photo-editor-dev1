@@ -1,6 +1,6 @@
 # studio 실행과 오너 테스트
 
-> 최종 갱신: 2026-09-05 · 개발: **Linux** · 오너 테스트: **Windows / PowerShell**
+> 최종 갱신: 2026-09-06 · 개발: **Linux** · 오너 테스트: **Windows / PowerShell**
 > 현재 범위: 소량 라이브러리·DB 편집 저장·RAW 현상 · [현재 상태](../STATUS.md) · [ADR-0011](../adr/ADR-0011-최소-UI-스택-선택.md)
 
 ## 1. Windows에서 실행하기
@@ -83,7 +83,7 @@ cargo run --release -p studio --features libraw
 | 범위 | 확인된 상태 |
 |---|---|
 | Linux 개발 검증 | GTX 1070 / Vulkan에서 단위·통합 테스트와 현상 성능 측정 |
-| Windows | CI 구성이 있고 오너 통과 보고가 있으나 C1 수치·환경 기록은 미확보 |
+| Windows | 2026-09-06 오너 빌드·실행·단일 사진/폴더 가져오기 정상 보고. 폴더는 체감상 매우 빠름. 저장/복원·전체 UI·C1 수치는 미확인. Windows CI 중단 |
 | macOS | 이 저장소의 실측 근거 없음 |
 | 코퍼스 13개 | 메타데이터 13개, 센서 현상 12개, CLI 프리뷰 13개(임베디드 11 + 센서 폴백 2) |
 | 4K 현상 엔진 | Linux GTX 1070의 코퍼스 측정 최대 14.34ms |
@@ -94,7 +94,9 @@ cargo run --release -p studio --features libraw
 현상 화면 사진의 GPU 업로드·PNG 내보내기·파일 대화상자는 여전히 UI 지연 후보다.
 센서 썸네일 현상/캐시 기록은 03-D 2차에서 작업 스레드로 옮겼다.
 03-A에서 CI의 실제 Dx12 선택을 강제·검증했고 해당 Windows 잡은 통과했다.
-03-B의 Windows UI 판정은 이 CI 결과와 별개다.
+이 Windows CI는 2026-09-06 오너 요청으로 중단했다. 같은 날 빌드·실행·단일 사진/폴더
+가져오기 정상 동작 보고를 받았다 ([보고 기록](../state/20260906_091033.md)).
+보정·저장·재실행을 포함한 전체 Windows UI 판정은 남아 있다.
 
 [카메라 매트릭스](../validation/camera-matrix.md)는 실제 샘플별 지원 범위를 기록한다.
 LibRaw가 인식하는 모든 형식을 studio가 현상할 수 있다고 보장하지 않는다.
