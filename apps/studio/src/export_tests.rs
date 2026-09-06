@@ -241,3 +241,115 @@ fn histogram_updates_and_discards_stale_results() {
         );
     }
 }
+
+/// 같은 실제 RAW를 8회 보정·저장·출력·종료·재시작하고 따뜻한 반복의 RSS 증가를 제한한다.
+#[test]
+#[ignore = "로드맵 05 반복 자원 기준선: release에서 명시 실행"]
+fn repeated_edit_export_restart_probe() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw/DJI_FC6310.DNG");
+    assert!(source.is_file(), "DJI 실제 RAW 코퍼스 필요");
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("반복 원본.DNG");
+    std::fs::copy(source, &raw).unwrap();
+    let original = std::fs::read(&raw).unwrap();
+    let db = dir.path().join("repeat.sqlite");
+    let mut catalog = Catalog::open(&db).unwrap();
+    let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+    let id = photo.id;
+    drop(catalog);
+    let mut rss = Vec::new();
+    let mut durations = Vec::new();
+    for cycle in 0..8 {
+        let started = std::time::Instant::now();
+        let mut catalog = Catalog::open(&db).unwrap();
+        let previous = catalog.load(&id).unwrap();
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(cycle as f32 / 8.0);
+        spec.set_wb(0.2, -0.1);
+        catalog
+            .save(&id, previous.revision, &spec, &Selection::default())
+            .unwrap();
+        let photo = catalog.load(&id).unwrap();
+        drop(catalog);
+        let options = export::Options {
+            long_edge: 320,
+            suffix: format!("_{cycle}"),
+            ..Default::default()
+        };
+        let items = export::items(vec![photo], dir.path(), &options).unwrap();
+        let destination = items[0].destination.clone();
+        let worker = WorkerGuard(Worker::start(db.clone(), Arc::new(|| {})));
+        worker.request(Command::Export(items)).unwrap();
+        loop {
+            assert!(started.elapsed() < Duration::from_secs(60));
+            match worker.events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Event::Export {
+                    completed,
+                    total,
+                    failed,
+                    canceled,
+                    finished: true,
+                } => {
+                    assert_eq!((completed, total, canceled), (1, 1, 0));
+                    assert!(
+                        failed.is_empty(),
+                        "cycle {cycle}: {}",
+                        failed.first().map(|(_, e)| e.as_str()).unwrap_or("")
+                    );
+                    break;
+                }
+                Event::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        drop(worker); // 종료 응답은 XMP flush까지 포함한다.
+        let stored = Catalog::open(&db).unwrap().load(&id).unwrap();
+        assert_eq!(stored.spec, spec);
+        assert_eq!(stored.sync_state, "synced");
+        assert_eq!(
+            photo_catalog::xmp::parse(&std::fs::read(raw.with_extension("xmp")).unwrap())
+                .unwrap()
+                .spec,
+            spec
+        );
+        let mut decoder = jpeg_decoder::Decoder::new(std::fs::File::open(destination).unwrap());
+        assert!(!decoder.decode().unwrap().is_empty());
+        assert_eq!(decoder.info().unwrap().width, 320);
+        let duration = started.elapsed().as_secs_f64() * 1000.0;
+        durations.push(duration);
+        if let Some(value) = current_rss_mib() {
+            rss.push(value);
+        }
+        println!(
+            "repeat cycle={cycle} elapsed_ms={duration:.3} rss_mib={:?}",
+            rss.last()
+        );
+    }
+    assert_eq!(std::fs::read(&raw).unwrap(), original);
+    durations.sort_by(f64::total_cmp);
+    println!("repeat cycles=8 p95_ms={:.3} rss_mib={rss:?}", durations[7]);
+    if rss.len() == 8 {
+        // 엔진 전체 예산과 별개인 DJI 8회 소량 작업 기준선. 측정 후 기준을 낮추지 않는다.
+        assert!(
+            rss.iter().all(|v| *v < 1024.0),
+            "반복 후 RSS 1GiB 초과: {rss:?}"
+        );
+        assert!(
+            rss[7] - rss[1] < 128.0,
+            "따뜻한 반복 RSS 증가 128MiB 초과: {rss:?}"
+        );
+    }
+}
+
+/// Linux 현재 프로세스 RSS를 읽고 다른 OS에서는 미측정으로 남긴다.
+fn current_rss_mib() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    status
+        .lines()
+        .find(|line| line.starts_with("VmRSS:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse::<f64>()
+        .ok()
+        .map(|kib| kib / 1024.0)
+}

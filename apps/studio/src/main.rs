@@ -31,6 +31,7 @@
 mod background_tests;
 #[cfg(test)]
 mod batch_tests;
+mod diagnostics;
 mod export;
 #[cfg(all(test, feature = "libraw"))]
 mod export_tests;
@@ -44,6 +45,7 @@ mod render;
 mod scale_tests;
 #[cfg(test)]
 mod session_tests;
+mod shortcuts;
 mod view;
 
 use std::path::PathBuf;
@@ -78,6 +80,10 @@ const REBUILD_RATIO: f32 = 1.4;
 
 /// 창과 카탈로그 작업 스레드를 시작한다.
 fn main() -> ExitCode {
+    if std::env::args().skip(1).eq(["--version"]) {
+        println!("{}", diagnostics::version());
+        return ExitCode::SUCCESS;
+    }
     let (initial, catalog) = match startup_arguments(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(error) => {
@@ -146,6 +152,9 @@ struct Live {
 }
 
 struct App {
+    diagnostics: diagnostics::Diagnostics,
+    support_open: bool,
+    environment: String,
     export_selection: Option<Vec<photo_catalog::Photo>>,
     export_options: export::Options,
     exporting: bool,
@@ -197,6 +206,9 @@ impl App {
     /// 시작 인자는 창을 만든 뒤 비동기로 연다.
     fn new(initial: Option<PathBuf>) -> Self {
         Self {
+            diagnostics: Default::default(),
+            support_open: false,
+            environment: "GPU·카탈로그 초기화 전".into(),
             catalog_override: None,
             export_selection: None,
             export_options: Default::default(),
@@ -244,12 +256,14 @@ impl App {
 
     /// 정상 상태 메시지를 설정한다.
     fn info(&mut self, msg: String) {
+        self.diagnostics.record("정보", &msg);
         self.status = msg;
         self.status_is_error = false;
     }
 
     /// 오류 상태 메시지를 설정한다.
     fn fail(&mut self, msg: String) {
+        self.diagnostics.record("오류", &msg);
         self.status = msg;
         self.status_is_error = true;
     }
@@ -389,6 +403,15 @@ impl App {
                     failed.len(),
                     if finished { " · 종료" } else { "" }
                 );
+                if finished {
+                    self.diagnostics.record("출력 결과", &self.export_progress);
+                    for (item, error) in &failed {
+                        self.diagnostics.record(
+                            "출력 실패",
+                            &format!("{}: {error}", item.destination.display()),
+                        );
+                    }
+                }
                 self.export_failed = failed.iter().map(|(item, _)| item.clone()).collect();
                 if let Some((item, error)) = failed.last() {
                     self.export_progress
@@ -444,6 +467,14 @@ impl App {
                 self.xmp_review = Some((photo, bytes));
             }
             library::Event::Restored(path) => {
+                self.environment = self
+                    .environment
+                    .lines()
+                    .filter(|line| !line.starts_with("카탈로그:"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.environment
+                    .push_str(&format!("\n카탈로그: {}", path.display()));
                 self.history = Default::default();
                 self.batch_undo.clear();
                 self.histogram_requested = None;
@@ -478,6 +509,11 @@ impl App {
                 done,
             } => {
                 self.grid.preparing = !done;
+                if let Some(error) = &last_error
+                    && self.grid.preparation_error.as_ref() != Some(error)
+                {
+                    self.diagnostics.record("준비 오류", error);
+                }
                 self.grid.preparation_error = last_error;
                 self.grid.preparation_progress = format!(
                     "{} {completed}/{total} · 실패 {failed}{}",
@@ -488,6 +524,10 @@ impl App {
                     },
                     if done { " · 완료/중지" } else { "" }
                 );
+                if done {
+                    self.diagnostics
+                        .record("준비 결과", &self.grid.preparation_progress);
+                }
             }
             library::Event::Progress {
                 imported,
@@ -495,6 +535,9 @@ impl App {
                 done,
                 last_error,
             } => {
+                if let Some(error) = &last_error {
+                    self.diagnostics.record("가져오기 오류", error);
+                }
                 self.grid.importing = !done;
                 self.grid.progress = format!(
                     "{} · 등록/재확인 {imported}장 · 실패 {failed}장{}",
@@ -507,6 +550,10 @@ impl App {
                         .map(|e| format!(" · 최근 오류: {e}"))
                         .unwrap_or_default()
                 );
+                if done {
+                    self.diagnostics
+                        .record("가져오기 결과", &self.grid.progress);
+                }
             }
             library::Event::Stopped => {
                 self.busy = false;
@@ -829,7 +876,8 @@ impl App {
         ctx.warm_up();
 
         let attrs = Window::default_attributes()
-            .with_title("studio — photo-editor-dev1")
+            .with_title(diagnostics::version())
+            .with_min_inner_size(winit::dpi::LogicalSize::new(800.0, 600.0))
             .with_inner_size(winit::dpi::LogicalSize::new(
                 INITIAL_SIZE.0 as f64,
                 INITIAL_SIZE.1 as f64,
@@ -889,6 +937,16 @@ impl App {
             .map(Ok)
             .unwrap_or_else(library::catalog_path)?;
         println!("카탈로그   : {}", catalog_path.display());
+        self.environment = format!(
+            "GPU: {}\n카탈로그: {}\n실행 파일: {}",
+            ctx.summary(),
+            catalog_path.display(),
+            std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|e| e.to_string())
+        );
+        self.diagnostics
+            .record("시작", "GPU와 카탈로그 작업 창구 준비");
         let repaint_window = window.clone();
         self.worker = Some(library::Worker::start(
             catalog_path,
@@ -996,6 +1054,9 @@ impl App {
             status_is_error,
             hsl_band,
             xmp_review,
+            support_open,
+            diagnostics,
+            environment,
             export_selection,
             export_options,
             exporting,
@@ -1017,6 +1078,7 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
+            let dialog_open = *support_open || xmp_review.is_some() || export_selection.is_some();
             action = ui(
                 ui_ctx,
                 spec,
@@ -1025,16 +1087,16 @@ impl App {
                 status,
                 *status_is_error,
                 hsl_band,
-                *busy,
+                *busy || dialog_open,
                 !grid.shown,
                 selection,
                 current.as_ref().and_then(|p| p.metadata.capture.as_ref()),
             );
-            if !grid.shown {
+            if !grid.shown && !dialog_open {
                 view.ui(ui_ctx);
             }
             if grid.shown {
-                let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy || xmp_review.is_some());
+                let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy || dialog_open);
                 if !matches!(grid_action, Action::None) {
                     action = grid_action;
                 }
@@ -1116,20 +1178,6 @@ impl App {
                         ui.label("선별 값·카메라 색감 곡선은 유지합니다.");
                     });
             }
-            if !*busy && !grid.shown && !ui_ctx.wants_keyboard_input() {
-                ui_ctx.input_mut(|i| {
-                    if i.consume_key(
-                        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                        egui::Key::Z,
-                    ) {
-                        action = Action::Redo;
-                    } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z) {
-                        action = Action::Undo;
-                    } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y) {
-                        action = Action::Redo;
-                    }
-                });
-            }
             if let Some((photo, bytes)) = xmp_review.as_ref() {
                 egui::Window::new("XMP 충돌 검토")
                     .collapsible(false)
@@ -1180,6 +1228,23 @@ impl App {
                         }
                     });
             }
+            if *support_open {
+                egui::Window::new("앱 정보 · 진단 기록")
+                    .open(support_open).default_width(560.0).vscroll(true)
+                    .show(ui_ctx, |ui| {
+                        ui.label(diagnostics::version());
+                        ui.label(environment.as_str());
+                        ui.separator();
+                        ui.label("최근 200건 · 경로/파일명/카메라 정보가 포함될 수 있습니다. 저장 전 아래 내용을 확인하세요. 자동 전송하지 않습니다.");
+                        if ui.button("진단 기록을 새 파일로 저장…").clicked() { action = Action::SaveDiagnostics; }
+                        ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(diagnostics.report(environment)); });
+                        ui.collapsing("서드파티 고지 (초안)", |ui| { ui.label(diagnostics::NOTICES); });
+                        ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
+                    });
+            }
+            if matches!(action, Action::None) {
+                action = shortcuts::action(ui_ctx, *busy, dialog_open, !grid.shown && photo.is_some());
+            }
         });
         live.egui_state
             .handle_platform_output(&live.window, output.platform_output.clone());
@@ -1191,12 +1256,33 @@ impl App {
         if self.busy
             && !matches!(
                 action,
-                Action::None | Action::CancelImport | Action::Page(_) | Action::Search(_)
+                Action::None
+                    | Action::Support
+                    | Action::SaveDiagnostics
+                    | Action::ExportCancel
+                    | Action::CancelImport
+                    | Action::Page(_)
+                    | Action::Search(_)
             )
         {
             return;
         }
         match action {
+            Action::Support => self.support_open = true,
+            Action::SaveDiagnostics => {
+                let report = self.diagnostics.report(&self.environment);
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("studio-diagnostics.txt")
+                    .save_file()
+                {
+                    match diagnostics::save(&path, &report) {
+                        Ok(()) => self.info(format!("진단 기록 저장: {}", path.display())),
+                        Err(error) => {
+                            self.fail(format!("진단 저장 실패 (새 파일명을 선택하세요): {error}"))
+                        }
+                    }
+                }
+            }
             Action::Backup => {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title("새 카탈로그 백업 파일")
@@ -1316,6 +1402,8 @@ impl App {
                 }
             }
             Action::CancelImport => {
+                self.diagnostics
+                    .record("취소 요청", "가져오기/썸네일/원본 확인 취소 요청");
                 if let Some(worker) = &self.worker {
                     worker.cancel_import();
                 }
@@ -1432,6 +1520,7 @@ impl App {
             Action::ExportStart => self.start_export(),
             Action::ExportClose => self.export_selection = None,
             Action::ExportCancel => {
+                self.diagnostics.record("취소 요청", "출력 취소 요청");
                 if let Some(w) = &self.worker {
                     w.cancel_export();
                 }
@@ -1544,7 +1633,7 @@ impl App {
         if let Some(photo) = self.photo.as_mut()
             && let Err(e) = photo.render(ctx, pipeline, &self.spec)
         {
-            self.status = e;
+            self.fail(e);
         }
         self.dirty = false;
     }
@@ -1587,6 +1676,7 @@ impl App {
             view: image_view,
             status,
             status_is_error,
+            diagnostics,
             ..
         } = self;
         let (Some(ctx), Some(live)) = (ctx.as_ref(), live.as_mut()) else {
@@ -1607,6 +1697,7 @@ impl App {
             Err(e) => {
                 *status = format!("서피스 획득 실패: {e:?}");
                 *status_is_error = true;
+                diagnostics.record("표시 오류", status);
                 return;
             }
         };
@@ -1648,6 +1739,7 @@ impl App {
             if let Err(error) = result {
                 *status = format!("표시 실패: {error}");
                 *status_is_error = true;
+                diagnostics.record("표시 오류", status);
             }
         } else {
             clear(ctx, &view);
@@ -1757,6 +1849,8 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    Support,
+    SaveDiagnostics,
     ExportBatch,
     ExportStart,
     ExportClose,
@@ -1823,6 +1917,9 @@ fn ui(
                 .show(ui, |ui| {
                     ui.add_space(8.0);
                     ui.heading("studio");
+                    if ui.button("앱 정보 · 진단…").clicked() {
+                        action = Action::Support;
+                    }
                     if ui
                         .add_enabled(!busy, egui::Button::new("라이브러리"))
                         .clicked()
@@ -1830,7 +1927,7 @@ fn ui(
                         action = Action::Library;
                     }
                     if busy {
-                        ui.label("사진 열기·저장 작업 중…");
+                        ui.label("작업 또는 열린 대화상자를 먼저 마치세요.");
                         ui.disable();
                     }
                     ui.label(egui::RichText::new("photo-editor-dev1").small().weak());

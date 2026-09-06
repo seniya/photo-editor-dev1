@@ -156,7 +156,7 @@ impl Grid {
         let mut preview_photo = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("라이브러리");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("현재 페이지 모두 선택").clicked() { self.selected=self.photos.iter().map(|p|p.id.clone()).collect(); }
                 if ui.button("선택 해제").clicked() { self.selected.clear(); }
                 ui.label(format!("{}사진 선택",self.selected.len()));
@@ -203,7 +203,7 @@ impl Grid {
                 if ui.add_enabled(idle, egui::Button::new("카탈로그 백업…")).clicked() { action = Action::Backup; }
                 if ui.add_enabled(idle, egui::Button::new("백업 복원…")).clicked() { action = Action::Restore; }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(!self.importing && !busy, egui::Button::new("폴더 가져오기…"))
                     .clicked()
@@ -241,7 +241,14 @@ impl Grid {
             ui.label("보정한 사진은 현재 현상 썸네일로 표시합니다. 카메라 프리뷰는 카메라의 색 처리가 포함됩니다.");
             ui.separator();
             if self.photos.is_empty() {
-                ui.label("폴더를 가져오거나 RAW 파일을 열어 시작하세요.");
+                if self.importing {
+                    ui.spinner();
+                    ui.label("사진을 찾고 있습니다. 가져오기 취소로 중단할 수 있습니다.");
+                } else if self.filter != Filter::default() {
+                    ui.label("검색 결과가 없습니다. 검색 조건을 지우고 다시 검색하세요.");
+                } else {
+                    ui.label("폴더 가져오기 또는 왼쪽 ‘찾아보기’로 RAW 사진을 열어 시작하세요.");
+                }
             }
             let columns = ((ui.available_width() / 200.0) as usize).max(1);
             egui::ScrollArea::vertical()

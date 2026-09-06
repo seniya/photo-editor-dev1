@@ -1,0 +1,110 @@
+//! 입력칸과 대화상자의 키를 가로채지 않는 앱 단축키.
+use crate::Action;
+
+/// 새 키 누름만 처리하고 입력 포커스·작업 잠금·대화상자에서는 전역 동작을 막는다.
+pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -> Action {
+    if busy || dialog || ctx.wants_keyboard_input() {
+        return Action::None;
+    }
+    ctx.input(|input| {
+        for event in &input.events {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            if !modifiers.command || modifiers.alt {
+                continue;
+            }
+            return match (key, modifiers.shift, developing) {
+                (egui::Key::O, false, _) => Action::Browse,
+                (egui::Key::L, true, _) => Action::Library,
+                (egui::Key::S, false, true) => Action::Save,
+                (egui::Key::E, false, true) => Action::Export,
+                (egui::Key::Z, false, true) => Action::Undo,
+                (egui::Key::Z, true, true) | (egui::Key::Y, false, true) => Action::Redo,
+                _ => Action::None,
+            };
+        }
+        Action::None
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// 실제 egui 프레임에 키 이벤트와 입력 포커스를 넣는다.
+    fn press(busy: bool, dialog: bool, developing: bool, repeat: bool, text_focus: bool) -> Action {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        if text_focus {
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.text_edit_singleline(&mut text).request_focus();
+                });
+            });
+        }
+        if repeat {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Z,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::COMMAND,
+                    }],
+                    ..Default::default()
+                },
+                |_| {},
+            );
+        }
+        let mut result = Action::None;
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Z,
+                    physical_key: None,
+                    pressed: true,
+                    repeat,
+                    modifiers: egui::Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                if text_focus {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.text_edit_singleline(&mut text);
+                    });
+                }
+                result = action(ctx, busy, dialog, developing);
+            },
+        );
+        result
+    }
+    /// 편집 화면의 단일 입력만 적용하고 모달·텍스트·반복·빈 화면은 보호한다.
+    #[test]
+    fn keyboard_respects_focus_context_and_repeat() {
+        assert!(matches!(
+            press(false, false, true, false, false),
+            Action::Undo
+        ));
+        for args in [
+            (true, false, true, false, false),
+            (false, true, true, false, false),
+            (false, false, false, false, false),
+            (false, false, true, true, false),
+            (false, false, true, false, true),
+        ] {
+            assert!(matches!(
+                press(args.0, args.1, args.2, args.3, args.4),
+                Action::None
+            ));
+        }
+    }
+}

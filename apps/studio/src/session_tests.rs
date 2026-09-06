@@ -305,3 +305,93 @@ fn startup_supports_explicit_catalog_and_rejects_missing_values() {
     assert!(startup_arguments(["--catalog".into()].into_iter()).is_err());
     assert!(startup_arguments(["--unknown".into()].into_iter()).is_err());
 }
+
+/// 가져오기·출력 부분 실패·취소 요청을 다른 상태 메시지가 덮어도 진단에는 보존한다.
+#[test]
+fn diagnostics_preserve_operation_results_and_cancel_requests() {
+    let mut app = App::new(None);
+    app.receive(library::Event::Progress {
+        imported: 2,
+        failed: 1,
+        done: true,
+        last_error: Some("손상된 RAW".into()),
+    });
+    app.receive(library::Event::Export {
+        completed: 2,
+        total: 3,
+        failed: vec![],
+        finished: true,
+        canceled: 1,
+    });
+    app.handle(Action::CancelImport);
+    app.info("다음 작업".into());
+    let report = app.diagnostics.report(&app.environment);
+    assert!(report.contains("손상된 RAW"));
+    assert!(report.contains("출력 2/3"));
+    assert!(report.contains("취소 1"));
+    assert!(report.contains("취소 요청"));
+    assert!(report.contains("다음 작업"));
+}
+
+/// 사진 전환 중 반복된 열기 요청은 최초 요청과 저장 상태를 바꾸지 않는다.
+#[test]
+fn repeated_open_cannot_replace_pending_transition() {
+    let mut app = App::new(None);
+    app.busy = true;
+    app.after_save = AfterSave::Opening;
+    app.spec.set_exposure_ev(1.25);
+    let status = app.status.clone();
+    app.handle(Action::OpenPath(PathBuf::from("second.RAW")));
+    assert_eq!(app.status, status);
+    assert_eq!(app.spec.exposure_ev(), 1.25);
+    assert!(app.after_save == AfterSave::Opening);
+}
+
+/// 최소 창과 큰 창의 빈 라이브러리에서 안내와 Tab 버튼 포커스가 유지된다.
+#[test]
+fn empty_layout_and_keyboard_focus_at_supported_sizes() {
+    for size in [egui::vec2(800.0, 600.0), egui::vec2(1600.0, 1000.0)] {
+        let ctx = egui::Context::default();
+        let mut app = App::new(None);
+        for frame in 0..3 {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events: if frame == 2 {
+                        vec![egui::Event::Key {
+                            key: egui::Key::Tab,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: Default::default(),
+                        }]
+                    } else {
+                        vec![]
+                    },
+                    ..Default::default()
+                },
+                |ctx| {
+                    ui(
+                        ctx,
+                        &mut app.spec,
+                        &mut app.path_input,
+                        None,
+                        &app.status,
+                        false,
+                        &mut app.hsl_band,
+                        false,
+                        false,
+                        &mut app.selection,
+                        None,
+                    );
+                    app.grid.ui(ctx, None, false);
+                },
+            );
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(t) if t.galley.text().contains("RAW 사진을 열어"))));
+        }
+        assert!(
+            ctx.memory(|m| m.focused().is_some()),
+            "Tab focus at {size:?}"
+        );
+    }
+}
