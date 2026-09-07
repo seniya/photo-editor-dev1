@@ -42,6 +42,8 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    BatchHistory(super::batch_history::Change),
+    BatchHistoryLocate(Vec<String>),
     ReviewBatch(super::batch_review::Job),
     ReviewedBatch(super::batch_review::Review),
     PresetTransfer(super::preset_transfer::Task),
@@ -115,6 +117,11 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    BatchHistory {
+        result: Result<super::batch_history::Collection, String>,
+        fallback: Option<super::batch_history::Entry>,
+    },
+    BatchHistoryLocations(Vec<(String, super::batch_history::Location)>),
     BatchReview {
         generation: u64,
         result: Result<super::batch_review::Review, String>,
@@ -430,6 +437,13 @@ fn run(
         println!("카탈로그 이행 전 백업: {}", backup.display());
     }
     let mut restored_workspace = false;
+    let (mut batch_history_store, batch_history) = super::batch_history::Store::open(&path);
+    if session {
+        output.send(Event::BatchHistory {
+            result: batch_history,
+            fallback: None,
+        });
+    }
     let mut workspace_store = session.then(|| {
         let (store, state) = super::workspace::Store::open(&path);
         restored_workspace = matches!(&state, Ok(Some(_)));
@@ -482,6 +496,48 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::BatchHistory(change) => {
+                    output.send(Event::BatchHistory {
+                        result: batch_history_store.change(change),
+                        fallback: None,
+                    });
+                    Ok(())
+                }
+                Command::BatchHistoryLocate(ids) => {
+                    let current_page: std::collections::HashSet<_> = catalog
+                        .search(&filter, offset, PAGE_SIZE)
+                        .map_err(|error| error.to_string())?
+                        .photos
+                        .into_iter()
+                        .map(|photo| photo.id)
+                        .collect();
+                    let locations = ids
+                        .into_iter()
+                        .map(|id| {
+                            let location = PhotoId::parse(&id)
+                                .ok_or_else(|| "저장된 사진 ID가 잘못되었습니다.".to_string())
+                                .and_then(|photo_id| catalog.load(&photo_id).map_err(|e| e.to_string()))
+                                .and_then(|photo| {
+                                    if !photo.online {
+                                        Err("카탈로그에는 있지만 원본이 누락되어 재연결이 필요합니다.".into())
+                                    } else {
+                                        Ok(photo)
+                                    }
+                                })
+                                .map(|photo| {
+                                    if current_page.contains(&photo.id) {
+                                        super::batch_history::Location::CurrentPage(photo.revision)
+                                    } else {
+                                        super::batch_history::Location::OutsidePage(photo.revision)
+                                    }
+                                })
+                                .unwrap_or_else(super::batch_history::Location::Missing);
+                            (id, location)
+                        })
+                        .collect();
+                    output.send(Event::BatchHistoryLocations(locations));
+                    Ok(())
+                }
                 Command::PresetTransfer(task) => {
                     output.send(Event::PresetTransfer(super::preset_transfer::run(
                         &mut user_store,
@@ -581,6 +637,7 @@ fn run(
                     Err("한 번에 최대 100사진만 적용할 수 있습니다.".into())
                 }
                 Command::ReviewedBatch(review) => {
+                    let history_source = review.source.clone();
                     let valid = match &review.source {
                         super::batch_review::Source::User { definition, .. } => {
                             user_store.contains(definition)
@@ -605,10 +662,20 @@ fn run(
                         )
                     };
                     resume_sync = true;
+                    let entry = super::batch_history::Entry::completed(
+                        Some(&history_source),
+                        &photos,
+                        &failed,
+                    );
                     output.send(Event::Batch {
-                        photos,
-                        failed,
+                        photos: photos.clone(),
+                        failed: failed.clone(),
                         undo,
+                    });
+                    let history = batch_history_store.append(entry.clone());
+                    output.send(Event::BatchHistory {
+                        fallback: history.as_ref().err().map(|_| entry),
+                        result: history,
                     });
                     publish_page(&catalog, offset, &filter, output)
                 }
@@ -618,11 +685,21 @@ fn run(
                     } else {
                         let (photos, failed, undo) = batch_save(&mut catalog, saves, undoing);
                         resume_sync = true;
+                        let entry = undoing.then(|| {
+                            super::batch_history::Entry::completed(None, &photos, &failed)
+                        });
                         output.send(Event::Batch {
-                            photos,
-                            failed,
+                            photos: photos.clone(),
+                            failed: failed.clone(),
                             undo,
                         });
+                        if let Some(entry) = entry {
+                            let history = batch_history_store.append(entry.clone());
+                            output.send(Event::BatchHistory {
+                                fallback: history.as_ref().err().map(|_| entry),
+                                result: history,
+                            });
+                        }
                         publish_page(&catalog, offset, &filter, output)
                     }
                 }
@@ -669,6 +746,9 @@ fn run(
                                 let (store, result) =
                                     super::user_presets::Store::open(&destination);
                                 user_store = store;
+                                let (store, history) =
+                                    super::batch_history::Store::open(&destination);
+                                batch_history_store = store;
                                 if session {
                                     let (store, _) = super::workspace::Store::open(&destination);
                                     workspace_store = Some(store);
@@ -687,6 +767,10 @@ fn run(
                                 output.send(Event::UserPresets {
                                     requested: false,
                                     result,
+                                });
+                                output.send(Event::BatchHistory {
+                                    result: history,
+                                    fallback: None,
                                 });
                                 publish_page(&catalog, offset, &filter, output)
                             })

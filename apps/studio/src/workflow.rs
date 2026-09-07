@@ -11,6 +11,8 @@ pub struct BarContext {
     pub undo_count: usize,
     /// 실행 중 보존한 최근 일괄 결과가 있는가.
     pub has_result: bool,
+    /// 이 카탈로그에 저장되었거나 메모리에 보존된 이력이 있는가.
+    pub has_history: bool,
     /// 저장 또는 모달 때문에 배경 작업을 잠그는가.
     pub busy: bool,
 }
@@ -27,6 +29,7 @@ pub fn bar(
         can_paste,
         undo_count,
         has_result,
+        has_history,
         busy,
     } = context;
     let mut action = Action::None;
@@ -70,6 +73,12 @@ pub fn bar(
                     .clicked()
                 {
                     action = Action::BatchOpenResult;
+                }
+                if ui
+                    .add_enabled(has_history, egui::Button::new("일괄 이력…"))
+                    .clicked()
+                {
+                    action = Action::BatchHistoryOpen;
                 }
                 if ui
                     .add_enabled(selected > 0, egui::Button::new("선택 출력…"))
@@ -146,6 +155,7 @@ mod tests {
                         can_paste: true,
                         undo_count: 2,
                         has_result: true,
+                        has_history: true,
                         busy: false,
                     },
                 );
@@ -169,6 +179,7 @@ mod tests {
                             can_paste: true,
                             undo_count: 2,
                             has_result: true,
+                            has_history: true,
                             busy: blocked,
                         },
                     );
@@ -200,6 +211,7 @@ mod tests {
                                 can_paste: true,
                                 undo_count: 2,
                                 has_result: true,
+                                has_history: true,
                                 busy: blocked,
                             },
                         );

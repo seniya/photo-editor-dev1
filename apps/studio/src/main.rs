@@ -29,6 +29,7 @@
 
 #[cfg(test)]
 mod background_tests;
+mod batch_history;
 mod batch_review;
 #[cfg(test)]
 mod batch_tests;
@@ -192,6 +193,7 @@ struct App {
     presets: presets::State,
     replay: replay::State,
     batch_undo: Vec<library::Save>,
+    batch_history: batch_history::State,
     batch_review: batch_review::State,
     view: view::ViewState,
     histogram_pending: bool,
@@ -259,6 +261,7 @@ impl App {
             presets: Default::default(),
             replay: Default::default(),
             batch_undo: Vec::new(),
+            batch_history: Default::default(),
             batch_review: Default::default(),
             view: view::ViewState::default(),
             histogram_pending: false,
@@ -516,6 +519,49 @@ impl App {
                 }
             }
             library::Event::Workspace(state) => self.restore_workspace(state),
+            library::Event::BatchHistory { result, fallback } => {
+                if self.batch_history.pending {
+                    self.busy = false;
+                }
+                self.batch_history.pending = false;
+                match result {
+                    Ok(collection) => self.batch_history.loaded(collection),
+                    Err(error) => {
+                        if let Some(entry) = fallback {
+                            self.batch_history.append_failed(entry, error.clone());
+                        } else {
+                            self.batch_history.error = Some(error.clone());
+                        }
+                        self.fail(error);
+                    }
+                }
+            }
+            library::Event::BatchHistoryLocations(locations) => {
+                let current_page: std::collections::HashSet<_> = self
+                    .grid
+                    .photos
+                    .iter()
+                    .map(|photo| photo.id.clone())
+                    .collect();
+                self.batch_history.located(
+                    locations
+                        .into_iter()
+                        .map(|(id, location)| {
+                            let location = match location {
+                                batch_history::Location::OutsidePage(revision)
+                                    if photo_catalog::PhotoId::parse(&id).is_some_and(
+                                        |photo_id| current_page.contains(&photo_id),
+                                    ) =>
+                                {
+                                    batch_history::Location::CurrentPage(revision)
+                                }
+                                location => location,
+                            };
+                            (id, location)
+                        })
+                        .collect(),
+                );
+            }
             library::Event::Export {
                 completed,
                 total,
@@ -633,6 +679,7 @@ impl App {
                 self.history = Default::default();
                 self.presets = Default::default();
                 self.batch_undo.clear();
+                self.batch_history = Default::default();
                 self.batch_review = Default::default();
                 self.histogram_requested = None;
                 self.histogram_generation = self.histogram_generation.wrapping_add(1);
@@ -1261,6 +1308,7 @@ impl App {
             clipboard,
             clipboard_source,
             batch_undo,
+            batch_history,
             batch_review,
             copy_groups,
             presets,
@@ -1276,7 +1324,7 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            let dialog_open = batch_review.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = batch_review.modal() || batch_history.shown || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             action = ui(
@@ -1298,10 +1346,10 @@ impl App {
             }
             let next = presets.precision_ui(ui_ctx,*busy);
             if !matches!(next,Action::None) {action=next;}
-            if clipboard.is_some() || !grid.selected.is_empty() || batch_review.report.is_some() {
+            if clipboard.is_some() || !grid.selected.is_empty() || batch_review.report.is_some() || !batch_history.entries.is_empty() {
                 let next = workflow::bar(ui_ctx,clipboard_source,copy_groups,workflow::BarContext {
                     selected: grid.selected.len(), can_paste: clipboard.is_some(), undo_count: batch_undo.len(),
-                    has_result: batch_review.report.is_some(), busy: *busy || dialog_open,
+                    has_result: batch_review.report.is_some(), has_history: !batch_history.entries.is_empty(), busy: *busy || dialog_open,
                 });
                 if !matches!(next,Action::None) {action=next;}
             }
@@ -1409,6 +1457,8 @@ impl App {
             }
             let next = batch_review.ui(ui_ctx, *busy, batch_undo.len());
             if !matches!(next,Action::None) {action=next;}
+            let next = batch_history.ui(ui_ctx, *busy);
+            if !matches!(next,Action::None) {action=next;}
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
             if matches!(action, Action::None) {
@@ -1432,6 +1482,7 @@ impl App {
                     | Action::Support
                     | Action::SaveDiagnostics
                     | Action::BatchClose
+                    | Action::BatchHistoryClose
                     | Action::ReplayCancel
                     | Action::ExportCancel
                     | Action::CancelImport
@@ -1446,6 +1497,20 @@ impl App {
             && (self.batch_review.review.is_some()
                 || self.batch_review.pending
                 || self.batch_review.active.is_some())
+        {
+            return;
+        }
+        if self.batch_history.shown
+            && !matches!(
+                action,
+                Action::None
+                    | Action::BatchHistorySelect(_)
+                    | Action::BatchHistoryOpenPhoto(_)
+                    | Action::BatchHistoryRecheck
+                    | Action::BatchHistoryDelete
+                    | Action::BatchHistoryClear
+                    | Action::BatchHistoryClose
+            )
         {
             return;
         }
@@ -1536,6 +1601,13 @@ impl App {
             Action::BatchConfirm => self.confirm_batch_review(),
             Action::BatchRecheck => self.recheck_batch(),
             Action::BatchOpenResult => self.batch_review.reopen_result(),
+            Action::BatchHistoryOpen => self.open_batch_history(),
+            Action::BatchHistorySelect(index) => self.select_batch_history(index),
+            Action::BatchHistoryOpenPhoto(id) => self.open_batch_history_photo(id),
+            Action::BatchHistoryRecheck => self.recheck_batch_history(),
+            Action::BatchHistoryDelete => self.delete_batch_history(),
+            Action::BatchHistoryClear => self.clear_batch_history(),
+            Action::BatchHistoryClose => self.batch_history.shown = false,
             Action::BatchClose => {
                 if self.batch_review.active.is_none() && !self.batch_review.undoing {
                     if self.batch_review.pending {
@@ -2216,6 +2288,13 @@ enum Action {
     BatchClose,
     BatchRecheck,
     BatchOpenResult,
+    BatchHistoryOpen,
+    BatchHistorySelect(usize),
+    BatchHistoryOpenPhoto(String),
+    BatchHistoryRecheck,
+    BatchHistoryDelete,
+    BatchHistoryClear,
+    BatchHistoryClose,
     BatchUndo,
     Precision,
     PrecisionPreview,

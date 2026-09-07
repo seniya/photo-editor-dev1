@@ -455,6 +455,7 @@ fn capture_workspaces() {
                                     can_paste: true,
                                     undo_count: 1,
                                     has_result: batch_state.report.is_some(),
+                                    has_history: false,
                                     busy: workspace == "export",
                                 },
                             );

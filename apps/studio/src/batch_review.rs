@@ -424,7 +424,7 @@ impl App {
             .filter(|p| self.grid.selected.contains(&p.id))
             .map(|p| p.id.clone())
             .collect();
-        self.request_batch_review(source, ids);
+        self.request_batch_review(source, ids, true);
     }
 
     /// 현재 클립보드와 선택 그룹을 고정해 저장 없는 보정 복사 검토를 시작한다.
@@ -455,11 +455,12 @@ impl App {
                 groups: self.copy_groups,
             },
             ids,
+            true,
         );
     }
 
     /// 재검토도 고정 ID만 새로 읽으며 현재 페이지 밖 대상을 조용히 끼우거나 제외하지 않는다.
-    fn request_batch_review(&mut self, source: Source, ids: Vec<PhotoId>) {
+    fn request_batch_review(&mut self, source: Source, ids: Vec<PhotoId>, current_page: bool) {
         if !source.matches_app(self) {
             self.batch_review.error =
                 Some("적용 출처가 바뀌었습니다. 검토를 닫고 다시 선택하세요.".into());
@@ -467,9 +468,10 @@ impl App {
             return;
         }
         if ids.is_empty()
-            || ids
-                .iter()
-                .any(|id| !self.grid.photos.iter().any(|p| &p.id == id))
+            || (current_page
+                && ids
+                    .iter()
+                    .any(|id| !self.grid.photos.iter().any(|p| &p.id == id)))
         {
             self.batch_review.error =
                 Some("검토를 닫고 현재 페이지에서 대상 사진을 다시 체크하세요.".into());
@@ -572,8 +574,13 @@ impl App {
             })
         };
         if let Some((source, ids)) = request {
-            self.request_batch_review(source, ids);
+            self.request_batch_review(source, ids, true);
         }
+    }
+
+    /// 이력에서 사용자가 고른 실패 ID는 페이지 밖이어도 최신 정본을 새 검토로 읽는다.
+    pub(crate) fn begin_history_batch_review(&mut self, source: Source, ids: Vec<PhotoId>) {
+        self.request_batch_review(source, ids, false);
     }
 }
 
@@ -959,6 +966,80 @@ mod tests {
         assert_eq!(report.failed.len(), 1);
         assert_eq!(report.failed[0].photo.id, current.id);
         assert_eq!(catalog.load(&current.id).unwrap().spec.exposure_ev(), -1.0);
+    }
+
+    /// 완료 이력은 재시작 뒤 복원되지만 실행 중 undo 후보는 복원되지 않는다.
+    #[test]
+    fn completed_history_survives_restart_without_undo_capability() {
+        let (dir, _catalog, mut app) = fixture();
+        let mut source = EditSpec::neutral();
+        source.set_exposure_ev(0.6);
+        app.clipboard = Some(source);
+        app.clipboard_source = "source.DNG".into();
+        app.handle(Action::PasteBatch);
+        until(&mut app, |app| !app.busy);
+        app.handle(Action::BatchConfirm);
+        until(&mut app, |app| app.batch_history.entries.len() == 1);
+        assert_eq!(app.batch_undo.len(), 2);
+        assert!(
+            app.batch_history.entries[0]
+                .source
+                .label()
+                .contains("source.DNG")
+        );
+        drop(app.worker.take());
+
+        let mut resumed = App::new(None);
+        resumed.worker = Some(Worker::start_session(
+            dir.path().join("db"),
+            Arc::new(|| {}),
+        ));
+        until(&mut resumed, |app| app.batch_history.entries.len() == 1);
+        assert!(resumed.batch_undo.is_empty());
+        assert!(
+            resumed.batch_history.entries[0]
+                .source
+                .label()
+                .contains("source.DNG")
+        );
+    }
+
+    /// 이력에서 명시적으로 고른 페이지 밖 실패 한 장만 현재 출처·최신 revision으로 재검토한다.
+    #[test]
+    fn history_rechecks_selected_failure_outside_current_page() {
+        let (_dir, mut catalog, mut app) = fixture();
+        let photos = app.grid.photos.clone();
+        let mut source = EditSpec::neutral();
+        source.set_exposure_ev(0.9);
+        app.clipboard = Some(source);
+        app.clipboard_source = "source.DNG".into();
+        app.handle(Action::PasteBatch);
+        until(&mut app, |app| !app.busy);
+        catalog
+            .save(
+                &photos[2].id,
+                photos[2].revision,
+                &photos[2].spec,
+                &photos[2].selection,
+            )
+            .unwrap();
+        app.handle(Action::BatchConfirm);
+        until(&mut app, |app| app.batch_history.entries.len() == 1);
+        let failed = app.batch_history.entries[0]
+            .items
+            .iter()
+            .find(|item| item.outcome == crate::batch_history::Outcome::Failure)
+            .unwrap()
+            .photo_id
+            .clone();
+        app.grid.photos.retain(|photo| photo.id.as_str() != failed);
+        app.batch_history.retry_selected.insert(failed.clone());
+        app.recheck_batch_history();
+        until(&mut app, |app| app.batch_review.review.is_some());
+        let review = app.batch_review.review.as_ref().unwrap();
+        assert_eq!(review.saves.len(), 1);
+        assert_eq!(review.saves[0].photo.id.as_str(), failed);
+        assert_eq!(review.saves[0].photo.revision, photos[2].revision + 1);
     }
 
     /// 준비 취소·다른 세대의 응답은 현재 검토나 이후 작업의 busy를 해제하지 않는다.

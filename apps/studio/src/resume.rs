@@ -563,6 +563,7 @@ mod tests {
                     can_paste: app.clipboard.is_some(),
                     undo_count: app.batch_undo.len(),
                     has_result: app.batch_review.report.is_some(),
+                    has_history: !app.batch_history.entries.is_empty(),
                     busy: app.busy,
                 },
             );
