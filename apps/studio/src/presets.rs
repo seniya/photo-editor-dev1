@@ -506,6 +506,23 @@ mod tests {
         assert_eq!(app.spec, base);
         app.handle(Action::Presets);
         app.presets.draft.as_mut().unwrap().user = Some(definition.clone());
+        app.handle(Action::PresetApply);
+        assert_eq!(app.spec, source);
+        assert!(
+            app.presets
+                .label(&app.current.as_ref().unwrap().id, &app.spec)
+                .unwrap()
+                .contains("나의 색감")
+        );
+        assert!(app.presets.preferences.recent.is_empty());
+        app.handle(Action::Undo);
+        assert_eq!(app.spec, base);
+        app.handle(Action::Redo);
+        assert_eq!(app.spec, source);
+        app.handle(Action::Undo);
+        assert_eq!(app.spec, base);
+        app.handle(Action::Presets);
+        app.presets.draft.as_mut().unwrap().user = Some(definition.clone());
         app.handle(Action::PresetPrecision);
         assert_eq!(
             app.presets.precision.as_ref().unwrap().result().unwrap(),
