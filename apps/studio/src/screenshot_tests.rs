@@ -191,6 +191,7 @@ fn capture_workspaces() {
             "batch-user-review",
             "batch-copy-review",
             "batch-result",
+            "batch-history",
             "preset-transfer",
             "preset-transfer-import",
             "precision",
@@ -216,7 +217,7 @@ fn capture_workspaces() {
             };
             let pixels = render::preview(&gpu, &pipeline, &frame, &shown, 1600).unwrap();
             let mut batch_state = crate::batch_review::State::default();
-            if workspace.starts_with("batch") {
+            if workspace.starts_with("batch") && workspace != "batch-history" {
                 let source = if workspace == "batch-user-review" {
                     crate::batch_review::Source::User {
                         definition: crate::user_presets::Definition::capture(
@@ -264,6 +265,48 @@ fn capture_workspaces() {
                         includes_unsaved: workspace == "batch-user-review",
                     });
                 }
+            }
+            let mut history_state = crate::batch_history::State::default();
+            if workspace == "batch-history" {
+                history_state.shown = true;
+                history_state.entries = vec![crate::batch_history::Entry {
+                    id: "capture-history".into(),
+                    created_unix_ms: 1_788_710_400_000,
+                    source: crate::batch_history::Source::Clipboard {
+                        name: "IMG_000.DNG".into(),
+                        groups: [true, true, true, false],
+                    },
+                    items: vec![
+                        crate::batch_history::Item {
+                            photo_id: photos[0].id.as_str().into(),
+                            outcome: crate::batch_history::Outcome::Success,
+                            before_revision: 0,
+                            after_revision: Some(1),
+                            error: None,
+                        },
+                        crate::batch_history::Item {
+                            photo_id: photos[1].id.as_str().into(),
+                            outcome: crate::batch_history::Outcome::Failure,
+                            before_revision: 0,
+                            after_revision: None,
+                            error: Some(
+                                "다른 실행의 저장과 충돌했습니다. 최신 기준으로 다시 검토하세요."
+                                    .into(),
+                            ),
+                        },
+                    ],
+                }];
+                history_state.locations.insert(
+                    photos[0].id.as_str().into(),
+                    crate::batch_history::Location::CurrentPage(1),
+                );
+                history_state.locations.insert(
+                    photos[1].id.as_str().into(),
+                    crate::batch_history::Location::OutsidePage(2),
+                );
+                history_state
+                    .retry_selected
+                    .insert(photos[1].id.as_str().into());
             }
             let mut preset_state = presets::State::default();
             if workspace.starts_with("preset") {
@@ -455,7 +498,7 @@ fn capture_workspaces() {
                                     can_paste: true,
                                     undo_count: 1,
                                     has_result: batch_state.report.is_some(),
-                                    has_history: false,
+                                    has_history: workspace == "batch-history",
                                     busy: workspace == "export",
                                 },
                             );
@@ -486,6 +529,7 @@ fn capture_workspaces() {
                             );
                         }
                         batch_state.ui(ctx, false, 1);
+                        history_state.ui(ctx, false);
                         if workspace == "export" {
                             theme::export_dialog(
                                 ctx,

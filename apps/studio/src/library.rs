@@ -747,7 +747,7 @@ fn run(
                                     super::user_presets::Store::open(&destination);
                                 user_store = store;
                                 let (store, history) =
-                                    super::batch_history::Store::open(&destination);
+                                    super::batch_history::Store::open_restored(&destination);
                                 batch_history_store = store;
                                 if session {
                                     let (store, _) = super::workspace::Store::open(&destination);

@@ -402,6 +402,20 @@ impl Store {
         (store, result)
     }
 
+    /// 백업 복원 대상의 기존 이력을 다른 카탈로그 것으로 간주해 연결·덮어쓰지 않는다.
+    pub fn open_restored(catalog: &Path) -> (Self, Result<Collection, String>) {
+        let (mut store, result) = Self::open(catalog);
+        if store.expected.is_some() {
+            store.state = Collection::default();
+            store.writable = false;
+            return (
+                store,
+                Err("복원 대상에 있던 기존 일괄 이력을 별도 보존하고 연결하지 않았습니다.".into()),
+            );
+        }
+        (store, result)
+    }
+
     /// 파일 전체 크기를 제한해 손상된 대형 입력이 메모리를 점유하지 않게 한다.
     fn read(&self) -> Result<Option<Vec<u8>>, String> {
         match fs::File::open(&self.path) {
@@ -939,6 +953,39 @@ mod tests {
                 .retry(&[definition], None, "", Default::default())
                 .is_ok()
         );
+    }
+
+    /// DB와 이력 파일을 함께 옮기면 경로 원문 없이 재개하고 복원 대상의 옛 파일은 격리한다.
+    #[test]
+    fn path_move_survives_and_restore_target_history_is_isolated() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.sqlite");
+        fs::write(&source, b"db").unwrap();
+        let (mut store, _) = Store::open(&source);
+        store.append(entry(1, 1)).unwrap();
+        let destination = dir.path().join("moved.sqlite");
+        let destination_history = destination.with_file_name("moved.sqlite.batch-history.json");
+        fs::rename(&source, &destination).unwrap();
+        fs::rename(&store.path, &destination_history).unwrap();
+        assert_eq!(Store::open(&destination).1.unwrap().entries.len(), 1);
+
+        let (mut isolated, result) = Store::open_restored(&destination);
+        assert!(result.is_err());
+        assert!(isolated.append(entry(2, 2)).is_err());
+        assert_eq!(Store::open(&destination).1.unwrap().entries.len(), 1);
+    }
+
+    /// 이력 저장 실패를 받은 UI는 디스크 정본과 별도로 새 결과와 진단을 메모리에 유지한다.
+    #[test]
+    fn failed_append_keeps_memory_result_and_error() {
+        let mut state = State {
+            entries: vec![entry(1, 1)],
+            ..Default::default()
+        };
+        state.append_failed(entry(2, 2), "disk full".into());
+        assert_eq!(state.entries.len(), 2);
+        assert_eq!(state.entries[0].id, "entry-2");
+        assert!(state.error.as_deref().unwrap().contains("disk full"));
     }
 
     /// 100개 작업과 한 작업의 100사진을 최소 창·세 배율에서 스크롤하고 키보드로 닫는다.

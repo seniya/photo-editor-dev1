@@ -166,6 +166,7 @@ mod tests {
             ("선택에 적용", true),
             ("선택에 적용", false),
             ("최근 일괄 결과…", false),
+            ("일괄 이력…", false),
         ] {
             // 활성 여부가 바뀐 UI를 먼저 제시한 뒤 다음 입력 프레임을 보낸다.
             for _ in 0..2 {
@@ -222,6 +223,8 @@ mod tests {
                 assert!(groups.crop);
             } else if label == "최근 일괄 결과…" {
                 assert!(matches!(action, Action::BatchOpenResult));
+            } else if label == "일괄 이력…" {
+                assert!(matches!(action, Action::BatchHistoryOpen));
             } else if blocked {
                 assert!(matches!(action, Action::None));
             } else {

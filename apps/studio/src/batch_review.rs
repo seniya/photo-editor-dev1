@@ -1367,6 +1367,7 @@ mod tests {
         let expected = app.batch_review.review.as_ref().unwrap().saves.clone();
         app.handle(Action::BatchConfirm);
         until(&mut app, |app| !app.busy);
+        until(&mut app, |app| !app.batch_history.entries.is_empty());
         until(&mut app, |_| {
             expected.iter().all(|save| {
                 std::fs::read(save.photo.path.with_extension("xmp"))
@@ -1395,8 +1396,13 @@ mod tests {
         for photo in photos {
             assert_eq!(std::fs::read(&photo.path).unwrap(), original);
         }
+        let history_bytes = std::fs::read(dir.path().join("db.batch-history.json")).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&history_bytes)
+                .contains(dir.path().to_string_lossy().as_ref())
+        );
         println!(
-            "actual_RAW=DJI copies=3 selected=2 clipboard_review_confirm_DB_restart_XMP_GPU=equal original=preserved"
+            "actual_RAW=DJI copies=3 selected=2 clipboard_review_confirm_DB_restart_XMP_GPU=equal history_path_free original=preserved"
         );
     }
     /// UI 목록이 늦어도 worker의 삭제된 정의는 저장 직전에 거부하고 사진별 실패로 보고한다.
