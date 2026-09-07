@@ -326,8 +326,16 @@ fn capture_workspaces() {
                             ctx,
                             &mut spec,
                             &mut path,
-                            Some(&photo),
-                            "저장됨",
+                            if grid.photos.is_empty() {
+                                None
+                            } else {
+                                Some(&photo)
+                            },
+                            if grid.photos.is_empty() {
+                                "사진을 열어 시작하세요"
+                            } else {
+                                "저장됨"
+                            },
                             false,
                             &mut band,
                             false,
