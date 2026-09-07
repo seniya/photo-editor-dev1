@@ -276,6 +276,9 @@ impl Store {
 
 #[derive(Default)]
 pub struct Browser {
+    pub preferences: crate::user_preset_browser::Preferences,
+    pub search: crate::user_preset_browser::Search,
+    pub active_batch: Option<(Definition, u8)>,
     pub transfer: Option<crate::preset_transfer::Review>,
     pub definitions: Vec<Definition>,
     pub name: String,
@@ -290,54 +293,105 @@ impl Browser {
     pub fn ui(&mut self, ui: &mut egui::Ui, draft: &mut crate::presets::Draft) -> crate::Action {
         use crate::Action;
         let mut action = Action::None;
-        ui.label("이 카탈로그의 사용자 설정");
-        ui.weak("곡선·구도·선별은 유지합니다. 다른 사진의 같은 색을 보증하지 않습니다.");
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    !self.definitions.is_empty(),
-                    egui::Button::new("정의 내보내기…"),
-                )
-                .clicked()
-            {
-                self.transfer = Some(crate::preset_transfer::Review::export(&self.definitions));
-            }
-            if ui.button("정의 가져오기…").clicked() {
-                action = Action::ReadUserPresets;
-            }
-        });
-        if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
-        }
-        ui.text_edit_singleline(&mut self.name)
-            .on_hover_text("새 이름 · 최대 80 UTF-8 바이트");
-        ui.horizontal(|ui| {
-            for (group, label) in self.groups.iter_mut().zip(["명암", "WB", "HSL"]) {
-                ui.checkbox(group, label);
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui.button("현재 보정 저장").clicked() {
-                action = Action::UserPreset(Change::Add(Definition::capture(
-                    self.name.clone(),
-                    self.groups,
-                    &draft.base,
-                )));
-            }
-            if ui.button("목록 다시 읽기").clicked() {
-                action = Action::UserPreset(Change::Reload);
-            }
-        });
-        for definition in &self.definitions {
-            ui.push_id(definition.id, |ui| {
+        ui.collapsing("저장·이름·이동 관리", |ui| {
+            ui.label("이 카탈로그의 사용자 설정");
+            ui.weak("곡선·구도·선별은 유지합니다. 다른 사진의 같은 색을 보증하지 않습니다.");
+            ui.horizontal(|ui| {
                 if ui
-                    .selectable_label(draft.user.as_ref() == Some(definition), &definition.name)
+                    .add_enabled(
+                        !self.definitions.is_empty(),
+                        egui::Button::new("정의 내보내기…"),
+                    )
                     .clicked()
                 {
-                    draft.user = Some(definition.clone());
-                    draft.choice = None;
-                    draft.before = false;
+                    self.transfer = Some(crate::preset_transfer::Review::export(&self.definitions));
                 }
+                if ui.button("정의 가져오기…").clicked() {
+                    action = Action::ReadUserPresets;
+                }
+            });
+            if let Some(error) = &self.error {
+                ui.colored_label(egui::Color32::LIGHT_RED, error);
+            }
+            ui.text_edit_singleline(&mut self.name)
+                .on_hover_text("새 이름 · 최대 80 UTF-8 바이트");
+            ui.horizontal(|ui| {
+                for (group, label) in self.groups.iter_mut().zip(["명암", "WB", "HSL"]) {
+                    ui.checkbox(group, label);
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("현재 보정 저장").clicked() {
+                    action = Action::UserPreset(Change::Add(Definition::capture(
+                        self.name.clone(),
+                        self.groups,
+                        &draft.base,
+                    )));
+                }
+                if ui.button("목록 다시 읽기").clicked() {
+                    action = Action::UserPreset(Change::Reload);
+                }
+            });
+        });
+        self.search.ui(ui);
+        let rows = self.search.rows(&self.definitions, &self.preferences);
+        ui.weak(format!(
+            "{}개 표시 · 전체 {}개",
+            rows.len(),
+            self.definitions.len()
+        ));
+        if rows.is_empty() {
+            ui.label("표시할 설정이 없습니다. 검색을 해제하거나 전체 탭에서 찾아보세요.");
+        }
+        if self
+            .preferences
+            .favorites
+            .iter()
+            .any(|p| p.resolve(&self.definitions).is_none())
+            || self
+                .preferences
+                .recent
+                .iter()
+                .any(|p| p.preset.resolve(&self.definitions).is_none())
+        {
+            ui.weak("삭제되거나 이름/정의가 바뀐 항목이 있습니다. 전체에서 다시 선택하세요.");
+            if ui.button("사용 불가 항목 정리").clicked() {
+                self.preferences.cleanup(&self.definitions);
+            }
+        }
+        for (reference, strength) in rows {
+            let Some(definition) = reference.resolve(&self.definitions) else {
+                ui.weak(format!(
+                    "사용 불가: {} · 정의 {}",
+                    reference.name, reference.revision
+                ));
+                continue;
+            };
+            ui.push_id(definition.id, |ui| {
+                ui.horizontal(|ui| {
+                    let favorite = self.preferences.favorites.contains(&reference);
+                    if ui
+                        .add_enabled(favorite || self.preferences.favorites.len() < 64 || self.preferences.favorites.iter().any(|p| p.id == definition.id), egui::Button::new(if favorite { "★" } else { "☆" }))
+                        .on_hover_text("즐겨찾기 추가/해제 · 최대 64개, 사용 불가 항목을 정리해 공간을 확보하세요.")
+                        .clicked()
+                    {
+                        self.preferences.toggle(definition);
+                    }
+                    if ui
+                        .selectable_label(draft.user.as_ref() == Some(definition), &definition.name)
+                        .clicked()
+                    {
+                        draft.user = Some(definition.clone());
+                        draft.choice = None;
+                        draft.before = false;
+                        if let Some(strength) = strength {
+                            draft.strength = strength;
+                        }
+                    }
+                    if let Some(strength) = strength {
+                        ui.weak(format!("{strength}%"));
+                    }
+                });
                 if draft.user.as_ref() == Some(definition) {
                     ui.horizontal(|ui| {
                         if ui.button("이름 변경").clicked() {

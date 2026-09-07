@@ -185,6 +185,8 @@ fn capture_workspaces() {
             "presets",
             "preset-recent",
             "preset-user",
+            "preset-user-recent",
+            "preset-user-empty",
             "preset-transfer",
             "preset-transfer-import",
             "precision",
@@ -195,7 +197,14 @@ fn capture_workspaces() {
             if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name != workspace) {
                 continue;
             }
-            let candidate = photo_core::preset::BUILT_INS[3].apply(&spec, 65).unwrap();
+            let strength = if workspace == "preset-user-recent" {
+                37
+            } else {
+                65
+            };
+            let candidate = photo_core::preset::BUILT_INS[3]
+                .apply(&spec, strength)
+                .unwrap();
             let shown = if workspace.starts_with("preset") || workspace == "replay" {
                 candidate
             } else {
@@ -213,7 +222,8 @@ fn capture_workspaces() {
                 let draft = preset_state.draft.as_mut().unwrap();
                 draft.choice = Some(3);
                 draft.strength = 65;
-                if workspace == "preset-user" || workspace.starts_with("preset-transfer") {
+                if workspace.starts_with("preset-user") || workspace.starts_with("preset-transfer")
+                {
                     let definition = crate::user_presets::Definition::capture(
                         "나의 촬영 색감".into(),
                         [true; 3],
@@ -224,7 +234,16 @@ fn capture_workspaces() {
                     preset_state.users.open = true;
                     preset_state.users.groups = [true; 3];
                     preset_state.users.name = "나의 촬영 색감".into();
+                    preset_state.users.preferences.toggle(&definition);
+                    preset_state.users.preferences.applied(&definition, 37);
                     preset_state.users.definitions = vec![definition];
+                    if workspace == "preset-user-recent" {
+                        preset_state.users.search.tab = crate::preset_browser::Tab::Recent;
+                        draft.strength = 37;
+                    }
+                    if workspace == "preset-user-empty" {
+                        preset_state.users.search.text = "검색 결과 없음".into();
+                    }
                     if workspace.starts_with("preset-transfer") {
                         preset_state.users.transfer = Some(if workspace.ends_with("import") {
                             crate::preset_transfer::Review::import(

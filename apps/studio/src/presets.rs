@@ -143,7 +143,9 @@ impl State {
                     ui.add_enabled(draft.choice.is_some() || draft.user.is_some(),egui::Slider::new(&mut draft.strength,0..=100).text("강도 %"));
                     ui.horizontal(|ui| {
                         ui.add_enabled(draft.choice.is_some() || draft.user.is_some(),egui::Checkbox::new(&mut draft.before,"적용 전 보기"));
-                        ui.weak(if draft.before {"기준 상태"} else {"미적용 후보"});
+                        if let Some(user) = &draft.user {
+                            ui.add(egui::Label::new(format!("선택: {}", user.name)).truncate()).on_hover_text(&user.name);
+                        } else { ui.weak(if draft.before {"기준 상태"} else {"미적용 후보"}); }
                     });
                     ui.horizontal(|ui| {
                         if theme::primary(ui,"적용",draft.choice.is_some() || draft.user.is_some()).clicked() {action=Action::PresetApply;}
@@ -311,6 +313,7 @@ impl App {
             self.spec = result;
             self.history.observe(&draft.id, self.spec, false);
             let (name, source, revision) = if let Some(user) = &draft.user {
+                self.presets.users.preferences.applied(user, draft.strength);
                 (
                     user.name.clone(),
                     format!("user.{}", user.id),
@@ -418,7 +421,13 @@ impl App {
     /// 저장 전 캡처한 사용자 정의를 각 대상의 정본에 적용한다.
     pub(crate) fn user_preset_batch(&mut self) {
         if let Some((definition, strength)) = self.presets.users.pending_batch.take() {
-            self.queue_preset_batch(|base| definition.apply(base, strength));
+            if !self.presets.users.definitions.contains(&definition) {
+                self.fail("사용자 정의가 바뀌었습니다. 다시 선택하세요.".into());
+                return;
+            }
+            if self.queue_preset_batch(|base| definition.apply(base, strength)) {
+                self.presets.users.active_batch = Some((definition, strength));
+            }
         }
     }
 
@@ -508,6 +517,7 @@ mod tests {
         assert_eq!(app.display_spec(), base);
         app.handle(Action::PresetCancel);
         assert_eq!(app.spec, base);
+        assert!(app.presets.users.preferences.recent.is_empty());
         app.handle(Action::Presets);
         app.presets.draft.as_mut().unwrap().user = Some(definition.clone());
         app.handle(Action::PresetApply);
@@ -519,6 +529,8 @@ mod tests {
                 .contains("나의 색감")
         );
         assert!(app.presets.preferences.recent.is_empty());
+        assert_eq!(app.presets.users.preferences.recent[0].strength, 100);
+        let recent = app.presets.users.preferences.recent.clone();
         app.handle(Action::Undo);
         assert_eq!(app.spec, base);
         app.handle(Action::Redo);
@@ -554,6 +566,7 @@ mod tests {
         app.handle(Action::PresetApply);
         assert!(app.status_is_error);
         assert_eq!(app.spec, source);
+        assert_eq!(app.presets.users.preferences.recent, recent);
     }
 
     /// 정의로 만든 일괄 스냅숏은 일부 revision 충돌을 보존하고 성공 항목만 되돌린다.
@@ -598,6 +611,8 @@ mod tests {
         assert_eq!(app.spec, target);
         assert_eq!(catalog.load(&second.id).unwrap().spec, changed);
         assert_eq!(app.batch_undo.len(), 1);
+        assert!(app.presets.users.active_batch.is_none());
+        assert_eq!(app.presets.users.preferences.recent[0].strength, 100);
         assert!(app.presets.preferences.recent.is_empty());
         app.handle(Action::UndoBatch);
         wait(&mut app);
@@ -1232,5 +1247,103 @@ mod tests {
         assert_eq!(app.spec, base);
         app.handle(Action::PresetCancel);
         assert_eq!(app.display_spec(), base);
+    }
+    /// 사용자 기록은 전부 실패·worker 오류·요청 실패 뒤 다음 일반 batch로 누출되지 않는다.
+    #[test]
+    fn user_recent_rejects_failed_batches_and_stale_definition() {
+        let (_dir, _db, mut app) = fixture();
+        let d = crate::user_presets::Definition::capture("test".into(), [true; 3], &app.spec);
+        app.presets.users.active_batch = Some((d.clone(), 37));
+        app.receive(library::Event::Batch {
+            photos: vec![],
+            failed: vec!["conflict".into()],
+            undo: vec![],
+        });
+        assert!(app.presets.users.preferences.recent.is_empty());
+        assert!(app.presets.users.active_batch.is_none());
+        app.presets.users.active_batch = Some((d.clone(), 37));
+        app.receive(library::Event::Error {
+            message: "error".into(),
+            operation: library::Operation::Edit,
+        });
+        app.receive(library::Event::Batch {
+            photos: vec![app.current.clone().unwrap()],
+            failed: vec![],
+            undo: vec![],
+        });
+        assert!(app.presets.users.preferences.recent.is_empty());
+        app.presets.users.pending_batch = Some((d.clone(), 37));
+        app.user_preset_batch();
+        assert!(app.status_is_error);
+        assert!(app.presets.users.active_batch.is_none());
+        app.presets.users.definitions = vec![d.clone()];
+        app.presets.users.pending_batch = Some((d, 37));
+        app.user_preset_batch();
+        assert!(
+            app.presets.users.active_batch.is_none(),
+            "empty selection must not record"
+        );
+    }
+
+    /// 64개 목록에서도 검색/빈 결과/해제와 최근 강도 선택·별표가 실제 포인터로 작동한다.
+    #[test]
+    fn user_search_recent_small_window_pointer() {
+        for scale in [1.0, 1.5, 2.0] {
+            let (_dir, _db, mut app) = fixture();
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.set_pixels_per_point(scale);
+            app.presets.users.open = true;
+            for id in 1..=64 {
+                let mut d = crate::user_presets::Definition::capture(
+                    format!("Preset {id:02}"),
+                    [true; 3],
+                    &app.spec,
+                );
+                d.id = id;
+                app.presets.users.definitions.push(d);
+            }
+            app.presets
+                .users
+                .preferences
+                .applied(&app.presets.users.definitions[63], 37);
+            app.handle(Action::Presets);
+            let base = app.spec;
+            app.presets.users.search.text = "no match".into();
+            for label in ["검색 해제", "최근 적용", "Preset 64", "☆", "즐겨찾기"] {
+                for _ in 0..3 {
+                    let _ = ctx.run(input(None), |ctx| {
+                        draw_panel(&mut app.presets, ctx);
+                    });
+                }
+                let output = ctx.run(input(None), |ctx| {
+                    draw_panel(&mut app.presets, ctx);
+                });
+                let pos = position(&output, label);
+                assert!(pos.y < 568.0);
+                for pressed in [true, false] {
+                    let _ = ctx.run(input(Some((pos, pressed))), |ctx| {
+                        draw_panel(&mut app.presets, ctx);
+                    });
+                }
+            }
+            assert_eq!(app.presets.draft.as_ref().unwrap().strength, 37);
+            assert_eq!(
+                app.presets
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .user
+                    .as_ref()
+                    .unwrap()
+                    .id,
+                64
+            );
+            assert_eq!(app.presets.users.preferences.favorites.len(), 1);
+            assert_eq!(app.presets.users.preferences.recent.len(), 1);
+            assert_eq!(app.spec, base);
+            app.handle(Action::PresetCancel);
+            assert_eq!(app.display_spec(), base);
+        }
     }
 }

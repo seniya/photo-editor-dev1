@@ -615,6 +615,14 @@ fn user_definitions_follow_session_and_restored_catalog() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(app.presets.users.definitions[0].name, "original");
+    app.presets
+        .users
+        .preferences
+        .toggle(&app.presets.users.definitions[0]);
+    app.presets
+        .users
+        .preferences
+        .applied(&app.presets.users.definitions[0], 37);
     app.request(library::Command::Restore {
         source: backup,
         destination: restored,
@@ -634,6 +642,8 @@ fn user_definitions_follow_session_and_restored_catalog() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(app.presets.users.definitions[0].name, "restored");
+    assert!(app.presets.users.preferences.favorites.is_empty());
+    assert!(app.presets.users.preferences.recent.is_empty());
     assert_eq!(Store::open(&db).1.unwrap().definitions[0].name, "original");
     app.save(AfterSave::Close);
     wait_for_edit(&mut app);

@@ -3,6 +3,9 @@
 2026-09-07 · [로드맵 15](../roadmaps/roadmap_15.md) · [Linux 검증](../validation/user-presets.md).
 현재 오너 테스트는 재개 대기다. 지금 추가 실행을 요청하는 문서가 아니다.
 
+로드맵 17부터 저장·이름 입력·목록 다시 읽기·이동 버튼은 사용자 탭의 **‘저장·이름·이동 관리’**를 열어 사용한다.
+이름/그룹 탐색과 최근 강도는 [반복 안내](user-preset-repeat.md)를 참고한다.
+
 ## 실행 (Windows / PowerShell)
 
 기존 [빌드 환경](run-studio.md)과 시험용 RAW·카탈로그 복사본을 사용한다.

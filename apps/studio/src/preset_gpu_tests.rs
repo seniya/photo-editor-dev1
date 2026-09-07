@@ -469,7 +469,25 @@ fn real_corpus_manual_replay_and_repeat_probe() {
             assert_eq!(moved.definitions[0].values, definition.values);
             let definition = &moved.definitions[0];
             for strength in [0, 37, 100] {
-                let applied = definition.apply(&base, strength).unwrap();
+                // 최근 기록을 디스크에서 재개하고 검색으로 선택한 정의/강도로 같은 GPU 값을 재현한다.
+                let (mut workspace, _) = crate::workspace::Store::open(&target_db);
+                let mut state = crate::workspace::State::default();
+                state.user_preset_browser.toggle(definition);
+                state.user_preset_browser.applied(definition, strength);
+                workspace.save(&state).unwrap();
+                let resumed = crate::workspace::Store::open(&target_db)
+                    .1
+                    .unwrap()
+                    .unwrap();
+                let search = crate::user_preset_browser::Search {
+                    text: definition.name.clone(),
+                    group: Some(0),
+                    tab: crate::preset_browser::Tab::Recent,
+                };
+                let rows = search.rows(&moved.definitions, &resumed.user_preset_browser);
+                assert_eq!(rows.len(), 1);
+                let selected = rows[0].0.resolve(&moved.definitions).unwrap();
+                let applied = selected.apply(&base, rows[0].1.unwrap()).unwrap();
                 let manual_target = preset.apply(&base, strength).unwrap();
                 assert_eq!(applied, manual_target);
                 assert_eq!(
@@ -484,7 +502,7 @@ fn real_corpus_manual_replay_and_repeat_probe() {
                 );
             }
             println!(
-                "user_definition={name} preset={} strengths=0,37,100 transfer_other_catalog_restart_and_GPU=equal",
+                "user_definition={name} preset={} strengths=0,37,100 transfer_other_catalog_recent_search_restart_and_GPU=equal",
                 preset.id
             );
             let (black, white, spread) = stats(&actual);

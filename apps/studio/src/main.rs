@@ -58,6 +58,7 @@ mod screenshot_tests;
 mod session_tests;
 mod shortcuts;
 mod theme;
+mod user_preset_browser;
 mod user_presets;
 mod view;
 mod workflow;
@@ -555,6 +556,14 @@ impl App {
                 {
                     self.presets.preferences.applied(choice, strength);
                 }
+                if let Some((definition, strength)) = self.presets.users.active_batch.take()
+                    && !photos.is_empty()
+                {
+                    self.presets
+                        .users
+                        .preferences
+                        .applied(&definition, strength);
+                }
                 for photo in &photos {
                     self.grid.saved(photo);
                     if self.current.as_ref().is_some_and(|p| p.id == photo.id) {
@@ -868,6 +877,7 @@ impl App {
                 ) {
                     self.presets.pending_batch = None;
                     self.presets.users.pending_batch = None;
+                    self.presets.users.active_batch = None;
                     self.busy = false;
                     self.after_save = AfterSave::None;
                     self.resume_state = None;
