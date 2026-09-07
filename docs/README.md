@@ -39,7 +39,7 @@ docs/
 | 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
 | 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
 | 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_20](roadmaps/roadmap_20.md) | 이력 계약 → 제한 결과 저장/복원 → 안전한 후속 행동·복구 검증 |
+| 다음 개발 순서 | [roadmap_20](roadmaps/roadmap_20.md) | 12개 완주 항목: 이력 계약·저장/복구·탐색/후속 행동·경합·통합 검증 |
 | 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md), [roadmap_03](roadmaps/roadmap_03.md), [roadmap_04](roadmaps/roadmap_04.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
 | 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
 | 개발 시간·검증 생략 기준 | [운영 안내](guides/development-timing.md), [첫 측정](validation/development-timing.md) | 시간은 기존 state에 기록, CI와 실제 대기 구분 |
@@ -94,6 +94,10 @@ C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책�
 문서가 어긋나면 목표·결정·실제 구현·실험 시점을 먼저 구분한다. 현재 상태 설명이 코드와
 다르면 코드를 확인해 STATUS를 고치고, 결정을 바꾸는 일은 ADR에 남긴다. 날짜가 붙은
 실험 수치와 과거 `state/` 기록을 최신 값으로 덮어쓰지 않는다.
+
+로드맵 20부터는 [ADR-0046](adr/ADR-0046-로드맵-개발-주기와-완주-단위-확대.md)에 따라
+기본 10개 이상의 독립 개발 항목을 계약부터 통합 검증까지 한 주기로 묶는다. 문서·테스트를
+잘게 나눠 개수만 채우지 않으며, 긴 주기의 중간 사실은 state와 주요 변경 커밋으로 보존한다.
 
 [방향성 검토](reviews/20260905-roadmap-review.md)는 수용 전 문제와 제안의 기록이다.
 수용 후 반영 내용과 남은 검증은 [2026-09-05 문서 정합성 점검](reviews/20260905-documentation-audit.md)에 있다.
