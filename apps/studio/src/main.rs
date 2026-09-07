@@ -403,7 +403,6 @@ impl App {
             AfterSave::None | AfterSave::Opening => {}
             AfterSave::Reproduction => self.save_reproduction(),
             AfterSave::ReplayExport => self.export_replay(),
-            AfterSave::PasteBatch => self.paste_batch(),
             AfterSave::UndoBatch => self.undo_batch(),
             AfterSave::ExportBatch => self.export_batch(),
             AfterSave::Library => {
@@ -1299,8 +1298,11 @@ impl App {
             }
             let next = presets.precision_ui(ui_ctx,*busy);
             if !matches!(next,Action::None) {action=next;}
-            if clipboard.is_some() || !grid.selected.is_empty() {
-                let next = workflow::bar(ui_ctx,clipboard_source,copy_groups,grid.selected.len(),clipboard.is_some(),!batch_undo.is_empty(),*busy || dialog_open);
+            if clipboard.is_some() || !grid.selected.is_empty() || batch_review.report.is_some() {
+                let next = workflow::bar(ui_ctx,clipboard_source,copy_groups,workflow::BarContext {
+                    selected: grid.selected.len(), can_paste: clipboard.is_some(), undo_count: batch_undo.len(),
+                    has_result: batch_review.report.is_some(), busy: *busy || dialog_open,
+                });
                 if !matches!(next,Action::None) {action=next;}
             }
             if !grid.shown {
@@ -1405,7 +1407,7 @@ impl App {
                         ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
                     });
             }
-            let next = batch_review.ui(ui_ctx, *busy, !batch_undo.is_empty());
+            let next = batch_review.ui(ui_ctx, *busy, batch_undo.len());
             if !matches!(next,Action::None) {action=next;}
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
@@ -1533,6 +1535,7 @@ impl App {
             Action::PresetBatch => self.begin_batch_review(),
             Action::BatchConfirm => self.confirm_batch_review(),
             Action::BatchRecheck => self.recheck_batch(),
+            Action::BatchOpenResult => self.batch_review.reopen_result(),
             Action::BatchClose => {
                 if self.batch_review.active.is_none() && !self.batch_review.undoing {
                     if self.batch_review.pending {
@@ -1542,8 +1545,8 @@ impl App {
                 }
             }
             Action::BatchUndo => {
-                self.batch_review.shown = false;
                 self.batch_review.undoing = true;
+                self.batch_review.shown = self.batch_review.report.is_some();
                 self.save(AfterSave::UndoBatch);
                 if !self.busy {
                     self.batch_review.undoing = false;
@@ -1778,11 +1781,11 @@ impl App {
                     }
                 }
             }
-            Action::PasteBatch => self.save(AfterSave::PasteBatch),
+            Action::PasteBatch => self.begin_copy_batch_review(),
             Action::UndoBatch => {
-                if self.batch_review.shown {
+                if !self.batch_undo.is_empty() {
                     self.batch_review.undoing = true;
-                    self.batch_review.shown = false;
+                    self.batch_review.shown = self.batch_review.report.is_some();
                 }
                 self.save(AfterSave::UndoBatch);
                 if !self.busy {
@@ -2184,7 +2187,6 @@ enum AfterSave {
     ReplayOutput(replay::Output),
     ReplayExport,
     Reproduction,
-    PasteBatch,
     UndoBatch,
     ExportBatch,
     None,
@@ -2213,6 +2215,7 @@ enum Action {
     BatchConfirm,
     BatchClose,
     BatchRecheck,
+    BatchOpenResult,
     BatchUndo,
     Precision,
     PrecisionPreview,

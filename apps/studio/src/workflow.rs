@@ -1,16 +1,34 @@
 //! 현재 사진·복사 원본·일괄 대상과 그룹을 같은 작업 공간에서 연결한다.
 use crate::{Action, App, library};
 
+/// 복사 도구 막대가 표시할 현재 선택·결과·작업 잠금 상태다.
+pub struct BarContext {
+    /// 현재 페이지에서 체크한 사진 수.
+    pub selected: usize,
+    /// 복사 원본이 준비됐는가.
+    pub can_paste: bool,
+    /// 마지막 성공 일괄 적용에서 되돌릴 후보 수.
+    pub undo_count: usize,
+    /// 실행 중 보존한 최근 일괄 결과가 있는가.
+    pub has_result: bool,
+    /// 저장 또는 모달 때문에 배경 작업을 잠그는가.
+    pub busy: bool,
+}
+
 /// 라이브러리와 현상에서 같은 복사 그룹·선택 대상·실행 위치를 제공한다.
 pub fn bar(
     ctx: &egui::Context,
     source: &str,
     groups: &mut photo_core::copy_edits::CopyGroups,
-    selected: usize,
-    can_paste: bool,
-    can_undo: bool,
-    busy: bool,
+    context: BarContext,
 ) -> Action {
+    let BarContext {
+        selected,
+        can_paste,
+        undo_count,
+        has_result,
+        busy,
+    } = context;
     let mut action = Action::None;
     egui::TopBottomPanel::top("copy-context").show(ctx, |ui| {
         ui.add_enabled_ui(!busy, |ui| {
@@ -42,10 +60,16 @@ pub fn bar(
                     action = Action::PasteBatch;
                 }
                 if ui
-                    .add_enabled(can_undo, egui::Button::new("일괄 적용 취소"))
+                    .add_enabled(undo_count > 0, egui::Button::new("일괄 적용 취소"))
                     .clicked()
                 {
                     action = Action::UndoBatch;
+                }
+                if ui
+                    .add_enabled(has_result, egui::Button::new("최근 일괄 결과…"))
+                    .clicked()
+                {
+                    action = Action::BatchOpenResult;
                 }
                 if ui
                     .add_enabled(selected > 0, egui::Button::new("선택 출력…"))
@@ -60,31 +84,6 @@ pub fn bar(
 }
 
 impl App {
-    /// 현재 사진의 미저장 값을 확정한 뒤 그룹별 대상 스냅숏을 만든다.
-    pub(crate) fn paste_batch(&mut self) {
-        if let Some(source) = self.clipboard {
-            let saves = self
-                .grid
-                .photos
-                .iter()
-                .filter(|p| self.grid.selected.contains(&p.id))
-                .map(|p| library::Save {
-                    photo: p.clone(),
-                    spec: self.copy_groups.apply(&source, &p.spec),
-                    selection: p.selection.clone(),
-                })
-                .collect();
-            if self.request(library::Command::Batch {
-                saves,
-                undoing: false,
-            }) {
-                self.busy = true;
-            }
-        } else {
-            self.info("편집 화면에서 먼저 보정을 복사하세요.".into());
-        }
-    }
-
     /// 후속 편집을 먼저 저장해 일괄 취소의 버전 충돌 보호에 포함한다.
     pub(crate) fn undo_batch(&mut self) {
         if !self.batch_undo.is_empty()
@@ -138,18 +137,41 @@ mod tests {
         let mut latest = None;
         for _ in 0..3 {
             latest = Some(ctx.run(Default::default(), |ctx| {
-                bar(ctx, "촬영.DNG", &mut groups, 2, true, true, false);
+                bar(
+                    ctx,
+                    "촬영.DNG",
+                    &mut groups,
+                    BarContext {
+                        selected: 2,
+                        can_paste: true,
+                        undo_count: 2,
+                        has_result: true,
+                        busy: false,
+                    },
+                );
             }));
         }
         for (label, blocked) in [
             ("자르기·수평", false),
             ("선택에 적용", true),
             ("선택에 적용", false),
+            ("최근 일괄 결과…", false),
         ] {
             // 활성 여부가 바뀐 UI를 먼저 제시한 뒤 다음 입력 프레임을 보낸다.
             for _ in 0..2 {
                 latest = Some(ctx.run(Default::default(), |ctx| {
-                    bar(ctx, "촬영.DNG", &mut groups, 2, true, true, blocked);
+                    bar(
+                        ctx,
+                        "촬영.DNG",
+                        &mut groups,
+                        BarContext {
+                            selected: 2,
+                            can_paste: true,
+                            undo_count: 2,
+                            has_result: true,
+                            busy: blocked,
+                        },
+                    );
                 }));
             }
             let pos = position(latest.as_ref().unwrap(), label);
@@ -169,12 +191,25 @@ mod tests {
                         ..Default::default()
                     },
                     |ctx| {
-                        action = bar(ctx, "촬영.DNG", &mut groups, 2, true, true, blocked);
+                        action = bar(
+                            ctx,
+                            "촬영.DNG",
+                            &mut groups,
+                            BarContext {
+                                selected: 2,
+                                can_paste: true,
+                                undo_count: 2,
+                                has_result: true,
+                                busy: blocked,
+                            },
+                        );
                     },
                 ));
             }
             if label == "자르기·수평" {
                 assert!(groups.crop);
+            } else if label == "최근 일괄 결과…" {
+                assert!(matches!(action, Action::BatchOpenResult));
             } else if blocked {
                 assert!(matches!(action, Action::None));
             } else {

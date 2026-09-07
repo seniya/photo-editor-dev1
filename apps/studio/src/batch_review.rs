@@ -1,7 +1,8 @@
-//! 일괄 사전 설정의 읽기 전용 검토·명시적 확정·사진별 결과. 사진/정의 저장 형식은 바꾸지 않는다.
+//! 사전 설정·보정 복사의 읽기 전용 일괄 검토, 명시적 확정, 다시 열 수 있는 사진별 결과.
 use crate::{Action, App, library::Save, user_presets::Definition};
 use photo_catalog::{Catalog, Photo, PhotoId};
 use photo_core::{
+    copy_edits::CopyGroups,
     edit::EditSpec,
     preset::{BUILT_INS, Field},
 };
@@ -15,6 +16,11 @@ pub enum Source {
     User {
         definition: Definition,
         strength: u8,
+    },
+    Clipboard {
+        spec: Box<EditSpec>,
+        name: String,
+        groups: CopyGroups,
     },
 }
 impl Source {
@@ -30,6 +36,12 @@ impl Source {
                 definition,
                 strength,
             } => definition.apply(base, *strength),
+            Self::Clipboard { spec, groups, .. }
+                if groups.wb || groups.tone || groups.hsl || groups.crop =>
+            {
+                Ok(groups.apply(spec.as_ref(), base))
+            }
+            Self::Clipboard { .. } => Err("적용할 보정 그룹이 없습니다.".into()),
         }
     }
 
@@ -44,6 +56,9 @@ impl Source {
                 definition,
                 strength,
             } => format!("사용자 · {} · {strength}%", definition.name),
+            Self::Clipboard { name, groups, .. } => {
+                format!("보정 복사 · {name} · {}", groups_label(*groups))
+            }
         }
     }
 
@@ -52,8 +67,47 @@ impl Source {
         (match self {
             Self::User { definition, .. } => definitions.contains(definition),
             Self::BuiltIn { index, .. } => *index < BUILT_INS.len(),
+            Self::Clipboard { groups, .. } => groups.wb || groups.tone || groups.hsl || groups.crop,
         }) && self.apply(&EditSpec::neutral()).is_ok()
     }
+
+    /// UI의 클립보드·그룹이 검토를 시작한 출처와 같은지 확인한다.
+    fn matches_app(&self, app: &App) -> bool {
+        self.valid(&app.presets.users.definitions)
+            && match self {
+                Self::Clipboard { spec, name, groups } => {
+                    app.clipboard == Some(**spec)
+                        && app.clipboard_source == *name
+                        && app.copy_groups == *groups
+                }
+                _ => true,
+            }
+    }
+
+    /// 출처별로 유지되는 값과 명시적으로 복사되는 구도를 설명한다.
+    fn preservation_label(&self) -> &'static str {
+        match self {
+            Self::Clipboard { groups, .. } if groups.crop => {
+                "카메라 곡선·선별과 선택하지 않은 그룹은 유지합니다. 구도는 명시한 선택대로 복사합니다."
+            }
+            Self::Clipboard { .. } => "카메라 곡선·구도·선별과 선택하지 않은 그룹은 유지합니다.",
+            _ => "곡선·구도·선별은 유지합니다. 사진별 바뀌는 숫자를 확인하세요.",
+        }
+    }
+}
+
+/// 선택된 복사 그룹을 고정 순서의 사용자 표시 문자열로 만든다.
+fn groups_label(groups: CopyGroups) -> String {
+    let labels: Vec<_> = [
+        (groups.wb, "WB"),
+        (groups.tone, "노출·톤"),
+        (groups.hsl, "HSL"),
+        (groups.crop, "자르기·수평"),
+    ]
+    .into_iter()
+    .filter_map(|(selected, label)| selected.then_some(label))
+    .collect();
+    labels.join(" · ")
 }
 
 #[derive(Clone, Debug)]
@@ -96,10 +150,11 @@ struct Guard {
     offset: u32,
     filter: photo_catalog::Filter,
     current: Option<Save>,
+    source: Source,
 }
 impl Guard {
     /// 준비 요청 때의 페이지/체크와 현재 사진 입력을 캡처해 늦은 응답과 확정을 검사한다.
-    fn of(app: &App) -> Self {
+    fn of(app: &App, source: Source) -> Self {
         Self {
             ids: app.grid.selected.clone(),
             offset: app.grid.offset,
@@ -109,12 +164,13 @@ impl Guard {
                 spec: app.spec,
                 selection: app.selection.clone(),
             }),
+            source,
         }
     }
 
     /// 미저장 현재 사진을 포함해 검토 뒤 달라진 기준을 조용히 덮지 않는다.
     fn matches(&self, app: &App) -> bool {
-        let now = Self::of(app);
+        let now = Self::of(app, self.source.clone());
         self.ids == now.ids
             && self.offset == now.offset
             && self.filter == now.filter
@@ -129,6 +185,7 @@ impl Guard {
                 }
                 _ => false,
             }
+            && self.source.matches_app(app)
     }
 }
 
@@ -174,8 +231,20 @@ impl State {
         self.shown = false;
     }
 
+    /// 실행 중 보존한 가장 최근 결과가 있을 때만 모달을 다시 연다.
+    pub fn reopen_result(&mut self) {
+        if self.report.is_some()
+            && self.review.is_none()
+            && self.active.is_none()
+            && !self.pending
+            && !self.undoing
+        {
+            self.shown = true;
+        }
+    }
+
     /// 고정 하단 버튼과 제한된 스크롤로 100사진/긴 경로/정밀 값도 최소 창에서 검토한다.
-    pub fn ui(&mut self, ctx: &egui::Context, busy: bool, can_undo: bool) -> Action {
+    pub fn ui(&mut self, ctx: &egui::Context, busy: bool, undo_count: usize) -> Action {
         if !self.modal() {
             return Action::None;
         }
@@ -191,7 +260,7 @@ impl State {
                     if let Some(review) = self.review.as_ref().or(self.active.as_ref()) {
                         ui.label(review.source.label());
                         ui.strong(format!("대상 {}장 · {}", review.saves.len(), if self.active.is_some() { "저장 중" } else { "아직 저장하지 않은 검토" }));
-                        ui.label("곡선·구도·선별은 유지합니다. 사진별 바뀌는 숫자를 확인하세요.");
+                        ui.label(review.source.preservation_label());
                         if matches!(review.source, Source::BuiltIn { .. }) { ui.weak("기본 제공 사전 설정은 노출도 유지합니다."); }
                         if review.includes_unsaved { ui.label("현재 사진의 미저장 보정·선별을 기준으로 포함합니다. 검토 취소는 저장하지 않습니다."); }
                         for save in &review.saves {
@@ -210,6 +279,13 @@ impl State {
                         ui.label(report.source.as_ref().map_or_else(|| "일괄 되돌리기 결과".into(), Source::label));
                         ui.strong(format!("성공 {}장 · 실패 {}장", report.photos.len(), report.failed.len()));
                         ui.weak("성공은 카탈로그 저장 기준입니다. XMP 동기화 상태는 별도로 확인하세요.");
+                        if report.source.is_some() {
+                            if undo_count == 0 {
+                                ui.label("이 결과에는 현재 되돌릴 수 있는 성공 항목이 없습니다.");
+                            } else {
+                                ui.label(format!("현재 되돌리기 후보 {undo_count}장 · 후속 편집이나 다른 저장과 충돌한 사진은 유지됩니다."));
+                            }
+                        }
                         for photo in &report.photos { photo_label(ui, photo, "성공"); }
                         for failure in &report.failed {
                             photo_label(ui, &failure.photo, "실패");
@@ -234,7 +310,7 @@ impl State {
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         if self.report.as_ref().is_some_and(|r| r.source.is_some() && !r.failed.is_empty()) && ui.add_enabled(!busy, egui::Button::new("실패 사진 다시 검토")).clicked() { action=Action::BatchRecheck; }
-                        if ui.add_enabled(!busy && can_undo && self.report.as_ref().is_some_and(|r| r.source.is_some()), egui::Button::new("성공분 되돌리기")).clicked() { action=Action::BatchUndo; }
+                        if ui.add_enabled(!busy && undo_count > 0 && self.report.as_ref().is_some_and(|r| r.source.is_some()), egui::Button::new("성공분 되돌리기")).clicked() { action=Action::BatchUndo; }
                         if ui.button("결과 닫기").clicked() { action=Action::BatchClose; }
                     });
                 }
@@ -256,20 +332,21 @@ fn photo_label(ui: &mut egui::Ui, photo: &Photo, status: &str) {
 
 /// 실제 값이 달라지는 그룹만 요약하고 0%/항등은 변경 없음으로 표시한다.
 fn changed_groups(save: &Save) -> String {
-    let mut groups = [false; 3];
+    let mut groups = [false; 4];
     for (index, field) in Field::all().enumerate() {
         if field.value(&save.photo.spec) != field.value(&save.spec) {
             match index {
                 0..=6 => groups[0] = true,
                 7..=8 => groups[1] = true,
-                14..=31 => groups[2] = true,
+                9..=13 => groups[2] = true,
+                14..=31 => groups[3] = true,
                 _ => {}
             }
         }
     }
     let labels: Vec<_> = groups
         .iter()
-        .zip(["노출·톤", "WB", "HSL"])
+        .zip(["노출·톤", "WB", "자르기·수평", "HSL"])
         .filter_map(|(on, label)| on.then_some(label))
         .collect();
     if labels.is_empty() {
@@ -350,12 +427,43 @@ impl App {
         self.request_batch_review(source, ids);
     }
 
+    /// 현재 클립보드와 선택 그룹을 고정해 저장 없는 보정 복사 검토를 시작한다.
+    pub(crate) fn begin_copy_batch_review(&mut self) {
+        let Some(spec) = self.clipboard else {
+            self.info("편집 화면에서 먼저 보정을 복사하세요.".into());
+            return;
+        };
+        if !(self.copy_groups.wb
+            || self.copy_groups.tone
+            || self.copy_groups.hsl
+            || self.copy_groups.crop)
+        {
+            self.info("적용할 보정 그룹을 하나 이상 선택하세요.".into());
+            return;
+        }
+        let ids = self
+            .grid
+            .photos
+            .iter()
+            .filter(|photo| self.grid.selected.contains(&photo.id))
+            .map(|photo| photo.id.clone())
+            .collect();
+        self.request_batch_review(
+            Source::Clipboard {
+                spec: Box::new(spec),
+                name: self.clipboard_source.clone(),
+                groups: self.copy_groups,
+            },
+            ids,
+        );
+    }
+
     /// 재검토도 고정 ID만 새로 읽으며 현재 페이지 밖 대상을 조용히 끼우거나 제외하지 않는다.
     fn request_batch_review(&mut self, source: Source, ids: Vec<PhotoId>) {
-        if !source.valid(&self.presets.users.definitions) {
+        if !source.matches_app(self) {
             self.batch_review.error =
-                Some("정의가 바뀌었습니다. 검토를 닫고 목록에서 다시 선택하세요.".into());
-            self.fail("정의가 바뀌었습니다. 목록에서 다시 선택하세요.".into());
+                Some("적용 출처가 바뀌었습니다. 검토를 닫고 다시 선택하세요.".into());
+            self.fail("적용 출처가 바뀌었습니다. 다시 선택하세요.".into());
             return;
         }
         if ids.is_empty()
@@ -368,7 +476,7 @@ impl App {
             self.fail("현재 페이지에서 검토할 사진을 다시 체크하세요.".into());
             return;
         }
-        let guard = Guard::of(self);
+        let guard = Guard::of(self, source.clone());
         let generation = self.batch_review.generation.wrapping_add(1);
         let job = Job {
             generation,
@@ -401,8 +509,9 @@ impl App {
             .as_ref()
             .is_some_and(|g| g.matches(self))
         {
-            self.batch_review.error =
-                Some("대상 또는 보정이 바뀌었습니다. 검토를 닫고 다시 선택하세요.".into());
+            self.batch_review.error = Some(
+                "대상·보정 또는 적용 출처가 바뀌었습니다. 검토를 닫고 다시 선택하세요.".into(),
+            );
             return;
         }
         match result {
@@ -421,10 +530,11 @@ impl App {
             .guard
             .as_ref()
             .is_some_and(|g| g.matches(self))
-            || !review.source.valid(&self.presets.users.definitions)
+            || !review.source.matches_app(self)
         {
-            self.batch_review.error =
-                Some("대상·보정·정의가 바뀌었습니다. 기준을 다시 읽거나 검토를 취소하세요.".into());
+            self.batch_review.error = Some(
+                "대상·보정 또는 적용 출처가 바뀌었습니다. 새 기준으로 다시 검토하세요.".into(),
+            );
             return;
         }
         if self.request(crate::library::Command::ReviewedBatch(review.clone())) {
@@ -436,6 +546,7 @@ impl App {
                     definition,
                     strength,
                 } => self.presets.users.active_batch = Some((definition.clone(), *strength)),
+                Source::Clipboard { .. } => {}
             }
             self.batch_review.review = None;
             self.batch_review.active = Some(review);
@@ -681,6 +792,175 @@ mod tests {
         );
     }
 
+    /// 보정 복사는 선택 그룹·구도와 미저장 기준을 검토하고 취소 전에는 DB를 바꾸지 않는다.
+    #[test]
+    fn clipboard_review_cancel_confirm_preserves_excluded_values() {
+        let (_dir, catalog, mut app) = fixture();
+        let photo = app.current.clone().unwrap();
+        app.spec.set_wb(-0.4, 0.2);
+        app.spec.set_hsl_band(0, 0.1, 0.2, 0.3);
+        let mut target_curve = crate::curve_editor::CurveEditor::new(None);
+        target_curve.enabled = true;
+        target_curve.values[16][1] = "33000".into();
+        app.spec.set_camera_look(target_curve.result().unwrap());
+        app.selection.rating = 5;
+        let base = app.spec;
+        let selection = app.selection.clone();
+
+        let mut source = EditSpec::neutral();
+        source.set_wb(0.6, -0.3);
+        source.set_exposure_ev(1.25);
+        source.set_hsl_band(0, -0.2, -0.4, 0.1);
+        assert!(source.set_adjustments([0.6, -0.3, 0.1, 0.2, 0.8, 0.9, 4.5]));
+        let mut source_curve = crate::curve_editor::CurveEditor::new(None);
+        source_curve.enabled = true;
+        source_curve.values[16][1] = "34000".into();
+        source.set_camera_look(source_curve.result().unwrap());
+        app.clipboard = Some(source);
+        app.clipboard_source = "원본.ARW".into();
+        app.copy_groups = CopyGroups {
+            wb: true,
+            tone: true,
+            hsl: false,
+            crop: true,
+        };
+
+        app.handle(Action::PasteBatch);
+        until(&mut app, |app| !app.busy);
+        let prepared = app.batch_review.review.as_ref().unwrap();
+        assert!(prepared.includes_unsaved);
+        assert!(matches!(prepared.source, Source::Clipboard { .. }));
+        assert_eq!(
+            changed_groups(&prepared.saves[0]),
+            "변경: 노출·톤 · WB · 자르기·수평"
+        );
+        let expected = app.copy_groups.apply(&source, &base);
+        assert_eq!(prepared.saves[0].spec, expected);
+        assert_eq!(prepared.saves[0].spec.hsl(), base.hsl());
+        assert_eq!(prepared.saves[0].spec.camera_look(), base.camera_look());
+        assert_eq!(catalog.load(&photo.id).unwrap().revision, photo.revision);
+        app.handle(Action::BatchClose);
+        assert_eq!(catalog.load(&photo.id).unwrap().revision, photo.revision);
+        assert_eq!(app.spec, base);
+        assert_eq!(app.selection, selection);
+
+        app.handle(Action::PasteBatch);
+        until(&mut app, |app| !app.busy);
+        app.handle(Action::BatchConfirm);
+        until(&mut app, |app| !app.busy);
+        let stored = catalog.load(&photo.id).unwrap();
+        assert_eq!(stored.spec, expected);
+        assert_eq!(stored.selection, selection);
+        assert_eq!(app.batch_undo.len(), 2);
+    }
+
+    /// 검토 뒤 클립보드나 그룹이 바뀌면 오래된 복사 효과를 확정·재검토하지 않는다.
+    #[test]
+    fn clipboard_and_group_changes_invalidate_review() {
+        let (_dir, _catalog, mut app) = fixture();
+        let mut source = EditSpec::neutral();
+        source.set_exposure_ev(0.75);
+        app.clipboard = Some(source);
+        app.clipboard_source = "첫 원본.ARW".into();
+        app.handle(Action::PasteBatch);
+        until(&mut app, |app| !app.busy);
+        app.copy_groups.hsl = false;
+        app.handle(Action::BatchConfirm);
+        assert!(!app.busy);
+        assert!(app.batch_review.error.is_some());
+        app.copy_groups.hsl = true;
+        app.handle(Action::BatchRecheck);
+        until(&mut app, |app| !app.busy);
+        source.set_exposure_ev(-0.5);
+        app.clipboard = Some(source);
+        app.handle(Action::BatchConfirm);
+        assert!(!app.busy);
+        assert!(app.batch_review.error.is_some());
+        assert!(app.batch_undo.is_empty());
+    }
+
+    /// 복사 적용의 부분 실패도 성공 사진을 반복하지 않고 실패 사진의 최신 기준만 다시 읽는다.
+    #[test]
+    fn clipboard_partial_failure_rechecks_only_failed_photo() {
+        let (_dir, mut catalog, mut app) = fixture();
+        let photos = app.grid.photos.clone();
+        let mut source = EditSpec::neutral();
+        source.set_exposure_ev(0.8);
+        app.clipboard = Some(source);
+        app.clipboard_source = "source.ARW".into();
+        app.handle(Action::PasteBatch);
+        until(&mut app, |app| !app.busy);
+        let mut latest = photos[2].spec;
+        latest.set_wb(0.3, -0.2);
+        catalog
+            .save(
+                &photos[2].id,
+                photos[2].revision,
+                &latest,
+                &photos[2].selection,
+            )
+            .unwrap();
+        app.handle(Action::BatchConfirm);
+        until(&mut app, |app| !app.busy);
+        let first_revision = catalog.load(&photos[0].id).unwrap().revision;
+        assert_eq!(app.batch_review.report.as_ref().unwrap().failed.len(), 1);
+        app.handle(Action::BatchRecheck);
+        until(&mut app, |app| !app.busy);
+        let review = app.batch_review.review.as_ref().unwrap();
+        assert_eq!(review.saves.len(), 1);
+        assert_eq!(review.saves[0].photo.spec, latest);
+        assert!(matches!(review.source, Source::Clipboard { .. }));
+        app.handle(Action::BatchConfirm);
+        until(&mut app, |app| !app.busy);
+        assert_eq!(
+            catalog.load(&photos[0].id).unwrap().revision,
+            first_revision
+        );
+        assert_eq!(
+            catalog.load(&photos[2].id).unwrap().spec,
+            app.copy_groups.apply(&source, &latest)
+        );
+    }
+
+    /// 닫은 최근 결과는 출처·되돌리기 후보와 함께 다시 열리고 후속 편집 충돌을 결과로 남긴다.
+    #[test]
+    fn recent_result_reopens_and_later_edit_protects_undo() {
+        let (_dir, catalog, mut app) = fixture();
+        let current = app.current.clone().unwrap();
+        let mut source = EditSpec::neutral();
+        source.set_exposure_ev(1.0);
+        app.clipboard = Some(source);
+        app.clipboard_source = "복사 원본.DNG".into();
+        app.handle(Action::PasteBatch);
+        until(&mut app, |app| !app.busy);
+        app.handle(Action::BatchConfirm);
+        until(&mut app, |app| !app.busy);
+        assert_eq!(app.batch_undo.len(), 2);
+        assert!(
+            app.batch_review
+                .report
+                .as_ref()
+                .and_then(|report| report.source.as_ref())
+                .is_some_and(|source| source.label().contains("복사 원본.DNG"))
+        );
+        app.handle(Action::BatchClose);
+        assert!(!app.batch_review.modal());
+        assert!(app.batch_review.report.is_some());
+        app.handle(Action::BatchOpenResult);
+        assert!(app.batch_review.modal());
+        app.handle(Action::BatchClose);
+
+        app.spec.set_exposure_ev(-1.0);
+        app.handle(Action::UndoBatch);
+        until(&mut app, |app| !app.busy);
+        let report = app.batch_review.report.as_ref().unwrap();
+        assert!(report.source.is_none());
+        assert_eq!(report.photos.len(), 1);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].photo.id, current.id);
+        assert_eq!(catalog.load(&current.id).unwrap().spec.exposure_ev(), -1.0);
+    }
+
     /// 준비 취소·다른 세대의 응답은 현재 검토나 이후 작업의 busy를 해제하지 않는다.
     #[test]
     fn canceled_preparation_and_stale_response_do_not_reopen() {
@@ -847,6 +1127,39 @@ mod tests {
                     Action::BatchRecheck | Action::BatchUndo | Action::BatchClose
                 ));
             }
+            let mut action = Action::None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }],
+                    ..Default::default()
+                },
+                |ctx| action = app.batch_review.ui(ctx, false, 1),
+            );
+            assert!(ctx.memory(|memory| memory.focused().is_some()));
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }],
+                    ..Default::default()
+                },
+                |ctx| action = app.batch_review.ui(ctx, false, 1),
+            );
+            assert!(matches!(action, Action::BatchClose));
         }
     }
 
@@ -861,11 +1174,11 @@ mod tests {
         };
         for _ in 0..3 {
             let _ = ctx.run(input.clone(), |ctx| {
-                state.ui(ctx, false, true);
+                state.ui(ctx, false, 1);
             });
         }
         let output = ctx.run(input.clone(), |ctx| {
-            state.ui(ctx, false, true);
+            state.ui(ctx, false, 1);
         });
         let pos = output
             .shapes
@@ -893,7 +1206,7 @@ mod tests {
                 },
             ];
             let _ = ctx.run(input, |ctx| {
-                action = state.ui(ctx, false, true);
+                action = state.ui(ctx, false, 1);
             });
         }
         action
@@ -947,6 +1260,62 @@ mod tests {
         }
         println!(
             "actual_RAW=DJI copies=3 selected=2 review_confirm_DB_restart_XMP_GPU=equal original=preserved"
+        );
+    }
+
+    /// 실제 DJI RAW 복사본에서 그룹 복사 검토·재시작·XMP·GPU와 원본 보존을 확인한다.
+    #[cfg(feature = "libraw")]
+    #[test]
+    fn actual_raw_clipboard_review_restart_xmp_gpu() {
+        let source_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/test-raw/DJI_FC6310.DNG");
+        let (dir, _catalog, mut app) = fixture_at(Some(&source_path));
+        let photos = app.grid.photos.clone();
+        let original = std::fs::read(&source_path).unwrap();
+        app.spec.set_wb(-0.2, 0.1);
+        let mut source = EditSpec::neutral();
+        source.set_exposure_ev(0.65);
+        source.set_wb(0.35, -0.15);
+        source.set_hsl_band(4, 0.05, 0.2, -0.1);
+        assert!(source.set_adjustments([0.35, -0.15, 0.08, 0.12, 0.9, 0.88, 2.5]));
+        app.clipboard = Some(source);
+        app.clipboard_source = "DJI-source.DNG".into();
+        app.copy_groups.crop = true;
+        app.handle(Action::PasteBatch);
+        until(&mut app, |app| !app.busy);
+        let expected = app.batch_review.review.as_ref().unwrap().saves.clone();
+        app.handle(Action::BatchConfirm);
+        until(&mut app, |app| !app.busy);
+        until(&mut app, |_| {
+            expected.iter().all(|save| {
+                std::fs::read(save.photo.path.with_extension("xmp"))
+                    .ok()
+                    .and_then(|bytes| photo_catalog::xmp::parse(&bytes).ok())
+                    .is_some_and(|state| state.spec == save.spec)
+            })
+        });
+        let reopened = Catalog::open(&dir.path().join("db")).unwrap();
+        let gpu = photo_gpu::GpuContext::for_tests().expect("실제 GPU 필요");
+        let pipeline = photo_gpu::DevelopPipeline::new(&gpu);
+        let frame = crate::decode(&source_path).unwrap();
+        for save in &expected {
+            let restored = reopened.load(&save.photo.id).unwrap();
+            let manual = app.copy_groups.apply(&source, &save.photo.spec);
+            assert_eq!(restored.spec, manual);
+            assert_eq!(
+                crate::render::preview(&gpu, &pipeline, &frame, &restored.spec, 256)
+                    .unwrap()
+                    .rgba,
+                crate::render::preview(&gpu, &pipeline, &frame, &manual, 256)
+                    .unwrap()
+                    .rgba
+            );
+        }
+        for photo in photos {
+            assert_eq!(std::fs::read(&photo.path).unwrap(), original);
+        }
+        println!(
+            "actual_RAW=DJI copies=3 selected=2 clipboard_review_confirm_DB_restart_XMP_GPU=equal original=preserved"
         );
     }
     /// UI 목록이 늦어도 worker의 삭제된 정의는 저장 직전에 거부하고 사진별 실패로 보고한다.

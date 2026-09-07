@@ -558,10 +558,13 @@ mod tests {
                 ctx,
                 &app.clipboard_source,
                 &mut app.copy_groups,
-                app.grid.selected.len(),
-                app.clipboard.is_some(),
-                !app.batch_undo.is_empty(),
-                app.busy,
+                crate::workflow::BarContext {
+                    selected: app.grid.selected.len(),
+                    can_paste: app.clipboard.is_some(),
+                    undo_count: app.batch_undo.len(),
+                    has_result: app.batch_review.report.is_some(),
+                    busy: app.busy,
+                },
             );
             app.grid
                 .filmstrip(ctx, None, app.busy, app.current.as_ref().map(|p| &p.id));

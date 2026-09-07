@@ -877,6 +877,9 @@ mod tests {
             .insert(app.current.as_ref().unwrap().id.clone());
         app.handle(Action::PasteBatch);
         wait(&mut app);
+        assert!(app.batch_review.review.is_some());
+        app.handle(Action::BatchConfirm);
+        wait(&mut app);
         assert!(!app.status_is_error, "{}", app.status);
         assert_eq!(app.spec.camera_look(), target.camera_look());
         assert_eq!(app.spec.exposure_ev(), 0.7);

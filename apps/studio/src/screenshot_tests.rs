@@ -189,6 +189,7 @@ fn capture_workspaces() {
             "preset-user-empty",
             "batch-review",
             "batch-user-review",
+            "batch-copy-review",
             "batch-result",
             "preset-transfer",
             "preset-transfer-import",
@@ -224,6 +225,19 @@ fn capture_workspaces() {
                             &candidate,
                         ),
                         strength: 37,
+                    }
+                } else if workspace == "batch-copy-review" {
+                    crate::batch_review::Source::Clipboard {
+                        spec: Box::new({
+                            let mut copied = candidate;
+                            assert!(copied.set_adjustments([0.2, -0.1, 0.05, 0.1, 0.95, 0.9, 2.5]));
+                            copied
+                        }),
+                        name: "IMG_000.DNG".into(),
+                        groups: photo_core::copy_edits::CopyGroups {
+                            crop: true,
+                            ..Default::default()
+                        },
                     }
                 } else {
                     crate::batch_review::Source::BuiltIn {
@@ -436,10 +450,13 @@ fn capture_workspaces() {
                                 ctx,
                                 "IMG_000.DNG",
                                 &mut photo_core::copy_edits::CopyGroups::default(),
-                                grid.selected.len(),
-                                true,
-                                true,
-                                workspace == "export",
+                                workflow::BarContext {
+                                    selected: grid.selected.len(),
+                                    can_paste: true,
+                                    undo_count: 1,
+                                    has_result: batch_state.report.is_some(),
+                                    busy: workspace == "export",
+                                },
                             );
                         }
                         if workspace.starts_with("library") {
@@ -467,7 +484,7 @@ fn capture_workspaces() {
                                 },
                             );
                         }
-                        batch_state.ui(ctx, false, true);
+                        batch_state.ui(ctx, false, 1);
                         if workspace == "export" {
                             theme::export_dialog(
                                 ctx,

@@ -2,7 +2,7 @@
 use crate::edit::EditSpec;
 
 /// 복사할 편집 그룹. 장면별 카메라 외관 근사 곡선은 전송하지 않는다.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CopyGroups {
     /// 사용자 상대 WB.
     pub wb: bool,

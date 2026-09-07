@@ -546,7 +546,7 @@ fn canvas_layout_and_panel_toggle_at_three_dpi_scales() {
     }
 }
 
-/// 현상 중 일괄 적용은 현재 미저장 WB·선별을 먼저 저장하고 선택한 톤 그룹만 바꾼다.
+/// 현상 중 일괄 검토는 미저장 WB·선별을 저장하지 않고 확정 뒤 선택한 톤만 바꾼다.
 #[test]
 fn filmstrip_batch_preserves_unsaved_excluded_groups() {
     let (_dir, db, mut app) = fixture();
@@ -561,6 +561,11 @@ fn filmstrip_batch_preserves_unsaved_excluded_groups() {
     app.clipboard = Some(source);
     app.copy_groups.wb = false;
     app.handle(Action::PasteBatch);
+    wait_for_edit(&mut app);
+    let before = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
+    assert_eq!(before.revision, photo.revision);
+    assert!(app.batch_review.review.as_ref().unwrap().includes_unsaved);
+    app.handle(Action::BatchConfirm);
     wait_for_edit(&mut app);
     let stored = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
     assert_eq!(stored.spec.adjustments()[..2], [0.4, -0.2]);
