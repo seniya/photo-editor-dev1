@@ -627,7 +627,7 @@ impl State {
                             if ui
                                 .selectable_label(
                                     self.selected == index,
-                                    format!("{} · Unix ms {}", entry.summary(), entry.created_unix_ms),
+                                    format!("{} · {}", entry.summary(), timestamp_label(entry.created_unix_ms)),
                                 )
                                 .clicked()
                             {
@@ -838,6 +838,36 @@ fn safe_label(value: &str) -> String {
     }
 }
 
+/// 플랫폼 시간대 설정에 의존하지 않는 고정 UTC 표시로 저장 시각을 읽기 쉽게 만든다.
+fn timestamp_label(unix_ms: u64) -> String {
+    let seconds = unix_ms / 1_000;
+    let days = seconds / 86_400;
+    let within_day = seconds % 86_400;
+    let (year, month, day) = civil_date(days);
+    let hour = within_day / 3_600;
+    let minute = within_day % 3_600 / 60;
+    let second = within_day % 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
+}
+
+/// Unix epoch 이후 날짜 수를 그레고리력의 연·월·일로 변환한다.
+fn civil_date(days_since_epoch: u64) -> (i128, i128, i128) {
+    let z = i128::from(days_since_epoch) + 719_468;
+    let era = z / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    if month <= 2 {
+        year += 1;
+    }
+    (year, month, day)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -908,7 +938,7 @@ mod tests {
         assert_eq!(loaded.unwrap().entries.len(), 3);
     }
 
-    /// 절단·미래 버전·범위 오류·잠금 실패에서 원문과 메모리 정본을 보존한다.
+    /// 절단·미래 버전·범위 오류·잠금·권한 실패에서 원문과 메모리 정본을 보존한다.
     #[test]
     fn invalid_and_interrupted_files_are_readonly_and_preserved() {
         let dir = tempfile::tempdir().unwrap();
@@ -934,6 +964,20 @@ mod tests {
         assert!(writable.append(entry(2, 2)).is_err());
         assert_eq!(writable.state.entries.len(), 1);
         assert_eq!(fs::read(&store.path).unwrap(), before);
+        fs::remove_file(store.path.with_extension("json.lock")).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let original_permissions = fs::metadata(dir.path()).unwrap().permissions();
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+            let permission_result = writable.append(entry(3, 3));
+            fs::set_permissions(dir.path(), original_permissions).unwrap();
+            assert!(permission_result.is_err());
+            assert_eq!(writable.state.entries.len(), 1);
+            assert_eq!(fs::read(&store.path).unwrap(), before);
+        }
     }
 
     /// 당시 출처 표시는 안정적이고 재검토는 현재 동일 정의/클립보드만 허용한다.
@@ -953,6 +997,13 @@ mod tests {
                 .retry(&[definition], None, "", Default::default())
                 .is_ok()
         );
+    }
+
+    /// Unix millisecond 시각은 윤년과 일 경계에서도 고정 UTC 문구로 표시한다.
+    #[test]
+    fn timestamps_are_human_readable_utc() {
+        assert_eq!(timestamp_label(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(timestamp_label(951_782_400_123), "2000-02-29 00:00:00 UTC");
     }
 
     /// DB와 이력 파일을 함께 옮기면 경로 원문 없이 재개하고 복원 대상의 옛 파일은 격리한다.
