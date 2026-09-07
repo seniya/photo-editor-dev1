@@ -10,6 +10,7 @@ pub struct Draft {
     pub id: PhotoId,
     pub base: EditSpec,
     pub choice: Option<usize>,
+    pub user: Option<crate::user_presets::Definition>,
     pub strength: u8,
     pub before: bool,
 }
@@ -24,6 +25,9 @@ impl Draft {
 
     /// 적용할 값은 전후 비교 버튼과 무관하게 선택한 후보와 강도로 고정한다.
     pub fn result(&self) -> Option<EditSpec> {
+        if let Some(user) = &self.user {
+            return user.apply(&self.base, self.strength).ok();
+        }
         BUILT_INS
             .get(self.choice?)?
             .apply(&self.base, self.strength)
@@ -35,7 +39,9 @@ pub struct Applied {
     id: PhotoId,
     base: EditSpec,
     result: EditSpec,
-    choice: usize,
+    name: String,
+    source: String,
+    revision: u32,
     strength: u8,
 }
 
@@ -43,6 +49,7 @@ pub(crate) use crate::precision::Precision;
 
 #[derive(Default)]
 pub struct State {
+    pub users: crate::user_presets::Browser,
     pub draft: Option<Draft>,
     pub precision: Option<Precision>,
     last: Option<Applied>,
@@ -58,6 +65,7 @@ impl State {
             id,
             base,
             choice: None,
+            user: None,
             strength: 100,
             before: false,
         });
@@ -97,7 +105,25 @@ impl State {
                     let height=(ui.available_height()-168.0).max(80.0);
                     egui::ScrollArea::vertical().id_salt("preset-options").max_height(height).show(ui,|ui| {
                         ui.heading("사전 설정");
-                        crate::preset_browser::ui(ui,&mut self.preferences,&mut self.tab,draft);
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut self.users.open, false, "기본 제공");
+                            ui.selectable_value(&mut self.users.open, true, "사용자");
+                        });
+                        if self.users.open { action = self.users.ui(ui, draft); }
+                        else { crate::preset_browser::ui(ui,&mut self.preferences,&mut self.tab,draft); }
+                        if let Some(user) = &draft.user {
+                            ui.collapsing("설명·바뀌는 값", |ui| {
+                                ui.label(format!("{} · 정의 {} · {}%", user.name, user.revision, draft.strength));
+                                if ui.button("정밀 검토").clicked() { action = Action::PresetPrecision; }
+                                if let Ok(result) = user.apply(&draft.base, draft.strength) {
+                                    for field in Field::all() {
+                                        if field.value(&draft.base) != field.value(&result) {
+                                            ui.label(format!("{}: {} → {}", field.label(), field.value(&draft.base).unwrap(), field.value(&result).unwrap()));
+                                        }
+                                    }
+                                }
+                            });
+                        }
                         if let Some(preset)=draft.choice.and_then(|i|BUILT_INS.get(i)) {
                             ui.collapsing("설명·바뀌는 값",|ui| {
                                 ui.label(preset.description);
@@ -111,16 +137,16 @@ impl State {
                         }
                     });
                     ui.separator();
-                    ui.add_enabled(draft.choice.is_some(),egui::Slider::new(&mut draft.strength,0..=100).text("강도 %"));
+                    ui.add_enabled(draft.choice.is_some() || draft.user.is_some(),egui::Slider::new(&mut draft.strength,0..=100).text("강도 %"));
                     ui.horizontal(|ui| {
-                        ui.add_enabled(draft.choice.is_some(),egui::Checkbox::new(&mut draft.before,"적용 전 보기"));
+                        ui.add_enabled(draft.choice.is_some() || draft.user.is_some(),egui::Checkbox::new(&mut draft.before,"적용 전 보기"));
                         ui.weak(if draft.before {"기준 상태"} else {"미적용 후보"});
                     });
                     ui.horizontal(|ui| {
-                        if theme::primary(ui,"적용",draft.choice.is_some()).clicked() {action=Action::PresetApply;}
+                        if theme::primary(ui,"적용",draft.choice.is_some() || draft.user.is_some()).clicked() {action=Action::PresetApply;}
                         if ui.button("취소").clicked() {action=Action::PresetCancel;}
                     });
-                    if ui.add_enabled(draft.choice.is_some() && selected>0,egui::Button::new(format!("선택 {selected}장에 적용"))).clicked() {action=Action::PresetBatch;}
+                    if ui.add_enabled((draft.choice.is_some() || draft.user.is_some()) && selected>0,egui::Button::new(format!("선택 {selected}장에 적용"))).clicked() {action=Action::PresetBatch;}
                 });
             });
         if matches!(action, Action::None) && old != draft.visible() {
@@ -143,10 +169,7 @@ impl State {
     pub fn label(&self, id: &PhotoId, spec: &EditSpec) -> Option<String> {
         let last = self.last.as_ref().filter(|p| &p.id == id)?;
         Some(if last.result == *spec {
-            format!(
-                "{} · {}% 적용됨",
-                BUILT_INS[last.choice].name, last.strength
-            )
+            format!("{} · {}% 적용됨", last.name, last.strength)
         } else {
             "일반 보정 · 사전 설정 적용 뒤 변경됨".into()
         })
@@ -171,12 +194,11 @@ impl State {
         );
         text.push_str("같은 원본·LibRaw/현상 엔진·GPU/출력 조건에서 비교하세요. 다른 엔진/백엔드의 픽셀 일치를 보장하지 않습니다.\n");
         if let Some(last) = self.last.as_ref().filter(|p| p.id == photo.id) {
-            let preset = &BUILT_INS[last.choice];
             text.push_str(&format!(
                 "\n최근 적용: {} / {} / revision {} / 강도 {}% / 후속 수정 {}\n",
-                preset.name,
-                preset.id,
-                preset.revision,
+                last.name,
+                last.source,
+                last.revision,
                 last.strength,
                 last.result != photo.spec
             ));
@@ -274,16 +296,35 @@ impl App {
             self.fail("사진 또는 보정이 바뀌어 사전 설정 적용을 취소했습니다.".into());
             return;
         }
-        if let (Some(result), Some(choice)) = (draft.result(), draft.choice) {
+        if let Some(result) = draft.result() {
+            if let Some(user) = &draft.user
+                && !self.presets.users.definitions.contains(user)
+            {
+                self.fail("사용자 정의가 바뀌었습니다. 다시 선택하세요.".into());
+                return;
+            }
             self.history.observe(&draft.id, self.spec, false);
             self.spec = result;
             self.history.observe(&draft.id, self.spec, false);
-            self.presets.preferences.applied(choice, draft.strength);
+            let (name, source, revision) = if let Some(user) = &draft.user {
+                (
+                    user.name.clone(),
+                    format!("user.{}", user.id),
+                    user.revision,
+                )
+            } else {
+                let choice = draft.choice.unwrap();
+                self.presets.preferences.applied(choice, draft.strength);
+                let preset = &BUILT_INS[choice];
+                (preset.name.into(), preset.id.into(), preset.revision)
+            };
             self.presets.last = Some(Applied {
                 id: draft.id,
                 base: draft.base,
                 result,
-                choice,
+                name,
+                source,
+                revision,
                 strength: draft.strength,
             });
             self.info(
@@ -331,19 +372,27 @@ impl App {
         let Some(preset) = BUILT_INS.get(choice) else {
             return;
         };
+        if self.queue_preset_batch(|base| preset.apply(base, strength).map_err(String::from)) {
+            self.presets.pending_batch = Some((choice, strength));
+        }
+    }
+
+    /// 현재 페이지의 각 사진 기준과 revision을 고정해 기본/사용자 정의에 같은 저장 계약을 쓴다.
+    fn queue_preset_batch(
+        &mut self,
+        apply: impl Fn(&EditSpec) -> Result<EditSpec, String>,
+    ) -> bool {
         let saves = self
             .grid
             .photos
             .iter()
             .filter(|p| self.grid.selected.contains(&p.id))
             .map(|photo| {
-                preset
-                    .apply(&photo.spec, strength)
-                    .map(|spec| library::Save {
-                        photo: photo.clone(),
-                        spec,
-                        selection: photo.selection.clone(),
-                    })
+                apply(&photo.spec).map(|spec| library::Save {
+                    photo: photo.clone(),
+                    spec,
+                    selection: photo.selection.clone(),
+                })
             })
             .collect::<Result<Vec<_>, _>>();
         match saves {
@@ -353,11 +402,19 @@ impl App {
                     undoing: false,
                 }) {
                     self.busy = true;
-                    self.presets.pending_batch = Some((choice, strength));
+                    return true;
                 }
             }
-            Err(error) => self.fail(error.into()),
+            Err(error) => self.fail(error),
             _ => self.info("현재 페이지에서 대상 사진을 체크하세요.".into()),
+        }
+        false
+    }
+
+    /// 저장 전 캡처한 사용자 정의를 각 대상의 정본에 적용한다.
+    pub(crate) fn user_preset_batch(&mut self) {
+        if let Some((definition, strength)) = self.presets.users.pending_batch.take() {
+            self.queue_preset_batch(|base| definition.apply(base, strength));
         }
     }
 
@@ -418,6 +475,155 @@ mod tests {
         app.grid.photos = vec![photo];
         app.worker = Some(library::Worker::start(db.clone(), Arc::new(|| {})));
         (dir, db, app)
+    }
+
+    /// worker 저장은 즉시 재개 가능하고 비교/취소/단일 undo·정밀 검토·삭제 후 편집은 독립적이다.
+    #[test]
+    fn user_definition_app_lifecycle_precision_and_restart() {
+        use crate::user_presets::{Change, Definition, Store};
+        let (_dir, db, mut app) = fixture();
+        app.spec.set_exposure_ev(0.7);
+        let source = app.spec;
+        app.handle(Action::Presets);
+        let definition = Definition::capture("나의 색감".into(), [true; 3], &source);
+        app.handle(Action::UserPreset(Change::Add(definition)));
+        wait(&mut app);
+        assert!(!app.status_is_error, "{}", app.status);
+        let definition = app.presets.users.definitions[0].clone();
+        assert_eq!(
+            Store::open(&db).1.unwrap().definitions,
+            vec![definition.clone()]
+        );
+        assert_eq!(app.spec, source);
+        app.spec = EditSpec::neutral();
+        let base = app.spec;
+        app.handle(Action::Presets);
+        app.presets.draft.as_mut().unwrap().user = Some(definition.clone());
+        assert_eq!(app.display_spec(), source);
+        app.presets.draft.as_mut().unwrap().before = true;
+        assert_eq!(app.display_spec(), base);
+        app.handle(Action::PresetCancel);
+        assert_eq!(app.spec, base);
+        app.handle(Action::Presets);
+        app.presets.draft.as_mut().unwrap().user = Some(definition.clone());
+        app.handle(Action::PresetPrecision);
+        assert_eq!(
+            app.presets.precision.as_ref().unwrap().result().unwrap(),
+            source
+        );
+        assert_eq!(app.spec, base);
+        app.handle(Action::PrecisionApply);
+        assert_eq!(app.spec, source);
+        app.handle(Action::Undo);
+        assert_eq!(app.spec, base);
+        app.handle(Action::Redo);
+        assert_eq!(app.spec, source);
+        app.save(crate::AfterSave::None);
+        wait(&mut app);
+        app.handle(Action::UserPreset(Change::Delete(definition.id)));
+        wait(&mut app);
+        assert!(app.presets.users.definitions.is_empty());
+        let photo = Catalog::open(&db)
+            .unwrap()
+            .load(&app.current.as_ref().unwrap().id)
+            .unwrap();
+        assert_eq!(photo.spec, source);
+        app.handle(Action::Presets);
+        app.presets.draft.as_mut().unwrap().user = Some(definition);
+        app.handle(Action::PresetApply);
+        assert!(app.status_is_error);
+        assert_eq!(app.spec, source);
+    }
+
+    /// 정의로 만든 일괄 스냅숏은 일부 revision 충돌을 보존하고 성공 항목만 되돌린다.
+    #[test]
+    fn user_definition_batch_partial_failure_and_undo() {
+        use crate::user_presets::{Change, Definition};
+        let (dir, db, mut app) = fixture();
+        let raw = dir.path().join("second.ARW");
+        std::fs::write(&raw, b"second").unwrap();
+        let mut catalog = Catalog::open(&db).unwrap();
+        let second = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+        let second = catalog
+            .initialize_state(
+                &second.id,
+                &EditSpec::neutral(),
+                &Selection::default(),
+                None,
+                None,
+            )
+            .unwrap();
+        let mut target = EditSpec::neutral();
+        target.set_exposure_ev(0.8);
+        app.handle(Action::UserPreset(Change::Add(Definition::capture(
+            "batch".into(),
+            [true; 3],
+            &target,
+        ))));
+        wait(&mut app);
+        app.grid.photos = vec![app.current.clone().unwrap(), second.clone()];
+        app.grid.selected = app.grid.photos.iter().map(|p| p.id.clone()).collect();
+        let mut changed = second.spec;
+        changed.set_exposure_ev(-0.5);
+        catalog
+            .save(&second.id, second.revision, &changed, &second.selection)
+            .unwrap();
+        let base = app.spec;
+        app.handle(Action::Presets);
+        app.presets.draft.as_mut().unwrap().user = Some(app.presets.users.definitions[0].clone());
+        app.handle(Action::PresetBatch);
+        wait(&mut app);
+        assert!(app.status_is_error, "partial conflict must be reported");
+        assert_eq!(app.spec, target);
+        assert_eq!(catalog.load(&second.id).unwrap().spec, changed);
+        assert_eq!(app.batch_undo.len(), 1);
+        assert!(app.presets.preferences.recent.is_empty());
+        app.handle(Action::UndoBatch);
+        wait(&mut app);
+        assert_eq!(app.spec, base);
+        assert_eq!(catalog.load(&second.id).unwrap().spec, changed);
+    }
+
+    /// 사용자 탭과 후보/적용 고정 영역은 최소 창·세 배율에서 실제 포인터로 선택된다.
+    #[test]
+    fn user_definition_small_window_pointer() {
+        use crate::user_presets::Definition;
+        for scale in [1.0, 1.5, 2.0] {
+            let (_dir, _db, mut app) = fixture();
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.set_pixels_per_point(scale);
+            app.presets.users.definitions = vec![Definition::capture(
+                "My preset".into(),
+                [true; 3],
+                &EditSpec::neutral(),
+            )];
+            app.handle(Action::Presets);
+            let mut output = ctx.run(input(None), |ctx| {
+                draw_panel(&mut app.presets, ctx);
+            });
+            for label in ["사용자", "My preset"] {
+                let pos = position(&output, label);
+                assert!(pos.y < 568.0);
+                for pressed in [true, false] {
+                    output = ctx.run(input(Some((pos, pressed))), |ctx| {
+                        draw_panel(&mut app.presets, ctx);
+                    });
+                }
+            }
+            assert!(app.presets.draft.as_ref().unwrap().user.is_some());
+            for label in ["적용", "취소", "강도 %", "선택 2장에 적용"] {
+                assert!(position(&output, label).y < 568.0);
+            }
+            let pos = position(&output, "적용");
+            let mut action = Action::None;
+            for pressed in [true, false] {
+                let _ = ctx.run(input(Some((pos, pressed))), |ctx| {
+                    action = draw_panel(&mut app.presets, ctx);
+                });
+            }
+            assert!(matches!(action, Action::PresetApply));
+        }
     }
 
     /// 비동기 저장/일괄 결과의 완료만 제한 시간까지 기다린다.

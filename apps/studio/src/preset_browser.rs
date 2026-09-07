@@ -164,6 +164,7 @@ pub fn ui(
                         .clicked()
                     {
                         draft.choice = Some(index);
+                        draft.user = None;
                         draft.before = false;
                         if let Some(strength) = strength {
                             draft.strength = strength;

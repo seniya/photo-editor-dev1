@@ -402,6 +402,9 @@ fn real_corpus_manual_replay_and_repeat_probe() {
             &std::sync::atomic::AtomicBool::new(false),
         )
         .unwrap();
+        let user_db = database.path().join(format!("{name}.user-db"));
+        std::fs::write(&user_db, b"catalog identity fixture").unwrap();
+        let (mut user_store, _) = crate::user_presets::Store::open(&user_db);
         let mut sheet = vec![0; (width * 7 * height * 4) as usize];
         let mut copies = vec![baseline];
         for preset in BUILT_INS {
@@ -425,6 +428,34 @@ fn real_corpus_manual_replay_and_repeat_probe() {
                     .unwrap()
                     .rgba,
                 "{name} {} XMP",
+                preset.id
+            );
+            // 실제 디스크 재개 정의를 대상 기준에 적용한 결과를 공개 수동 입력/GPU와 대조한다.
+            let collection = user_store
+                .change(crate::user_presets::Change::Add(
+                    crate::user_presets::Definition::capture(preset.name.into(), [true; 3], &spec),
+                ))
+                .unwrap();
+            let loaded = crate::user_presets::Store::open(&user_db).1.unwrap();
+            assert_eq!(loaded, collection);
+            let definition = loaded.definitions.last().unwrap();
+            for strength in [0, 37, 100] {
+                let applied = definition.apply(&base, strength).unwrap();
+                let manual_target = preset.apply(&base, strength).unwrap();
+                assert_eq!(applied, manual_target);
+                assert_eq!(
+                    render::preview(&gpu, &pipeline, &frame, &applied, 256)
+                        .unwrap()
+                        .rgba,
+                    render::preview(&gpu, &pipeline, &frame, &manual_target, 256)
+                        .unwrap()
+                        .rgba,
+                    "{name} {} user {strength}%",
+                    preset.id
+                );
+            }
+            println!(
+                "user_definition={name} preset={} strengths=0,37,100 disk_restart_and_GPU=equal",
                 preset.id
             );
             let (black, white, spread) = stats(&actual);

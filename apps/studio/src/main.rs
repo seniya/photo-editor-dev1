@@ -57,6 +57,7 @@ mod screenshot_tests;
 mod session_tests;
 mod shortcuts;
 mod theme;
+mod user_presets;
 mod view;
 mod workflow;
 mod workspace;
@@ -396,6 +397,7 @@ impl App {
         match after {
             AfterSave::None | AfterSave::Opening => {}
             AfterSave::PresetBatch { choice, strength } => self.preset_batch(choice, strength),
+            AfterSave::UserPresetBatch => self.user_preset_batch(),
             AfterSave::Reproduction => self.save_reproduction(),
             AfterSave::ReplayExport => self.export_replay(),
             AfterSave::PasteBatch => self.paste_batch(),
@@ -454,6 +456,31 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::UserPresets { requested, result } => {
+                if requested {
+                    self.busy = false;
+                }
+                self.cancel_preset();
+                match result {
+                    Ok(collection) => {
+                        self.presets.users.definitions = collection.definitions;
+                        self.presets.users.error = None;
+                        if requested {
+                            self.info("사용자 사전 설정 목록을 반영했습니다.".into());
+                            if let Some(photo) = &self.current {
+                                self.presets.open(photo.id.clone(), self.spec);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.presets.users.error = Some(error.clone());
+                        self.fail(error);
+                        if requested && let Some(photo) = &self.current {
+                            self.presets.open(photo.id.clone(), self.spec);
+                        }
+                    }
+                }
+            }
             library::Event::ExportPlan { generation, result } => {
                 if generation == self.export_plan_generation && self.export_selection.is_some() {
                     self.export_plan = Some(result);
@@ -813,6 +840,7 @@ impl App {
                     library::Operation::Edit | library::Operation::Fatal
                 ) {
                     self.presets.pending_batch = None;
+                    self.presets.users.pending_batch = None;
                     self.busy = false;
                     self.after_save = AfterSave::None;
                     self.resume_state = None;
@@ -1348,12 +1376,18 @@ impl App {
                 | Action::PresetApply
                 | Action::PresetCancel
                 | Action::PresetBatch
+                | Action::PresetPrecision
                 | Action::Fit
                 | Action::Native
         ) {
             self.cancel_preset();
         }
         match action {
+            Action::UserPreset(change) => {
+                if self.request(library::Command::UserPresets(change)) {
+                    self.busy = true;
+                }
+            }
             Action::Presets => {
                 if let Some(photo) = &self.current {
                     self.presets.open(photo.id.clone(), self.spec);
@@ -1362,8 +1396,28 @@ impl App {
             }
             Action::PresetPreview => self.dirty = true,
             Action::PresetApply => self.apply_preset(),
+            Action::PresetPrecision => {
+                if let Some(draft) = self.presets.draft.take() {
+                    if let Some(result) = draft.result() {
+                        let mut edit = precision::Precision::new(draft.id, draft.base);
+                        edit.values = photo_core::preset::Field::all()
+                            .map(|f| f.value(&result).unwrap().to_string())
+                            .collect();
+                        self.presets.precision = Some(edit);
+                    }
+                    self.dirty = true;
+                }
+            }
             Action::PresetCancel => self.cancel_preset(),
             Action::PresetBatch => {
+                if let Some(draft) = &self.presets.draft
+                    && let Some(definition) = &draft.user
+                {
+                    self.presets.users.pending_batch = Some((definition.clone(), draft.strength));
+                    self.cancel_preset();
+                    self.save(AfterSave::UserPresetBatch);
+                    return;
+                }
                 let selected = self
                     .presets
                     .draft
@@ -2000,6 +2054,7 @@ enum AfterSave {
     ReplayOutput(replay::Output),
     ReplayExport,
     PresetBatch { choice: usize, strength: u8 },
+    UserPresetBatch,
     Reproduction,
     PasteBatch,
     UndoBatch,
@@ -2014,10 +2069,12 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    UserPreset(user_presets::Change),
     ReplayRead,
     ReplayExport,
     ReplayCancel,
     Presets,
+    PresetPrecision,
     PresetPreview,
     PresetApply,
     PresetCancel,

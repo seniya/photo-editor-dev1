@@ -586,3 +586,56 @@ fn selected_export_saves_current_before_snapshot() {
     app.save(AfterSave::Close);
     wait_for_edit(&mut app);
 }
+
+/// 세션 초기 로드와 DB 복원 이벤트 순서가 각각의 카탈로그 정의를 정확히 표시한다.
+#[test]
+fn user_definitions_follow_session_and_restored_catalog() {
+    use crate::user_presets::{Change, Definition, Store};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("original.sqlite");
+    let catalog = Catalog::open(&db).unwrap();
+    let backup = dir.path().join("backup.sqlite");
+    catalog.backup(&backup).unwrap();
+    let restored = dir.path().join("restored.sqlite");
+    for (path, name) in [(&db, "original"), (&restored, "restored")] {
+        let (mut store, _) = Store::open(path);
+        store
+            .change(Change::Add(Definition::capture(
+                name.into(),
+                [true; 3],
+                &EditSpec::neutral(),
+            )))
+            .unwrap();
+    }
+    let mut app = App::new(None);
+    app.worker = Some(library::Worker::start_session(db.clone(), Arc::new(|| {})));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.presets.users.definitions.is_empty() && Instant::now() < deadline {
+        app.poll_worker();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(app.presets.users.definitions[0].name, "original");
+    app.request(library::Command::Restore {
+        source: backup,
+        destination: restored,
+    });
+    app.busy = true;
+    wait_for_edit(&mut app);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app
+        .presets
+        .users
+        .definitions
+        .iter()
+        .any(|d| d.name == "restored")
+        && Instant::now() < deadline
+    {
+        app.poll_worker();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(app.presets.users.definitions[0].name, "restored");
+    assert_eq!(Store::open(&db).1.unwrap().definitions[0].name, "original");
+    app.save(AfterSave::Close);
+    wait_for_edit(&mut app);
+    assert!(app.close_ready);
+}

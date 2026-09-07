@@ -184,6 +184,7 @@ fn capture_workspaces() {
             "export",
             "presets",
             "preset-recent",
+            "preset-user",
             "precision",
             "curve",
             "replay",
@@ -210,6 +211,19 @@ fn capture_workspaces() {
                 let draft = preset_state.draft.as_mut().unwrap();
                 draft.choice = Some(3);
                 draft.strength = 65;
+                if workspace == "preset-user" {
+                    let definition = crate::user_presets::Definition::capture(
+                        "나의 촬영 색감".into(),
+                        [true; 3],
+                        &photo_core::preset::BUILT_INS[3].apply(&spec, 100).unwrap(),
+                    );
+                    draft.choice = None;
+                    draft.user = Some(definition.clone());
+                    preset_state.users.open = true;
+                    preset_state.users.groups = [true; 3];
+                    preset_state.users.name = "나의 촬영 색감".into();
+                    preset_state.users.definitions = vec![definition];
+                }
             }
             if workspace == "precision" || workspace == "curve" || workspace.starts_with("replay") {
                 preset_state.precision(photos[0].id.clone(), spec);

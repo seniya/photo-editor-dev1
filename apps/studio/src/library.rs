@@ -42,6 +42,7 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    UserPresets(super::user_presets::Change),
     Replay(Box<super::replay::Job>),
     Reproduction {
         photo: Photo,
@@ -111,6 +112,10 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    UserPresets {
+        requested: bool,
+        result: Result<super::user_presets::Collection, String>,
+    },
     Replay {
         id: u64,
         result: Result<Option<super::replay::Record>, String>,
@@ -423,6 +428,13 @@ fn run(
         output.send(Event::Workspace(state.map(|state| state.map(Box::new))));
         store
     });
+    let (mut user_store, user_state) = super::user_presets::Store::open(&path);
+    if session {
+        output.send(Event::UserPresets {
+            requested: false,
+            result: user_state,
+        });
+    }
     let mut workspace_pending = None;
     let (mut cache, mut previews) = open_caches(&path);
     let mut renderer = super::render::ThumbnailRenderer::default();
@@ -462,6 +474,13 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::UserPresets(change) => {
+                    output.send(Event::UserPresets {
+                        requested: true,
+                        result: user_store.change(change),
+                    });
+                    Ok(())
+                }
                 Command::Replay(job) => {
                     let id = job.id;
                     let result = super::replay::run(&mut catalog, *job, stop);
@@ -590,6 +609,9 @@ fn run(
                             .map_err(|e| e.to_string())
                             .and_then(|restored| {
                                 catalog = restored;
+                                let (store, result) =
+                                    super::user_presets::Store::open(&destination);
+                                user_store = store;
                                 if session {
                                     let (store, _) = super::workspace::Store::open(&destination);
                                     workspace_store = Some(store);
@@ -605,6 +627,10 @@ fn run(
                                 // 복원 직후 과거 pending을 외부 XMP에 자동 기록하지 않는다.
                                 resume_sync = false;
                                 output.send(Event::Restored(destination));
+                                output.send(Event::UserPresets {
+                                    requested: false,
+                                    result,
+                                });
                                 publish_page(&catalog, offset, &filter, output)
                             })
                     }
