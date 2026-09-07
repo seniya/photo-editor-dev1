@@ -169,7 +169,7 @@ impl Grid {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading("사진 보관함");
-                    ui.weak(format!("전체 {}장", self.total));
+                    ui.weak(format!("검색 결과 {}장", self.total));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.menu_button("관리 · 복구", |ui| {
                             let idle = !busy && !self.importing && !self.preparing;
@@ -224,6 +224,19 @@ impl Grid {
                     {
                         action = Action::Search(self.query.clone());
                     }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !busy && (has_search(&self.filter) || has_search(&self.query)),
+                            egui::Button::new("검색 조건 지우기"),
+                        )
+                        .clicked()
+                    {
+                        self.query = cleared_search(&self.filter);
+                        action = Action::Search(self.query.clone());
+                    }
+                    ui.weak("사진 클릭: 보정 · 체크: 이 페이지의 일괄 대상");
                 });
                 ui.collapsing("촬영 조건 · 정렬", |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -286,6 +299,19 @@ impl Grid {
                         }
                     }
                     ui.label(format!("{}장 선택", self.selected.len()));
+                    let first = self.photos.iter().find(|p| self.selected.contains(&p.id));
+                    if ui
+                        .add_enabled(
+                            !busy && first.is_some(),
+                            egui::Button::new("선택 보정 시작"),
+                        )
+                        .on_hover_text(
+                            "현재 페이지 순서의 첫 체크 사진을 엽니다. 보정 값은 바꾸지 않습니다.",
+                        )
+                        .clicked()
+                    {
+                        action = Action::OpenPath(first.unwrap().path.clone());
+                    }
                     if crate::theme::primary(
                         ui,
                         "선택 사진 내보내기…",
@@ -336,22 +362,14 @@ impl Grid {
                 if self.photos.is_empty() {
                     ui.add_space(48.0);
                     ui.vertical_centered(|ui| {
-                        ui.heading(if self.filter != Filter::default() {
-                            "검색 결과가 없습니다"
-                        } else {
-                            "사진으로 작업을 시작하세요"
-                        });
-                        ui.weak("폴더를 가져오거나 RAW 사진을 창에 끌어다 놓으세요.");
-                        if crate::theme::primary(ui, "폴더 가져오기…", !busy && !self.importing)
-                            .clicked()
+                        let (heading, hint) = self.empty_guidance();
+                        ui.heading(heading);
+                        ui.weak(hint);
+                        if !has_search(&self.filter)
+                            && crate::theme::primary(ui, "폴더 가져오기…", !busy && !self.importing)
+                                .clicked()
                         {
                             action = Action::Import;
-                        }
-                        if self.filter != Filter::default()
-                            && ui.button("검색 조건 지우기").clicked()
-                        {
-                            self.query = Filter::default();
-                            action = Action::Search(self.query.clone());
                         }
                     });
                 }
@@ -641,6 +659,47 @@ impl Grid {
         action
     }
 
+    /// 가져오기·검색·빈 페이지를 구분해 실제로 가능한 다음 행동을 안내한다.
+    fn empty_guidance(&self) -> (&'static str, &'static str) {
+        if self.importing {
+            (
+                "사진을 가져오고 있습니다",
+                "목록이 나타나면 사진을 눌러 보정하세요. 작업 취소로 가져오기를 멈출 수 있습니다.",
+            )
+        } else if has_search(&self.filter) {
+            (
+                "검색 결과가 없습니다",
+                "검색 조건 지우기로 전체 목록을 보거나 검색 조건을 바꾸세요.",
+            )
+        } else if self.total > 0 {
+            (
+                "이 페이지에 사진이 없습니다",
+                "이전 100장으로 돌아가 사진을 선택하세요.",
+            )
+        } else {
+            (
+                "사진으로 작업을 시작하세요",
+                "폴더 가져오기 → 사진 클릭·보정 → 내보내기. RAW 사진을 창에 끌어다 놓아도 됩니다.",
+            )
+        }
+    }
+
+    /// 현재 페이지 순서의 이전/다음 체크 사진만 찾고 페이지 끝에서 순환하지 않는다.
+    pub fn adjacent_selected_path(&self, id: &PhotoId, delta: i32) -> Option<std::path::PathBuf> {
+        let index = self.photos.iter().position(|p| &p.id == id)?;
+        let photo = match delta {
+            -1 => self.photos[..index]
+                .iter()
+                .rev()
+                .find(|p| self.selected.contains(&p.id)),
+            1 => self.photos[index + 1..]
+                .iter()
+                .find(|p| self.selected.contains(&p.id)),
+            _ => None,
+        }?;
+        Some(photo.path.clone())
+    }
+
     /// 현재 페이지 순서로만 이동한다. 목록 밖 사진/페이지 경계에서 임의 사진을 열지 않는다.
     pub fn adjacent_path(&self, id: &PhotoId, delta: i32) -> Option<std::path::PathBuf> {
         let index = self.photos.iter().position(|p| &p.id == id)?;
@@ -683,7 +742,17 @@ impl Grid {
                         }
                     }
                     ui.weak(format!("현재 페이지 · {}장", self.photos.len()));
-                    ui.weak("사진 전환 전 변경을 저장합니다");
+                    for (delta, label) in [(-1, "이전 선택"), (1, "다음 선택")] {
+                        let path = current.and_then(|id| self.adjacent_selected_path(id, delta));
+                        if ui
+                            .add_enabled(!busy && path.is_some(), egui::Button::new(label))
+                            .on_hover_text("현재 페이지의 체크 사진으로 이동 · 전환 전 변경 저장")
+                            .clicked()
+                        {
+                            action = Action::OpenPath(path.unwrap());
+                        }
+                    }
+                    ui.weak("전환 전 저장");
                 });
                 egui::ScrollArea::horizontal()
                     .id_salt("filmstrip-scroll")
@@ -875,6 +944,20 @@ impl Grid {
             }
         }
     }
+}
+
+/// 검색 조건 해제는 적용된 정렬 방향을 유지하고 사진을 제한하는 필드만 초기화한다.
+fn cleared_search(filter: &Filter) -> Filter {
+    Filter {
+        sort: filter.sort,
+        descending: filter.descending,
+        ..Default::default()
+    }
+}
+
+/// 정렬만 바꾼 빈 카탈로그를 검색 결과 없음으로 오인하지 않는다.
+fn has_search(filter: &Filter) -> bool {
+    *filter != cleared_search(filter)
 }
 
 /// 현상 화면을 열지 않고 선별 값을 바꾸는 요청 스냅숏을 만든다.
@@ -1233,5 +1316,214 @@ mod card_layout_tests {
             );
             assert!(positions.iter().all(|p| p.x < 700.0), "{positions:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod workflow_tests {
+    use super::*;
+
+    /// 서로 다른 네 사진과 비연속 체크를 만들어 실제 페이지 순서를 검증한다.
+    fn fixture() -> (tempfile::TempDir, Grid) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let mut grid = Grid::default();
+        for i in 0..4 {
+            let path = dir.path().join(format!("{i}.RAW"));
+            std::fs::write(&path, b"raw").unwrap();
+            grid.photos
+                .push(db.register(&path, &Default::default()).unwrap());
+        }
+        grid.total = 4;
+        grid.selected = [grid.photos[0].id.clone(), grid.photos[2].id.clone()].into();
+        (dir, grid)
+    }
+
+    /// 최소 창·각 배율에서 실제 텍스트 중앙을 눌러 동작과 클리핑/잠금을 확인한다.
+    fn click(grid: &mut Grid, label: &str, strip: bool, busy: bool, ppp: f32) -> Action {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::fonts::install_korean(&ctx).unwrap();
+        ctx.set_pixels_per_point(ppp);
+        let current = grid.photos.first().map(|p| p.id.clone());
+        let mut pos = None;
+        let mut action = Action::None;
+        for step in 0..5 {
+            let events = if step >= 3 {
+                let pos = pos.unwrap();
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: step == 3,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            } else {
+                vec![]
+            };
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    if strip {
+                        crate::ui(
+                            ctx,
+                            &mut photo_core::edit::EditSpec::neutral(),
+                            &mut String::new(),
+                            None,
+                            "미저장 변경 · Ctrl+S로 저장",
+                            false,
+                            &mut 0,
+                            busy,
+                            true,
+                            &mut photo_catalog::Selection::default(),
+                            None,
+                        );
+                    }
+                    action = if strip {
+                        grid.filmstrip(ctx, None, busy, current.as_ref())
+                    } else {
+                        grid.ui(ctx, None, busy)
+                    };
+                },
+            );
+            if step == 2 {
+                let shape = output.shapes.iter().find(|s| matches!(&s.shape, egui::epaint::Shape::Text(t) if t.galley.text() == label)).expect(label);
+                if let egui::epaint::Shape::Text(t) = &shape.shape {
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    assert!(
+                        shape.clip_rect.contains_rect(rect),
+                        "클리핑: {label} {rect:?}"
+                    );
+                    assert!(
+                        ctx.content_rect().contains_rect(rect),
+                        "최소 창 밖: {label}"
+                    );
+                    pos = Some(rect.center());
+                }
+            }
+        }
+        action
+    }
+
+    /// 체크 순서 대신 페이지 순서를 사용하며 중간 미선택·경계·페이지 변경을 처리한다.
+    #[test]
+    fn workflow_selected_navigation_respects_order_and_boundaries() {
+        let (_dir, mut grid) = fixture();
+        let p = grid.photos.clone();
+        assert_eq!(
+            grid.adjacent_selected_path(&p[0].id, 1),
+            Some(p[2].path.clone())
+        );
+        assert_eq!(
+            grid.adjacent_selected_path(&p[1].id, -1),
+            Some(p[0].path.clone())
+        );
+        assert!(grid.adjacent_selected_path(&p[0].id, -1).is_none());
+        assert!(grid.adjacent_selected_path(&p[2].id, 1).is_none());
+        assert!(grid.adjacent_selected_path(&p[0].id, 0).is_none());
+        grid.photos.reverse();
+        assert_eq!(
+            grid.adjacent_selected_path(&p[2].id, 1),
+            Some(p[0].path.clone())
+        );
+        grid.page(100, 101, vec![p[3].clone()]);
+        assert!(grid.selected.is_empty());
+        assert!(grid.adjacent_selected_path(&p[0].id, 1).is_none());
+    }
+
+    /// 선택 보정 시작/다음 선택은 원래 OpenPath 동작만 내며 잠금 중에는 열지 않는다.
+    #[test]
+    fn workflow_selection_buttons_use_real_pointer_and_modal_guard() {
+        for ppp in [1.0, 1.5, 2.0] {
+            let (_dir, mut grid) = fixture();
+            for (label, strip, index) in [("선택 보정 시작", false, 0), ("다음 선택", true, 2)]
+            {
+                assert!(matches!(
+                    click(&mut grid, label, strip, true, ppp),
+                    Action::None
+                ));
+                let action = click(&mut grid, label, strip, false, ppp);
+                assert!(
+                    matches!(action, Action::OpenPath(path) if path == grid.photos[index].path)
+                );
+                assert_eq!(grid.selected.len(), 2);
+            }
+            grid.selected.clear();
+            assert!(matches!(
+                click(&mut grid, "선택 보정 시작", false, false, ppp),
+                Action::None
+            ));
+            assert!(matches!(
+                click(&mut grid, "다음 선택", true, false, ppp),
+                Action::None
+            ));
+        }
+    }
+
+    /// 검색 결과가 있어도 초기화할 수 있고 정렬은 유지하며 검색 입력/적용 조건을 함께 갱신한다.
+    #[test]
+    fn workflow_clear_search_keeps_sort_with_nonempty_results() {
+        let (_dir, mut grid) = fixture();
+        grid.restore_filter(Filter {
+            text: "RAW".into(),
+            rating_min: 3,
+            flag: Some(1),
+            label: Some("red".into()),
+            date_from: "2026-01-01".into(),
+            date_to: "2026-12-31".into(),
+            iso_min: 100,
+            iso_max: 800,
+            lens: "50".into(),
+            sort: SortKey::Rating,
+            descending: true,
+        });
+        assert!(matches!(
+            click(&mut grid, "검색 조건 지우기", false, true, 1.0),
+            Action::None
+        ));
+        let Action::Search(filter) = click(&mut grid, "검색 조건 지우기", false, false, 1.0)
+        else {
+            panic!("검색 해제 누락");
+        };
+        assert_eq!(
+            filter,
+            Filter {
+                sort: SortKey::Rating,
+                descending: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(grid.query, filter);
+        assert!(
+            has_search(&grid.filter),
+            "worker 요청 전 적용 조건을 바꾸지 않는다"
+        );
+        grid.restore_filter(filter);
+        assert!(!has_search(&grid.filter));
+    }
+
+    /// 정렬만 있는 빈 카탈로그·검색 없음·가져오기·빈 페이지의 안내를 구분한다.
+    #[test]
+    fn workflow_empty_guidance_matches_available_actions() {
+        let mut grid = Grid::default();
+        grid.filter.sort = SortKey::Rating;
+        assert_eq!(grid.empty_guidance().0, "사진으로 작업을 시작하세요");
+        grid.filter.rating_min = 5;
+        assert_eq!(grid.empty_guidance().0, "검색 결과가 없습니다");
+        grid.importing = true;
+        assert_eq!(grid.empty_guidance().0, "사진을 가져오고 있습니다");
+        grid.importing = false;
+        grid.filter = Filter::default();
+        grid.total = 101;
+        assert_eq!(grid.empty_guidance().0, "이 페이지에 사진이 없습니다");
     }
 }

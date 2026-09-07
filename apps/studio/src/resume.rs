@@ -398,6 +398,135 @@ mod tests {
         close(&mut app);
     }
 
+    /// 실제 RAW 가져오기부터 비연속 선택 보정·취소/충돌·출력·정상 재개까지 같은 App 경로로 검사한다.
+    #[cfg(feature = "libraw")]
+    #[test]
+    fn workflow_import_selected_edit_export_and_resume() {
+        use crate::Action;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("workflow.sqlite");
+        let folder = dir.path().join("촬영분");
+        std::fs::create_dir(&folder).unwrap();
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw/DJI_FC6310.DNG");
+        let original = std::fs::read(&source).unwrap();
+        for i in 0..3 {
+            std::fs::write(folder.join(format!("사진 {i}.DNG")), &original).unwrap();
+        }
+        let gpu = photo_gpu::GpuContext::for_tests().expect("실제 GPU 필요");
+        let pipeline = photo_gpu::DevelopPipeline::new(&gpu);
+        let mut app = session(&db);
+        app.ctx = Some(gpu);
+        app.pipeline = Some(pipeline);
+        app.grid.importing = true;
+        app.request(library::Command::Import(folder));
+        until(&mut app, |a| !a.grid.importing && a.grid.photos.len() == 3);
+        let photos = app.grid.photos.clone();
+        app.grid.selected = [photos[0].id.clone(), photos[2].id.clone()].into();
+        app.handle(Action::OpenPath(photos[0].path.clone()));
+        until(&mut app, |a| !a.busy);
+        assert!(!app.status_is_error, "{}", app.status);
+        app.spec.set_exposure_ev(0.5);
+        app.selection.rating = 4;
+        let first_spec = app.spec;
+        let next = app.grid.adjacent_selected_path(&photos[0].id, 1).unwrap();
+        assert_eq!(next, photos[2].path);
+        app.handle(Action::OpenPath(next));
+        until(&mut app, |a| !a.busy);
+        assert!(!app.status_is_error, "{}", app.status);
+        assert_eq!(app.current.as_ref().unwrap().id, photos[2].id);
+        app.spec.set_exposure_ev(-0.25);
+        app.selection.rating = 5;
+        let last_spec = app.spec;
+        app.handle(Action::ExportBatch);
+        until(&mut app, |a| !a.busy);
+        let selected = app.export_selection.as_ref().unwrap();
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].spec, first_spec);
+        assert_eq!(selected[1].spec, last_spec);
+        assert!(!app.exporting);
+        app.handle(Action::ExportClose);
+        assert!(app.export_selection.is_none());
+        assert_eq!(app.spec, last_spec);
+        app.handle(Action::ExportBatch);
+        app.export_options.format = crate::export::Format::Png;
+        app.export_options.long_edge = 320;
+        app.recent_directory = Some(dir.path().into());
+        app.handle(Action::ExportRecent);
+        until(&mut app, |a| a.export_plan.is_some());
+        let paths: Vec<_> = app
+            .export_plan
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.destination.clone())
+            .collect();
+        // 확인 이후 새로 생긴 파일도 worker가 거부하며 기존 바이트를 보존한다.
+        std::fs::write(&paths[0], b"existing output").unwrap();
+        app.handle(Action::ExportStart);
+        until(&mut app, |a| !a.exporting);
+        assert_eq!(app.export_failed.len(), 1);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), b"existing output");
+        let png = png::Decoder::new(std::io::BufReader::new(
+            std::fs::File::open(&paths[1]).unwrap(),
+        ))
+        .read_info()
+        .unwrap();
+        assert_eq!(png.info().width, 320);
+        let successful = std::fs::read(&paths[1]).unwrap();
+        app.handle(Action::ExportRetry);
+        until(&mut app, |a| !a.exporting);
+        assert_eq!(app.export_failed.len(), 1);
+        assert_eq!(std::fs::read(&paths[1]).unwrap(), successful);
+        app.handle(Action::ExportBatch);
+        app.export_options.suffix = "_새출력".into();
+        app.handle(Action::ExportRecent);
+        until(&mut app, |a| a.export_plan.is_some());
+        let plan = app.export_plan.as_ref().unwrap().as_ref().unwrap();
+        assert!(plan.conflicts.is_empty());
+        let clean_paths: Vec<_> = plan.items.iter().map(|i| i.destination.clone()).collect();
+        app.handle(Action::ExportStart);
+        until(&mut app, |a| !a.exporting);
+        assert!(app.export_failed.is_empty());
+        for path in clean_paths {
+            let png =
+                png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()))
+                    .read_info()
+                    .unwrap();
+            assert_eq!(png.info().width, 320);
+        }
+        close(&mut app);
+        let gpu = app.ctx.take().unwrap();
+        let pipeline = app.pipeline.take().unwrap();
+        drop(app);
+        let mut resumed = session(&db);
+        resumed.ctx = Some(gpu);
+        resumed.pipeline = Some(pipeline);
+        until(&mut resumed, |a| {
+            a.photo.is_some() && a.grid.selected.len() == 2
+        });
+        assert_eq!(resumed.current.as_ref().unwrap().id, photos[2].id);
+        assert_eq!(resumed.spec, last_spec);
+        assert_eq!(resumed.selection.rating, 5);
+        assert!(resumed.export_directory.is_none() && resumed.export_selection.is_none());
+        assert_eq!(resumed.recent_directory.as_deref(), Some(dir.path()));
+        let catalog = Catalog::open(&db).unwrap();
+        assert_eq!(catalog.load(&photos[0].id).unwrap().selection.rating, 4);
+        assert_eq!(catalog.load(&photos[0].id).unwrap().spec, first_spec);
+        assert_eq!(catalog.load(&photos[1].id).unwrap().spec, photos[1].spec);
+        assert_eq!(
+            catalog.load(&photos[1].id).unwrap().selection,
+            photos[1].selection
+        );
+        for photo in &photos {
+            assert_eq!(std::fs::read(&photo.path).unwrap(), original);
+        }
+        close(&mut resumed);
+    }
+
     /// 실제 화면 구성 함수와 키 입력을 실행하되 OS 창/present 지연으로 해석하지 않는다.
     #[cfg(feature = "libraw")]
     fn probe_frame(app: &mut App, ctx: &egui::Context, input: egui::RawInput) {

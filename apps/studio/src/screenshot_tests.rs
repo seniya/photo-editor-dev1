@@ -177,6 +177,9 @@ fn capture_workspaces() {
     ] {
         for workspace in [
             "library",
+            "library-empty",
+            "library-search",
+            "library-importing",
             "develop",
             "export",
             "presets",
@@ -285,6 +288,19 @@ fn capture_workspaces() {
                     )),
                 );
             }
+            if matches!(
+                workspace,
+                "library-empty" | "library-search" | "library-importing"
+            ) {
+                grid.page(0, 0, vec![]);
+                if workspace == "library-search" {
+                    grid.restore_filter(photo_catalog::Filter {
+                        rating_min: 5,
+                        ..Default::default()
+                    });
+                }
+                grid.importing = workspace == "library-importing";
+            }
             let mut spec = spec;
             let mut selection = photo_catalog::Selection::default();
             let mut path = String::new();
@@ -315,22 +331,24 @@ fn capture_workspaces() {
                             false,
                             &mut band,
                             false,
-                            workspace != "library",
+                            !workspace.starts_with("library"),
                             &mut selection,
                             None,
                         );
                         preset_state.panel(ctx, 2, false);
                         preset_state.precision_ui(ctx, false);
-                        workflow::bar(
-                            ctx,
-                            "IMG_000.DNG",
-                            &mut photo_core::copy_edits::CopyGroups::default(),
-                            grid.selected.len(),
-                            true,
-                            true,
-                            workspace == "export",
-                        );
-                        if workspace == "library" {
+                        if !grid.selected.is_empty() {
+                            workflow::bar(
+                                ctx,
+                                "IMG_000.DNG",
+                                &mut photo_core::copy_edits::CopyGroups::default(),
+                                grid.selected.len(),
+                                true,
+                                true,
+                                workspace == "export",
+                            );
+                        }
+                        if workspace.starts_with("library") {
                             grid.ui(ctx, None, false);
                         } else {
                             grid.filmstrip(ctx, None, false, Some(&photos[0].id));

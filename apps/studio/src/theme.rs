@@ -102,7 +102,7 @@ pub fn save_state(
         return "사진을 열어 시작하세요";
     };
     if photo.spec != *spec || photo.selection != *selection {
-        return "미저장 변경";
+        return "미저장 변경 · Ctrl+S로 저장";
     }
     match photo.sync_state.as_str() {
         "synced" => "저장됨 · XMP 동기화됨",

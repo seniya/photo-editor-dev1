@@ -446,7 +446,7 @@ fn workspace_save_badge_distinguishes_db_and_xmp() {
     app.selection.rating = 3;
     assert_eq!(
         theme::save_state(Some(photo), &app.spec, &app.selection),
-        "미저장 변경"
+        "미저장 변경 · Ctrl+S로 저장"
     );
 }
 

@@ -2129,7 +2129,8 @@ fn ui(
                         action = Action::Support;
                     }
                     if developing
-                        && theme::primary(ui, "내보내기…", !busy && photo.is_some()).clicked()
+                        && theme::primary(ui, "현재 사진 내보내기…", !busy && photo.is_some())
+                            .clicked()
                     {
                         action = Action::Export;
                     }
