@@ -45,6 +45,7 @@ mod precision;
 mod preset_browser;
 #[cfg(all(test, feature = "libraw"))]
 mod preset_gpu_tests;
+mod preset_transfer;
 mod presets;
 mod render;
 mod replay;
@@ -456,6 +457,32 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::PresetTransfer(result) => {
+                self.busy = false;
+                match result {
+                    Ok(preset_transfer::Outcome::Review(package)) => {
+                        self.presets.users.transfer =
+                            Some(preset_transfer::Review::import(package));
+                    }
+                    Ok(preset_transfer::Outcome::Exported) => {
+                        self.presets.users.transfer = None;
+                        self.info("선택한 정의를 새 이동 파일에 저장했습니다.".into());
+                    }
+                    Ok(preset_transfer::Outcome::Imported(collection)) => {
+                        self.presets.users.transfer = None;
+                        self.receive(library::Event::UserPresets {
+                            requested: true,
+                            result: Ok(collection),
+                        });
+                    }
+                    Err(error) => {
+                        if let Some(review) = &mut self.presets.users.transfer {
+                            review.error = Some(error.clone());
+                        }
+                        self.fail(error);
+                    }
+                }
+            }
             library::Event::UserPresets { requested, result } => {
                 if requested {
                     self.busy = false;
@@ -1379,10 +1406,39 @@ impl App {
                 | Action::PresetPrecision
                 | Action::Fit
                 | Action::Native
+                | Action::ReadUserPresets
+                | Action::TransferUserPresets(_)
+                | Action::CancelUserTransfer
         ) {
             self.cancel_preset();
         }
         match action {
+            Action::ReadUserPresets => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("사용자 정의 이동 JSON", &["json"])
+                    .pick_file()
+                    && self.request(library::Command::PresetTransfer(
+                        preset_transfer::Task::Read(path),
+                    ))
+                {
+                    self.busy = true;
+                }
+            }
+            Action::TransferUserPresets(mut task) => {
+                if let preset_transfer::Task::Export(path, _) = &mut task {
+                    let Some(destination) = rfd::FileDialog::new()
+                        .set_file_name("user-presets.json")
+                        .save_file()
+                    else {
+                        return;
+                    };
+                    *path = destination;
+                }
+                if self.request(library::Command::PresetTransfer(task)) {
+                    self.busy = true;
+                }
+            }
+            Action::CancelUserTransfer => self.presets.users.transfer = None,
             Action::UserPreset(change) => {
                 if self.request(library::Command::UserPresets(change)) {
                     self.busy = true;
@@ -2069,6 +2125,9 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    ReadUserPresets,
+    TransferUserPresets(preset_transfer::Task),
+    CancelUserTransfer,
     UserPreset(user_presets::Change),
     ReplayRead,
     ReplayExport,

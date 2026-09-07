@@ -40,8 +40,8 @@ New-Item -ItemType Directory -Force (Split-Path $env:PHOTO_CATALOG_PATH) | Out-N
 
 정의는 카탈로그 옆 `catalog.sqlite.presets.json`에 즉시 저장한다. DB 백업 기능에는 포함되지 않는다.
 앱을 모두 정상 종료한 뒤 카탈로그와 이 파일을 함께 별도 백업한다. 현재 파일은 카탈로그의
-절대 경로에 묶이며 다른 경로/카탈로그로 복사해 가져오는 기능은 아직 없다. 같은 원래 경로의
-파일 복구에 사용한다. 다른 경로로 옮기는 기능은 [로드맵 16](../roadmaps/roadmap_16.md)의 계획이다.
+절대 경로에 묶이므로 같은 원래 경로의 파일 복구에 사용한다. 다른 경로/PC에는
+[정의 이동·백업](preset-transfer.md)에서 별도 이동 파일을 내보내고 검토해 가져온다.
 
 ```powershell
 # 모든 studio 창을 종료한 뒤, 기존 백업을 덮지 않는 새 폴더에 보관한다.

@@ -23,7 +23,7 @@ pub struct Definition {
 }
 impl Definition {
     /// 공개 필드 중 명암/WB/HSL만 선택하고 구도와 곡선은 항상 제외한다.
-    fn includes(&self, index: usize) -> bool {
+    pub(crate) fn includes(&self, index: usize) -> bool {
         match index {
             0..=6 => self.groups[0],
             7..=8 => self.groups[1],
@@ -77,7 +77,7 @@ impl Definition {
     }
 
     /// 목록 메타데이터와 실제 목표값을 모두 검증한다.
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if self.id == 0
             || self.revision == 0
             || self.name.is_empty()
@@ -126,6 +126,7 @@ impl Collection {
 pub enum Change {
     Reload,
     Add(Definition),
+    Import(Vec<Definition>),
     Rename(u64, String),
     Delete(u64),
 }
@@ -203,6 +204,17 @@ impl Store {
         }
         let mut state = self.state.clone();
         match change {
+            Change::Import(definitions) => {
+                if definitions.is_empty() || definitions.len() + state.definitions.len() > 64 {
+                    return Err("가져올 정의는 기존 항목을 포함해 1~64개여야 합니다.".into());
+                }
+                for mut definition in definitions {
+                    definition.id = state.next_id;
+                    definition.revision = 1;
+                    state.next_id = state.next_id.checked_add(1).ok_or("ID 상한입니다.")?;
+                    state.definitions.push(definition);
+                }
+            }
             Change::Add(mut definition) => {
                 definition.id = state.next_id;
                 definition.revision = 1;
@@ -264,6 +276,7 @@ impl Store {
 
 #[derive(Default)]
 pub struct Browser {
+    pub transfer: Option<crate::preset_transfer::Review>,
     pub definitions: Vec<Definition>,
     pub name: String,
     pub groups: [bool; 3],
@@ -279,6 +292,20 @@ impl Browser {
         let mut action = Action::None;
         ui.label("이 카탈로그의 사용자 설정");
         ui.weak("곡선·구도·선별은 유지합니다. 다른 사진의 같은 색을 보증하지 않습니다.");
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    !self.definitions.is_empty(),
+                    egui::Button::new("정의 내보내기…"),
+                )
+                .clicked()
+            {
+                self.transfer = Some(crate::preset_transfer::Review::export(&self.definitions));
+            }
+            if ui.button("정의 가져오기…").clicked() {
+                action = Action::ReadUserPresets;
+            }
+        });
         if let Some(error) = &self.error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
@@ -289,16 +316,18 @@ impl Browser {
                 ui.checkbox(group, label);
             }
         });
-        if ui.button("현재 보정 저장").clicked() {
-            action = Action::UserPreset(Change::Add(Definition::capture(
-                self.name.clone(),
-                self.groups,
-                &draft.base,
-            )));
-        }
-        if ui.button("목록 다시 읽기").clicked() {
-            action = Action::UserPreset(Change::Reload);
-        }
+        ui.horizontal(|ui| {
+            if ui.button("현재 보정 저장").clicked() {
+                action = Action::UserPreset(Change::Add(Definition::capture(
+                    self.name.clone(),
+                    self.groups,
+                    &draft.base,
+                )));
+            }
+            if ui.button("목록 다시 읽기").clicked() {
+                action = Action::UserPreset(Change::Reload);
+            }
+        });
         for definition in &self.definitions {
             ui.push_id(definition.id, |ui| {
                 if ui

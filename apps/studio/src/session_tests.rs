@@ -639,3 +639,69 @@ fn user_definitions_follow_session_and_restored_catalog() {
     wait_for_edit(&mut app);
     assert!(app.close_ready);
 }
+
+/// 실제 worker 읽기/검토/가져오기/내보내기는 미저장 사진과 기존 DB 보정을 바꾸지 않는다.
+#[test]
+fn preset_transfer_worker_preserves_photo_and_review_on_failure() {
+    use crate::preset_transfer::{Package, Task};
+    use crate::user_presets::{Definition, Store};
+    let (dir, db, mut app) = fixture();
+    // 시작 시 목록 이벤트를 먼저 소비하여 실제 사용자 조작 시점과 맞춘다.
+    app.request(library::Command::UserPresets(
+        crate::user_presets::Change::Reload,
+    ));
+    app.busy = true;
+    wait_for_edit(&mut app);
+    app.spec.set_exposure_ev(-0.75);
+    app.handle(Action::Presets);
+    let before = app.spec;
+    let photo_before = Catalog::open(&db)
+        .unwrap()
+        .load(&app.current.as_ref().unwrap().id)
+        .unwrap();
+    let mut source = EditSpec::neutral();
+    source.set_exposure_ev(1.25);
+    let package = Package::from_definitions(&[Definition::capture(
+        "이동한 정의".into(),
+        [true; 3],
+        &source,
+    )]);
+    let path = dir.path().join("styles.json");
+    crate::preset_transfer::write(&path, &package, || false).unwrap();
+    assert!(app.request(library::Command::PresetTransfer(Task::Read(path.clone()))));
+    app.busy = true;
+    wait_for_edit(&mut app);
+    assert!(app.presets.users.transfer.is_some());
+    assert!(Store::open(&db).1.unwrap().definitions.is_empty());
+    app.handle(Action::TransferUserPresets(Task::Import(package.clone())));
+    wait_for_edit(&mut app);
+    assert_eq!(app.presets.users.definitions.len(), 1);
+    assert!(app.presets.users.transfer.is_none());
+    assert_eq!(app.spec, before);
+    app.presets.users.transfer = Some(crate::preset_transfer::Review::import(package.clone()));
+    app.handle(Action::TransferUserPresets(Task::Import(package.clone())));
+    wait_for_edit(&mut app);
+    assert!(app.status_is_error);
+    assert!(app.presets.users.transfer.as_ref().unwrap().error.is_some());
+    assert_eq!(Store::open(&db).1.unwrap().definitions.len(), 1);
+    let exported = dir.path().join("new-backup.json");
+    assert!(app.request(library::Command::PresetTransfer(Task::Export(
+        exported.clone(),
+        package
+    ))));
+    app.busy = true;
+    wait_for_edit(&mut app);
+    assert!(crate::preset_transfer::read(&exported).is_ok());
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        std::fs::read(&exported).unwrap()
+    );
+    assert_eq!(app.spec, before);
+    let after = Catalog::open(&db).unwrap().load(&photo_before.id).unwrap();
+    assert_eq!(after.spec, photo_before.spec);
+    assert_eq!(after.revision, photo_before.revision);
+    app.handle(Action::PresetCancel);
+    assert!(app.presets.users.transfer.is_none());
+    app.save(AfterSave::Close);
+    wait_for_edit(&mut app);
+}

@@ -42,6 +42,7 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    PresetTransfer(super::preset_transfer::Task),
     UserPresets(super::user_presets::Change),
     Replay(Box<super::replay::Job>),
     Reproduction {
@@ -112,6 +113,7 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    PresetTransfer(Result<super::preset_transfer::Outcome, String>),
     UserPresets {
         requested: bool,
         result: Result<super::user_presets::Collection, String>,
@@ -474,6 +476,14 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::PresetTransfer(task) => {
+                    output.send(Event::PresetTransfer(super::preset_transfer::run(
+                        &mut user_store,
+                        task,
+                        stop,
+                    )));
+                    Ok(())
+                }
                 Command::UserPresets(change) => {
                     output.send(Event::UserPresets {
                         requested: true,

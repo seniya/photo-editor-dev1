@@ -34,4 +34,4 @@
 15-E: 두 workspace·clippy/fmt/wasm/release를 확인하고 STATUS/연구/오너/state와 다음 계획을 작성했다.
 
 [Linux 검사·측정·화면](../validation/user-presets.md), [Windows 재개 절차](../guides/user-presets.md), [오너 #23](../OWNER-ACTIONS.md#23-로드맵-15-windows-사용자-사전-설정).
-다음은 [로드맵 16](roadmap_16.md)의 사용자 정의 이동·백업 계획이며 아직 착수하지 않았다.
+후속 [로드맵 16](roadmap_16.md)의 사용자 정의 이동·백업도 개발·Linux 검증을 마쳤다. 다음 계획은 [로드맵 17](roadmap_17.md)이다.

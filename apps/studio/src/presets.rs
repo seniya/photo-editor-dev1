@@ -94,6 +94,9 @@ impl State {
 
     /// 좁은 오른쪽 패널에서 후보/강도/비교를 스크롤하고 적용/취소는 항상 노출한다.
     pub fn panel(&mut self, ctx: &egui::Context, selected: usize, busy: bool) -> Action {
+        if let Some(review) = &mut self.users.transfer {
+            return review.panel(ctx, &self.users.definitions, busy);
+        }
         let Some(draft) = self.draft.as_mut() else {
             return Action::None;
         };
@@ -262,6 +265,7 @@ impl App {
 
     /// 사진 이동·저장·수동 작업으로 나가면 임시 보기를 폐기하고 실제 편집을 다시 그린다.
     pub(crate) fn cancel_preset(&mut self) {
+        self.presets.users.transfer = None;
         if self.presets.draft.take().is_some() {
             self.dirty = true;
         }
@@ -1030,6 +1034,85 @@ mod tests {
             None,
         );
         state.panel(ctx, 2, false)
+    }
+
+    /// 최소 창 세 배율의 이동 검토에서 실행/취소를 실제 포인터로 누르고 충돌은 차단한다.
+    #[test]
+    fn preset_transfer_review_controls_at_small_window_scales() {
+        for scale in [1.0, 1.5, 2.0] {
+            for importing in [false, true] {
+                let (_dir, _db, mut app) = fixture();
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.set_pixels_per_point(scale);
+                app.handle(Action::Presets);
+                let definitions = vec![crate::user_presets::Definition::capture(
+                    "검토할 정의".into(),
+                    [true; 3],
+                    &app.spec,
+                )];
+                app.presets.users.transfer = Some(if importing {
+                    crate::preset_transfer::Review::import(
+                        crate::preset_transfer::Package::from_definitions(&definitions),
+                    )
+                } else {
+                    crate::preset_transfer::Review::export(&definitions)
+                });
+                let mut output = ctx.run(input(None), |ctx| {
+                    draw_panel(&mut app.presets, ctx);
+                });
+                for _ in 0..5 {
+                    output = ctx.run(input(None), |ctx| {
+                        draw_panel(&mut app.presets, ctx);
+                    });
+                }
+                let label = if importing {
+                    "선택을 한 번에 추가"
+                } else {
+                    "새 파일로 내보내기…"
+                };
+                let submit = position(&output, label);
+                position(&output, "정의 이동 취소");
+                let _ = ctx.run(input(Some((submit, true))), |ctx| {
+                    draw_panel(&mut app.presets, ctx);
+                });
+                let mut action = Action::None;
+                let output = ctx.run(input(Some((submit, false))), |ctx| {
+                    action = draw_panel(&mut app.presets, ctx);
+                });
+                assert!(matches!(action, Action::TransferUserPresets(_)));
+                if importing {
+                    app.presets.users.definitions = definitions;
+                    for _ in 0..3 {
+                        let _ = ctx.run(input(None), |ctx| {
+                            draw_panel(&mut app.presets, ctx);
+                        });
+                    }
+                    let _ = ctx.run(input(Some((submit, true))), |ctx| {
+                        draw_panel(&mut app.presets, ctx);
+                    });
+                    let _ = ctx.run(input(Some((submit, false))), |ctx| {
+                        action = draw_panel(&mut app.presets, ctx);
+                    });
+                    assert!(matches!(action, Action::None));
+                }
+                let output = if importing {
+                    ctx.run(input(None), |ctx| {
+                        draw_panel(&mut app.presets, ctx);
+                    })
+                } else {
+                    output
+                };
+                let cancel = position(&output, "정의 이동 취소");
+                let _ = ctx.run(input(Some((cancel, true))), |ctx| {
+                    draw_panel(&mut app.presets, ctx);
+                });
+                let _ = ctx.run(input(Some((cancel, false))), |ctx| {
+                    action = draw_panel(&mut app.presets, ctx);
+                });
+                assert!(matches!(action, Action::CancelUserTransfer));
+            }
+        }
     }
 
     /// 최소 창에서 여섯 후보와 확정/취소·정밀 반영은 실제 클릭으로 도달한다.

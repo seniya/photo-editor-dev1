@@ -439,6 +439,35 @@ fn real_corpus_manual_replay_and_repeat_probe() {
             let loaded = crate::user_presets::Store::open(&user_db).1.unwrap();
             assert_eq!(loaded, collection);
             let definition = loaded.definitions.last().unwrap();
+            // 이동 파일을 다른 카탈로그에 추가하고 재개한 정의를 실제 RAW/GPU와 비교한다.
+            let transfer_path = database
+                .path()
+                .join(format!("{name}-{}.style.json", preset.id));
+            crate::preset_transfer::write(
+                &transfer_path,
+                &crate::preset_transfer::Package::from_definitions(std::slice::from_ref(
+                    definition,
+                )),
+                || false,
+            )
+            .unwrap();
+            let transfer_bytes = std::fs::read(&transfer_path).unwrap();
+            let target_db = database
+                .path()
+                .join(format!("{name}-{}.target-db", preset.id));
+            std::fs::write(&target_db, b"other catalog identity").unwrap();
+            let (mut target_store, _) = crate::user_presets::Store::open(&target_db);
+            let package = crate::preset_transfer::read(&transfer_path).unwrap();
+            crate::preset_transfer::run(
+                &mut target_store,
+                crate::preset_transfer::Task::Import(package),
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap();
+            let moved = crate::user_presets::Store::open(&target_db).1.unwrap();
+            assert_eq!(std::fs::read(&transfer_path).unwrap(), transfer_bytes);
+            assert_eq!(moved.definitions[0].values, definition.values);
+            let definition = &moved.definitions[0];
             for strength in [0, 37, 100] {
                 let applied = definition.apply(&base, strength).unwrap();
                 let manual_target = preset.apply(&base, strength).unwrap();
@@ -455,7 +484,7 @@ fn real_corpus_manual_replay_and_repeat_probe() {
                 );
             }
             println!(
-                "user_definition={name} preset={} strengths=0,37,100 disk_restart_and_GPU=equal",
+                "user_definition={name} preset={} strengths=0,37,100 transfer_other_catalog_restart_and_GPU=equal",
                 preset.id
             );
             let (black, white, spread) = stats(&actual);

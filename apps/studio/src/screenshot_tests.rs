@@ -185,6 +185,8 @@ fn capture_workspaces() {
             "presets",
             "preset-recent",
             "preset-user",
+            "preset-transfer",
+            "preset-transfer-import",
             "precision",
             "curve",
             "replay",
@@ -211,7 +213,7 @@ fn capture_workspaces() {
                 let draft = preset_state.draft.as_mut().unwrap();
                 draft.choice = Some(3);
                 draft.strength = 65;
-                if workspace == "preset-user" {
+                if workspace == "preset-user" || workspace.starts_with("preset-transfer") {
                     let definition = crate::user_presets::Definition::capture(
                         "나의 촬영 색감".into(),
                         [true; 3],
@@ -223,6 +225,17 @@ fn capture_workspaces() {
                     preset_state.users.groups = [true; 3];
                     preset_state.users.name = "나의 촬영 색감".into();
                     preset_state.users.definitions = vec![definition];
+                    if workspace.starts_with("preset-transfer") {
+                        preset_state.users.transfer = Some(if workspace.ends_with("import") {
+                            crate::preset_transfer::Review::import(
+                                crate::preset_transfer::Package::from_definitions(
+                                    &preset_state.users.definitions,
+                                ),
+                            )
+                        } else {
+                            crate::preset_transfer::Review::export(&preset_state.users.definitions)
+                        });
+                    }
                 }
             }
             if workspace == "precision" || workspace == "curve" || workspace.starts_with("replay") {
