@@ -18,6 +18,8 @@ use photo_gpu::{DevelopParams, DevelopPipeline, DevelopTargets, GpuContext, Tile
 
 /// 열려 있는 사진 하나.
 pub struct OpenPhoto {
+    /// GPU 타깃과 구도 표시가 같은 성공 명세를 사용하도록 기억한다. 실패하면 표시하지 않는다.
+    pub rendered_spec: Option<EditSpec>,
     /// 현재 표시 명세에 대응하는 512px 이하 표본 히스토그램.
     pub histogram: Option<(EditSpec, photo_core::histogram::Histogram)>,
     pub path: PathBuf,
@@ -86,6 +88,7 @@ impl OpenPhoto {
             .map_err(|e| format!("렌더 대상: {e}"))?;
 
         Ok(Self {
+            rendered_spec: None,
             histogram: None,
             path,
             orientation: frame.metadata.orientation,
@@ -109,11 +112,13 @@ impl OpenPhoto {
         pipeline: &DevelopPipeline,
         spec: &EditSpec,
     ) -> Result<(), String> {
+        self.rendered_spec = None;
         let start = std::time::Instant::now();
         pipeline
             .render_frame(ctx, &self.frame.metadata, self.params(spec), &self.targets)
             .map_err(|e| format!("현상: {e}"))?;
         self.last_render_ms = start.elapsed().as_secs_f64() * 1000.0;
+        self.rendered_spec = Some(*spec);
         Ok(())
     }
 }

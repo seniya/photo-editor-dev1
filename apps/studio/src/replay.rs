@@ -18,12 +18,24 @@ use std::{
 
 const LIMIT: u64 = 64 * 1024;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Output {
     format: export::Format,
     quality: u8,
     long_edge: u32,
+}
+
+impl Output {
+    /// 출력 형식/품질/크기만 복사하고 사용자의 파일명 접미사는 유지한다.
+    pub(crate) fn options(self, current: &export::Options) -> export::Options {
+        export::Options {
+            format: self.format,
+            quality: self.quality,
+            long_edge: self.long_edge,
+            suffix: current.suffix.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -138,10 +150,24 @@ impl Record {
         Ok(record)
     }
 
+    /// 명시적 선택에 앞서 경로를 제외한 재사용 조건을 고정 영역에 보여준다.
+    pub fn output_label(&self) -> String {
+        format!(
+            "기록 조건: {:?} · 품질 {} · 긴 변 {} (0=원본)",
+            self.output.format, self.output.quality, self.output.long_edge
+        )
+    }
+
+    /// 접미사를 보존하며 기록의 검증된 세 출력 값만 가져온다.
+    pub fn output_options(&self, current: &export::Options) -> Result<export::Options, String> {
+        self.spec()?;
+        Ok(self.output.options(current))
+    }
+
     /// 기록의 GPU/출력 조건은 검토 정보이며 앱 출력 설정을 자동 덮지 않는다.
     pub fn describe(&self, environment: &str, options: &export::Options) -> String {
         format!(
-            "원본 SHA-256 일치 · {}바이트\n기록: {} · {:?} / 품질 {} / 긴 변 {}\n현재: {} · {:?} / 품질 {} / 긴 변 {}\n출력 조건은 참고용입니다. PNG 비교 전 출력 창에서 직접 맞추세요. GPU/드라이버가 다르면 픽셀 일치를 보장하지 않습니다.",
+            "원본 SHA-256 일치 · {}바이트\n기록: {} · {:?} / 품질 {} / 긴 변 {}\n현재: {} · {:?} / 품질 {} / 긴 변 {}\n출력 조건은 아래에서 명시적으로 선택해 가져올 수 있습니다. 목적지와 파일명은 출력 창에서 확인하세요. GPU/드라이버가 다르면 픽셀 일치를 보장하지 않습니다.",
             self.byte_size,
             self.environment,
             self.output.format,
@@ -271,6 +297,7 @@ struct Pending {
     photo: Photo,
     base: EditSpec,
     apply: Option<EditSpec>,
+    output: Option<Output>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -342,6 +369,17 @@ impl App {
         let Some(photo) = self.current.clone() else {
             return;
         };
+        let output = apply.and_then(|_| {
+            self.presets
+                .precision
+                .as_ref()
+                .filter(|e| e.reuse_output)
+                .and_then(|e| e.replay.as_ref())
+                .and_then(|p| {
+                    p.record.output_options(&self.export_options).ok()?;
+                    Some(p.record.output)
+                })
+        });
         let id = self.replay.next.wrapping_add(1);
         let cancel = Arc::new(AtomicBool::new(false));
         if self.request(library::Command::Replay(Box::new(Job {
@@ -350,12 +388,14 @@ impl App {
             cancel: cancel.clone(),
             task,
         }))) {
+            self.suspend_precision_preview();
             self.replay.next = id;
             self.replay.pending = Some(Pending {
                 id,
                 photo,
                 base: self.spec,
                 apply,
+                output,
                 cancel,
             });
             self.busy = true;
@@ -398,7 +438,10 @@ impl App {
                     self.history.observe(&pending.photo.id, self.spec, false);
                     self.presets.precision = None;
                     self.dirty = true;
-                    self.info("원본을 다시 확인하고 보정을 반영했습니다. 출력 조건은 출력 창에서 맞추세요.".into());
+                    self.info("원본을 다시 확인하고 보정을 반영했습니다.".into());
+                    if let Some(output) = pending.output {
+                        self.save(crate::AfterSave::ReplayOutput(output));
+                    }
                 } else {
                     let mut edit = Precision::new(pending.photo.id.clone(), pending.base);
                     let spec = record.spec().expect("worker에서 검증한 기록");
@@ -414,6 +457,7 @@ impl App {
                         record,
                     });
                     self.presets.precision = Some(edit);
+                    self.dirty = true;
                     self.info("원본이 같습니다. 차이를 검토한 뒤 ‘반영’을 누르세요.".into());
                 }
             }
@@ -673,6 +717,211 @@ mod tests {
         assert_eq!(b.load(&target.id).unwrap().spec, target.spec);
     }
 
+    /// 실제 검증한 기록을 App 초안으로 열고 출력/선별/기존 파일 보존을 검사할 준비를 한다.
+    fn review_app() -> (tempfile::TempDir, App, Photo, Record) {
+        let (dir, mut a, source, _b, target) = fixture();
+        let path = dir.path().join("record.json");
+        let mut record = save(&mut a, &source, &path);
+        record.output = Output {
+            format: export::Format::Png,
+            quality: 83,
+            long_edge: 320,
+        };
+        std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        let mut app = App::new(None);
+        app.current = Some(target.clone());
+        app.spec = target.spec;
+        app.selection = target.selection.clone();
+        app.export_options.suffix = "_owner".into();
+        app.worker = Some(library::Worker::start(
+            dir.path().join("b.db"),
+            Arc::new(|| {}),
+        ));
+        app.start_replay(Task::Read(path), None);
+        wait(&mut app);
+        (dir, app, source, record)
+    }
+
+    /// 비교 중 수정/구도/오류·취소·기준 변경과 닫기는 정본/이력/출력 조건을 바꾸지 않는다.
+    #[test]
+    fn comparison_tracks_draft_and_restores_current_without_committing() {
+        let (_dir, mut app, source, _record) = review_app();
+        let base = app.spec;
+        let options = app.export_options.clone();
+        assert_eq!(app.display_spec(), base);
+        app.presets.precision.as_mut().unwrap().preview = true;
+        app.handle(Action::PrecisionPreview);
+        assert!(app.dirty);
+        assert_eq!(app.display_spec(), source.spec);
+        app.presets.precision.as_mut().unwrap().before = true;
+        assert_eq!(app.display_spec(), base);
+        let edit = app.presets.precision.as_mut().unwrap();
+        edit.before = false;
+        edit.values[0] = "0.75".into();
+        edit.values[9] = "0.15".into();
+        let revised = edit.result().unwrap();
+        assert_eq!(app.display_spec(), revised);
+        app.presets.precision.as_mut().unwrap().values[31] = "invalid".into();
+        assert_eq!(app.display_spec(), base);
+        app.presets.precision.as_mut().unwrap().values[31] = "0".into();
+        app.presets.precision.as_mut().unwrap().curve.values[16][0] = "0".into();
+        assert_eq!(app.display_spec(), base);
+        app.presets.precision.as_mut().unwrap().curve =
+            crate::curve_editor::CurveEditor::new(source.spec.camera_look());
+        app.current.as_mut().unwrap().revision += 1;
+        assert_eq!(app.display_spec(), base);
+        app.current.as_mut().unwrap().revision -= 1;
+        assert_eq!(app.display_spec(), revised);
+        assert!(app.pending_edit().is_none());
+        assert_eq!(app.export_options, options);
+        app.dirty = false;
+        app.handle(Action::PrecisionClose);
+        assert!(app.dirty);
+        assert_eq!(app.display_spec(), base);
+        app.handle(Action::Undo);
+        assert_eq!(app.spec, base);
+    }
+
+    /// 출력 재사용은 기본 해제이며 선택한 경우만 원본 재검사·저장 뒤 현재 사진으로 출력 창을 연다.
+    #[test]
+    fn explicit_output_reuse_waits_for_save_and_preserves_paths_and_history() {
+        for reuse in [false, true] {
+            let (dir, mut app, source, record) = review_app();
+            let base = app.spec;
+            let options = app.export_options.clone();
+            let selection = app.selection.clone();
+            let target = app.current.clone().unwrap();
+            let preserved = dir.path().join("second_owner.png");
+            std::fs::write(&preserved, b"owner output").unwrap();
+            app.export_directory = Some(dir.path().into());
+            app.recent_directory = Some(dir.path().into());
+            app.export_plan_pending = true;
+            let generation = app.export_plan_generation;
+            let edit = app.presets.precision.as_mut().unwrap();
+            assert!(!edit.reuse_output);
+            edit.preview = true;
+            edit.before = true;
+            edit.reuse_output = reuse;
+            app.handle(Action::PrecisionApply);
+            assert_eq!(app.display_spec(), base);
+            assert_eq!(app.export_options, options);
+            assert!(app.export_selection.is_none());
+            wait(&mut app);
+            assert_eq!(app.spec, source.spec);
+            assert_eq!(app.selection, selection);
+            assert!(!app.exporting);
+            if reuse {
+                assert_eq!(app.export_options, record.output_options(&options).unwrap());
+                assert_eq!(app.export_options.suffix, "_owner");
+                assert!(app.export_directory.is_none());
+                assert_eq!(app.recent_directory.as_deref(), Some(dir.path()));
+                assert!(!app.export_plan_pending);
+                assert!(app.export_plan_generation > generation);
+                let photos = app.export_selection.as_ref().unwrap();
+                assert_eq!(photos.len(), 1);
+                assert_eq!(photos[0].id, target.id);
+                assert_eq!(photos[0].spec, source.spec);
+                assert_eq!(
+                    Catalog::open(&dir.path().join("b.db"))
+                        .unwrap()
+                        .load(&target.id)
+                        .unwrap()
+                        .spec,
+                    source.spec
+                );
+                app.export_directory = Some(dir.path().into());
+                app.plan_export();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while app.export_plan_pending && std::time::Instant::now() < deadline {
+                    app.poll_worker();
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                assert_eq!(
+                    app.export_plan
+                        .as_ref()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .conflicts,
+                    vec![preserved.clone()]
+                );
+                app.handle(Action::ExportStart);
+                assert!(!app.exporting);
+                app.handle(Action::ExportClose);
+            } else {
+                assert_eq!(app.export_options, options);
+                assert!(app.export_selection.is_none());
+            }
+            assert_eq!(std::fs::read(preserved).unwrap(), b"owner output");
+            let output_after = app.export_options.clone();
+            app.handle(Action::Undo);
+            assert_eq!(app.spec, base);
+            assert_eq!(app.export_options, output_after);
+            app.handle(Action::Redo);
+            assert_eq!(app.spec, source.spec);
+        }
+    }
+
+    /// 해시 취소/원본 교체/저장 실패는 출력 설정과 기존 파일을 유지하고 출력 창을 열지 않는다.
+    #[test]
+    fn comparison_cancel_hash_failure_and_save_failure_do_not_reuse_output() {
+        for failure in [0, 1, 2] {
+            let (dir, mut app, _source, _record) = review_app();
+            let base = app.spec;
+            let options = app.export_options.clone();
+            let edit = app.presets.precision.as_mut().unwrap();
+            edit.preview = true;
+            edit.reuse_output = true;
+            if failure == 1 {
+                let path = app.current.as_ref().unwrap().path.clone();
+                std::fs::write(path, b"changed source").unwrap();
+            }
+            app.handle(Action::PrecisionApply);
+            if failure == 0 {
+                app.cancel_replay();
+            }
+            if failure == 2 {
+                // UI 검증 성공을 받기 직전에 저장 CAS 충돌을 만들어 후속 저장만 실패시킨다.
+                let pending = app.replay.pending.take().unwrap();
+                let mut catalog = Catalog::open(&dir.path().join("b.db")).unwrap();
+                let proof = app
+                    .presets
+                    .precision
+                    .as_ref()
+                    .unwrap()
+                    .replay
+                    .as_ref()
+                    .unwrap()
+                    .record
+                    .clone();
+                let mut newer = base;
+                newer.set_exposure_ev(-0.25);
+                catalog
+                    .save(
+                        &pending.photo.id,
+                        pending.photo.revision,
+                        &newer,
+                        &pending.photo.selection,
+                    )
+                    .unwrap();
+                let id = pending.id;
+                app.replay.pending = Some(pending);
+                app.receive_replay(id, Ok(Some(proof)));
+            }
+            wait(&mut app);
+            assert_eq!(app.export_options, options);
+            assert!(app.export_selection.is_none());
+            assert!(!app.exporting);
+            if failure != 2 {
+                assert_eq!(app.spec, base);
+                assert_eq!(app.display_spec(), base);
+            } else {
+                assert!(app.status_is_error);
+                assert!(app.pending_edit().is_some());
+            }
+        }
+    }
+
     /// worker 결과를 실시간으로 수집하며 큐가 끝나지 않으면 테스트가 명시적으로 실패한다.
     fn wait(app: &mut App) {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -742,6 +991,90 @@ mod tests {
         assert_eq!(app.spec, newer);
     }
 
+    /// 최소 창/배율별 실제 포인터로 비교·전후·출력 선택을 누르고 고정 버튼과 사진 영역을 확인한다.
+    #[test]
+    fn comparison_panel_pointer_footer_and_photo_space() {
+        for ppp in [1.0, 1.5, 2.0] {
+            let (_dir, mut app, source, _record) = review_app();
+            let ctx = egui::Context::default();
+            crate::fonts::install_korean(&ctx).unwrap();
+            ctx.set_pixels_per_point(ppp);
+            crate::theme::install(&ctx);
+            let mut frame = |events: Vec<egui::Event>| {
+                let mut action = Action::None;
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 600.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::TopBottomPanel::top("header")
+                            .exact_height(95.0)
+                            .show(ctx, |_| {});
+                        egui::TopBottomPanel::bottom("status")
+                            .exact_height(30.0)
+                            .show(ctx, |_| {});
+                        action = app.presets.precision_ui(ctx, false);
+                        crate::view::ViewState::default().ui(ctx, false);
+                    },
+                );
+                app.handle(action);
+                assert!(crate::view::canvas(&ctx).unwrap().width() >= 350.0);
+                (output, app.display_spec())
+            };
+            for _ in 0..4 {
+                frame(vec![]);
+            }
+            for (label, expected) in [
+                ("사진 비교", source.spec),
+                ("적용 전 보기", EditSpec::neutral()),
+                ("반영·저장 후 이 조건으로 출력 창 열기", EditSpec::neutral()),
+            ] {
+                let (output, _) = frame(vec![]);
+                let position = |label: &str| {
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                                let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                                assert!(s.clip_rect.contains_rect(rect), "{label} 잘림 ppp={ppp}");
+                                assert!(rect.bottom() <= 600.0);
+                                Some(rect.center())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("{label} 없음"))
+                };
+                for footer in ["반영", "닫기", "재현 JSON 불러오기…"] {
+                    position(footer);
+                }
+                let pos = position(label);
+                for pressed in [true, false] {
+                    let (_, shown) = frame(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ]);
+                    if !pressed {
+                        assert_eq!(shown, expected);
+                    }
+                }
+            }
+            assert!(app.presets.precision.as_ref().unwrap().reuse_output);
+            assert!(app.export_selection.is_none());
+            assert_eq!(app.spec, EditSpec::neutral());
+        }
+    }
+
     /// 취소 버튼은 busy 상태와 별개로 실제 포인터에서 동작하고 원래 편집을 보존한다.
     #[test]
     fn cancel_button_is_reachable() {
@@ -753,6 +1086,7 @@ mod tests {
             photo: target.clone(),
             base: target.spec,
             apply: None,
+            output: None,
             cancel,
         });
         let ctx = egui::Context::default();

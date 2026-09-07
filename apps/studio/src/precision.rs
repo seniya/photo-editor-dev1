@@ -54,6 +54,9 @@ fn required_curve<'de, D: serde::Deserializer<'de>>(
 
 pub struct Precision {
     pub(crate) replay: Option<crate::replay::Proof>,
+    pub(crate) preview: bool,
+    pub(crate) before: bool,
+    pub(crate) reuse_output: bool,
     pub(crate) replay_note: Option<String>,
     pub(crate) id: PhotoId,
     pub(crate) base: EditSpec,
@@ -70,6 +73,9 @@ impl Precision {
     pub fn new(id: PhotoId, base: EditSpec) -> Self {
         Self {
             replay: None,
+            preview: false,
+            before: false,
+            reuse_output: false,
             replay_note: None,
             id,
             base,
@@ -99,6 +105,15 @@ impl Precision {
         let mut spec = preset::from_values(&self.base, &values)?;
         spec.set_camera_look(self.curve.result()?);
         Ok(spec)
+    }
+
+    /// 원본을 확인한 초안만 임시 표시하며 잘못된 숫자/곡선은 고정 기준으로 복귀한다.
+    pub fn visible(&self) -> EditSpec {
+        if self.replay.is_some() && self.preview && !self.before {
+            self.result().unwrap_or(self.base)
+        } else {
+            self.base
+        }
     }
 
     /// 사진/엔진/곡선을 명시한 제한된 JSON 숫자 묶음을 만든다. 파일 해시 증명서는 아니다.
@@ -214,11 +229,22 @@ impl Precision {
 
     /// 그룹/변경 값·정밀 입력·붙여넣기 검토를 스크롤하고 반영/닫기는 고정한다.
     pub fn ui(&mut self, ctx: &egui::Context, busy: bool) -> Action {
+        let old = self.visible();
+        let replay = self.replay.is_some();
         let mut action = Action::None;
-        egui::Window::new("정밀 값").id(egui::Id::new("precision-dialog")).anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO)
-            .default_width(510.0).resizable(false).collapsible(false).show(ctx,|ui| {
-                ui.add_enabled_ui(!busy,|ui| {
-                    egui::ScrollArea::vertical().id_salt("precision-values").max_height((ctx.content_rect().height()-225.0).max(100.0)).show(ui,|ui| {
+        let mut contents = |ui: &mut egui::Ui| {
+            ui.add_enabled_ui(!busy,|ui| {
+                    if replay {
+                        ui.heading("재현 검토");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.preview, "사진 비교");
+                            ui.add_enabled(self.preview, egui::Checkbox::new(&mut self.before, "적용 전 보기"));
+                        });
+                        ui.label(if self.preview && !self.before && self.result().is_ok() { "미반영 초안 · 숫자/곡선 수정 반영" } else { "현재 보정 · 검토 시작 시 기준" });
+                        if let Err(error) = self.result() { ui.colored_label(theme::ERROR, format!("{error} 현재 보정을 표시합니다.")); }
+                    }
+                    let scroll_height = if replay { (ui.available_height()-195.0).max(60.0) } else { (ctx.content_rect().height()-225.0).max(100.0) };
+                    egui::ScrollArea::vertical().id_salt("precision-values").max_height(scroll_height).show(ui,|ui| {
                         if let Some(note) = &self.replay_note {ui.collapsing("원본 확인 완료 · 출력 조건 확인", |ui| {ui.label(note);});}
                         ui.label("보기와 관계없이 모든 입력값을 함께 반영합니다.");
                         ui.horizontal_wrapped(|ui| {
@@ -229,7 +255,7 @@ impl Precision {
                         let curve_changed = self.curve.result().map(|c|c != self.base.camera_look()).unwrap_or(true);
                         if curve_changed { ui.colored_label(theme::ACCENT,"카메라 곡선 변경 포함 · ‘카메라 곡선’에서 점과 해제를 확인하세요."); }
                         ui.separator();
-                        if self.group == Group::Curve {
+                        if replay || self.group == Group::Curve {
                             ui.collapsing("숫자 묶음 복사·검토", |ui| self.packet_ui(ui, ctx));
                         } else { self.packet_ui(ui, ctx); }
                         if self.group != Group::Curve { egui::Grid::new("precision-fields").show(ui,|ui| {
@@ -252,8 +278,12 @@ impl Precision {
                     });
                     if let Some(error)=&self.error {ui.add(egui::Label::new(egui::RichText::new(error).color(theme::ERROR)).truncate()).on_hover_text(error);}
                     ui.separator();
+                    if let Some(proof) = &self.replay {
+                        ui.label(proof.record.output_label());
+                        ui.checkbox(&mut self.reuse_output, "반영·저장 후 이 조건으로 출력 창 열기");
+                    }
                     ui.horizontal(|ui| {
-                        if theme::primary(ui,"반영",true).clicked() {action=Action::PrecisionApply;}
+                        if theme::primary(ui,"반영",self.result().is_ok()).clicked() {action=Action::PrecisionApply;}
                         if ui.button("닫기").clicked() {action=Action::PrecisionClose;}
                         if ui.button("재현 기록 저장…").clicked() {action=Action::Reproduction;}
                     });
@@ -263,8 +293,25 @@ impl Precision {
                     });
                     ui.weak("재현 기록은 반영을 마친 현재 보정만 기록합니다.");
                 });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        };
+        if replay {
+            egui::SidePanel::right("replay-review-panel")
+                .exact_width(420.0)
+                .resizable(false)
+                .show(ctx, &mut contents);
+        } else {
+            egui::Window::new("정밀 값")
+                .id(egui::Id::new("precision-dialog"))
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .default_width(510.0)
+                .resizable(false)
+                .collapsible(false)
+                .show(ctx, &mut contents);
+        }
+        if matches!(action, Action::None) && old != self.visible() {
+            action = Action::PrecisionPreview;
+        }
+        if !busy && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             action = Action::PrecisionClose;
         }
         action

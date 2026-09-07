@@ -71,6 +71,13 @@ impl State {
 
     /// 현재 사진과 기준 명세가 일치하는 임시 보기만 제공한다.
     pub fn visible(&self, id: Option<&PhotoId>, spec: EditSpec) -> EditSpec {
+        if let Some(edit) = self
+            .precision
+            .as_ref()
+            .filter(|e| Some(&e.id) == id && e.base == spec)
+        {
+            return edit.visible();
+        }
         self.draft
             .as_ref()
             .filter(|d| Some(&d.id) == id && d.base == spec)
@@ -214,6 +221,19 @@ fn append_values(text: &mut String, spec: &EditSpec) {
 impl App {
     /// GPU/히스토그램에만 임시 명세를 제공한다. 저장과 undo는 self.spec만 사용한다.
     pub(crate) fn display_spec(&self) -> EditSpec {
+        if let Some(proof) = self
+            .presets
+            .precision
+            .as_ref()
+            .and_then(|e| e.replay.as_ref())
+            && !self.current.as_ref().is_some_and(|p| {
+                p.id == proof.photo.id
+                    && p.path == proof.photo.path
+                    && p.revision == proof.photo.revision
+            })
+        {
+            return self.spec;
+        }
         self.presets
             .visible(self.current.as_ref().map(|p| &p.id), self.spec)
     }
@@ -222,6 +242,25 @@ impl App {
     pub(crate) fn cancel_preset(&mut self) {
         if self.presets.draft.take().is_some() {
             self.dirty = true;
+        }
+    }
+
+    /// 초안과 임시 화면을 함께 닫고 다음 렌더에서 확정 보정으로 복원한다.
+    pub(crate) fn close_precision(&mut self) {
+        if self.presets.precision.take().is_some() {
+            self.dirty = true;
+        }
+    }
+
+    /// 파일 검증·GPU 실패 중 임시 비교를 끄되 수정한 입력은 다시 검토할 수 있게 남긴다.
+    pub(crate) fn suspend_precision_preview(&mut self) -> bool {
+        if let Some(edit) = &mut self.presets.precision {
+            let active = edit.preview;
+            edit.preview = false;
+            self.dirty |= active;
+            active
+        } else {
+            false
         }
     }
 

@@ -184,12 +184,13 @@ fn capture_workspaces() {
             "precision",
             "curve",
             "replay",
+            "replay-before",
         ] {
             if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name != workspace) {
                 continue;
             }
             let candidate = photo_core::preset::BUILT_INS[3].apply(&spec, 65).unwrap();
-            let shown = if workspace.starts_with("preset") {
+            let shown = if workspace.starts_with("preset") || workspace == "replay" {
                 candidate
             } else {
                 spec
@@ -207,19 +208,33 @@ fn capture_workspaces() {
                 draft.choice = Some(3);
                 draft.strength = 65;
             }
-            if workspace == "precision" || workspace == "curve" || workspace == "replay" {
+            if workspace == "precision" || workspace == "curve" || workspace.starts_with("replay") {
                 preset_state.precision(photos[0].id.clone(), spec);
                 let edit = preset_state.precision.as_mut().unwrap();
                 edit.values = photo_core::preset::Field::all()
                     .map(|f| f.value(&candidate).unwrap().to_string())
                     .collect();
                 edit.changes_only = true;
-                if workspace == "replay" {
+                if workspace.starts_with("replay") {
+                    edit.preview = true;
+                    edit.before = workspace == "replay-before";
+                    edit.replay = Some(crate::replay::Proof {
+                        photo: photos[0].clone(),
+                        record: crate::replay::Record::new(
+                            &candidate,
+                            &gpu.summary(),
+                            &export::Options {
+                                format: export::Format::Png,
+                                long_edge: 320,
+                                ..Default::default()
+                            },
+                        ),
+                    });
                     edit.replay_note = Some(
                         "원본 SHA-256 일치 · 별도 카탈로그
 기록: NVIDIA GeForce GTX 1070 / Vulkan · Png / 품질 90 / 긴 변 320
 현재: NVIDIA GeForce GTX 1070 / Vulkan · Jpeg / 품질 90 / 긴 변 0
-출력 조건은 출력 창에서 직접 맞추세요."
+출력 조건 재사용을 선택하면 반영·저장 뒤 출력 창이 열립니다."
                             .into(),
                     );
                 }
@@ -288,7 +303,7 @@ fn capture_workspaces() {
                         ctx.data_mut(|d| {
                             d.insert_temp(
                                 egui::Id::new("preset-panel-open"),
-                                workspace.starts_with("preset"),
+                                workspace.starts_with("preset") || workspace.starts_with("replay"),
                             )
                         });
                         ui(
@@ -305,6 +320,7 @@ fn capture_workspaces() {
                             None,
                         );
                         preset_state.panel(ctx, 2, false);
+                        preset_state.precision_ui(ctx, false);
                         workflow::bar(
                             ctx,
                             "IMG_000.DNG",
@@ -339,7 +355,6 @@ fn capture_workspaces() {
                                 },
                             );
                         }
-                        preset_state.precision_ui(ctx, false);
                         if workspace == "export" {
                             theme::export_dialog(
                                 ctx,

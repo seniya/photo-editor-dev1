@@ -309,7 +309,7 @@ impl App {
             return;
         }
         self.cancel_preset();
-        self.presets.precision = None;
+        self.close_precision();
         self.view = view::ViewState::default();
         self.histogram_requested = None;
         self.histogram_generation = self.histogram_generation.wrapping_add(1);
@@ -358,6 +358,7 @@ impl App {
             return;
         }
         self.cancel_preset();
+        self.close_precision();
         if after == AfterSave::Close {
             let pending = self.pending_edit();
             if self.worker.is_none() && pending.is_none() {
@@ -408,6 +409,13 @@ impl App {
                 });
             }
             AfterSave::Close => self.close_ready = true,
+            AfterSave::ReplayOutput(output) => {
+                self.export_options = output.options(&self.export_options);
+                self.finish_save(AfterSave::Export);
+                self.info(
+                    "기록의 출력 조건을 가져왔습니다. 폴더와 파일명을 확인한 뒤 내보내세요.".into(),
+                );
+            }
             AfterSave::Export => {
                 self.invalidate_export_plan();
                 self.export_directory = None;
@@ -792,6 +800,7 @@ impl App {
             library::Event::Error { message, operation } => {
                 if operation == library::Operation::Fatal {
                     self.replay.abort();
+                    self.suspend_precision_preview();
                 }
                 if matches!(
                     operation,
@@ -1173,7 +1182,7 @@ impl App {
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
             let dialog_open = *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
-            ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some()));
+            ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             action = ui(
                 ui_ctx,
@@ -1192,6 +1201,8 @@ impl App {
                 let next = presets.panel(ui_ctx,grid.selected.len(),*busy || dialog_open);
                 if !matches!(next,Action::None) {action=next;}
             }
+            let next = presets.precision_ui(ui_ctx,*busy);
+            if !matches!(next,Action::None) {action=next;}
             if clipboard.is_some() || !grid.selected.is_empty() {
                 let next = workflow::bar(ui_ctx,clipboard_source,copy_groups,grid.selected.len(),clipboard.is_some(),!batch_undo.is_empty(),*busy || dialog_open);
                 if !matches!(next,Action::None) {action=next;}
@@ -1300,8 +1311,6 @@ impl App {
             }
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
-            let next = presets.precision_ui(ui_ctx,*busy);
-            if !matches!(next,Action::None) {action=next;}
             if matches!(action, Action::None) {
                 action = shortcuts::action(ui_ctx, *busy, dialog_open || presets.draft.is_some(), !grid.shown && photo.is_some());
             }
@@ -1374,13 +1383,14 @@ impl App {
             Action::ReplayCancel => self.cancel_replay(),
             Action::ReplayRead => self.browse_replay(),
             Action::ReplayExport => {
-                self.presets.precision = None;
+                self.close_precision();
                 self.save(AfterSave::ReplayExport);
             }
+            Action::PrecisionPreview => self.dirty = true,
             Action::PrecisionApply => self.apply_precision(),
-            Action::PrecisionClose => self.presets.precision = None,
+            Action::PrecisionClose => self.close_precision(),
             Action::Reproduction => {
-                self.presets.precision = None;
+                self.close_precision();
                 self.save(AfterSave::Reproduction);
             }
             Action::Support => self.support_open = true,
@@ -1776,7 +1786,7 @@ impl App {
             && let Err(e) = photo.render(ctx, pipeline, &visible)
         {
             // 실패한 임시 후보를 저장하지 않고 다음 프레임에 확정 편집으로 복귀한다.
-            self.dirty = self.presets.draft.take().is_some();
+            self.dirty = self.presets.draft.take().is_some() | self.suspend_precision_preview();
             self.fail(e);
             return;
         }
@@ -1818,7 +1828,6 @@ impl App {
             ctx,
             live,
             photo,
-            spec,
             view: image_view,
             status,
             status_is_error,
@@ -1855,9 +1864,10 @@ impl App {
         // 이미지를 먼저 그린다. 패널 오른쪽 영역에 비율을 유지해 맞춘다.
         let ppp = live.egui_ctx.pixels_per_point();
         let canvas = view::canvas(&live.egui_ctx).unwrap_or(egui::Rect::NOTHING);
-        if let Some(photo) = photo
+        if let Some((photo, spec)) = photo
             .as_ref()
             .filter(|_| !grid.shown && canvas.is_positive())
+            .and_then(|p| p.rendered_spec.as_ref().map(|spec| (p, spec)))
         {
             let (ow, oh) = photo.orientation.output_size(
                 photo.frame.metadata.active_area.width,
@@ -1987,6 +1997,7 @@ fn clear(ctx: &GpuContext, view: &wgpu::TextureView) {
 /// 저장 응답을 받은 뒤 진행할 화면 전환.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AfterSave {
+    ReplayOutput(replay::Output),
     ReplayExport,
     PresetBatch { choice: usize, strength: u8 },
     Reproduction,
@@ -2012,6 +2023,7 @@ enum Action {
     PresetCancel,
     PresetBatch,
     Precision,
+    PrecisionPreview,
     PrecisionApply,
     PrecisionClose,
     Reproduction,

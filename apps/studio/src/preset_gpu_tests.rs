@@ -40,6 +40,97 @@ fn stats(pixels: &library::Pixels) -> (usize, usize, u8) {
         })
 }
 
+/// 실제 창과 같은 성공 명세/방향/구도 blit을 오프스크린으로 읽어 전후 복원 픽셀을 대조한다.
+fn displayed_pixels(gpu: &GpuContext, blit: &BlitPipeline, photo: &OpenPhoto) -> Vec<u8> {
+    let spec = photo.rendered_spec.as_ref().unwrap();
+    let device = gpu.device();
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("replay display probe"),
+        size: wgpu::Extent3d {
+            width: 320,
+            height: 240,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target = texture.create_view(&Default::default());
+    let (ow, oh) = photo.orientation.output_size(
+        photo.frame.metadata.active_area.width,
+        photo.frame.metadata.active_area.height,
+    );
+    let dimensions = photo_core::geometry::Geometry::new(ow, oh, spec).output_size();
+    let rect = view::ViewState::default().rect(
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0)),
+        dimensions,
+        1.0,
+    );
+    blit.draw_edited(
+        gpu,
+        &photo.targets,
+        &target,
+        (320, 240),
+        &photo.plan.placements(),
+        (
+            (photo.plan.out_width(), photo.plan.out_height()),
+            (rect.left(), rect.top(), rect.width(), rect.height()),
+        ),
+        photo.orientation,
+        spec,
+        (0, 0, 320, 240),
+    )
+    .unwrap();
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("replay display readback"),
+        size: 320 * 240 * 4,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(1280),
+                rows_per_image: Some(240),
+            },
+        },
+        wgpu::Extent3d {
+            width: 320,
+            height: 240,
+            depth_or_array_layers: 1,
+        },
+    );
+    gpu.queue().submit(Some(encoder.finish()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            tx.send(result).unwrap();
+        });
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .unwrap();
+    rx.recv().unwrap().unwrap();
+    let pixels = buffer.slice(..).get_mapped_range().to_vec();
+    buffer.unmap();
+    pixels
+}
+
 /// 보유 14 RAW의 13 성공/HE 거부, 6개 정의의 수동·XMP 픽셀 동일성 및 전환 비용을 기록한다.
 #[test]
 #[ignore = "실제 전체 RAW 사전 설정 비교: PHOTO_PRESET_ARTIFACTS 폴더를 지정해 실행"]
@@ -151,6 +242,49 @@ fn real_corpus_manual_replay_and_repeat_probe() {
             )
             .unwrap()
             .unwrap();
+            // 원본 검증 결과로 만든 초안의 전후/잘못된 입력/닫기를 실제 RAW 픽셀과 대조한다.
+            let compare_start = std::time::Instant::now();
+            let mut state = presets::State::default();
+            state.precision(second.id.clone(), second.spec);
+            let edit = state.precision.as_mut().unwrap();
+            edit.values = Field::all()
+                .map(|f| f.value(&spec).unwrap().to_string())
+                .collect();
+            edit.curve = crate::curve_editor::CurveEditor::new(spec.camera_look());
+            edit.replay = Some(crate::replay::Proof {
+                photo: second.clone(),
+                record: record.clone(),
+            });
+            edit.preview = true;
+            for before in [false, true, false] {
+                state.precision.as_mut().unwrap().before = before;
+                let shown = state.visible(Some(&second.id), second.spec);
+                let expected = if before { second.spec } else { spec };
+                assert_eq!(shown, expected);
+                let actual = render::preview(&gpu, &pipeline, &frame, &shown, 256).unwrap();
+                let reference = render::preview(&gpu, &pipeline, &frame, &expected, 256).unwrap();
+                assert_eq!(
+                    (actual.width, actual.height, actual.rgba),
+                    (reference.width, reference.height, reference.rgba)
+                );
+            }
+            state.precision.as_mut().unwrap().values[0] = "invalid".into();
+            assert_eq!(state.visible(Some(&second.id), second.spec), second.spec);
+            state.precision = None;
+            assert_eq!(state.visible(Some(&second.id), second.spec), second.spec);
+            let imported_options = record
+                .output_options(&export::Options {
+                    suffix: "_owner".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(imported_options.format, options.format);
+            assert_eq!(imported_options.long_edge, options.long_edge);
+            assert_eq!(imported_options.suffix, "_owner");
+            println!(
+                "comparison={name} phase={phase} preview_roundtrip_ms={:.3}",
+                compare_start.elapsed().as_secs_f64() * 1000.0
+            );
             let record = crate::replay::run(
                 &mut second_catalog,
                 job(&second, crate::replay::Task::Verify(record)),
@@ -183,7 +317,11 @@ fn real_corpus_manual_replay_and_repeat_probe() {
                     export::write(
                         &directory.join(format!("structured-{phase}-{label}.png")),
                         image,
-                        &options,
+                        if label == "imported" {
+                            &imported_options
+                        } else {
+                            &options
+                        },
                         &stop,
                     )
                     .unwrap();
@@ -331,6 +469,7 @@ fn real_corpus_manual_replay_and_repeat_probe() {
             for i in 0..120 {
                 let spec = BUILT_INS[i % 6].apply(&base, (i % 101) as u8).unwrap();
                 photo.render(&gpu, &pipeline, &spec).unwrap();
+                assert_eq!(photo.rendered_spec, Some(spec));
                 times.push(photo.last_render_ms);
                 assert_eq!(photo.plan.tiles().len(), tiles);
             }
@@ -351,7 +490,7 @@ fn real_corpus_manual_replay_and_repeat_probe() {
             app.current = Some(current.clone());
             app.spec = base;
             app.photo = Some(photo);
-            app.presets.open(current.id, base);
+            app.presets.open(current.id.clone(), base);
             app.presets.draft.as_mut().unwrap().choice = Some(0);
             let stale = app.display_spec();
             app.presets.draft.as_mut().unwrap().choice = Some(3);
@@ -383,6 +522,65 @@ fn real_corpus_manual_replay_and_repeat_probe() {
                 generation: app.histogram_generation,
             });
             assert_eq!(app.display_spec(), base);
+            let blit = BlitPipeline::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
+            app.photo
+                .as_mut()
+                .unwrap()
+                .render(&gpu, &pipeline, &base)
+                .unwrap();
+            let before_pixels = displayed_pixels(&gpu, &blit, app.photo.as_ref().unwrap());
+            app.presets.precision(current.id.clone(), base);
+            let edit = app.presets.precision.as_mut().unwrap();
+            edit.replay = Some(replay::Proof {
+                photo: current.clone(),
+                record: replay::Record::new(&base, &gpu.summary(), &Default::default()),
+            });
+            edit.preview = true;
+            edit.curve = crate::curve_editor::CurveEditor::new(curve_spec.camera_look());
+            let mut crop = base;
+            crop.set_adjustments([0.0, 0.0, 0.12, 0.08, 0.85, 0.92, 7.5]);
+            edit.values = Field::all()
+                .map(|f| f.value(&crop).unwrap().to_string())
+                .collect();
+            let mut compare_times = Vec::new();
+            for i in 0..120 {
+                let edit = app.presets.precision.as_mut().unwrap();
+                edit.before = i % 2 == 0;
+                edit.values[0] = ((i % 10) as f32 / 10.0).to_string();
+                let shown = app.display_spec();
+                app.photo
+                    .as_mut()
+                    .unwrap()
+                    .render(&gpu, &pipeline, &shown)
+                    .unwrap();
+                let photo = app.photo.as_ref().unwrap();
+                assert_eq!(photo.rendered_spec, Some(shown));
+                assert_eq!(photo.plan.tiles().len(), tiles);
+                compare_times.push(photo.last_render_ms);
+                if i == 0 {
+                    assert_eq!(displayed_pixels(&gpu, &blit, photo), before_pixels);
+                }
+                if i == 119 {
+                    assert_ne!(displayed_pixels(&gpu, &blit, photo), before_pixels);
+                }
+            }
+            app.handle(Action::PrecisionClose);
+            let restored = app.display_spec();
+            assert_eq!(restored, base);
+            app.photo
+                .as_mut()
+                .unwrap()
+                .render(&gpu, &pipeline, &restored)
+                .unwrap();
+            assert_eq!(
+                displayed_pixels(&gpu, &blit, app.photo.as_ref().unwrap()),
+                before_pixels
+            );
+            compare_times.sort_by(f64::total_cmp);
+            println!(
+                "replay_repeat=120 reused_targets_tiles={tiles} preview_gpu_p95_ms={:.3} display_restore=equal",
+                compare_times[113]
+            );
             let spec = BUILT_INS[2].apply(&base, 33).unwrap();
             let options = export::Options {
                 format: export::Format::Png,
