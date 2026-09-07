@@ -3,6 +3,9 @@
 2026-09-07 · [로드맵 17](../roadmaps/roadmap_17.md) · [Linux 검증](../validation/user-preset-repeat.md).
 Windows 오너 테스트는 재개 대기다. 지금 추가 실행을 요청하지 않는다.
 
+로드맵 18부터 사전 설정의 ‘선택 N장에 적용’은 **적용 전 검토**를 연다. 대상·숫자를 확인한 뒤
+‘검토한 사진에 적용’으로 확정한다. [일괄 검토·결과 안내](batch-preset-review.md)를 참고한다.
+
 ## 실행 (Windows / PowerShell)
 
 기존 [빌드 환경](run-studio.md)과 시험용 RAW·카탈로그 복사본을 사용한다.

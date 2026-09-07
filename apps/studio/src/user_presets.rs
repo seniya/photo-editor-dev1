@@ -138,6 +138,11 @@ pub struct Store {
     writable: bool,
 }
 impl Store {
+    /// worker가 이미 읽어 둔 정의와 검토 스냅숏이 일치하는지 저장 직전에 검사한다.
+    pub fn contains(&self, definition: &Definition) -> bool {
+        self.state.definitions.contains(definition)
+    }
+
     /// 카탈로그마다 독립된 파일을 열고 실패한 원문은 쓰기 금지로 보존한다.
     pub fn open(catalog: &Path) -> (Self, Result<Collection, String>) {
         let catalog = fs::canonicalize(catalog).unwrap_or_else(|_| catalog.to_path_buf());
@@ -286,7 +291,6 @@ pub struct Browser {
     pub open: bool,
     pub delete: Option<u64>,
     pub error: Option<String>,
-    pub pending_batch: Option<(Definition, u8)>,
 }
 impl Browser {
     /// 저장 대상은 패널을 연 시점의 확정 보정이며 목록은 worker 성공 후에만 바꾼다.

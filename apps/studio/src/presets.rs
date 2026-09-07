@@ -374,63 +374,6 @@ impl App {
         }
     }
 
-    /// 각 대상의 저장된 기준에서 같은 정의/강도를 계산하고 고정 스냅숏으로 큐에 넣는다.
-    pub(crate) fn preset_batch(&mut self, choice: usize, strength: u8) {
-        let Some(preset) = BUILT_INS.get(choice) else {
-            return;
-        };
-        if self.queue_preset_batch(|base| preset.apply(base, strength).map_err(String::from)) {
-            self.presets.pending_batch = Some((choice, strength));
-        }
-    }
-
-    /// 현재 페이지의 각 사진 기준과 revision을 고정해 기본/사용자 정의에 같은 저장 계약을 쓴다.
-    fn queue_preset_batch(
-        &mut self,
-        apply: impl Fn(&EditSpec) -> Result<EditSpec, String>,
-    ) -> bool {
-        let saves = self
-            .grid
-            .photos
-            .iter()
-            .filter(|p| self.grid.selected.contains(&p.id))
-            .map(|photo| {
-                apply(&photo.spec).map(|spec| library::Save {
-                    photo: photo.clone(),
-                    spec,
-                    selection: photo.selection.clone(),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>();
-        match saves {
-            Ok(saves) if !saves.is_empty() => {
-                if self.request(library::Command::Batch {
-                    saves,
-                    undoing: false,
-                }) {
-                    self.busy = true;
-                    return true;
-                }
-            }
-            Err(error) => self.fail(error),
-            _ => self.info("현재 페이지에서 대상 사진을 체크하세요.".into()),
-        }
-        false
-    }
-
-    /// 저장 전 캡처한 사용자 정의를 각 대상의 정본에 적용한다.
-    pub(crate) fn user_preset_batch(&mut self) {
-        if let Some((definition, strength)) = self.presets.users.pending_batch.take() {
-            if !self.presets.users.definitions.contains(&definition) {
-                self.fail("사용자 정의가 바뀌었습니다. 다시 선택하세요.".into());
-                return;
-            }
-            if self.queue_preset_batch(|base| definition.apply(base, strength)) {
-                self.presets.users.active_batch = Some((definition, strength));
-            }
-        }
-    }
-
     /// 저장을 마친 정본과 재현 기록 스냅숏을 worker로 보내 새 파일에만 공개한다.
     pub(crate) fn save_reproduction(&mut self) {
         let Some(photo) = self.current.clone() else {
@@ -599,13 +542,15 @@ mod tests {
         app.grid.selected = app.grid.photos.iter().map(|p| p.id.clone()).collect();
         let mut changed = second.spec;
         changed.set_exposure_ev(-0.5);
-        catalog
-            .save(&second.id, second.revision, &changed, &second.selection)
-            .unwrap();
         let base = app.spec;
         app.handle(Action::Presets);
         app.presets.draft.as_mut().unwrap().user = Some(app.presets.users.definitions[0].clone());
         app.handle(Action::PresetBatch);
+        wait(&mut app);
+        catalog
+            .save(&second.id, second.revision, &changed, &second.selection)
+            .unwrap();
+        app.handle(Action::BatchConfirm);
         wait(&mut app);
         assert!(app.status_is_error, "partial conflict must be reported");
         assert_eq!(app.spec, target);
@@ -859,7 +804,7 @@ mod tests {
         }
     }
 
-    /// 일괄 적용은 현재 미저장 기준을 먼저 저장하고 각 사진의 제외 필드/선별을 유지한다.
+    /// 일괄 적용은 검토한 미저장 기준을 명시적 확정 때 저장하고 각 사진의 제외 필드/선별을 유지한다.
     #[test]
     fn batch_preserves_each_base_and_undo_respects_revision() {
         let (dir, db, mut app) = fixture();
@@ -894,6 +839,8 @@ mod tests {
         app.handle(Action::Presets);
         choose(&mut app, 3, 50);
         app.handle(Action::PresetBatch);
+        wait(&mut app);
+        app.handle(Action::BatchConfirm);
         wait(&mut app);
         assert!(!app.status_is_error, "{}", app.status);
         assert_eq!(app.presets.preferences.recent[0].strength, 50);
@@ -1194,7 +1141,10 @@ mod tests {
         app.presets.pending_batch = Some((2, 37));
         app.receive(library::Event::Batch {
             photos: vec![],
-            failed: vec!["conflict".into()],
+            failed: vec![crate::batch_review::Failure {
+                photo: app.current.clone().unwrap(),
+                error: "conflict".into(),
+            }],
             undo: vec![],
         });
         assert!(app.presets.preferences.recent.is_empty());
@@ -1256,7 +1206,10 @@ mod tests {
         app.presets.users.active_batch = Some((d.clone(), 37));
         app.receive(library::Event::Batch {
             photos: vec![],
-            failed: vec!["conflict".into()],
+            failed: vec![crate::batch_review::Failure {
+                photo: app.current.clone().unwrap(),
+                error: "conflict".into(),
+            }],
             undo: vec![],
         });
         assert!(app.presets.users.preferences.recent.is_empty());
@@ -1272,17 +1225,6 @@ mod tests {
             undo: vec![],
         });
         assert!(app.presets.users.preferences.recent.is_empty());
-        app.presets.users.pending_batch = Some((d.clone(), 37));
-        app.user_preset_batch();
-        assert!(app.status_is_error);
-        assert!(app.presets.users.active_batch.is_none());
-        app.presets.users.definitions = vec![d.clone()];
-        app.presets.users.pending_batch = Some((d, 37));
-        app.user_preset_batch();
-        assert!(
-            app.presets.users.active_batch.is_none(),
-            "empty selection must not record"
-        );
     }
 
     /// 64개 목록에서도 검색/빈 결과/해제와 최근 강도 선택·별표가 실제 포인터로 작동한다.

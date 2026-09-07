@@ -29,6 +29,7 @@
 
 #[cfg(test)]
 mod background_tests;
+mod batch_review;
 #[cfg(test)]
 mod batch_tests;
 mod curve_editor;
@@ -191,6 +192,7 @@ struct App {
     presets: presets::State,
     replay: replay::State,
     batch_undo: Vec<library::Save>,
+    batch_review: batch_review::State,
     view: view::ViewState,
     histogram_pending: bool,
     histogram_generation: u64,
@@ -257,6 +259,7 @@ impl App {
             presets: Default::default(),
             replay: Default::default(),
             batch_undo: Vec::new(),
+            batch_review: Default::default(),
             view: view::ViewState::default(),
             histogram_pending: false,
             histogram_generation: 0,
@@ -398,8 +401,6 @@ impl App {
     fn finish_save(&mut self, after: AfterSave) {
         match after {
             AfterSave::None | AfterSave::Opening => {}
-            AfterSave::PresetBatch { choice, strength } => self.preset_batch(choice, strength),
-            AfterSave::UserPresetBatch => self.user_preset_batch(),
             AfterSave::Reproduction => self.save_reproduction(),
             AfterSave::ReplayExport => self.export_replay(),
             AfterSave::PasteBatch => self.paste_batch(),
@@ -544,6 +545,9 @@ impl App {
                         .push_str(&format!("\n{}: {error}", item.destination.display()));
                 }
             }
+            library::Event::BatchReview { generation, result } => {
+                self.receive_batch_review(generation, result)
+            }
             library::Event::Batch {
                 photos,
                 failed,
@@ -551,6 +555,7 @@ impl App {
             } => {
                 self.busy = false;
                 self.batch_undo = undo;
+                self.batch_review.completed(&photos, &failed);
                 if let Some((choice, strength)) = self.presets.pending_batch.take()
                     && !photos.is_empty()
                 {
@@ -580,7 +585,11 @@ impl App {
                         "{}사진 완료 · {}사진 실패: {}",
                         photos.len(),
                         failed.len(),
-                        failed.join("; ")
+                        failed
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join("; ")
                     ));
                 }
             }
@@ -625,6 +634,7 @@ impl App {
                 self.history = Default::default();
                 self.presets = Default::default();
                 self.batch_undo.clear();
+                self.batch_review = Default::default();
                 self.histogram_requested = None;
                 self.histogram_generation = self.histogram_generation.wrapping_add(1);
                 self.busy = false;
@@ -876,8 +886,28 @@ impl App {
                     library::Operation::Edit | library::Operation::Fatal
                 ) {
                     self.presets.pending_batch = None;
-                    self.presets.users.pending_batch = None;
                     self.presets.users.active_batch = None;
+                    if let Some(active) = self.batch_review.active.take() {
+                        let failed = active
+                            .saves
+                            .iter()
+                            .map(|save| batch_review::Failure {
+                                photo: save.photo.clone(),
+                                error: message.clone(),
+                            })
+                            .collect();
+                        self.batch_review.report = Some(batch_review::Report {
+                            source: Some(active.source),
+                            photos: vec![],
+                            failed,
+                        });
+                    }
+                    if self.batch_review.modal() {
+                        self.batch_review.shown = true;
+                        self.batch_review.pending = false;
+                        self.batch_review.undoing = false;
+                        self.batch_review.error = Some(message.clone());
+                    }
                     self.busy = false;
                     self.after_save = AfterSave::None;
                     self.resume_state = None;
@@ -1005,7 +1035,7 @@ impl ApplicationHandler for App {
                     live.window.request_redraw();
                 }
             }
-            WindowEvent::DroppedFile(path) => {
+            WindowEvent::DroppedFile(path) if !self.batch_review.modal() => {
                 self.path_input = path.to_string_lossy().into_owned();
                 let w = self.image_target_width();
                 self.open(path, w);
@@ -1232,6 +1262,7 @@ impl App {
             clipboard,
             clipboard_source,
             batch_undo,
+            batch_review,
             copy_groups,
             presets,
             replay,
@@ -1246,7 +1277,7 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            let dialog_open = *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = batch_review.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             action = ui(
@@ -1374,6 +1405,8 @@ impl App {
                         ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
                     });
             }
+            let next = batch_review.ui(ui_ctx, *busy, !batch_undo.is_empty());
+            if !matches!(next,Action::None) {action=next;}
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
             if matches!(action, Action::None) {
@@ -1396,11 +1429,33 @@ impl App {
                 Action::None
                     | Action::Support
                     | Action::SaveDiagnostics
+                    | Action::BatchClose
                     | Action::ReplayCancel
                     | Action::ExportCancel
                     | Action::CancelImport
                     | Action::Page(_)
                     | Action::Search(_)
+            )
+        {
+            return;
+        }
+        if self.batch_review.modal()
+            && matches!(action, Action::UndoBatch | Action::BatchUndo)
+            && (self.batch_review.review.is_some()
+                || self.batch_review.pending
+                || self.batch_review.active.is_some())
+        {
+            return;
+        }
+        if self.batch_review.modal()
+            && !matches!(
+                action,
+                Action::None
+                    | Action::BatchConfirm
+                    | Action::BatchClose
+                    | Action::BatchRecheck
+                    | Action::BatchUndo
+                    | Action::UndoBatch
             )
         {
             return;
@@ -1475,23 +1530,23 @@ impl App {
                 }
             }
             Action::PresetCancel => self.cancel_preset(),
-            Action::PresetBatch => {
-                if let Some(draft) = &self.presets.draft
-                    && let Some(definition) = &draft.user
-                {
-                    self.presets.users.pending_batch = Some((definition.clone(), draft.strength));
-                    self.cancel_preset();
-                    self.save(AfterSave::UserPresetBatch);
-                    return;
+            Action::PresetBatch => self.begin_batch_review(),
+            Action::BatchConfirm => self.confirm_batch_review(),
+            Action::BatchRecheck => self.recheck_batch(),
+            Action::BatchClose => {
+                if self.batch_review.active.is_none() && !self.batch_review.undoing {
+                    if self.batch_review.pending {
+                        self.busy = false;
+                    }
+                    self.batch_review.cancel();
                 }
-                let selected = self
-                    .presets
-                    .draft
-                    .as_ref()
-                    .and_then(|d| d.choice.map(|choice| (choice, d.strength)));
-                self.cancel_preset();
-                if let Some((choice, strength)) = selected {
-                    self.save(AfterSave::PresetBatch { choice, strength });
+            }
+            Action::BatchUndo => {
+                self.batch_review.shown = false;
+                self.batch_review.undoing = true;
+                self.save(AfterSave::UndoBatch);
+                if !self.busy {
+                    self.batch_review.undoing = false;
                 }
             }
             Action::Precision => {
@@ -1724,7 +1779,16 @@ impl App {
                 }
             }
             Action::PasteBatch => self.save(AfterSave::PasteBatch),
-            Action::UndoBatch => self.save(AfterSave::UndoBatch),
+            Action::UndoBatch => {
+                if self.batch_review.shown {
+                    self.batch_review.undoing = true;
+                    self.batch_review.shown = false;
+                }
+                self.save(AfterSave::UndoBatch);
+                if !self.busy {
+                    self.batch_review.undoing = false;
+                }
+            }
             Action::Fit => self.view = view::ViewState::default(),
             Action::Native => {
                 self.view = view::ViewState {
@@ -2119,8 +2183,6 @@ fn clear(ctx: &GpuContext, view: &wgpu::TextureView) {
 enum AfterSave {
     ReplayOutput(replay::Output),
     ReplayExport,
-    PresetBatch { choice: usize, strength: u8 },
-    UserPresetBatch,
     Reproduction,
     PasteBatch,
     UndoBatch,
@@ -2148,6 +2210,10 @@ enum Action {
     PresetApply,
     PresetCancel,
     PresetBatch,
+    BatchConfirm,
+    BatchClose,
+    BatchRecheck,
+    BatchUndo,
     Precision,
     PrecisionPreview,
     PrecisionApply,

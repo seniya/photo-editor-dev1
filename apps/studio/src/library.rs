@@ -42,6 +42,8 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    ReviewBatch(super::batch_review::Job),
+    ReviewedBatch(super::batch_review::Review),
     PresetTransfer(super::preset_transfer::Task),
     UserPresets(super::user_presets::Change),
     Replay(Box<super::replay::Job>),
@@ -113,6 +115,10 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    BatchReview {
+        generation: u64,
+        result: Result<super::batch_review::Review, String>,
+    },
     PresetTransfer(Result<super::preset_transfer::Outcome, String>),
     UserPresets {
         requested: bool,
@@ -136,7 +142,7 @@ pub enum Event {
     },
     Batch {
         photos: Vec<Photo>,
-        failed: Vec<String>,
+        failed: Vec<super::batch_review::Failure>,
         undo: Vec<Save>,
     },
     Histogram {
@@ -564,6 +570,47 @@ fn run(
                         });
                     }
                     Ok(())
+                }
+                Command::ReviewBatch(job) => {
+                    let generation = job.generation;
+                    let result = super::batch_review::prepare(&catalog, job);
+                    output.send(Event::BatchReview { generation, result });
+                    Ok(())
+                }
+                Command::ReviewedBatch(review) if review.saves.len() > 100 => {
+                    Err("한 번에 최대 100사진만 적용할 수 있습니다.".into())
+                }
+                Command::ReviewedBatch(review) => {
+                    let valid = match &review.source {
+                        super::batch_review::Source::User { definition, .. } => {
+                            user_store.contains(definition)
+                        }
+                        _ => true,
+                    };
+                    let (photos, failed, undo) = if valid {
+                        batch_save(&mut catalog, review.saves, false)
+                    } else {
+                        (
+                            vec![],
+                            review
+                                .saves
+                                .into_iter()
+                                .map(|s| super::batch_review::Failure {
+                                    photo: s.photo,
+                                    error: "사용자 정의가 바뀌었습니다. 목록에서 다시 선택하세요."
+                                        .into(),
+                                })
+                                .collect(),
+                            vec![],
+                        )
+                    };
+                    resume_sync = true;
+                    output.send(Event::Batch {
+                        photos,
+                        failed,
+                        undo,
+                    });
+                    publish_page(&catalog, offset, &filter, output)
                 }
                 Command::Batch { saves, undoing } => {
                     if saves.len() > 100 {
@@ -1620,7 +1667,7 @@ pub(crate) fn batch_save(
     catalog: &mut Catalog,
     saves: Vec<Save>,
     undoing: bool,
-) -> (Vec<Photo>, Vec<String>, Vec<Save>) {
+) -> (Vec<Photo>, Vec<super::batch_review::Failure>, Vec<Save>) {
     let mut photos = Vec::new();
     let mut failed = Vec::new();
     let mut undo = Vec::new();
@@ -1637,7 +1684,10 @@ pub(crate) fn batch_save(
                 }
                 photos.push(photo);
             }
-            Err(error) => failed.push(format!("{}: {error}", before.path.display())),
+            Err(error) => failed.push(super::batch_review::Failure {
+                photo: before,
+                error,
+            }),
         }
     }
     (photos, failed, undo)

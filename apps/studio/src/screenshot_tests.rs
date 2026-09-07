@@ -187,6 +187,9 @@ fn capture_workspaces() {
             "preset-user",
             "preset-user-recent",
             "preset-user-empty",
+            "batch-review",
+            "batch-user-review",
+            "batch-result",
             "preset-transfer",
             "preset-transfer-import",
             "precision",
@@ -211,6 +214,43 @@ fn capture_workspaces() {
                 spec
             };
             let pixels = render::preview(&gpu, &pipeline, &frame, &shown, 1600).unwrap();
+            let mut batch_state = crate::batch_review::State::default();
+            if workspace.starts_with("batch") {
+                let source = if workspace == "batch-user-review" {
+                    crate::batch_review::Source::User {
+                        definition: crate::user_presets::Definition::capture(
+                            "나의 촬영 색감".into(),
+                            [true; 3],
+                            &candidate,
+                        ),
+                        strength: 37,
+                    }
+                } else {
+                    crate::batch_review::Source::BuiltIn {
+                        index: 3,
+                        strength: 37,
+                    }
+                };
+                let saves: Vec<_> = photos
+                    .iter()
+                    .take(2)
+                    .map(|photo| crate::library::Save {
+                        photo: photo.clone(),
+                        spec: source.apply(&photo.spec).unwrap(),
+                        selection: photo.selection.clone(),
+                    })
+                    .collect();
+                batch_state.shown = true;
+                if workspace == "batch-result" {
+                    batch_state.report=Some(crate::batch_review::Report {source:Some(source),photos:vec![photos[0].clone()],failed:vec![crate::batch_review::Failure {photo:photos[1].clone(),error:"검토 뒤 다른 저장이 있어 적용하지 않았습니다. 최신 기준으로 다시 검토하세요.".into()}]});
+                } else {
+                    batch_state.review = Some(crate::batch_review::Review {
+                        source,
+                        saves,
+                        includes_unsaved: workspace == "batch-user-review",
+                    });
+                }
+            }
             let mut preset_state = presets::State::default();
             if workspace.starts_with("preset") {
                 preset_state.open(photos[0].id.clone(), spec);
@@ -427,6 +467,7 @@ fn capture_workspaces() {
                                 },
                             );
                         }
+                        batch_state.ui(ctx, false, true);
                         if workspace == "export" {
                             theme::export_dialog(
                                 ctx,
