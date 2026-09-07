@@ -59,4 +59,4 @@ New-Item -ItemType Directory -Force (Split-Path $env:PHOTO_CATALOG_PATH) | Out-N
 
 실행 커밋·Windows/DPI/GPU·기대/실제·예외를 [오너 #26](../OWNER-ACTIONS.md#26-로드맵-18-windows-일괄-사전-설정-검토결과)에
 남긴다. Linux 검증은 Windows 실기/색/카메라/출시 판정을 대체하지 않는다.
-보정 복사의 ‘선택에 적용’은 기존 흐름이며 이번 사전 설정 검토와 구분한다.
+보정 복사의 ‘선택에 적용’도 [로드맵 19 안내](batch-copy-review.md)의 검토/확정 흐름을 사용한다.

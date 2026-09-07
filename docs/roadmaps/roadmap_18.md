@@ -30,4 +30,4 @@
 18-D/E 기본 workspace 435개·LibRaw 499개, 두 clippy/fmt/wasm/release와 실제 RAW DB/XMP/GPU·
 100개 긴 목록의 포인터·12개 화면을 확인했다. [검증](../validation/batch-preset-review.md),
 [Windows 재개 절차](../guides/batch-preset-review.md). 보정 복사의 적용 전 검토와 닫은 결과 재열기는
-[로드맵 19](roadmap_19.md)의 다음 계획이며 현재 미착수다.
+[로드맵 19](roadmap_19.md)에서 후속 개발·Linux 검증을 완료했다.
