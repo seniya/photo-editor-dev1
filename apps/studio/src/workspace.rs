@@ -128,6 +128,30 @@ impl State {
     }
 }
 
+/// 현재 UI 상태를 지정한 카탈로그에 결합한 이동 묶음용 JSON으로 만든다.
+pub fn portable_bytes(state: &State, catalog: &Path) -> Result<Vec<u8>, String> {
+    let mut state = state.clone();
+    state.version = 3;
+    state.catalog = fs::canonicalize(catalog).unwrap_or_else(|_| catalog.to_path_buf());
+    state.validate()?;
+    let bytes = serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("작업 공간 설정이 64KiB를 넘습니다.".into());
+    }
+    Ok(bytes)
+}
+
+/// 이동 묶음의 v1~v3 작업 공간을 검증하고 새 카탈로그 경로로 재결합한다.
+pub fn restore_portable(bytes: &[u8], catalog: &Path) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("작업 공간 설정이 64KiB를 넘습니다.".into());
+    }
+    let mut state: State = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    state.validate()?;
+    state.catalog = catalog.to_path_buf();
+    serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())
+}
+
 pub struct Store {
     catalog: PathBuf,
     path: PathBuf,

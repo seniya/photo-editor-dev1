@@ -375,6 +375,19 @@ pub struct Store {
     writable: bool,
 }
 impl Store {
+    /// worker가 직렬화한 현재 이력 정본을 이동 묶음용 JSON으로 반환한다.
+    pub fn portable_bytes(&self) -> Result<Vec<u8>, String> {
+        if !self.writable {
+            return Err("읽지 못한 일괄 이력 원문은 묶음에 넣지 않았습니다.".into());
+        }
+        self.state.validate()?;
+        let bytes = serde_json::to_vec_pretty(&self.state).map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("일괄 이력 원문이 1MiB를 넘습니다.".into());
+        }
+        Ok(bytes)
+    }
+
     /// 카탈로그 옆 이력을 열며 손상·미래 버전은 원문 보존을 위해 쓰기 금지한다.
     pub fn open(catalog: &Path) -> (Self, Result<Collection, String>) {
         let path = catalog.with_file_name(format!(
@@ -542,6 +555,16 @@ impl Store {
         drop(lock);
         let _ = fs::remove_file(path);
     }
+}
+
+/// 이동 묶음의 일괄 이력을 검증하고 현재 형식의 JSON으로 정규화한다.
+pub fn restore_portable(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("일괄 이력 원문이 1MiB를 넘습니다.".into());
+    }
+    let state: Collection = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    state.validate()?;
+    serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug)]

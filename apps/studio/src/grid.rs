@@ -177,6 +177,8 @@ impl Grid {
                                 ("원본 연결 확인", Action::VerifySources),
                                 ("카탈로그 백업…", Action::Backup),
                                 ("백업 복원…", Action::Restore),
+                                ("작업 묶음 백업…", Action::BundleBackupOpen),
+                                ("작업 묶음 복원…", Action::BundleRestoreOpen),
                                 ("전체 썸네일 준비", Action::Prepare),
                             ] {
                                 if ui.add_enabled(idle, egui::Button::new(label)).clicked() {

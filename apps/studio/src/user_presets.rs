@@ -138,6 +138,19 @@ pub struct Store {
     writable: bool,
 }
 impl Store {
+    /// worker가 직렬화한 현재 정의 정본을 이동 묶음용 JSON으로 반환한다.
+    pub fn portable_bytes(&self) -> Result<Vec<u8>, String> {
+        if !self.writable {
+            return Err("읽지 못한 사용자 사전 설정 원문은 묶음에 넣지 않았습니다.".into());
+        }
+        self.state.validate()?;
+        let bytes = serde_json::to_vec_pretty(&self.state).map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("사전 설정 파일이 64KiB를 넘습니다.".into());
+        }
+        Ok(bytes)
+    }
+
     /// worker가 이미 읽어 둔 정의와 검토 스냅숏이 일치하는지 저장 직전에 검사한다.
     pub fn contains(&self, definition: &Definition) -> bool {
         self.state.definitions.contains(definition)
@@ -277,6 +290,17 @@ impl Store {
         let _ = fs::remove_file(lock_path);
         result
     }
+}
+
+/// 이동 묶음의 정의를 검증하고 내부 카탈로그 결합을 새 DB로 바꾼다.
+pub fn restore_portable(bytes: &[u8], catalog: &Path) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("사전 설정 파일이 64KiB를 넘습니다.".into());
+    }
+    let mut state: Collection = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    state.validate()?;
+    state.catalog = catalog.to_path_buf();
+    serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())
 }
 
 #[derive(Default)]

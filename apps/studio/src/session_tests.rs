@@ -592,6 +592,67 @@ fn selected_export_saves_current_before_snapshot() {
     wait_for_edit(&mut app);
 }
 
+/// 작업 묶음은 미저장 편집을 먼저 커밋하고 그 revision과 현재 workspace를 함께 고정한다.
+#[test]
+fn bundle_backup_waits_for_edit_and_restores_through_worker() {
+    let (dir, db, mut app) = fixture();
+    app.catalog_path = Some(db.clone());
+    app.workspace_enabled = true;
+    app.spec.set_exposure_ev(1.5);
+    app.grid.shown = false;
+    app.export_options.long_edge = 2048;
+    let photo_id = app.current.as_ref().unwrap().id.clone();
+    let package = dir.path().join("작업.pewb");
+    app.pending_bundle = Some((package.clone(), catalog_bundle::Selection::default()));
+    app.save(AfterSave::BundleBackup);
+    wait_for_edit(&mut app);
+    assert!(package.is_file(), "편집 커밋 뒤 묶음이 공개되어야 함");
+    assert!(app.pending_edit().is_none());
+    assert_eq!(
+        Catalog::open(&db)
+            .unwrap()
+            .load(&photo_id)
+            .unwrap()
+            .spec
+            .exposure_ev(),
+        1.5
+    );
+
+    let destination = dir.path().join("복원 작업");
+    app.catalog_bundle.begin_inspect();
+    app.busy = true;
+    app.worker
+        .as_ref()
+        .unwrap()
+        .request(library::Command::BundleRestore {
+            source: package,
+            destination: destination.clone(),
+            selection: catalog_bundle::Selection::default(),
+        })
+        .unwrap();
+    wait_for_edit(&mut app);
+    let restored = destination.join("catalog.sqlite");
+    assert_eq!(app.catalog_path.as_deref(), Some(restored.as_path()));
+    assert_eq!(
+        Catalog::open(&restored)
+            .unwrap()
+            .load(&photo_id)
+            .unwrap()
+            .spec
+            .exposure_ev(),
+        1.5
+    );
+    assert_eq!(
+        workspace::Store::open(&restored)
+            .1
+            .unwrap()
+            .unwrap()
+            .export
+            .long_edge,
+        2048
+    );
+}
+
 /// 세션 초기 로드와 DB 복원 이벤트 순서가 각각의 카탈로그 정의를 정확히 표시한다.
 #[test]
 fn user_definitions_follow_session_and_restored_catalog() {

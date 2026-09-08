@@ -33,6 +33,7 @@ mod batch_history;
 mod batch_review;
 #[cfg(test)]
 mod batch_tests;
+mod catalog_bundle;
 mod curve_editor;
 mod diagnostics;
 mod export;
@@ -195,6 +196,9 @@ struct App {
     batch_undo: Vec<library::Save>,
     batch_history: batch_history::State,
     batch_review: batch_review::State,
+    catalog_bundle: catalog_bundle::State,
+    catalog_path: Option<PathBuf>,
+    pending_bundle: Option<(PathBuf, catalog_bundle::Selection)>,
     view: view::ViewState,
     histogram_pending: bool,
     histogram_generation: u64,
@@ -263,6 +267,9 @@ impl App {
             batch_undo: Vec::new(),
             batch_history: Default::default(),
             batch_review: Default::default(),
+            catalog_bundle: Default::default(),
+            catalog_path: None,
+            pending_bundle: None,
             view: view::ViewState::default(),
             histogram_pending: false,
             histogram_generation: 0,
@@ -428,6 +435,20 @@ impl App {
                 self.export_directory = None;
                 self.export_selection = self.current.clone().map(|p| vec![p]);
             }
+            AfterSave::BundleBackup => {
+                if let Some((destination, selection)) = self.pending_bundle.take() {
+                    let state = Box::new(self.workspace_snapshot());
+                    if self.request(library::Command::BundleCreate {
+                        destination,
+                        workspace: state,
+                        selection,
+                    }) {
+                        self.busy = true;
+                        self.catalog_bundle.pending = true;
+                        self.info("같은 논리 시점의 DB와 선택 설정을 묶는 중…".into());
+                    }
+                }
+            }
         }
     }
 
@@ -461,6 +482,56 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::BundleCreated(result) => {
+                self.busy = false;
+                let result = result.map(|preview| {
+                    format!(
+                        "카탈로그 작업 묶음 저장 완료 · {}개 항목 · {}바이트",
+                        preview.files.len(),
+                        preview.total_bytes
+                    )
+                });
+                if let Some(message) = self.catalog_bundle.finished(result.clone()) {
+                    self.info(message);
+                } else if let Err(error) = result {
+                    self.fail(error);
+                }
+            }
+            library::Event::BundleInspected { source, result } => {
+                self.busy = false;
+                if let Err(error) = &result {
+                    self.fail(error.clone());
+                } else {
+                    self.info(
+                        "묶음 구조와 모든 SHA-256 검증 완료 · 복원 항목을 확인하세요.".into(),
+                    );
+                }
+                self.catalog_bundle.inspected(source, result);
+            }
+            library::Event::BundleRestored(result) => {
+                self.busy = false;
+                match result {
+                    Ok((path, restored, diagnostics)) => {
+                        self.workspace_restore_allowed = true;
+                        self.receive(library::Event::Restored(path));
+                        let detail = if diagnostics.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {}", diagnostics.join("; "))
+                        };
+                        let message = format!(
+                            "카탈로그 작업 묶음 복원 완료 · {}개 항목{detail}",
+                            restored.len()
+                        );
+                        self.catalog_bundle.finished(Ok(message.clone()));
+                        self.info(message);
+                    }
+                    Err(error) => {
+                        self.catalog_bundle.finished(Err(error.clone()));
+                        self.fail(error);
+                    }
+                }
+            }
             library::Event::PresetTransfer(result) => {
                 self.busy = false;
                 match result {
@@ -662,6 +733,7 @@ impl App {
                 self.xmp_review = Some((photo, bytes));
             }
             library::Event::Restored(path) => {
+                self.catalog_path = Some(path.clone());
                 self.environment = self
                     .environment
                     .lines()
@@ -1183,6 +1255,7 @@ impl App {
         );
         self.diagnostics
             .record("시작", "GPU와 카탈로그 작업 창구 준비");
+        self.catalog_path = Some(catalog_path.clone());
         let repaint_window = window.clone();
         self.workspace_enabled = true;
         self.worker = Some(library::Worker::start_session(
@@ -1310,6 +1383,7 @@ impl App {
             batch_undo,
             batch_history,
             batch_review,
+            catalog_bundle,
             copy_groups,
             presets,
             replay,
@@ -1324,7 +1398,7 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            let dialog_open = batch_review.modal() || batch_history.shown || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = batch_review.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             action = ui(
@@ -1459,6 +1533,8 @@ impl App {
             if !matches!(next,Action::None) {action=next;}
             let next = batch_history.ui(ui_ctx, *busy);
             if !matches!(next,Action::None) {action=next;}
+            let next = catalog_bundle.ui(ui_ctx);
+            if !matches!(next,Action::None) {action=next;}
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
             if matches!(action, Action::None) {
@@ -1481,6 +1557,8 @@ impl App {
                 Action::None
                     | Action::Support
                     | Action::SaveDiagnostics
+                    | Action::BundleCancel
+                    | Action::BundleClose
                     | Action::BatchClose
                     | Action::BatchHistoryClose
                     | Action::ReplayCancel
@@ -1510,6 +1588,18 @@ impl App {
                     | Action::BatchHistoryDelete
                     | Action::BatchHistoryClear
                     | Action::BatchHistoryClose
+            )
+        {
+            return;
+        }
+        if self.catalog_bundle.modal()
+            && !matches!(
+                action,
+                Action::None
+                    | Action::BundleBackupConfirm(_)
+                    | Action::BundleRestoreConfirm { .. }
+                    | Action::BundleCancel
+                    | Action::BundleClose
             )
         {
             return;
@@ -1545,6 +1635,68 @@ impl App {
             self.cancel_preset();
         }
         match action {
+            Action::BundleBackupOpen => {
+                let catalog_name = self
+                    .catalog_path
+                    .as_deref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "catalog.sqlite".into());
+                self.catalog_bundle.begin_backup(
+                    catalog_name,
+                    self.presets.users.definitions.len(),
+                    self.batch_history.entries.len(),
+                );
+            }
+            Action::BundleBackupConfirm(selection) => {
+                if let Some(destination) = rfd::FileDialog::new()
+                    .set_title("새 카탈로그 작업 묶음")
+                    .add_filter("카탈로그 작업 묶음", &["pewb"])
+                    .set_file_name("catalog-work.pewb")
+                    .save_file()
+                {
+                    self.pending_bundle = Some((destination, selection));
+                    self.save(AfterSave::BundleBackup);
+                }
+            }
+            Action::BundleRestoreOpen => {
+                if let Some(source) = rfd::FileDialog::new()
+                    .set_title("복원할 카탈로그 작업 묶음")
+                    .add_filter("카탈로그 작업 묶음", &["pewb"])
+                    .pick_file()
+                    && self.request(library::Command::BundleInspect(source))
+                {
+                    self.busy = true;
+                    self.catalog_bundle.begin_inspect();
+                    self.info("묶음 구조와 모든 SHA-256을 검사하는 중…".into());
+                }
+            }
+            Action::BundleRestoreConfirm { source, selection } => {
+                if let Some(destination) = rfd::FileDialog::new()
+                    .set_title("존재하지 않는 새 복원 디렉터리 이름")
+                    .set_file_name("catalog-restored")
+                    .save_file()
+                    && self.request(library::Command::BundleRestore {
+                        source,
+                        destination,
+                        selection,
+                    })
+                {
+                    self.busy = true;
+                    self.catalog_bundle.pending = true;
+                    self.info("묶음을 검증하고 새 디렉터리로 복원하는 중…".into());
+                }
+            }
+            Action::BundleCancel => {
+                if let Some(worker) = &self.worker {
+                    worker.cancel_file_operation();
+                    self.info("작업 묶음 취소 요청됨…".into());
+                }
+            }
+            Action::BundleClose => {
+                self.catalog_bundle = Default::default();
+                self.pending_bundle = None;
+            }
             Action::ReadUserPresets => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("사용자 정의 이동 JSON", &["json"])
@@ -2266,11 +2418,21 @@ enum AfterSave {
     Close,
     Opening,
     Export,
+    BundleBackup,
 }
 
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    BundleBackupOpen,
+    BundleBackupConfirm(catalog_bundle::Selection),
+    BundleRestoreOpen,
+    BundleRestoreConfirm {
+        source: PathBuf,
+        selection: catalog_bundle::Selection,
+    },
+    BundleCancel,
+    BundleClose,
     ReadUserPresets,
     TransferUserPresets(preset_transfer::Task),
     CancelUserTransfer,

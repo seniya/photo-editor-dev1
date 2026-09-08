@@ -42,6 +42,17 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    BundleCreate {
+        destination: PathBuf,
+        workspace: Box<super::workspace::State>,
+        selection: super::catalog_bundle::Selection,
+    },
+    BundleInspect(PathBuf),
+    BundleRestore {
+        source: PathBuf,
+        destination: PathBuf,
+        selection: super::catalog_bundle::Selection,
+    },
     BatchHistory(super::batch_history::Change),
     BatchHistoryLocate(Vec<String>),
     ReviewBatch(super::batch_review::Job),
@@ -117,6 +128,12 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    BundleCreated(Result<super::catalog_bundle::Preview, String>),
+    BundleInspected {
+        source: PathBuf,
+        result: Result<super::catalog_bundle::Preview, String>,
+    },
+    BundleRestored(Result<(PathBuf, Vec<super::catalog_bundle::Role>, Vec<String>), String>),
     BatchHistory {
         result: Result<super::batch_history::Collection, String>,
         fallback: Option<super::batch_history::Entry>,
@@ -326,7 +343,13 @@ impl Worker {
         }
         if matches!(
             command,
-            Command::Import(_) | Command::Prepare | Command::VerifySources | Command::Relink { .. }
+            Command::Import(_)
+                | Command::Prepare
+                | Command::VerifySources
+                | Command::Relink { .. }
+                | Command::BundleCreate { .. }
+                | Command::BundleInspect(_)
+                | Command::BundleRestore { .. }
         ) {
             self.cancel.store(false, Ordering::Relaxed);
         }
@@ -373,6 +396,11 @@ impl Worker {
 
     /// 현재 LibRaw 호출 이후 다음 파일을 시작하지 않도록 한다.
     pub fn cancel_import(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// 진행 중인 묶음 해시·복사를 다음 스트리밍 경계에서 중단한다.
+    pub fn cancel_file_operation(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
 }
@@ -433,6 +461,7 @@ fn run(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let mut catalog = Catalog::open(&path).map_err(|e| e.to_string())?;
+    let mut active_path = path.clone();
     if let Some(backup) = catalog.migration_backup() {
         println!("카탈로그 이행 전 백업: {}", backup.display());
     }
@@ -496,6 +525,110 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::BundleCreate {
+                    destination,
+                    workspace,
+                    selection,
+                } => {
+                    let result = if scan.is_some() || preparation.is_some() || exports.is_some() {
+                        Err("진행 중인 가져오기/준비/출력을 마친 뒤 작업 묶음을 저장하세요.".into())
+                    } else {
+                        super::catalog_bundle::create(
+                            &catalog,
+                            &active_path,
+                            &destination,
+                            &workspace,
+                            &user_store,
+                            &batch_history_store,
+                            selection,
+                            || cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed),
+                        )
+                    };
+                    output.send(Event::BundleCreated(result));
+                    Ok(())
+                }
+                Command::BundleInspect(source) => {
+                    let result = super::catalog_bundle::inspect(&source, || {
+                        cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                    });
+                    output.send(Event::BundleInspected { source, result });
+                    Ok(())
+                }
+                Command::BundleRestore {
+                    source,
+                    destination,
+                    selection,
+                } => {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                        output.send(Event::BundleRestored(Err(
+                            "진행 중인 가져오기/준비/출력을 마친 뒤 작업 묶음을 복원하세요.".into(),
+                        )));
+                        Ok(())
+                    } else {
+                        match super::catalog_bundle::restore(
+                            &source,
+                            &destination,
+                            selection,
+                            || cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed),
+                        ) {
+                            Ok(report) => {
+                                let super::catalog_bundle::RestoreReport {
+                                    catalog: restored_catalog,
+                                    catalog_path,
+                                    restored,
+                                    diagnostics,
+                                } = report;
+                                catalog = restored_catalog;
+                                active_path = catalog_path.clone();
+                                let (store, user_state) =
+                                    super::user_presets::Store::open(&catalog_path);
+                                user_store = store;
+                                let (store, history) =
+                                    super::batch_history::Store::open(&catalog_path);
+                                batch_history_store = store;
+                                let workspace_state = if session {
+                                    let (store, state) =
+                                        super::workspace::Store::open(&catalog_path);
+                                    workspace_store = Some(store);
+                                    workspace_pending = None;
+                                    Some(state)
+                                } else {
+                                    None
+                                };
+                                epochs.thumbnails.fetch_add(1, Ordering::Relaxed);
+                                epochs.preview.fetch_add(1, Ordering::Relaxed);
+                                (cache, previews) = open_caches(&catalog_path);
+                                renderer = super::render::ThumbnailRenderer::default();
+                                offset = 0;
+                                filter = Filter::default();
+                                resume_sync = false;
+                                output.send(Event::BundleRestored(Ok((
+                                    catalog_path.clone(),
+                                    restored,
+                                    diagnostics,
+                                ))));
+                                output.send(Event::UserPresets {
+                                    requested: false,
+                                    result: user_state,
+                                });
+                                output.send(Event::BatchHistory {
+                                    result: history,
+                                    fallback: None,
+                                });
+                                if let Some(state) = workspace_state {
+                                    output.send(Event::Workspace(
+                                        state.map(|state| state.map(Box::new)),
+                                    ));
+                                }
+                                publish_page(&catalog, offset, &filter, output)
+                            }
+                            Err(error) => {
+                                output.send(Event::BundleRestored(Err(error)));
+                                Ok(())
+                            }
+                        }
+                    }
+                }
                 Command::BatchHistory(change) => {
                     output.send(Event::BatchHistory {
                         result: batch_history_store.change(change),
@@ -743,6 +876,7 @@ fn run(
                             .map_err(|e| e.to_string())
                             .and_then(|restored| {
                                 catalog = restored;
+                                active_path = destination.clone();
                                 let (store, result) =
                                     super::user_presets::Store::open(&destination);
                                 user_store = store;
