@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 pub mod cache;
 mod codec;
+mod integrity;
+pub use integrity::{DatabaseCheck, DatabaseIntegrity};
 mod recovery;
 pub use recovery::{
     RelinkProof, RelinkSource, SourceStatus, XmpChoice, XmpResolution, XmpReviewSource,

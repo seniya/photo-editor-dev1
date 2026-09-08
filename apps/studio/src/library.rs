@@ -42,6 +42,11 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    IntegrityInspect {
+        scope: super::integrity::Scope,
+        full: bool,
+    },
+    IntegrityVerify(PathBuf),
     XmpRebuildInventory(super::xmp_rebuild::Scope),
     XmpRebuildApply(super::xmp_rebuild::Review),
     BatchXmpInventory(super::batch_xmp::Scope),
@@ -139,6 +144,8 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    IntegrityInspected(Result<super::integrity::Report, String>),
+    IntegrityVerified(Result<String, String>),
     XmpRebuildInventory(Result<super::xmp_rebuild::Review, String>),
     XmpRebuildApplied(Result<super::xmp_rebuild::Outcome, String>),
     BatchXmpInventory(Result<super::batch_xmp::Review, String>),
@@ -376,6 +383,8 @@ impl Worker {
                 | Command::BatchXmpApply(_)
                 | Command::XmpRebuildInventory(_)
                 | Command::XmpRebuildApply(_)
+                | Command::IntegrityInspect { .. }
+                | Command::IntegrityVerify(_)
         ) {
             self.cancel.store(false, Ordering::Relaxed);
         }
@@ -551,6 +560,25 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::IntegrityInspect { scope, full } => {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                        output.send(Event::IntegrityInspected(Err(
+                            "진행 중인 가져오기/준비/출력을 마친 뒤 무결성을 점검하세요.".into(),
+                        )));
+                        continue;
+                    }
+                    let result =
+                        super::integrity::inspect(&catalog, &active_path, scope, full, &|| {
+                            cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                        });
+                    output.send(Event::IntegrityInspected(result));
+                    Ok(())
+                }
+                Command::IntegrityVerify(report) => {
+                    let result = super::integrity::verify_saved(&report, &catalog);
+                    output.send(Event::IntegrityVerified(result));
+                    Ok(())
+                }
                 Command::XmpRebuildInventory(scope) => {
                     if scan.is_some() || preparation.is_some() || exports.is_some() {
                         output.send(Event::XmpRebuildInventory(Err(

@@ -44,6 +44,7 @@ mod export_tests;
 mod fonts;
 mod grid;
 mod history;
+mod integrity;
 mod library;
 mod metrics;
 mod precision;
@@ -202,6 +203,7 @@ struct App {
     batch_relink: batch_relink::State,
     batch_xmp: batch_xmp::State,
     xmp_rebuild: xmp_rebuild::State,
+    integrity: integrity::State,
     catalog_bundle: catalog_bundle::State,
     catalog_path: Option<PathBuf>,
     pending_bundle: Option<(PathBuf, catalog_bundle::Selection)>,
@@ -276,6 +278,7 @@ impl App {
             batch_relink: Default::default(),
             batch_xmp: Default::default(),
             xmp_rebuild: Default::default(),
+            integrity: Default::default(),
             catalog_bundle: Default::default(),
             catalog_path: None,
             pending_bundle: None,
@@ -491,6 +494,27 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::IntegrityInspected(result) => {
+                self.busy = false;
+                if let Ok(report) = &result {
+                    let summary = report.summary();
+                    self.diagnostics.record("카탈로그 무결성", &summary);
+                    self.info(format!("읽기 전용 무결성 점검 완료 · {summary}"));
+                } else if let Err(error) = &result {
+                    self.fail(error.clone());
+                }
+                self.integrity.inspected(result);
+            }
+            library::Event::IntegrityVerified(result) => {
+                self.busy = false;
+                if let Ok(message) = &result {
+                    self.diagnostics.record("무결성 보고서 재검증", message);
+                    self.info(message.clone());
+                } else if let Err(error) = &result {
+                    self.fail(error.clone());
+                }
+                self.integrity.verified(result);
+            }
             library::Event::XmpRebuildInventory(result) => {
                 self.busy = false;
                 if let Ok(review) = &result {
@@ -1558,6 +1582,7 @@ impl App {
             batch_relink,
             batch_xmp,
             xmp_rebuild,
+            integrity,
             catalog_bundle,
             copy_groups,
             presets,
@@ -1573,7 +1598,7 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            let dialog_open = batch_review.modal() || batch_relink.modal() || batch_xmp.modal() || xmp_rebuild.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = batch_review.modal() || batch_relink.modal() || batch_xmp.modal() || xmp_rebuild.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             action = ui(
@@ -1716,6 +1741,8 @@ impl App {
             if !matches!(next,Action::None) {action=next;}
             let next = xmp_rebuild.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
+            let next = integrity.ui(ui_ctx);
+            if !matches!(next,Action::None) {action=next;}
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
             if matches!(action, Action::None) {
@@ -1745,6 +1772,8 @@ impl App {
                     | Action::BatchXmpClose
                     | Action::XmpRebuildCancel
                     | Action::XmpRebuildClose
+                    | Action::IntegrityCancel
+                    | Action::IntegrityClose
                     | Action::BundleClose
                     | Action::BatchClose
                     | Action::BatchHistoryClose
@@ -1827,6 +1856,23 @@ impl App {
                     | Action::XmpRebuildReviewConflicts(_)
                     | Action::XmpRebuildCancel
                     | Action::XmpRebuildClose
+            )
+        {
+            return;
+        }
+        if self.integrity.modal()
+            && !matches!(
+                action,
+                Action::None
+                    | Action::IntegrityInspect { .. }
+                    | Action::IntegritySave
+                    | Action::IntegrityVerify(_)
+                    | Action::IntegrityCancel
+                    | Action::IntegrityClose
+                    | Action::IntegrityRestore
+                    | Action::IntegrityRelink
+                    | Action::IntegrityXmpReview
+                    | Action::IntegrityXmpRebuild
             )
         {
             return;
@@ -2134,6 +2180,73 @@ impl App {
                 if self.request(library::Command::ReviewXmp(id)) {
                     self.busy = true;
                 }
+            }
+            Action::IntegrityOpen => self
+                .integrity
+                .open(self.grid.selected.iter().cloned().collect()),
+            Action::IntegrityInspect { scope, full } => {
+                if self.request(library::Command::IntegrityInspect { scope, full }) {
+                    self.busy = true;
+                    self.integrity.pending = true;
+                    self.info("DB·RAW·XMP·캐시를 읽기 전용으로 점검하고 있습니다…".into());
+                }
+            }
+            Action::IntegritySave => {
+                if let Some(report) = self.integrity.report.as_ref()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_title("경로 없는 무결성 보고서를 새 파일로 저장")
+                        .set_file_name("catalog-integrity.json")
+                        .add_filter("무결성 JSON", &["json"])
+                        .add_filter("무결성 텍스트", &["txt"])
+                        .save_file()
+                {
+                    match integrity::save(&path, report) {
+                        Ok(()) => {
+                            self.integrity.saved_path = Some(path.clone());
+                            self.info(format!("무결성 보고서 저장: {}", path.display()));
+                        }
+                        Err(error) => self.fail(format!(
+                            "무결성 보고서 저장 실패 (새 파일명을 선택하세요): {error}"
+                        )),
+                    }
+                }
+            }
+            Action::IntegrityVerify(path) => {
+                if self.request(library::Command::IntegrityVerify(path)) {
+                    self.busy = true;
+                    self.integrity.pending = true;
+                    self.info("저장 보고서 해시와 현재 카탈로그 범위를 재검증합니다…".into());
+                }
+            }
+            Action::IntegrityCancel => {
+                if let Some(worker) = &self.worker {
+                    worker.cancel_file_operation();
+                }
+                self.info("카탈로그 무결성 점검 취소를 요청했습니다.".into());
+            }
+            Action::IntegrityClose => self.integrity = Default::default(),
+            Action::IntegrityRestore => {
+                self.integrity = Default::default();
+                self.handle(Action::Restore);
+            }
+            Action::IntegrityRelink => {
+                self.integrity = Default::default();
+                self.batch_relink
+                    .open(self.grid.selected.iter().cloned().collect());
+            }
+            Action::IntegrityXmpReview => {
+                let ids = self
+                    .integrity
+                    .report
+                    .as_ref()
+                    .map_or_else(Vec::new, integrity::Report::retry_ids);
+                self.integrity = Default::default();
+                self.batch_xmp.open(ids);
+            }
+            Action::IntegrityXmpRebuild => {
+                self.integrity = Default::default();
+                self.xmp_rebuild
+                    .open(self.grid.selected.iter().cloned().collect());
             }
             Action::XmpRebuildOpen => self
                 .xmp_rebuild
@@ -2807,6 +2920,19 @@ enum Action {
     XmpRebuildReviewConflicts(Vec<photo_catalog::PhotoId>),
     XmpRebuildCancel,
     XmpRebuildClose,
+    IntegrityOpen,
+    IntegrityInspect {
+        scope: integrity::Scope,
+        full: bool,
+    },
+    IntegritySave,
+    IntegrityVerify(PathBuf),
+    IntegrityCancel,
+    IntegrityClose,
+    IntegrityRestore,
+    IntegrityRelink,
+    IntegrityXmpReview,
+    IntegrityXmpRebuild,
     BatchXmpOpen,
     BatchXmpInventory(batch_xmp::Scope),
     BatchXmpApply(batch_xmp::Review),

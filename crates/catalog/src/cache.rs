@@ -14,6 +14,105 @@ const APP_ID: i64 = 1346913330;
 pub const PREVIEW_DISK_BUDGET: u64 = 2 * DISK_BUDGET;
 pub const PREVIEW_EDGE: u32 = 1600;
 
+/// 캐시 파일을 변경하지 않고 확인한 재생성 가능 경계 상태다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Integrity {
+    pub present: bool,
+    pub healthy: bool,
+    pub entries: u64,
+    pub bytes: u64,
+    pub detail: String,
+}
+
+/// 캐시 파일을 읽기 전용 연결로 열어 형식·페이지·행 범위를 검사한다.
+pub fn inspect(path: &Path, preview: bool) -> Integrity {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Integrity {
+                present: false,
+                healthy: true,
+                entries: 0,
+                bytes: 0,
+                detail: "없음 · 필요할 때 재생성".into(),
+            };
+        }
+        Err(error) => {
+            return cache_failure(false, 0, format!("메타데이터 읽기 실패: {error}"));
+        }
+    };
+    if !metadata.is_file() {
+        return cache_failure(true, metadata.len(), "일반 파일이 아님".into());
+    }
+    let result = (|| -> Result<(u64, String)> {
+        let connection = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(Duration::from_millis(50))?;
+        let expected = if preview { APP_ID + 1 } else { APP_ID };
+        let app: i64 = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let quick: String = connection.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        if app != expected || version != 1 || quick != "ok" {
+            return Err(CatalogError::InvalidData(format!(
+                "형식/페이지 검사 실패 (app={app}, version={version}, check={quick})"
+            )));
+        }
+        let invalid: i64 = connection.query_row(
+            "SELECT count(*) FROM thumbs WHERE weight<=0 OR length(payload)>?1",
+            [if preview {
+                PREVIEW_EDGE as i64 * PREVIEW_EDGE as i64 * 4 + 17
+            } else {
+                256_i64 * 256 * 4 + 17
+            }],
+            |row| row.get(0),
+        )?;
+        if invalid != 0 {
+            return Err(CatalogError::InvalidData(format!(
+                "범위를 벗어난 캐시 행 {invalid}개"
+            )));
+        }
+        let mut statement = connection.prepare("SELECT payload FROM thumbs")?;
+        let mut rows = statement.query([])?;
+        let edge = if preview { PREVIEW_EDGE } else { 256 };
+        let mut total = 0_u64;
+        while let Some(row) = rows.next()? {
+            let payload: Vec<u8> = row.get(0)?;
+            if decode(&payload, edge).is_none() {
+                return Err(CatalogError::InvalidData(
+                    "체크섬 또는 이미지 범위가 손상된 캐시 행".into(),
+                ));
+            }
+            total = total
+                .checked_add(1)
+                .ok_or_else(|| CatalogError::InvalidData("캐시 행 집계 상한".into()))?;
+        }
+        Ok((total, "페이지·형식·행 범위 정상".into()))
+    })();
+    match result {
+        Ok((entries, detail)) => Integrity {
+            present: true,
+            healthy: true,
+            entries,
+            bytes: metadata.len(),
+            detail,
+        },
+        Err(error) => cache_failure(true, metadata.len(), error.to_string()),
+    }
+}
+
+/// 캐시 오류를 정본 손상과 구분되는 제한 결과로 만든다.
+fn cache_failure(present: bool, bytes: u64, detail: String) -> Integrity {
+    Integrity {
+        present,
+        healthy: false,
+        entries: 0,
+        bytes,
+        detail,
+    }
+}
+
 /// 처리 버전·사진·편집 버전·빠른 원본 지문이 포함된 캐시 키.
 /// v3는 사용자 WB/구도 명세를 포함한다. 이전 변색 픽셀은 정본을 건드리지 않고 재생성한다.
 #[derive(Clone, Debug)]
@@ -236,6 +335,34 @@ fn decode(bytes: &[u8], edge: u32) -> Option<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 읽기 전용 점검은 정상·누락·손상 캐시를 구분하고 기존 바이트를 바꾸지 않는다.
+    #[test]
+    fn read_only_integrity_distinguishes_missing_and_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.sqlite");
+        let missing = inspect(&path, false);
+        assert!(!missing.present && missing.healthy);
+        let cache = Cache::open(&path, 128 * 1024).unwrap();
+        drop(cache);
+        let before = std::fs::read(&path).unwrap();
+        let healthy = inspect(&path, false);
+        assert!(healthy.present && healthy.healthy);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute(
+                "INSERT INTO thumbs VALUES('damaged',?1,1,1)",
+                [b"bad".as_slice()],
+            )
+            .unwrap();
+        drop(connection);
+        assert!(!inspect(&path, false).healthy);
+        let damaged = dir.path().join("damaged.sqlite");
+        std::fs::write(&damaged, b"not a sqlite cache").unwrap();
+        let report = inspect(&damaged, false);
+        assert!(report.present && !report.healthy);
+        assert_eq!(std::fs::read(&damaged).unwrap(), b"not a sqlite cache");
+    }
     /// 작은 캐시에서 최근 읽은 항목을 보존하고 실제 파일도 예산을 넘지 않는다.
     #[test]
     fn restart_lru_and_disk_budget() {
