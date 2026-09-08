@@ -194,6 +194,8 @@ fn capture_workspaces() {
             "batch-history",
             "bundle-backup",
             "bundle-restore",
+            "relink-mapping",
+            "relink-review",
             "preset-transfer",
             "preset-transfer-import",
             "precision",
@@ -376,6 +378,77 @@ fn capture_workspaces() {
                     }),
                 );
             }
+            let mut relink_state = crate::batch_relink::State::default();
+            if workspace.starts_with("relink-") {
+                let relink_rows = photos
+                    .iter()
+                    .take(3)
+                    .enumerate()
+                    .map(|(index, photo)| crate::batch_relink::InventoryRow {
+                        source: photo_catalog::RelinkSource {
+                            id: photo.id.clone(),
+                            path: PathBuf::from(format!(
+                                "D:/사진 보관/2024/긴 촬영 폴더/IMG_{index:03}.DNG"
+                            )),
+                            byte_size: 32_000_000 + index as i64,
+                            modified_stamp: "1788710400000000000".into(),
+                            sha256: Some([index as u8; 32]),
+                            online: false,
+                        },
+                        availability: crate::batch_relink::Availability::Missing,
+                    })
+                    .collect::<Vec<_>>();
+                let inventory = crate::batch_relink::Inventory {
+                    rows: relink_rows.clone(),
+                    suggested_root: "D:/사진 보관".into(),
+                    online: 0,
+                    missing: 3,
+                    changed: 0,
+                    unhashed: 0,
+                    ambiguous_root: false,
+                };
+                relink_state.open(
+                    photos
+                        .iter()
+                        .take(2)
+                        .map(|photo| photo.id.clone())
+                        .collect(),
+                );
+                relink_state.inventoried(Ok(inventory));
+                relink_state.set_new_root(PathBuf::from("E:/이동한 사진 보관"));
+                if workspace == "relink-review" {
+                    relink_state.reviewed(Ok(crate::batch_relink::Review {
+                        mapping: crate::batch_relink::Mapping {
+                            old_root: "D:/사진 보관".into(),
+                            new_root: PathBuf::from("E:/이동한 사진 보관"),
+                            case_sensitive: false,
+                        },
+                        rows: relink_rows
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, row)| crate::batch_relink::ReviewRow {
+                                source: row.source,
+                                candidate: Some(PathBuf::from(format!(
+                                    "E:/이동한 사진 보관/2024/긴 촬영 폴더/IMG_{index:03}.DNG"
+                                ))),
+                                status: match index {
+                                    0 => crate::batch_relink::RowStatus::Ready,
+                                    1 => crate::batch_relink::RowStatus::Missing,
+                                    _ => crate::batch_relink::RowStatus::Failed,
+                                },
+                                detail: match index {
+                                    0 => "크기와 SHA-256이 저장된 원본과 같습니다.",
+                                    1 => "새 루트에 대응 파일이 없습니다.",
+                                    _ => "후보 파일 읽기 권한이 없습니다.",
+                                }
+                                .into(),
+                                proof: None,
+                            })
+                            .collect(),
+                        verified: true,
+                    }));
+                }
+            }
             if workspace == "precision" || workspace == "curve" || workspace.starts_with("replay") {
                 preset_state.precision(photos[0].id.clone(), spec);
                 let edit = preset_state.precision.as_mut().unwrap();
@@ -553,6 +626,7 @@ fn capture_workspaces() {
                         batch_state.ui(ctx, false, 1);
                         history_state.ui(ctx, false);
                         bundle_state.ui(ctx);
+                        relink_state.ui(ctx);
                         if workspace == "export" {
                             theme::export_dialog(
                                 ctx,

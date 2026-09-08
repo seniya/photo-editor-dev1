@@ -491,12 +491,17 @@ impl App {
                     self.diagnostics.record(
                         "원본 재연결 인벤토리",
                         &format!(
-                            "범위 {} · 온라인 {} · 누락 {} · 변경 {} · 해시 없음 {}",
+                            "범위 {} · 온라인 {} · 누락 {} · 변경 {} · 해시 없음 {}{}",
                             inventory.rows.len(),
                             inventory.online,
                             inventory.missing,
                             inventory.changed,
-                            inventory.unhashed
+                            inventory.unhashed,
+                            if inventory.ambiguous_root {
+                                " · 공통 루트 모호"
+                            } else {
+                                ""
+                            }
                         ),
                     );
                 }

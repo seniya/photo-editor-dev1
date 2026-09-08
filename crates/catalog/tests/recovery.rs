@@ -225,6 +225,19 @@ fn batch_relink_rejects_late_change_without_partial_commit() {
     }
 }
 
+/// 적용 직전 취소는 첫 후보 읽기에서 멈추고 모든 기존 위치를 유지한다.
+#[test]
+fn batch_relink_cancel_preserves_all_locations() {
+    let (dir, _db, mut catalog, photo) = fixture();
+    catalog.verify_source(&photo.id, || false).unwrap();
+    let candidate = dir.path().join("cancel-candidate.raw");
+    std::fs::copy(&photo.path, &candidate).unwrap();
+    let source = catalog.relink_sources(None).unwrap().remove(0);
+    let proof = photo_catalog::verify_relink_candidate(&source, &candidate, || false).unwrap();
+    assert!(catalog.apply_relink_proofs(&[proof], || true).is_err());
+    assert_eq!(catalog.load(&photo.id).unwrap().path, photo.path);
+}
+
 /// 다른 카탈로그 연결이 한 위치를 먼저 바꾸면 오래된 일괄 스냅숏 전체를 거부한다.
 #[test]
 fn batch_relink_rejects_concurrent_catalog_writer() {
@@ -265,6 +278,16 @@ fn batch_relink_rejects_concurrent_catalog_writer() {
     writer
         .apply_relink_proofs(&[first_proof], || false)
         .unwrap();
+    let mut later_edit = EditSpec::neutral();
+    later_edit.set_exposure_ev(2.25);
+    writer
+        .save(
+            &entries[1].0.id,
+            entries[1].0.revision,
+            &later_edit,
+            &entries[1].0.selection,
+        )
+        .unwrap();
     assert!(
         catalog
             .apply_relink_proofs(&stale_proofs, || false)
@@ -285,6 +308,14 @@ fn batch_relink_rejects_concurrent_catalog_writer() {
             .unwrap()
             .path,
         entries[1].0.path
+    );
+    assert_eq!(
+        Catalog::open(&db)
+            .unwrap()
+            .load(&entries[1].0.id)
+            .unwrap()
+            .spec,
+        later_edit
     );
 }
 

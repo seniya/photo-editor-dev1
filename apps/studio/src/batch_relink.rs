@@ -52,6 +52,7 @@ pub struct Inventory {
     pub missing: usize,
     pub changed: usize,
     pub unhashed: usize,
+    pub ambiguous_root: bool,
 }
 
 /// 후보가 적용 단계까지 이동할 수 있는지 사진별로 설명한다.
@@ -160,6 +161,7 @@ pub fn inventory(sources: Vec<RelinkSource>) -> Inventory {
             .filter(|row| row.availability != Availability::Online)
             .map(|row| row.source.path.to_string_lossy().into_owned()),
     );
+    let ambiguous_root = suggested_root.is_empty() && missing + changed > 1;
     Inventory {
         rows,
         suggested_root,
@@ -167,6 +169,7 @@ pub fn inventory(sources: Vec<RelinkSource>) -> Inventory {
         missing,
         changed,
         unhashed,
+        ambiguous_root,
     }
 }
 
@@ -566,9 +569,10 @@ impl State {
                             Some(Screen::Mapping(inventory)) => {
                                 ui.heading("이전 루트 → 새 루트 매핑");
                                 ui.label(format!(
-                                    "범위 {}장 · 온라인 {} · 누락 {} · 변경 {} · 해시 없음 {}",
+                                    "범위 {}장 · 온라인 {} · 누락 {} · 변경 {} · 해시 없음 {}{}",
                                     inventory.rows.len(), inventory.online, inventory.missing,
-                                    inventory.changed, inventory.unhashed
+                                    inventory.changed, inventory.unhashed,
+                                    if inventory.ambiguous_root { " · 공통 루트 모호" } else { "" }
                                 ));
                                 ui.label("이전 원본 루트");
                                 ui.text_edit_singleline(&mut self.old_root);
@@ -698,6 +702,56 @@ mod tests {
             ..mapping
         };
         assert!(mapped_candidate(Path::new("d:/photos/a.raw"), &strict).is_err());
+        assert!(
+            common_parent(["D:/Photos/a.raw".into(), "E:/Photos/b.raw".into()].into_iter())
+                .is_empty()
+        );
+    }
+
+    /// 대소문자를 무시할 때 같은 표시 후보가 되는 두 원본은 복수 대응으로 제외한다.
+    #[test]
+    fn case_insensitive_duplicate_candidates_are_ambiguous() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("A.raw"), b"candidate A").unwrap();
+        fs::write(dir.path().join("a.raw"), b"candidate a").unwrap();
+        let rows = ["D:/Photos/A.raw", "d:/photos/a.raw"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| InventoryRow {
+                source: RelinkSource {
+                    id: PhotoId::parse(&format!("{index:032x}")).unwrap(),
+                    path: PathBuf::from(path),
+                    byte_size: 11,
+                    modified_stamp: "1".into(),
+                    sha256: Some([index as u8; 32]),
+                    online: false,
+                },
+                availability: Availability::Missing,
+            })
+            .collect::<Vec<_>>();
+        let review = preview(
+            Inventory {
+                rows,
+                suggested_root: "D:/Photos".into(),
+                online: 0,
+                missing: 2,
+                changed: 0,
+                unhashed: 0,
+                ambiguous_root: false,
+            },
+            Mapping {
+                old_root: "D:/Photos".into(),
+                new_root: dir.path().to_path_buf(),
+                case_sensitive: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            review
+                .rows
+                .iter()
+                .all(|row| row.status == RowStatus::Ambiguous)
+        );
     }
 
     /// 후보 누락·내용 불일치·중복 대응을 적용 전에 사진별로 남긴다.
@@ -749,6 +803,47 @@ mod tests {
         );
     }
 
+    /// 취소가 켜진 병렬 검사는 어느 후보도 적용 가능 상태로 남기지 않는다.
+    #[test]
+    fn cancelled_parallel_verification_has_no_ready_proofs() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let mut catalog = Catalog::open(&db).unwrap();
+        for index in 0..8 {
+            let source = old.join(format!("{index}.raw"));
+            let candidate = new.join(format!("{index}.raw"));
+            fs::write(&source, vec![index as u8; 64 * 1024]).unwrap();
+            let photo = catalog
+                .register(&source, &PhotoMetadata::default())
+                .unwrap();
+            catalog.verify_source(&photo.id, || false).unwrap();
+            fs::copy(&source, &candidate).unwrap();
+            fs::remove_file(source).unwrap();
+        }
+        let review = preview(
+            inventory(catalog.relink_sources(None).unwrap()),
+            Mapping {
+                old_root: old.display().to_string(),
+                new_root: new,
+                case_sensitive: true,
+            },
+        )
+        .unwrap();
+        let review = verify(review, &|| true);
+        assert_eq!(review.ready_count(), 0);
+        assert!(review.proofs().is_empty());
+        assert!(
+            review
+                .rows
+                .iter()
+                .all(|row| row.status == RowStatus::Failed)
+        );
+    }
+
     /// 최소 창 세 배율에서 범위 행동은 고정 영역에 남고 Escape로 닫을 수 있다.
     #[test]
     fn modal_is_scrollable_and_keyboard_cancelable() {
@@ -792,6 +887,100 @@ mod tests {
                 |ctx| action = state.ui(ctx),
             );
             assert!(matches!(action, Action::BatchRelinkClose));
+        }
+    }
+
+    /// 100개 긴 경로 결과에서도 실패 재검토 버튼은 고정되고 실제 포인터로 실행된다.
+    #[test]
+    fn long_review_keeps_retry_action_pointer_reachable() {
+        for scale in [1.0, 1.5, 2.0] {
+            let rows = (0..100)
+                .map(|index| ReviewRow {
+                    source: RelinkSource {
+                        id: PhotoId::parse(&format!("{index:032x}")).unwrap(),
+                        path: PathBuf::from(format!(
+                            "D:/아주 긴 이전 사진 보관 경로/촬영일 2026-09-08/IMG_{index:05}.DNG"
+                        )),
+                        byte_size: 10,
+                        modified_stamp: "1".into(),
+                        sha256: Some([index as u8; 32]),
+                        online: false,
+                    },
+                    candidate: Some(PathBuf::from(format!(
+                        "/새로운 아주 긴 원본 보관 경로/촬영일 2026-09-08/IMG_{index:05}.DNG"
+                    ))),
+                    status: RowStatus::Missing,
+                    detail: "새 루트에 대응 파일이 없습니다.".into(),
+                    proof: None,
+                })
+                .collect();
+            let mut state = State::default();
+            state.reviewed(Ok(Review {
+                mapping: Mapping {
+                    old_root: "D:/아주 긴 이전 사진 보관 경로".into(),
+                    new_root: PathBuf::from("/새로운 아주 긴 원본 보관 경로"),
+                    case_sensitive: false,
+                },
+                rows,
+                verified: true,
+            }));
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            let input = || egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = None;
+            for _ in 0..3 {
+                output = Some(ctx.run(input(), |ctx| {
+                    state.ui(ctx);
+                }));
+            }
+            let point = output
+                .unwrap()
+                .shapes
+                .iter()
+                .find_map(|shape| shape_text_center(&shape.shape, "실패만 최신 기준 재검토"))
+                .expect("고정 재검토 버튼");
+            let mut action = Action::None;
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: input().screen_rect,
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| action = state.ui(ctx),
+                );
+            }
+            assert!(matches!(
+                action,
+                Action::BatchRelinkInventory(Scope::Selected(ids)) if ids.len() == 100
+            ));
+        }
+    }
+
+    /// 중첩된 egui 도형에서 버튼 텍스트의 논리 좌표 중심을 찾는다.
+    fn shape_text_center(shape: &egui::epaint::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::epaint::Shape::Text(text) if text.galley.text() == label => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            egui::epaint::Shape::Vec(shapes) => shapes
+                .iter()
+                .find_map(|shape| shape_text_center(shape, label)),
+            _ => None,
         }
     }
 
