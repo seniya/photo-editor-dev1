@@ -30,6 +30,7 @@
 #[cfg(test)]
 mod background_tests;
 mod batch_history;
+mod batch_relink;
 mod batch_review;
 #[cfg(test)]
 mod batch_tests;
@@ -196,6 +197,7 @@ struct App {
     batch_undo: Vec<library::Save>,
     batch_history: batch_history::State,
     batch_review: batch_review::State,
+    batch_relink: batch_relink::State,
     catalog_bundle: catalog_bundle::State,
     catalog_path: Option<PathBuf>,
     pending_bundle: Option<(PathBuf, catalog_bundle::Selection)>,
@@ -267,6 +269,7 @@ impl App {
             batch_undo: Vec::new(),
             batch_history: Default::default(),
             batch_review: Default::default(),
+            batch_relink: Default::default(),
             catalog_bundle: Default::default(),
             catalog_path: None,
             pending_bundle: None,
@@ -482,6 +485,77 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::BatchRelinkInventory(result) => {
+                self.busy = false;
+                if let Ok(inventory) = &result {
+                    self.diagnostics.record(
+                        "원본 재연결 인벤토리",
+                        &format!(
+                            "범위 {} · 온라인 {} · 누락 {} · 변경 {} · 해시 없음 {}",
+                            inventory.rows.len(),
+                            inventory.online,
+                            inventory.missing,
+                            inventory.changed,
+                            inventory.unhashed
+                        ),
+                    );
+                }
+                if let Err(error) = &result {
+                    self.fail(error.clone());
+                }
+                self.batch_relink.inventoried(result);
+            }
+            library::Event::BatchRelinkReview(result) => {
+                self.busy = false;
+                if let Ok(review) = &result {
+                    self.diagnostics.record(
+                        "원본 재연결 검토",
+                        &format!(
+                            "범위 {} · SHA-256 일치 {} · 내용 검사 {}",
+                            review.rows.len(),
+                            review.ready_count(),
+                            review.verified
+                        ),
+                    );
+                    self.info(format!(
+                        "원본 재연결 검토 완료 · 확인된 후보 {}장",
+                        review.ready_count()
+                    ));
+                } else if let Err(error) = &result {
+                    self.fail(error.clone());
+                }
+                self.batch_relink.reviewed(result);
+            }
+            library::Event::BatchRelinkApplied(result) => {
+                self.busy = false;
+                match result {
+                    Ok(outcome) => {
+                        let count = outcome.photos.len();
+                        self.grid.invalidate_sources(&outcome.photos);
+                        for photo in &outcome.photos {
+                            if self
+                                .current
+                                .as_ref()
+                                .is_some_and(|current| current.id == photo.id)
+                            {
+                                self.current = Some(photo.clone());
+                            }
+                        }
+                        self.diagnostics.record(
+                            "원본 재연결 적용",
+                            &format!("성공 {count} · XMP 검토 대기 {count}"),
+                        );
+                        self.info(format!(
+                            "원본 {count}장 재연결 완료 · 새 위치 XMP를 검토하세요."
+                        ));
+                        let _ = self.batch_relink.finished(Ok(outcome));
+                    }
+                    Err(error) => {
+                        let _ = self.batch_relink.finished(Err(error.clone()));
+                        self.fail(error);
+                    }
+                }
+            }
             library::Event::BundleCreated(result) => {
                 self.busy = false;
                 let result = result.map(|preview| {
@@ -1383,6 +1457,7 @@ impl App {
             batch_undo,
             batch_history,
             batch_review,
+            batch_relink,
             catalog_bundle,
             copy_groups,
             presets,
@@ -1398,7 +1473,7 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            let dialog_open = batch_review.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = batch_review.modal() || batch_relink.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             action = ui(
@@ -1535,6 +1610,8 @@ impl App {
             if !matches!(next,Action::None) {action=next;}
             let next = catalog_bundle.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
+            let next = batch_relink.ui(ui_ctx);
+            if !matches!(next,Action::None) {action=next;}
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
             if matches!(action, Action::None) {
@@ -1558,6 +1635,8 @@ impl App {
                     | Action::Support
                     | Action::SaveDiagnostics
                     | Action::BundleCancel
+                    | Action::BatchRelinkCancel
+                    | Action::BatchRelinkClose
                     | Action::BundleClose
                     | Action::BatchClose
                     | Action::BatchHistoryClose
@@ -1604,6 +1683,21 @@ impl App {
         {
             return;
         }
+        if self.batch_relink.modal()
+            && !matches!(
+                action,
+                Action::None
+                    | Action::BatchRelinkInventory(_)
+                    | Action::BatchRelinkChooseRoot
+                    | Action::BatchRelinkPreview { .. }
+                    | Action::BatchRelinkVerify(_)
+                    | Action::BatchRelinkApply(_)
+                    | Action::BatchRelinkCancel
+                    | Action::BatchRelinkClose
+            )
+        {
+            return;
+        }
         if self.batch_review.modal()
             && !matches!(
                 action,
@@ -1635,6 +1729,53 @@ impl App {
             self.cancel_preset();
         }
         match action {
+            Action::BatchRelinkOpen => {
+                self.batch_relink
+                    .open(self.grid.selected.iter().cloned().collect());
+            }
+            Action::BatchRelinkInventory(scope) => {
+                if self.request(library::Command::BatchRelinkInventory(scope)) {
+                    self.busy = true;
+                    self.batch_relink.pending = true;
+                    self.info("오프라인 원본 인벤토리를 읽는 중…".into());
+                }
+            }
+            Action::BatchRelinkChooseRoot => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("이동한 원본의 새 루트 선택")
+                    .pick_folder()
+                {
+                    self.batch_relink.set_new_root(path);
+                }
+            }
+            Action::BatchRelinkPreview { inventory, mapping } => {
+                if self.request(library::Command::BatchRelinkPreview { inventory, mapping }) {
+                    self.busy = true;
+                    self.batch_relink.pending = true;
+                    self.info("루트 경계와 후보 파일을 확인하는 중…".into());
+                }
+            }
+            Action::BatchRelinkVerify(review) => {
+                if self.request(library::Command::BatchRelinkVerify(review)) {
+                    self.busy = true;
+                    self.batch_relink.pending = true;
+                    self.info("후보 원본의 SHA-256을 제한 병렬로 확인하는 중…".into());
+                }
+            }
+            Action::BatchRelinkApply(review) => {
+                if self.request(library::Command::BatchRelinkApply(review)) {
+                    self.busy = true;
+                    self.batch_relink.pending = true;
+                    self.info("후보를 다시 확인하고 카탈로그 위치를 원자 적용하는 중…".into());
+                }
+            }
+            Action::BatchRelinkCancel => {
+                if let Some(worker) = &self.worker {
+                    worker.cancel_file_operation();
+                    self.info("원본 재연결 취소 요청됨…".into());
+                }
+            }
+            Action::BatchRelinkClose => self.batch_relink = Default::default(),
             Action::BundleBackupOpen => {
                 let catalog_name = self
                     .catalog_path
@@ -2424,6 +2565,17 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    BatchRelinkOpen,
+    BatchRelinkInventory(batch_relink::Scope),
+    BatchRelinkChooseRoot,
+    BatchRelinkPreview {
+        inventory: batch_relink::Inventory,
+        mapping: batch_relink::Mapping,
+    },
+    BatchRelinkVerify(batch_relink::Review),
+    BatchRelinkApply(batch_relink::Review),
+    BatchRelinkCancel,
+    BatchRelinkClose,
     BundleBackupOpen,
     BundleBackupConfirm(catalog_bundle::Selection),
     BundleRestoreOpen,

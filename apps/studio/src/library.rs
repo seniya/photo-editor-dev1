@@ -42,6 +42,13 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    BatchRelinkInventory(super::batch_relink::Scope),
+    BatchRelinkPreview {
+        inventory: super::batch_relink::Inventory,
+        mapping: super::batch_relink::Mapping,
+    },
+    BatchRelinkVerify(super::batch_relink::Review),
+    BatchRelinkApply(super::batch_relink::Review),
     BundleCreate {
         destination: PathBuf,
         workspace: Box<super::workspace::State>,
@@ -128,6 +135,9 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    BatchRelinkInventory(Result<super::batch_relink::Inventory, String>),
+    BatchRelinkReview(Result<super::batch_relink::Review, String>),
+    BatchRelinkApplied(Result<super::batch_relink::Outcome, String>),
     BundleCreated(Result<super::catalog_bundle::Preview, String>),
     BundleInspected {
         source: PathBuf,
@@ -350,6 +360,10 @@ impl Worker {
                 | Command::BundleCreate { .. }
                 | Command::BundleInspect(_)
                 | Command::BundleRestore { .. }
+                | Command::BatchRelinkInventory(_)
+                | Command::BatchRelinkPreview { .. }
+                | Command::BatchRelinkVerify(_)
+                | Command::BatchRelinkApply(_)
         ) {
             self.cancel.store(false, Ordering::Relaxed);
         }
@@ -525,6 +539,67 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::BatchRelinkInventory(scope) => {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                        output.send(Event::BatchRelinkInventory(Err(
+                            "진행 중인 가져오기/준비/출력을 마친 뒤 재연결을 검토하세요.".into(),
+                        )));
+                        continue;
+                    }
+                    let ids = match &scope {
+                        super::batch_relink::Scope::AllOffline => None,
+                        super::batch_relink::Scope::Selected(ids) => Some(ids.as_slice()),
+                    };
+                    let result = catalog
+                        .relink_sources(ids)
+                        .map(super::batch_relink::inventory)
+                        .map_err(|error| error.to_string());
+                    output.send(Event::BatchRelinkInventory(result));
+                    Ok(())
+                }
+                Command::BatchRelinkPreview { inventory, mapping } => {
+                    let result = if scan.is_some() || preparation.is_some() || exports.is_some() {
+                        Err("진행 중인 가져오기/준비/출력을 마친 뒤 후보를 확인하세요.".into())
+                    } else {
+                        super::batch_relink::preview(inventory, mapping)
+                    };
+                    output.send(Event::BatchRelinkReview(result));
+                    Ok(())
+                }
+                Command::BatchRelinkVerify(review) => {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                        output.send(Event::BatchRelinkReview(Err(
+                            "진행 중인 가져오기/준비/출력을 마친 뒤 내용을 확인하세요.".into(),
+                        )));
+                        continue;
+                    }
+                    let review = super::batch_relink::verify(review, &|| {
+                        cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                    });
+                    output.send(Event::BatchRelinkReview(Ok(review)));
+                    Ok(())
+                }
+                Command::BatchRelinkApply(review) => {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                        output.send(Event::BatchRelinkApplied(Err(
+                            "진행 중인 가져오기/준비/출력을 마친 뒤 재연결하세요.".into(),
+                        )));
+                        continue;
+                    }
+                    let proofs = review.proofs();
+                    let result = catalog
+                        .apply_relink_proofs(&proofs, || {
+                            cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                        })
+                        .map(|photos| super::batch_relink::completed(review, photos))
+                        .map_err(|error| error.to_string());
+                    if result.is_ok() {
+                        epochs.thumbnails.fetch_add(1, Ordering::Relaxed);
+                        epochs.preview.fetch_add(1, Ordering::Relaxed);
+                    }
+                    output.send(Event::BatchRelinkApplied(result));
+                    publish_page(&catalog, offset, &filter, output)
+                }
                 Command::BundleCreate {
                     destination,
                     workspace,
@@ -2058,6 +2133,73 @@ mod tests {
             Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
             spec
         );
+    }
+
+    /// 작업 스레드의 인벤토리→미리보기→병렬 확인→원자 적용 이벤트가 DB와 일치한다.
+    #[test]
+    fn worker_batch_relink_pipeline_is_durable() {
+        let (dir, db, photo) = fixture();
+        Catalog::open(&db)
+            .unwrap()
+            .verify_source(&photo.id, || false)
+            .unwrap();
+        let new_root = dir.path().join("moved-root");
+        fs::create_dir(&new_root).unwrap();
+        let candidate = new_root.join(photo.path.file_name().unwrap());
+        fs::copy(&photo.path, &candidate).unwrap();
+        fs::remove_file(&photo.path).unwrap();
+        let worker = Worker::start(db.clone(), Arc::new(|| {}));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        worker
+            .request(Command::BatchRelinkInventory(
+                super::super::batch_relink::Scope::AllOffline,
+            ))
+            .unwrap();
+        let Event::BatchRelinkInventory(Ok(inventory)) =
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("재연결 인벤토리 이벤트 필요");
+        };
+        assert_eq!(inventory.missing, 1);
+        worker
+            .request(Command::BatchRelinkPreview {
+                inventory,
+                mapping: super::super::batch_relink::Mapping {
+                    old_root: dir.path().display().to_string(),
+                    new_root: new_root.clone(),
+                    case_sensitive: true,
+                },
+            })
+            .unwrap();
+        let Event::BatchRelinkReview(Ok(review)) =
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("재연결 후보 이벤트 필요");
+        };
+        worker.request(Command::BatchRelinkVerify(review)).unwrap();
+        let Event::BatchRelinkReview(Ok(review)) =
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("재연결 해시 이벤트 필요");
+        };
+        assert_eq!(review.ready_count(), 1);
+        worker.request(Command::BatchRelinkApply(review)).unwrap();
+        let Event::BatchRelinkApplied(Ok(outcome)) =
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("재연결 적용 이벤트 필요");
+        };
+        assert_eq!(outcome.photos.len(), 1);
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        let stored = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
+        assert_eq!(stored.path, fs::canonicalize(candidate).unwrap());
+        assert_eq!(stored.sync_state, "conflict");
     }
 
     /// UI가 DB 작업 시작 전에 취소해도 취소 의도를 초기화하지 않는다.

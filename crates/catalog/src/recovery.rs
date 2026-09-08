@@ -6,6 +6,7 @@ use crate::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -13,6 +14,26 @@ use std::{
 
 /// 위치, 빠른 변경 감지값, 선택적 내용 해시의 읽기 스냅숏이다.
 type SourceIdentity = (PathBuf, (i64, String), Option<Vec<u8>>);
+
+/// 일괄 재연결 검토가 경로와 DB의 최신성을 대조하는 원본 위치 스냅숏이다.
+#[derive(Clone, Debug)]
+pub struct RelinkSource {
+    pub id: PhotoId,
+    pub path: PathBuf,
+    pub byte_size: i64,
+    pub modified_stamp: String,
+    pub sha256: Option<[u8; 32]>,
+    pub online: bool,
+}
+
+/// UI 밖에서 내용까지 확인한 한 후보와 그 확인 시점의 파일 스냅숏이다.
+#[derive(Clone, Debug)]
+pub struct RelinkProof {
+    pub source: RelinkSource,
+    pub candidate: PathBuf,
+    candidate_stamp: (i64, String),
+    sha256: [u8; 32],
+}
 
 /// 빠른 위치 확인과 전체 내용 확인을 구분하는 결과다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,10 +89,179 @@ fn digest(path: &Path, cancelled: &impl Fn() -> bool) -> Result<(Vec<u8>, (i64, 
     Ok((hasher.finalize().to_vec(), before))
 }
 
+/// 저장된 전체 해시가 있는 원본과 후보를 스트리밍 대조해 적용 가능한 증거를 만든다.
+pub fn verify_relink_candidate(
+    source: &RelinkSource,
+    candidate: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<RelinkProof> {
+    let known = source.sha256.ok_or_else(|| {
+        CatalogError::InvalidData(
+            "원본 내용 확인 기록이 없습니다. 이전 위치가 온라인일 때 ‘원본 연결 확인’을 먼저 실행하세요."
+                .into(),
+        )
+    })?;
+    let candidate = fs::canonicalize(candidate)?;
+    if candidate.to_str().is_none() {
+        return Err(CatalogError::InvalidData(
+            "UTF-8로 표현할 수 없는 경로".into(),
+        ));
+    }
+    let (hash, candidate_stamp) = digest(&candidate, &cancelled)?;
+    let hash: [u8; 32] = hash
+        .try_into()
+        .map_err(|_| CatalogError::InvalidData("SHA-256 길이 오류".into()))?;
+    if hash != known || candidate_stamp.0 != source.byte_size {
+        return Err(CatalogError::SourceChanged);
+    }
+    Ok(RelinkProof {
+        source: source.clone(),
+        candidate,
+        candidate_stamp,
+        sha256: hash,
+    })
+}
+
 impl Catalog {
     /// DB에 저장된 원본 위치·빠른 변경 감지값·내용 증거를 한 스냅숏으로 읽는다.
     fn identity(&self, id: &PhotoId) -> Result<SourceIdentity> {
         self.connection.query_row("SELECT l.path,l.byte_size,l.modified_stamp,f.sha256 FROM locations l LEFT JOIN source_fingerprints f ON f.photo_id=l.photo_id WHERE l.photo_id=?1", [id.as_str()], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), (r.get(1)?,r.get(2)?),r.get(3)?))).optional()?.ok_or(CatalogError::NotFound)
+    }
+
+    /// 전체 또는 지정 ID의 위치·해시를 안정 ID 순서로 읽고 파일 I/O는 수행하지 않는다.
+    pub fn relink_sources(&self, ids: Option<&[PhotoId]>) -> Result<Vec<RelinkSource>> {
+        let requested = ids.map(|ids| ids.iter().collect::<HashSet<_>>());
+        let mut statement = self.connection.prepare(
+            "SELECT l.photo_id,l.path,l.byte_size,l.modified_stamp,f.sha256,l.online \
+             FROM locations l LEFT JOIN source_fingerprints f ON f.photo_id=l.photo_id \
+             ORDER BY l.photo_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let id: String = row.get(0)?;
+            let path: String = row.get(1)?;
+            let byte_size: i64 = row.get(2)?;
+            let modified_stamp: String = row.get(3)?;
+            let hash: Option<Vec<u8>> = row.get(4)?;
+            let online: bool = row.get(5)?;
+            Ok((id, path, byte_size, modified_stamp, hash, online))
+        })?;
+        let mut sources = Vec::new();
+        for row in rows {
+            let (id, path, byte_size, modified_stamp, hash, online) = row?;
+            let id = PhotoId::parse(&id)
+                .ok_or_else(|| CatalogError::InvalidData("사진 ID 형식 오류".into()))?;
+            if requested.as_ref().is_some_and(|ids| !ids.contains(&id)) {
+                continue;
+            }
+            let sha256 = hash
+                .map(|bytes| {
+                    bytes
+                        .try_into()
+                        .map_err(|_| CatalogError::InvalidData("저장된 SHA-256 길이 오류".into()))
+                })
+                .transpose()?;
+            sources.push(RelinkSource {
+                id,
+                path: PathBuf::from(path),
+                byte_size,
+                modified_stamp,
+                sha256,
+                online,
+            });
+        }
+        if requested
+            .as_ref()
+            .is_some_and(|ids| ids.len() != sources.len())
+        {
+            return Err(CatalogError::NotFound);
+        }
+        Ok(sources)
+    }
+
+    /// 재검사한 후보만 한 트랜잭션에서 연결하고 충돌 시 어느 기존 경로도 바꾸지 않는다.
+    pub fn apply_relink_proofs(
+        &mut self,
+        proofs: &[RelinkProof],
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<Photo>> {
+        if proofs.is_empty() {
+            return Err(CatalogError::InvalidData(
+                "적용할 확인 완료 후보가 없습니다.".into(),
+            ));
+        }
+        let mut ids = HashSet::new();
+        let mut candidates = HashSet::new();
+        let mut measured = Vec::with_capacity(proofs.len());
+        for proof in proofs {
+            if !ids.insert(proof.source.id.clone()) || !candidates.insert(proof.candidate.clone()) {
+                return Err(CatalogError::InvalidData(
+                    "중복 사진 또는 후보 경로가 있습니다.".into(),
+                ));
+            }
+            let (hash, stamp) = digest(&proof.candidate, &cancelled)?;
+            if hash.as_slice() != proof.sha256
+                || stamp != proof.candidate_stamp
+                || Some(proof.sha256) != proof.source.sha256
+            {
+                return Err(CatalogError::SourceChanged);
+            }
+            measured.push(stamp);
+        }
+        if cancelled() {
+            return Err(CatalogError::InvalidData(
+                "원본 재연결을 취소했습니다.".into(),
+            ));
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (proof, measured) in proofs.iter().zip(&measured) {
+            if stamp(&proof.candidate)? != *measured {
+                return Err(CatalogError::SourceChanged);
+            }
+            let candidate = proof
+                .candidate
+                .to_str()
+                .ok_or_else(|| CatalogError::InvalidData("UTF-8로 표현할 수 없는 경로".into()))?;
+            let count = tx.execute(
+                "UPDATE locations SET path=?6,byte_size=?7,modified_stamp=?8,online=1 \
+                 WHERE photo_id=?1 AND path=?2 AND byte_size=?3 AND modified_stamp=?4 \
+                 AND coalesce((SELECT sha256 FROM source_fingerprints WHERE photo_id=?1),x'')=?5",
+                params![
+                    proof.source.id.as_str(),
+                    proof.source.path.to_str(),
+                    proof.source.byte_size,
+                    proof.source.modified_stamp,
+                    proof
+                        .source
+                        .sha256
+                        .map(|hash| hash.to_vec())
+                        .unwrap_or_default(),
+                    candidate,
+                    measured.0,
+                    measured.1,
+                ],
+            )?;
+            if count != 1 {
+                return Err(CatalogError::Conflict);
+            }
+            tx.execute(
+                "UPDATE photos SET file_name=?2 WHERE id=?1",
+                params![
+                    proof.source.id.as_str(),
+                    proof.candidate.file_name().and_then(|value| value.to_str())
+                ],
+            )?;
+            tx.execute(
+                "UPDATE xmp_sync SET state='conflict',last_error='원본 위치가 바뀌었습니다. 새 위치의 XMP를 검토하세요.' WHERE photo_id=?1",
+                [proof.source.id.as_str()],
+            )?;
+        }
+        tx.commit()?;
+        proofs
+            .iter()
+            .map(|proof| self.load(&proof.source.id))
+            .collect()
     }
 
     /// 원본을 확인하고 최초 전체 해시를 지연 확보한다. 기존 해시 불일치는 변경으로 보류한다.

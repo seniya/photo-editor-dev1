@@ -123,6 +123,186 @@ fn full_verification_detects_change_hidden_from_fast_stamp() {
     assert!(catalog.sync_xmp(&photo.id, photo.revision).is_err());
 }
 
+/// 일괄 증거는 모든 후보가 최신일 때만 한 번에 적용되고 편집·선별을 보존한다.
+#[test]
+fn batch_relink_is_atomic_and_preserves_photo_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("catalog.sqlite");
+    let old = dir.path().join("old");
+    let new = dir.path().join("new");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    let mut photos = Vec::new();
+    for index in 0..2 {
+        let path = old.join(format!("photo-{index}.raw"));
+        std::fs::write(&path, format!("unique batch raw {index}")).unwrap();
+        let photo = catalog.register(&path, &PhotoMetadata::default()).unwrap();
+        catalog.verify_source(&photo.id, || false).unwrap();
+        let selection = Selection {
+            rating: index + 3,
+            ..Default::default()
+        };
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(index as f32 + 0.5);
+        catalog
+            .save(&photo.id, photo.revision, &spec, &selection)
+            .unwrap();
+        let candidate = new.join(format!("photo-{index}.raw"));
+        std::fs::copy(&path, &candidate).unwrap();
+        std::fs::write(path.with_extension("xmp"), b"old sidecar bytes").unwrap();
+        std::fs::write(candidate.with_extension("xmp"), b"new sidecar bytes").unwrap();
+        std::fs::remove_file(path).unwrap();
+        photos.push((catalog.load(&photo.id).unwrap(), candidate));
+    }
+    let sources = catalog.relink_sources(None).unwrap();
+    let proofs = sources
+        .iter()
+        .map(|source| {
+            let candidate = photos
+                .iter()
+                .find(|(photo, _)| photo.id == source.id)
+                .unwrap()
+                .1
+                .clone();
+            photo_catalog::verify_relink_candidate(source, &candidate, || false).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let updated = catalog.apply_relink_proofs(&proofs, || false).unwrap();
+    assert_eq!(updated.len(), 2);
+    for (before, candidate) in photos {
+        let after = catalog.load(&before.id).unwrap();
+        assert_eq!(after.path, std::fs::canonicalize(candidate).unwrap());
+        assert_eq!(after.spec, before.spec);
+        assert_eq!(after.selection, before.selection);
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.sync_state, "conflict");
+        assert_eq!(
+            std::fs::read(before.path.with_extension("xmp")).unwrap(),
+            b"old sidecar bytes"
+        );
+        assert_eq!(
+            std::fs::read(after.path.with_extension("xmp")).unwrap(),
+            b"new sidecar bytes"
+        );
+    }
+}
+
+/// 적용 직전 한 후보가 바뀌면 다른 후보도 포함해 기존 경로를 모두 유지한다.
+#[test]
+fn batch_relink_rejects_late_change_without_partial_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("catalog.sqlite");
+    let mut catalog = Catalog::open(&db).unwrap();
+    let mut candidates = Vec::new();
+    for index in 0..2 {
+        let source = dir.path().join(format!("old-{index}.raw"));
+        std::fs::write(&source, format!("atomic source bytes {index}")).unwrap();
+        let photo = catalog
+            .register(&source, &PhotoMetadata::default())
+            .unwrap();
+        catalog.verify_source(&photo.id, || false).unwrap();
+        let candidate = dir.path().join(format!("new-{index}.raw"));
+        std::fs::copy(&source, &candidate).unwrap();
+        candidates.push((photo, candidate));
+    }
+    let sources = catalog.relink_sources(None).unwrap();
+    let proofs = sources
+        .iter()
+        .map(|source| {
+            let candidate = &candidates
+                .iter()
+                .find(|(photo, _)| photo.id == source.id)
+                .unwrap()
+                .1;
+            photo_catalog::verify_relink_candidate(source, candidate, || false).unwrap()
+        })
+        .collect::<Vec<_>>();
+    std::fs::write(&candidates[1].1, b"late replacement bytes!").unwrap();
+    assert!(catalog.apply_relink_proofs(&proofs, || false).is_err());
+    for (photo, _) in candidates {
+        assert_eq!(catalog.load(&photo.id).unwrap().path, photo.path);
+    }
+}
+
+/// 다른 카탈로그 연결이 한 위치를 먼저 바꾸면 오래된 일괄 스냅숏 전체를 거부한다.
+#[test]
+fn batch_relink_rejects_concurrent_catalog_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("catalog.sqlite");
+    let mut catalog = Catalog::open(&db).unwrap();
+    let mut entries = Vec::new();
+    for index in 0..2 {
+        let old = dir.path().join(format!("writer-old-{index}.raw"));
+        let first = dir.path().join(format!("writer-first-{index}.raw"));
+        let second = dir.path().join(format!("writer-second-{index}.raw"));
+        std::fs::write(&old, format!("writer source {index}")).unwrap();
+        let photo = catalog.register(&old, &PhotoMetadata::default()).unwrap();
+        catalog.verify_source(&photo.id, || false).unwrap();
+        std::fs::copy(&old, &first).unwrap();
+        std::fs::copy(&old, &second).unwrap();
+        entries.push((photo, first, second));
+    }
+    let sources = catalog.relink_sources(None).unwrap();
+    let stale_proofs = sources
+        .iter()
+        .map(|source| {
+            let candidate = &entries
+                .iter()
+                .find(|(photo, _, _)| photo.id == source.id)
+                .unwrap()
+                .2;
+            photo_catalog::verify_relink_candidate(source, candidate, || false).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let mut writer = Catalog::open(&db).unwrap();
+    let changed_source = sources
+        .iter()
+        .find(|source| source.id == entries[0].0.id)
+        .unwrap();
+    let first_proof =
+        photo_catalog::verify_relink_candidate(changed_source, &entries[0].1, || false).unwrap();
+    writer
+        .apply_relink_proofs(&[first_proof], || false)
+        .unwrap();
+    assert!(
+        catalog
+            .apply_relink_proofs(&stale_proofs, || false)
+            .is_err()
+    );
+    assert_eq!(
+        Catalog::open(&db)
+            .unwrap()
+            .load(&entries[0].0.id)
+            .unwrap()
+            .path,
+        std::fs::canonicalize(&entries[0].1).unwrap()
+    );
+    assert_eq!(
+        Catalog::open(&db)
+            .unwrap()
+            .load(&entries[1].0.id)
+            .unwrap()
+            .path,
+        entries[1].0.path
+    );
+}
+
+/// 지정 인벤토리는 없는 ID를 조용히 누락하지 않고 해시 유무를 그대로 보고한다.
+#[test]
+fn relink_inventory_is_stable_and_rejects_unknown_ids() {
+    let (_dir, _db, mut catalog, photo) = fixture();
+    let before = catalog
+        .relink_sources(Some(std::slice::from_ref(&photo.id)))
+        .unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(before[0].sha256.is_none());
+    catalog.verify_source(&photo.id, || false).unwrap();
+    assert!(catalog.relink_sources(None).unwrap()[0].sha256.is_some());
+    let unknown = photo_catalog::PhotoId::parse("00000000000000000000000000000000").unwrap();
+    assert!(catalog.relink_sources(Some(&[unknown])).is_err());
+}
+
 /// 복원은 새 파일로만 공개하고 손상·다른 앱·기존 파일을 거부한다.
 #[test]
 fn restore_validates_backup_without_overwriting_existing_files() {

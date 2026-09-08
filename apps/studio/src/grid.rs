@@ -118,6 +118,28 @@ impl Grid {
         }
     }
 
+    /// 원본 위치가 바뀐 사진의 메모리 텍스처와 대기 요청을 버려 새 키로 다시 읽는다.
+    pub fn invalidate_sources(&mut self, photos: &[Photo]) {
+        let ids = photos
+            .iter()
+            .map(|photo| &photo.id)
+            .collect::<std::collections::HashSet<_>>();
+        self.textures.retain(|id, _| !ids.contains(id));
+        self.requested.retain(|id, _| !ids.contains(id));
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| ids.contains(&preview.id))
+        {
+            self.preview = None;
+        }
+        for photo in photos {
+            if let Some(row) = self.photos.iter_mut().find(|row| row.id == photo.id) {
+                *row = photo.clone();
+            }
+        }
+    }
+
     /// 이미 다른 페이지로 이동했다면 오래된 작업 결과를 GPU에 올리지 않는다.
     pub fn thumbnail(
         &mut self,
@@ -175,6 +197,7 @@ impl Grid {
                             let idle = !busy && !self.importing && !self.preparing;
                             for (label, next) in [
                                 ("원본 연결 확인", Action::VerifySources),
+                                ("원본 루트 일괄 재연결…", Action::BatchRelinkOpen),
                                 ("카탈로그 백업…", Action::Backup),
                                 ("백업 복원…", Action::Restore),
                                 ("작업 묶음 백업…", Action::BundleBackupOpen),

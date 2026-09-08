@@ -5,7 +5,7 @@
 pub mod cache;
 mod codec;
 mod recovery;
-pub use recovery::{SourceStatus, XmpChoice};
+pub use recovery::{RelinkProof, RelinkSource, SourceStatus, XmpChoice, verify_relink_candidate};
 mod sync;
 pub mod xmp;
 pub use sync::{RAW_EXTENSIONS, SyncReport, SyncStatus, read_sidecar};
