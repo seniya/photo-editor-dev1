@@ -2,6 +2,7 @@
 use super::{Catalog, CatalogError, PHOTO_QUERY, Photo, PhotoId, Result, read_photo, xmp};
 use rusqlite::params;
 use std::{
+    collections::HashSet,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -40,6 +41,16 @@ pub struct SyncReport {
     pub status: SyncStatus,
     pub message: Option<String>,
     pub backup: Option<PathBuf>,
+}
+
+/// XMP 재구축 검토가 파일 I/O 전에 고정하는 DB 정본과 원본 stamp다.
+#[derive(Clone, Debug)]
+pub struct XmpRebuildSource {
+    pub photo: Photo,
+    pub baseline: Option<Vec<u8>>,
+    pub synced_revision: Option<i64>,
+    pub raw_byte_size: i64,
+    pub raw_modified_stamp: String,
 }
 
 struct Written {
@@ -138,12 +149,56 @@ fn check_name_collision(source: &Path) -> std::result::Result<(), Failure> {
     Ok(())
 }
 
+/// 재구축 계획 전에 RAW stamp·동명 sidecar·폴더와 대상 권한을 쓰기 없이 제한 검사한다.
+pub fn preflight_xmp_rebuild(source: &XmpRebuildSource) -> std::result::Result<(), String> {
+    if !source.photo.online
+        || source_unchanged(
+            &source.photo.path,
+            source.raw_byte_size,
+            &source.raw_modified_stamp,
+        )
+        .is_err()
+    {
+        return Err("원본 위치 또는 stamp가 카탈로그 기준과 다릅니다.".into());
+    }
+    check_name_collision(&source.photo.path).map_err(|error| error.message)?;
+    let destination = source.photo.path.with_extension("xmp");
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "XMP 폴더가 없습니다.".to_string())?;
+    if fs::metadata(parent)
+        .map_err(|error| error.to_string())?
+        .permissions()
+        .readonly()
+    {
+        return Err("XMP 폴더가 읽기 전용입니다.".into());
+    }
+    if destination.exists()
+        && fs::metadata(&destination)
+            .map_err(|error| error.to_string())?
+            .permissions()
+            .readonly()
+    {
+        return Err("XMP가 읽기 전용입니다.".into());
+    }
+    Ok(())
+}
+
 /// 새 파일은 noclobber, 기존 파일은 원문 백업 뒤 원자적 이름 교체를 사용한다.
 fn write(photo: &Photo, baseline: Option<&[u8]>) -> std::result::Result<Written, Failure> {
+    write_expected(photo, baseline, baseline)
+}
+
+/// 보존할 원문과 현재 있어야 할 파일을 분리해 유실 sidecar도 안전하게 재구축한다.
+fn write_expected(
+    photo: &Photo,
+    preserved: Option<&[u8]>,
+    expected_current: Option<&[u8]>,
+) -> std::result::Result<Written, Failure> {
     check_name_collision(&photo.path)?;
     let destination = photo.path.with_extension("xmp");
     let generated =
-        xmp::merge(baseline, &photo.spec, &photo.selection).map_err(|e| conflict(&e))?;
+        xmp::merge(preserved, &photo.spec, &photo.selection).map_err(|e| conflict(&e))?;
     let current = read(&destination)?;
     // 파일 교체 후 DB 완료 기록 전에 중단된 경우 같은 생성 결과임을 확인하고 복구한다.
     if current.as_deref() == Some(generated.as_slice()) {
@@ -152,7 +207,7 @@ fn write(photo: &Photo, baseline: Option<&[u8]>) -> std::result::Result<Written,
             backup: None,
         });
     }
-    if current.as_deref() != baseline {
+    if current.as_deref() != expected_current {
         return Err(conflict(
             "외부 XMP가 기준 문서와 다릅니다. 두 편집을 보존했습니다.",
         ));
@@ -192,10 +247,10 @@ fn write(photo: &Photo, baseline: Option<&[u8]>) -> std::result::Result<Written,
         backup = Some(path);
     }
     // 임시 파일/백업을 준비하는 사이 외부 문서가 바뀌었는지 다시 확인한다.
-    if read(&destination)?.as_deref() != baseline {
+    if read(&destination)?.as_deref() != expected_current {
         return Err(conflict("저장 준비 중 XMP가 변경되었습니다."));
     }
-    let file = if baseline.is_none() {
+    let file = if expected_current.is_none() {
         temp.persist_noclobber(&destination).map_err(|e| e.error)?
     } else {
         temp.persist(&destination).map_err(|e| e.error)?
@@ -203,6 +258,15 @@ fn write(photo: &Photo, baseline: Option<&[u8]>) -> std::result::Result<Written,
     file.sync_all()?;
     #[cfg(unix)]
     fs::File::open(parent)?.sync_all()?;
+    let published =
+        read(&destination)?.ok_or_else(|| conflict("공개한 XMP를 다시 읽을 수 없습니다."))?;
+    if published != generated {
+        return Err(conflict("공개한 XMP 바이트가 쓰기 계획과 다릅니다."));
+    }
+    let reparsed = xmp::parse(&published).map_err(|error| conflict(&error))?;
+    if reparsed.spec != photo.spec || reparsed.selection != photo.selection {
+        return Err(conflict("공개한 XMP 소유 값이 카탈로그 정본과 다릅니다."));
+    }
     Ok(Written {
         bytes: generated,
         backup,
@@ -210,6 +274,126 @@ fn write(photo: &Photo, baseline: Option<&[u8]>) -> std::result::Result<Written,
 }
 
 impl Catalog {
+    /// 전체 또는 지정 ID의 재구축 정본·baseline·RAW stamp를 안정 ID 순서로 읽는다.
+    pub fn xmp_rebuild_sources(&self, ids: Option<&[PhotoId]>) -> Result<Vec<XmpRebuildSource>> {
+        let requested = ids.map(|ids| ids.iter().cloned().collect::<HashSet<_>>());
+        if ids.is_some_and(|ids| ids.len() != requested.as_ref().map_or(0, HashSet::len)) {
+            return Err(CatalogError::InvalidData("중복 사진 ID가 있습니다.".into()));
+        }
+        let mut statement = self
+            .connection
+            .prepare(&format!("{PHOTO_QUERY} ORDER BY p.id"))?;
+        let rows = statement.query_map([], read_photo)?;
+        let mut details = self.connection.prepare(
+            "SELECT x.baseline,x.synced_revision,l.byte_size,l.modified_stamp \
+             FROM xmp_sync x JOIN locations l ON l.photo_id=x.photo_id WHERE x.photo_id=?1",
+        )?;
+        let mut sources = Vec::new();
+        for row in rows {
+            let photo = row?;
+            if requested
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&photo.id))
+            {
+                continue;
+            }
+            let (baseline, synced_revision, raw_byte_size, raw_modified_stamp) = details
+                .query_row([photo.id.as_str()], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?;
+            sources.push(XmpRebuildSource {
+                photo,
+                baseline,
+                synced_revision,
+                raw_byte_size,
+                raw_modified_stamp,
+            });
+        }
+        if requested
+            .as_ref()
+            .is_some_and(|ids| ids.len() != sources.len())
+        {
+            return Err(CatalogError::NotFound);
+        }
+        Ok(sources)
+    }
+
+    /// 적용 직전 DB/RAW/현재 XMP를 다시 확인하고 파일 검증 뒤에만 동기화 완료를 기록한다.
+    pub fn rebuild_xmp(
+        &mut self,
+        source: &XmpRebuildSource,
+        reviewed: Option<&[u8]>,
+    ) -> Result<SyncReport> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let photo = tx.query_row(
+            &format!("{PHOTO_QUERY} WHERE p.id=?1"),
+            [source.photo.id.as_str()],
+            read_photo,
+        )?;
+        let (baseline, synced_revision, byte_size, modified_stamp): (
+            Option<Vec<u8>>,
+            Option<i64>,
+            i64,
+            String,
+        ) = tx.query_row(
+            "SELECT x.baseline,x.synced_revision,l.byte_size,l.modified_stamp \
+             FROM xmp_sync x JOIN locations l ON l.photo_id=x.photo_id WHERE x.photo_id=?1",
+            [source.photo.id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        if photo.path != source.photo.path
+            || photo.revision != source.photo.revision
+            || photo.spec != source.photo.spec
+            || photo.selection != source.photo.selection
+            || photo.sync_state != source.photo.sync_state
+            || baseline != source.baseline
+            || synced_revision != source.synced_revision
+            || byte_size != source.raw_byte_size
+            || modified_stamp != source.raw_modified_stamp
+            || !photo.online
+        {
+            return Err(CatalogError::Conflict);
+        }
+        source_unchanged(&photo.path, byte_size, &modified_stamp)
+            .map_err(|_| CatalogError::SourceChanged)?;
+        if read(&photo.path.with_extension("xmp"))
+            .map_err(|error| CatalogError::InvalidData(error.message))?
+            .as_deref()
+            != reviewed
+        {
+            return Err(CatalogError::Conflict);
+        }
+        let preserved = reviewed.or(baseline.as_deref());
+        let result = write_expected(&photo, preserved, reviewed);
+        let (status, message, backup) = match result {
+            Ok(written) => {
+                tx.execute(
+                    "UPDATE xmp_sync SET state='synced',synced_revision=?2,baseline=?3,last_error=NULL WHERE photo_id=?1",
+                    params![photo.id.as_str(), photo.revision, written.bytes],
+                )?;
+                (SyncStatus::Synced, None, written.backup)
+            }
+            Err(error) => {
+                tx.execute(
+                    "UPDATE xmp_sync SET state=?2,last_error=?3 WHERE photo_id=?1",
+                    params![photo.id.as_str(), error.status.as_str(), error.message],
+                )?;
+                (error.status, Some(error.message), None)
+            }
+        };
+        tx.commit()?;
+        Ok(SyncReport {
+            id: photo.id,
+            revision: photo.revision,
+            path: photo.path.with_extension("xmp"),
+            status,
+            message,
+            backup,
+        })
+    }
+
     /// 단일 DB 쓰기 트랜잭션 안에서 편집 버전을 확인하고 완료 상태를 갱신한다.
     /// 파일 교체 뒤 DB 커밋 전 중단은 다음 동기화에서 생성 바이트를 비교해 복구한다.
     pub fn sync_xmp(&mut self, id: &PhotoId, revision: i64) -> Result<SyncReport> {

@@ -1,0 +1,960 @@
+//! SQLite 정본에서 누락·대기 XMP를 계획하고 재검사 뒤 사진별로 재구축한다.
+use crate::Action;
+use photo_catalog::{
+    Catalog, Photo, PhotoId, SyncStatus, XmpRebuildSource, preflight_xmp_rebuild, read_sidecar,
+};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+const READ_WORKERS: usize = 4;
+
+/// 전체 카탈로그와 현재 페이지 체크 사진 중 재구축 조사 범위를 고른다.
+#[derive(Clone, Debug)]
+pub enum Scope {
+    All,
+    Selected(Vec<PhotoId>),
+}
+
+/// 한 사진의 재구축 가능성과 적용 결과를 함께 표현한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowStatus {
+    Current,
+    Missing,
+    Pending,
+    Conflict,
+    Damaged,
+    Rebuilt,
+    Failed,
+    Cancelled,
+}
+
+impl RowStatus {
+    /// 긴 목록과 경로 없는 진단 집계에 사용하는 상태 이름이다.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Current => "이미 최신",
+            Self::Missing => "XMP 누락",
+            Self::Pending => "동기화 대기",
+            Self::Conflict => "충돌 제외",
+            Self::Damaged => "손상 제외",
+            Self::Rebuilt => "재구축 완료",
+            Self::Failed => "재구축 실패",
+            Self::Cancelled => "취소",
+        }
+    }
+}
+
+/// 새 생성·소유 값 갱신·제외를 파일 쓰기 전에 보여 주는 계획이다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WritePlan {
+    Create,
+    UpdateOwned,
+    NoWrite,
+    Excluded,
+}
+
+impl WritePlan {
+    /// 검토 화면에 표시할 제한된 계획 이름이다.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Create => "새 sidecar 생성",
+            Self::UpdateOwned => "소유 값만 갱신",
+            Self::NoWrite => "쓰기 없음",
+            Self::Excluded => "자동 쓰기 제외",
+        }
+    }
+}
+
+/// DB 스냅숏·검토 원문·사용자 포함 여부를 안정 ID에 결합한 한 행이다.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub source: XmpRebuildSource,
+    pub reviewed: Option<Vec<u8>>,
+    pub status: RowStatus,
+    pub plan: WritePlan,
+    pub included: bool,
+    pub detail: String,
+    pub backup: Option<std::path::PathBuf>,
+}
+
+impl Row {
+    /// 자동 재구축 대상으로 선택할 수 있는 사전 검증 통과 행인지 반환한다.
+    fn eligible(&self) -> bool {
+        matches!(self.status, RowStatus::Missing | RowStatus::Pending)
+    }
+}
+
+/// 한 번의 제한 조사로 만든 사진별 쓰기 계획과 경로 없는 집계다.
+#[derive(Clone, Debug)]
+pub struct Review {
+    pub rows: Vec<Row>,
+}
+
+impl Review {
+    /// 명시적으로 포함한 유효 재구축 사진 수를 반환한다.
+    pub fn chosen_count(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|row| row.included && row.eligible())
+            .count()
+    }
+
+    /// 실패·취소된 사진만 최신 DB와 파일 기준으로 다시 계획할 ID를 반환한다.
+    pub fn retry_ids(&self) -> Vec<PhotoId> {
+        self.rows
+            .iter()
+            .filter(|row| matches!(row.status, RowStatus::Failed | RowStatus::Cancelled))
+            .map(|row| row.source.photo.id.clone())
+            .collect()
+    }
+
+    /// 자동 결정하지 않은 충돌·손상 사진을 로드맵 23 검토로 보낼 ID를 반환한다.
+    pub fn conflict_ids(&self) -> Vec<PhotoId> {
+        self.rows
+            .iter()
+            .filter(|row| matches!(row.status, RowStatus::Conflict | RowStatus::Damaged))
+            .map(|row| row.source.photo.id.clone())
+            .collect()
+    }
+
+    /// 경로를 제외한 상태별 개수를 안정된 문자열로 만든다.
+    pub fn summary(&self) -> String {
+        [
+            RowStatus::Current,
+            RowStatus::Missing,
+            RowStatus::Pending,
+            RowStatus::Conflict,
+            RowStatus::Damaged,
+            RowStatus::Rebuilt,
+            RowStatus::Failed,
+            RowStatus::Cancelled,
+        ]
+        .into_iter()
+        .filter_map(|status| {
+            let count = self.rows.iter().filter(|row| row.status == status).count();
+            (count > 0).then(|| format!("{} {count}", status.label()))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+
+    /// 사전 검증을 통과한 행의 포함 여부를 한 번에 바꾼다.
+    fn select_eligible(&mut self, included: bool) {
+        for row in &mut self.rows {
+            if row.eligible() {
+                row.included = included;
+            }
+        }
+    }
+}
+
+/// 사진별 재구축 결과와 다시 읽은 최신 카탈로그 행을 함께 반환한다.
+pub struct Outcome {
+    pub review: Review,
+    pub photos: Vec<Photo>,
+}
+
+/// 최대 네 작업자가 전체/체크 범위 XMP를 제한 읽고 안정 ID 순서의 계획을 만든다.
+pub fn inventory(
+    sources: Vec<XmpRebuildSource>,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Review, String> {
+    if sources.is_empty() {
+        return Ok(Review { rows: Vec::new() });
+    }
+    let next = AtomicUsize::new(0);
+    let rows = Mutex::new(Vec::with_capacity(sources.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..READ_WORKERS.min(sources.len()) {
+            scope.spawn(|| {
+                loop {
+                    if cancelled() {
+                        break;
+                    }
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(source) = sources.get(index) else {
+                        break;
+                    };
+                    rows.lock()
+                        .expect("XMP rebuild result mutex")
+                        .push(inspect(source));
+                }
+            });
+        }
+    });
+    if cancelled() {
+        return Err("XMP 재구축 인벤토리를 취소했습니다.".into());
+    }
+    let mut rows = rows.into_inner().expect("XMP rebuild result mutex");
+    rows.sort_by(|left, right| {
+        left.source
+            .photo
+            .id
+            .as_str()
+            .cmp(right.source.photo.id.as_str())
+    });
+    Ok(Review { rows })
+}
+
+/// 한 DB 스냅숏의 RAW·sidecar·baseline을 제한 검사해 쓰기 계획 하나를 만든다.
+fn inspect(source: &XmpRebuildSource) -> Row {
+    let destination = source.photo.path.with_extension("xmp");
+    let current = match read_sidecar(&destination) {
+        Ok(current) => current,
+        Err(error) => return excluded(source, RowStatus::Damaged, error),
+    };
+    let parsed = match current
+        .as_deref()
+        .map(photo_catalog::xmp::parse)
+        .transpose()
+    {
+        Ok(parsed) => parsed,
+        Err(error) => return excluded(source, RowStatus::Damaged, error),
+    };
+    if current.is_none()
+        && let Some(baseline) = source.baseline.as_deref()
+        && let Err(error) = photo_catalog::xmp::parse(baseline)
+    {
+        return excluded(
+            source,
+            RowStatus::Damaged,
+            format!("저장된 XMP 기준 원문 손상: {error}"),
+        );
+    }
+    if let Err(error) = preflight_xmp_rebuild(source) {
+        return excluded(source, RowStatus::Conflict, error);
+    }
+    if source.photo.sync_state == "conflict" {
+        return excluded(
+            source,
+            RowStatus::Conflict,
+            "기존 XMP 충돌은 사진별 일괄 검토에서 승자를 선택해야 합니다.".into(),
+        );
+    }
+    let Some(bytes) = current else {
+        return Row {
+            source: source.clone(),
+            reviewed: None,
+            status: RowStatus::Missing,
+            plan: WritePlan::Create,
+            included: false,
+            detail: if source.baseline.is_some() {
+                "저장된 기준 원문의 비소유 속성을 보존해 새 sidecar를 만듭니다.".into()
+            } else {
+                "카탈로그 소유 값으로 새 sidecar를 만듭니다.".into()
+            },
+            backup: None,
+        };
+    };
+    let owned_equal = parsed.is_some_and(|state| {
+        state.spec == source.photo.spec && state.selection == source.photo.selection
+    });
+    if source.baseline.as_deref() != Some(bytes.as_slice()) {
+        return excluded(
+            source,
+            RowStatus::Conflict,
+            "현재 XMP가 카탈로그에 저장된 기준 원문과 다릅니다.".into(),
+        );
+    }
+    if owned_equal
+        && source.photo.sync_state == "synced"
+        && source.synced_revision == Some(source.photo.revision)
+    {
+        return Row {
+            source: source.clone(),
+            reviewed: Some(bytes),
+            status: RowStatus::Current,
+            plan: WritePlan::NoWrite,
+            included: false,
+            detail: "파일 바이트와 소유 값이 현재 DB revision에 맞습니다.".into(),
+            backup: None,
+        };
+    }
+    Row {
+        source: source.clone(),
+        reviewed: Some(bytes),
+        status: RowStatus::Pending,
+        plan: WritePlan::UpdateOwned,
+        included: false,
+        detail: "현재 원문의 비소유 범위를 보존하고 DB 소유 값만 갱신합니다.".into(),
+        backup: None,
+    }
+}
+
+/// 자동 쓰기에서 제외할 행을 공통 필드와 함께 만든다.
+fn excluded(source: &XmpRebuildSource, status: RowStatus, detail: String) -> Row {
+    Row {
+        source: source.clone(),
+        reviewed: None,
+        status,
+        plan: WritePlan::Excluded,
+        included: false,
+        detail,
+        backup: None,
+    }
+}
+
+/// 포함한 사진을 하나씩 재검사·공개하고 취소 뒤 남은 사진은 수정하지 않는다.
+pub fn apply(
+    catalog: &mut Catalog,
+    mut review: Review,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Outcome, String> {
+    if review.chosen_count() == 0 {
+        return Err("재구축할 XMP를 한 장 이상 선택하세요.".into());
+    }
+    let mut photos = Vec::new();
+    let mut stopped = false;
+    for row in &mut review.rows {
+        if !row.included || !row.eligible() {
+            continue;
+        }
+        if stopped || cancelled() {
+            stopped = true;
+            row.status = RowStatus::Cancelled;
+            row.detail = "취소 전에 시작하지 않아 DB와 XMP를 바꾸지 않았습니다.".into();
+            continue;
+        }
+        let original_revision = row.source.photo.revision;
+        match catalog.rebuild_xmp(&row.source, row.reviewed.as_deref()) {
+            Ok(report) if report.status == SyncStatus::Synced => {
+                let photo = catalog
+                    .load(&row.source.photo.id)
+                    .map_err(|error| error.to_string())?;
+                if photo.revision != original_revision {
+                    return Err("XMP 재구축이 DB 편집 revision을 바꿨습니다.".into());
+                }
+                row.status = RowStatus::Rebuilt;
+                row.detail = "공개 파일을 재파싱해 DB 소유 값과 정확히 대조했습니다.".into();
+                row.backup = report.backup;
+                photos.push(photo);
+            }
+            Ok(report) => {
+                row.status = RowStatus::Failed;
+                row.detail = report.message.unwrap_or_else(|| "XMP 재구축 실패".into());
+            }
+            Err(error) => {
+                row.status = RowStatus::Failed;
+                row.detail = error.to_string();
+            }
+        }
+    }
+    Ok(Outcome { review, photos })
+}
+
+enum Screen {
+    Scope,
+    Review(Review),
+}
+
+/// 범위·포함 선택·부분 결과를 앱 실행 중에만 유지하는 모달 상태다.
+#[derive(Default)]
+pub struct State {
+    screen: Option<Screen>,
+    selected: Vec<PhotoId>,
+    selected_only: bool,
+    pub pending: bool,
+    pub error: Option<String>,
+}
+
+impl State {
+    /// 현재 페이지 체크 ID를 복사하고 범위 선택 화면을 연다.
+    pub fn open(&mut self, selected: Vec<PhotoId>) {
+        self.screen = Some(Screen::Scope);
+        self.selected = selected;
+        self.selected_only = false;
+        self.pending = false;
+        self.error = None;
+    }
+
+    /// worker의 제한 조사 결과를 사진별 쓰기 계획 화면에 반영한다.
+    pub fn inventoried(&mut self, result: Result<Review, String>) {
+        self.pending = false;
+        match result {
+            Ok(review) => {
+                self.screen = Some(Screen::Review(review));
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// 파일 공개·재검증 결과를 유지하고 최신 사진을 호출자에게 돌려준다.
+    pub fn finished(&mut self, result: Result<Outcome, String>) -> Option<Vec<Photo>> {
+        self.pending = false;
+        match result {
+            Ok(outcome) => {
+                self.screen = Some(Screen::Review(outcome.review));
+                self.error = None;
+                Some(outcome.photos)
+            }
+            Err(error) => {
+                self.error = Some(error);
+                None
+            }
+        }
+    }
+
+    /// 다른 편집 행동을 막아야 하는 모달 수명인지 반환한다.
+    pub fn modal(&self) -> bool {
+        self.screen.is_some() || self.pending || self.error.is_some()
+    }
+
+    /// 최소 창에서 긴 계획은 스크롤하고 적용·재계획·충돌 검토 행동은 아래에 고정한다.
+    pub fn ui(&mut self, ctx: &egui::Context) -> Action {
+        if !self.modal() {
+            return Action::None;
+        }
+        let mut action = Action::None;
+        let rect = ctx.content_rect();
+        egui::Window::new("카탈로그 정본 XMP 재구축")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .default_width((rect.width() - 40.0).min(780.0))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height((rect.height() - 175.0).max(165.0))
+                    .show(ui, |ui| {
+                        if let Some(error) = &self.error {
+                            ui.colored_label(egui::Color32::LIGHT_RED, error);
+                        }
+                        if self.pending {
+                            ui.label("RAW·DB·XMP 기준을 작업 스레드에서 다시 확인하고 있습니다…");
+                            ui.weak("취소는 사진 경계에서 반영되며 시작하지 않은 사진은 바꾸지 않습니다.");
+                            return;
+                        }
+                        match &mut self.screen {
+                            Some(Screen::Scope) => {
+                                ui.heading("재구축 범위");
+                                ui.radio_value(&mut self.selected_only, false, "전체 카탈로그");
+                                ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
+                                    ui.radio_value(
+                                        &mut self.selected_only,
+                                        true,
+                                        format!("현재 페이지 체크 사진 {}장", self.selected.len()),
+                                    );
+                                });
+                                ui.label("조사만으로 DB와 파일은 바뀌지 않습니다. 충돌·손상은 자동 선택하지 않습니다.");
+                            }
+                            Some(Screen::Review(review)) => {
+                                ui.heading("사진별 XMP 쓰기 계획");
+                                ui.label(review.summary());
+                                ui.horizontal(|ui| {
+                                    if ui.button("재구축 가능 전체 선택").clicked() {
+                                        review.select_eligible(true);
+                                    }
+                                    if ui.button("전체 선택 해제").clicked() {
+                                        review.select_eligible(false);
+                                    }
+                                });
+                                ui.weak("기존 원문의 비소유 속성은 보존하며 RAW와 DB 편집 revision은 바꾸지 않습니다.");
+                                ui.separator();
+                                for row in &mut review.rows {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add_enabled_ui(row.eligible(), |ui| {
+                                            ui.checkbox(&mut row.included, "포함");
+                                        });
+                                        ui.label(format!(
+                                            "{} · {} · revision {}",
+                                            row.status.label(),
+                                            row.source.photo.path.display(),
+                                            row.source.photo.revision
+                                        ));
+                                    });
+                                    ui.weak(format!("계획: {} · {}", row.plan.label(), row.detail));
+                                    if let Some(backup) = &row.backup {
+                                        ui.weak(format!("이전 XMP 백업: {}", backup.display()));
+                                    }
+                                    ui.add_space(6.0);
+                                }
+                            }
+                            None => {}
+                        }
+                    });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if self.pending {
+                        if ui.button("취소").clicked() {
+                            action = Action::XmpRebuildCancel;
+                        }
+                    } else {
+                        match &self.screen {
+                            Some(Screen::Scope) => {
+                                if ui.button("재구축 인벤토리 만들기").clicked() {
+                                    action = Action::XmpRebuildInventory(if self.selected_only {
+                                        Scope::Selected(self.selected.clone())
+                                    } else {
+                                        Scope::All
+                                    });
+                                }
+                            }
+                            Some(Screen::Review(review)) => {
+                                if ui
+                                    .add_enabled(
+                                        review.chosen_count() > 0,
+                                        egui::Button::new(format!(
+                                            "선택한 {}장 재구축",
+                                            review.chosen_count()
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Action::XmpRebuildApply(review.clone());
+                                }
+                                let retry = review.retry_ids();
+                                if !retry.is_empty()
+                                    && ui.button("실패만 최신 기준 재계획").clicked()
+                                {
+                                    action = Action::XmpRebuildInventory(Scope::Selected(retry));
+                                }
+                                let conflicts = review.conflict_ids();
+                                if !conflicts.is_empty()
+                                    && ui.button("충돌 사진을 XMP 검토로 열기").clicked()
+                                {
+                                    action = Action::XmpRebuildReviewConflicts(conflicts);
+                                }
+                            }
+                            None => {}
+                        }
+                        if ui.button("닫기").clicked() {
+                            action = Action::XmpRebuildClose;
+                        }
+                    }
+                });
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            action = if self.pending {
+                Action::XmpRebuildCancel
+            } else {
+                Action::XmpRebuildClose
+            };
+        }
+        action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photo_catalog::{PhotoMetadata, Selection};
+    use photo_core::edit::EditSpec;
+    use std::fs;
+
+    /// 실제 파일을 등록하고 편집 저장까지 끝낸 사진 묶음을 만든다.
+    fn fixture(count: usize) -> (tempfile::TempDir, Catalog, Vec<Photo>) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        let mut photos = Vec::new();
+        for index in 0..count {
+            let raw = dir.path().join(format!("photo-{index}.DNG"));
+            fs::write(&raw, format!("raw-{index}")).unwrap();
+            let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+            let mut spec = EditSpec::neutral();
+            spec.set_exposure_ev(index as f32 * 0.25);
+            catalog
+                .save(&photo.id, photo.revision, &spec, &Selection::default())
+                .unwrap();
+            photos.push(catalog.load(&photo.id).unwrap());
+        }
+        (dir, catalog, photos)
+    }
+
+    /// 최신·누락·대기·충돌·손상을 안정 ID 쓰기 계획으로 분류한다.
+    #[test]
+    fn inventory_classifies_all_rebuild_states() {
+        let (_dir, mut catalog, mut photos) = fixture(5);
+        for photo in &photos {
+            assert_eq!(
+                catalog.sync_xmp(&photo.id, photo.revision).unwrap().status,
+                SyncStatus::Synced
+            );
+        }
+        photos = photos
+            .iter()
+            .map(|photo| catalog.load(&photo.id).unwrap())
+            .collect();
+        fs::remove_file(photos[1].path.with_extension("xmp")).unwrap();
+        let mut pending = photos[2].spec;
+        pending.set_exposure_ev(2.0);
+        catalog
+            .save(
+                &photos[2].id,
+                photos[2].revision,
+                &pending,
+                &photos[2].selection,
+            )
+            .unwrap();
+        let external =
+            photo_catalog::xmp::merge(None, &EditSpec::neutral(), &Selection::default()).unwrap();
+        fs::write(photos[3].path.with_extension("xmp"), external).unwrap();
+        fs::write(photos[4].path.with_extension("xmp"), b"broken").unwrap();
+        let review = inventory(catalog.xmp_rebuild_sources(None).unwrap(), &|| false).unwrap();
+        let statuses = photos
+            .iter()
+            .map(|photo| {
+                review
+                    .rows
+                    .iter()
+                    .find(|row| row.source.photo.id == photo.id)
+                    .unwrap()
+                    .status
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            statuses,
+            vec![
+                RowStatus::Current,
+                RowStatus::Missing,
+                RowStatus::Pending,
+                RowStatus::Conflict,
+                RowStatus::Damaged,
+            ]
+        );
+    }
+
+    /// 누락 baseline의 비소유 원문을 복원하고 대기 파일은 백업한 뒤 revision을 유지한다.
+    #[test]
+    fn apply_rebuilds_missing_and_pending_without_changing_edits() {
+        let (_dir, mut catalog, photos) = fixture(2);
+        let foreign = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' dc:rights='owner'/></rdf:RDF></x:xmpmeta>";
+        fs::write(photos[0].path.with_extension("xmp"), foreign).unwrap();
+        assert_eq!(
+            catalog
+                .sync_xmp(&photos[0].id, photos[0].revision)
+                .unwrap()
+                .status,
+            SyncStatus::Conflict
+        );
+        let mut reconcile = crate::batch_xmp::inventory(
+            catalog
+                .xmp_review_sources(Some(std::slice::from_ref(&photos[0].id)))
+                .unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        reconcile.rows[0].choice = crate::batch_xmp::Choice::Catalog;
+        crate::batch_xmp::apply(&mut catalog, reconcile, &|| false).unwrap();
+        let first = catalog.load(&photos[0].id).unwrap();
+        fs::remove_file(first.path.with_extension("xmp")).unwrap();
+        assert_eq!(
+            catalog
+                .sync_xmp(&photos[1].id, photos[1].revision)
+                .unwrap()
+                .status,
+            SyncStatus::Synced
+        );
+        let second = catalog.load(&photos[1].id).unwrap();
+        let mut changed = second.spec;
+        changed.set_exposure_ev(-1.25);
+        catalog
+            .save(&second.id, second.revision, &changed, &second.selection)
+            .unwrap();
+        let mut review = inventory(catalog.xmp_rebuild_sources(None).unwrap(), &|| false).unwrap();
+        for row in &mut review.rows {
+            if row.eligible() {
+                row.included = true;
+            }
+        }
+        let revisions = review
+            .rows
+            .iter()
+            .map(|row| row.source.photo.revision)
+            .collect::<Vec<_>>();
+        let outcome = apply(&mut catalog, review, &|| false).unwrap();
+        assert_eq!(outcome.photos.len(), 2);
+        for (index, row) in outcome.review.rows.iter().enumerate() {
+            assert_eq!(row.status, RowStatus::Rebuilt);
+            assert_eq!(
+                catalog.load(&row.source.photo.id).unwrap().revision,
+                revisions[index]
+            );
+        }
+        let restored = fs::read(first.path.with_extension("xmp")).unwrap();
+        assert!(
+            String::from_utf8(restored)
+                .unwrap()
+                .contains("dc:rights='owner'")
+        );
+        assert!(
+            outcome
+                .review
+                .rows
+                .iter()
+                .find(|row| row.source.photo.id == second.id)
+                .unwrap()
+                .backup
+                .is_some()
+        );
+    }
+
+    /// 취소는 아직 시작하지 않은 선택을 파일·DB 변경 없이 부분 결과로 남긴다.
+    #[test]
+    fn cancellation_leaves_unstarted_rows_untouched() {
+        let (_dir, mut catalog, _photos) = fixture(3);
+        let mut review = inventory(catalog.xmp_rebuild_sources(None).unwrap(), &|| false).unwrap();
+        review.select_eligible(true);
+        let before = review
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.source.photo.id.clone(),
+                    fs::read(row.source.photo.path.with_extension("xmp")).ok(),
+                )
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let calls = std::cell::Cell::new(0usize);
+        let outcome = apply(&mut catalog, review, &|| {
+            let next = calls.get() + 1;
+            calls.set(next);
+            next > 1
+        })
+        .unwrap();
+        assert_eq!(outcome.review.rows[0].status, RowStatus::Rebuilt);
+        assert!(
+            outcome.review.rows[1..]
+                .iter()
+                .all(|row| row.status == RowStatus::Cancelled)
+        );
+        for row in &outcome.review.rows[1..] {
+            assert_eq!(
+                fs::read(row.source.photo.path.with_extension("xmp")).ok(),
+                before[&row.source.photo.id]
+            );
+        }
+    }
+
+    /// 계획 뒤 한 파일만 바뀌면 다른 성공과 분리하고 실패 ID만 재계획 대상으로 남긴다.
+    #[test]
+    fn apply_reports_changed_file_as_partial_failure() {
+        let (_dir, mut catalog, _photos) = fixture(2);
+        let mut review = inventory(catalog.xmp_rebuild_sources(None).unwrap(), &|| false).unwrap();
+        review.select_eligible(true);
+        let changed_id = review.rows[1].source.photo.id.clone();
+        fs::write(
+            review.rows[1].source.photo.path.with_extension("xmp"),
+            b"external writer",
+        )
+        .unwrap();
+        let outcome = apply(&mut catalog, review, &|| false).unwrap();
+        assert_eq!(outcome.review.rows[0].status, RowStatus::Rebuilt);
+        assert_eq!(outcome.review.rows[1].status, RowStatus::Failed);
+        assert_eq!(outcome.review.retry_ids(), vec![changed_id]);
+        assert_eq!(
+            fs::read(
+                outcome.review.rows[1]
+                    .source
+                    .photo
+                    .path
+                    .with_extension("xmp")
+            )
+            .unwrap(),
+            b"external writer"
+        );
+    }
+
+    /// 심볼릭 링크·1MiB 초과 sidecar는 대상이나 전체 원문을 따라 읽지 않고 손상 제외한다.
+    #[cfg(unix)]
+    #[test]
+    fn symlink_and_oversized_sidecars_are_excluded() {
+        let (dir, catalog, photos) = fixture(2);
+        let target = dir.path().join("external-target.xmp");
+        fs::write(&target, b"external target").unwrap();
+        std::os::unix::fs::symlink(&target, photos[0].path.with_extension("xmp")).unwrap();
+        fs::write(
+            photos[1].path.with_extension("xmp"),
+            vec![b'x'; photo_catalog::xmp::MAX_BYTES + 1],
+        )
+        .unwrap();
+        let review = inventory(catalog.xmp_rebuild_sources(None).unwrap(), &|| false).unwrap();
+        assert!(
+            review
+                .rows
+                .iter()
+                .all(|row| row.status == RowStatus::Damaged && !row.included)
+        );
+        assert_eq!(fs::read(target).unwrap(), b"external target");
+    }
+
+    /// 중첩된 egui 도형에서 버튼 텍스트의 논리 좌표 중심을 찾는다.
+    fn shape_text_center(shape: &egui::epaint::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::epaint::Shape::Text(text) if text.galley.text() == label => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            egui::epaint::Shape::Vec(shapes) => shapes
+                .iter()
+                .find_map(|shape| shape_text_center(shape, label)),
+            _ => None,
+        }
+    }
+
+    /// 100행과 세 DPI에서 충돌 검토 행동이 스크롤 밖 고정 영역에 남는다.
+    #[test]
+    fn long_review_keeps_conflict_action_reachable_at_minimum_window() {
+        let (_dir, catalog, _photos) = fixture(1);
+        let source = catalog.xmp_rebuild_sources(None).unwrap().remove(0);
+        for scale in [1.0, 1.5, 2.0] {
+            let rows = (0..100)
+                .map(|index| {
+                    let mut source = source.clone();
+                    source.photo.id = PhotoId::parse(&format!("{index:032x}")).unwrap();
+                    source.photo.path = std::path::PathBuf::from(format!(
+                        "D:/very/long/catalog/path/2026/IMG_{index:05}.DNG"
+                    ));
+                    excluded(&source, RowStatus::Conflict, "외부 XMP 변경".into())
+                })
+                .collect();
+            let mut state = State::default();
+            state.inventoried(Ok(Review { rows }));
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            let input = || egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = None;
+            for _ in 0..3 {
+                output = Some(ctx.run(input(), |ctx| {
+                    state.ui(ctx);
+                }));
+            }
+            let point = output
+                .unwrap()
+                .shapes
+                .iter()
+                .find_map(|shape| shape_text_center(&shape.shape, "충돌 사진을 XMP 검토로 열기"))
+                .expect("고정 충돌 검토 버튼");
+            let mut action = Action::None;
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: input().screen_rect,
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| action = state.ui(ctx),
+                );
+            }
+            assert!(matches!(action, Action::XmpRebuildReviewConflicts(ids) if ids.len() == 100));
+        }
+    }
+
+    /// 1만 사진의 제한 인벤토리와 누락 재구축 비용을 release에서 명시적으로 잰다.
+    #[test]
+    #[ignore = "로드맵 24 1만 XMP release 측정: 명시적으로 실행"]
+    fn ten_thousand_rebuild_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        let seeded = std::time::Instant::now();
+        for index in 0usize..10_000 {
+            let folder = dir.path().join(format!("{:03}", index / 100));
+            fs::create_dir_all(&folder).unwrap();
+            let raw = folder.join(format!("IMG_{index:05}.DNG"));
+            fs::write(&raw, index.to_le_bytes()).unwrap();
+            catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+        }
+        let seed_seconds = seeded.elapsed().as_secs_f64();
+        let started = std::time::Instant::now();
+        let sources = catalog.xmp_rebuild_sources(None).unwrap();
+        let source_seconds = started.elapsed().as_secs_f64();
+        let started = std::time::Instant::now();
+        let mut review = inventory(sources, &|| false).unwrap();
+        let inventory_seconds = started.elapsed().as_secs_f64();
+        review.select_eligible(true);
+        let started = std::time::Instant::now();
+        let outcome = apply(&mut catalog, review, &|| false).unwrap();
+        let apply_seconds = started.elapsed().as_secs_f64();
+        assert_eq!(outcome.photos.len(), 10_000);
+        println!(
+            "xmp_rebuild_10k seed_s={seed_seconds:.3} sources_s={source_seconds:.3} inventory_s={inventory_seconds:.3} apply_s={apply_seconds:.3} workers={READ_WORKERS}"
+        );
+    }
+
+    /// 실제 RAW에서 재구축·재시작 뒤 XMP 소유 값과 GPU 픽셀이 같고 원본은 보존된다.
+    #[cfg(feature = "libraw")]
+    #[test]
+    fn actual_raw_rebuild_restarts_with_equal_gpu_pixels() {
+        use photo_gpu::{DevelopPipeline, GpuContext};
+        use sha2::{Digest, Sha256};
+
+        let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/test-raw/DJI_FC6310.DNG");
+        assert!(corpus.is_file(), "실제 RAW 코퍼스 필요");
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("DJI_FC6310.DNG");
+        fs::copy(&corpus, &raw).unwrap();
+        let raw_hash = Sha256::digest(fs::read(&raw).unwrap());
+        let db = dir.path().join("catalog.sqlite");
+        let mut catalog = Catalog::open(&db).unwrap();
+        let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+        let mut expected = EditSpec::neutral();
+        expected.set_exposure_ev(1.125);
+        expected.set_wb(0.2, -0.1);
+        expected.set_hsl_band(4, 0.1, 0.2, -0.15);
+        catalog
+            .save(
+                &photo.id,
+                photo.revision,
+                &expected,
+                &Selection {
+                    rating: 4,
+                    flag: 1,
+                    label: "keeper".into(),
+                },
+            )
+            .unwrap();
+        let mut review = inventory(
+            catalog
+                .xmp_rebuild_sources(Some(std::slice::from_ref(&photo.id)))
+                .unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        review.rows[0].included = true;
+        let original_revision = review.rows[0].source.photo.revision;
+        apply(&mut catalog, review, &|| false).unwrap();
+        drop(catalog);
+        let restored = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
+        assert_eq!(restored.revision, original_revision);
+        assert_eq!(restored.spec, expected);
+        let bytes = fs::read(raw.with_extension("xmp")).unwrap();
+        let xmp = photo_catalog::xmp::parse(&bytes).unwrap();
+        assert_eq!(xmp.spec, restored.spec);
+        assert_eq!(xmp.selection, restored.selection);
+        let gpu = GpuContext::for_tests().expect("GPU 필수");
+        let pipeline = DevelopPipeline::new(&gpu);
+        let expected_pixels = crate::render::preview(
+            &gpu,
+            &pipeline,
+            &crate::decode(&raw).unwrap(),
+            &expected,
+            256,
+        )
+        .unwrap();
+        let actual_pixels = crate::render::preview(
+            &gpu,
+            &pipeline,
+            &crate::decode(&restored.path).unwrap(),
+            &restored.spec,
+            256,
+        )
+        .unwrap();
+        assert_eq!(actual_pixels.rgba, expected_pixels.rgba);
+        assert_eq!(Sha256::digest(fs::read(raw).unwrap()), raw_hash);
+    }
+}

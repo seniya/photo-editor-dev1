@@ -228,3 +228,98 @@ fn symlink_sidecar_is_not_followed_or_replaced() {
     );
     assert_eq!(fs::read(other).unwrap(), b"do not alter");
 }
+
+/// 유실 sidecar는 저장된 baseline의 비소유 원문을 되살리고 DB 편집 revision은 유지한다.
+#[test]
+fn rebuild_missing_sidecar_preserves_stored_foreign_bytes() {
+    let (_dir, db, photo, mut catalog) = fixture(true);
+    let photo = save(&mut catalog, &photo);
+    assert_eq!(
+        catalog.sync_xmp(&photo.id, photo.revision).unwrap().status,
+        SyncStatus::Synced
+    );
+    let source = catalog
+        .xmp_rebuild_sources(Some(std::slice::from_ref(&photo.id)))
+        .unwrap()
+        .remove(0);
+    fs::remove_file(photo.path.with_extension("xmp")).unwrap();
+    let report = catalog.rebuild_xmp(&source, None).unwrap();
+    assert_eq!(report.status, SyncStatus::Synced);
+    let bytes = fs::read(photo.path.with_extension("xmp")).unwrap();
+    assert!(
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("원문 &amp; 키워드")
+    );
+    let state = xmp::parse(&bytes).unwrap();
+    assert_eq!(state.spec, photo.spec);
+    assert_eq!(state.selection, photo.selection);
+    assert_eq!(catalog.load(&photo.id).unwrap().revision, photo.revision);
+    let baseline: Vec<u8> = Connection::open(db)
+        .unwrap()
+        .query_row("SELECT baseline FROM xmp_sync", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(baseline, bytes);
+}
+
+/// 첫 writer 뒤의 오래된 두 번째 계획은 같은 파일조차 다시 공개하거나 DB 완료를 덮지 않는다.
+#[test]
+fn stale_second_rebuild_writer_is_rejected() {
+    let (_dir, db, photo, mut first) = fixture(false);
+    let photo = save(&mut first, &photo);
+    let source = first
+        .xmp_rebuild_sources(Some(std::slice::from_ref(&photo.id)))
+        .unwrap()
+        .remove(0);
+    let mut second = Catalog::open(&db).unwrap();
+    assert_eq!(
+        first.rebuild_xmp(&source, None).unwrap().status,
+        SyncStatus::Synced
+    );
+    let published = fs::read(photo.path.with_extension("xmp")).unwrap();
+    assert!(matches!(
+        second.rebuild_xmp(&source, None),
+        Err(CatalogError::Conflict)
+    ));
+    assert_eq!(
+        fs::read(photo.path.with_extension("xmp")).unwrap(),
+        published
+    );
+    assert_eq!(second.load(&photo.id).unwrap().revision, photo.revision);
+}
+
+/// 계획 뒤 RAW·revision·현재 XMP 중 하나라도 바뀌면 그 사진의 쓰기를 시작하지 않는다.
+#[test]
+fn rebuild_rechecks_raw_revision_and_current_sidecar() {
+    for changed in ["raw", "revision", "xmp"] {
+        let (_dir, _db, photo, mut catalog) = fixture(false);
+        let photo = save(&mut catalog, &photo);
+        let source = catalog
+            .xmp_rebuild_sources(Some(std::slice::from_ref(&photo.id)))
+            .unwrap()
+            .remove(0);
+        match changed {
+            "raw" => fs::write(&photo.path, b"changed raw contents").unwrap(),
+            "revision" => {
+                catalog
+                    .save(
+                        &photo.id,
+                        photo.revision,
+                        &EditSpec::neutral(),
+                        &Selection::default(),
+                    )
+                    .unwrap();
+            }
+            _ => fs::write(photo.path.with_extension("xmp"), b"external").unwrap(),
+        }
+        assert!(catalog.rebuild_xmp(&source, None).is_err(), "{changed}");
+        if changed != "xmp" {
+            assert!(!photo.path.with_extension("xmp").exists(), "{changed}");
+        } else {
+            assert_eq!(
+                fs::read(photo.path.with_extension("xmp")).unwrap(),
+                b"external"
+            );
+        }
+    }
+}

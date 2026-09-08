@@ -198,6 +198,8 @@ fn capture_workspaces() {
             "relink-review",
             "xmp-review",
             "xmp-result",
+            "xmp-rebuild-review",
+            "xmp-rebuild-result",
             "preset-transfer",
             "preset-transfer-import",
             "precision",
@@ -452,7 +454,7 @@ fn capture_workspaces() {
                 }
             }
             let mut xmp_state = crate::batch_xmp::State::default();
-            if workspace.starts_with("xmp-") {
+            if matches!(workspace, "xmp-review" | "xmp-result") {
                 let external = photo_catalog::xmp::State {
                     spec: candidate,
                     selection: photo_catalog::Selection {
@@ -507,6 +509,61 @@ fn capture_workspaces() {
                     })
                     .collect();
                 xmp_state.inventoried(Ok(crate::batch_xmp::Review { rows }));
+            }
+            let mut rebuild_state = crate::xmp_rebuild::State::default();
+            if workspace.starts_with("xmp-rebuild-") {
+                let result = workspace == "xmp-rebuild-result";
+                let rows = photos
+                    .iter()
+                    .take(3)
+                    .enumerate()
+                    .map(|(index, source)| {
+                        let mut photo = source.clone();
+                        photo.path = PathBuf::from(format!(
+                            "E:/이동한 사진 보관/2024/매우 긴 촬영 폴더/IMG_{index:03}.DNG"
+                        ));
+                        crate::xmp_rebuild::Row {
+                            source: photo_catalog::XmpRebuildSource {
+                                photo,
+                                baseline: None,
+                                synced_revision: None,
+                                raw_byte_size: 32_000_000 + index as i64,
+                                raw_modified_stamp: "1788710400000000000".into(),
+                            },
+                            reviewed: None,
+                            status: if result {
+                                match index {
+                                    0 => crate::xmp_rebuild::RowStatus::Rebuilt,
+                                    1 => crate::xmp_rebuild::RowStatus::Failed,
+                                    _ => crate::xmp_rebuild::RowStatus::Cancelled,
+                                }
+                            } else {
+                                match index {
+                                    0 => crate::xmp_rebuild::RowStatus::Missing,
+                                    1 => crate::xmp_rebuild::RowStatus::Pending,
+                                    _ => crate::xmp_rebuild::RowStatus::Conflict,
+                                }
+                            },
+                            plan: match index {
+                                0 => crate::xmp_rebuild::WritePlan::Create,
+                                1 => crate::xmp_rebuild::WritePlan::UpdateOwned,
+                                _ => crate::xmp_rebuild::WritePlan::Excluded,
+                            },
+                            included: !result && index < 2,
+                            detail: match (result, index) {
+                                (true, 0) => "공개 파일을 재파싱해 DB 소유 값과 정확히 대조했습니다.",
+                                (true, 1) => "검토 뒤 외부 writer가 XMP를 변경했습니다. 최신 기준으로 재계획하세요.",
+                                (true, _) => "취소 전에 시작하지 않아 DB와 XMP를 바꾸지 않았습니다.",
+                                (false, 0) => "저장된 기준 원문의 비소유 속성을 보존해 새 sidecar를 만듭니다.",
+                                (false, 1) => "현재 원문의 비소유 범위를 보존하고 DB 소유 값만 갱신합니다.",
+                                _ => "기존 XMP 충돌은 사진별 일괄 검토에서 승자를 선택해야 합니다.",
+                            }
+                            .into(),
+                            backup: None,
+                        }
+                    })
+                    .collect();
+                rebuild_state.inventoried(Ok(crate::xmp_rebuild::Review { rows }));
             }
             if workspace == "precision" || workspace == "curve" || workspace.starts_with("replay") {
                 preset_state.precision(photos[0].id.clone(), spec);
@@ -687,6 +744,7 @@ fn capture_workspaces() {
                         bundle_state.ui(ctx);
                         relink_state.ui(ctx);
                         xmp_state.ui(ctx);
+                        rebuild_state.ui(ctx);
                         if workspace == "export" {
                             theme::export_dialog(
                                 ctx,

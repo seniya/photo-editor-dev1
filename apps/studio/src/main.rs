@@ -68,6 +68,7 @@ mod user_presets;
 mod view;
 mod workflow;
 mod workspace;
+mod xmp_rebuild;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -200,6 +201,7 @@ struct App {
     batch_review: batch_review::State,
     batch_relink: batch_relink::State,
     batch_xmp: batch_xmp::State,
+    xmp_rebuild: xmp_rebuild::State,
     catalog_bundle: catalog_bundle::State,
     catalog_path: Option<PathBuf>,
     pending_bundle: Option<(PathBuf, catalog_bundle::Selection)>,
@@ -273,6 +275,7 @@ impl App {
             batch_review: Default::default(),
             batch_relink: Default::default(),
             batch_xmp: Default::default(),
+            xmp_rebuild: Default::default(),
             catalog_bundle: Default::default(),
             catalog_path: None,
             pending_bundle: None,
@@ -488,6 +491,46 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::XmpRebuildInventory(result) => {
+                self.busy = false;
+                if let Ok(review) = &result {
+                    self.diagnostics.record(
+                        "XMP 재구축 인벤토리",
+                        &format!("범위 {} · {}", review.rows.len(), review.summary()),
+                    );
+                    self.info(format!(
+                        "XMP 재구축 계획 준비 완료 · {}장",
+                        review.rows.len()
+                    ));
+                } else if let Err(error) = &result {
+                    self.fail(error.clone());
+                }
+                self.xmp_rebuild.inventoried(result);
+            }
+            library::Event::XmpRebuildApplied(result) => {
+                self.busy = false;
+                match result {
+                    Ok(outcome) => {
+                        let summary = outcome.review.summary();
+                        let photos = self.xmp_rebuild.finished(Ok(outcome)).unwrap_or_default();
+                        self.diagnostics.record("XMP 재구축 결과", &summary);
+                        self.info(format!("XMP 재구축 완료 · {summary}"));
+                        for photo in photos {
+                            if self
+                                .current
+                                .as_ref()
+                                .is_some_and(|current| current.id == photo.id)
+                            {
+                                self.current = Some(photo);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let _ = self.xmp_rebuild.finished(Err(error.clone()));
+                        self.fail(error);
+                    }
+                }
+            }
             library::Event::BatchXmpInventory(result) => {
                 self.busy = false;
                 if let Ok(review) = &result {
@@ -1514,6 +1557,7 @@ impl App {
             batch_review,
             batch_relink,
             batch_xmp,
+            xmp_rebuild,
             catalog_bundle,
             copy_groups,
             presets,
@@ -1529,7 +1573,7 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            let dialog_open = batch_review.modal() || batch_relink.modal() || batch_xmp.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = batch_review.modal() || batch_relink.modal() || batch_xmp.modal() || xmp_rebuild.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             action = ui(
@@ -1670,6 +1714,8 @@ impl App {
             if !matches!(next,Action::None) {action=next;}
             let next = batch_xmp.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
+            let next = xmp_rebuild.ui(ui_ctx);
+            if !matches!(next,Action::None) {action=next;}
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
             if matches!(action, Action::None) {
@@ -1697,6 +1743,8 @@ impl App {
                     | Action::BatchRelinkClose
                     | Action::BatchXmpCancel
                     | Action::BatchXmpClose
+                    | Action::XmpRebuildCancel
+                    | Action::XmpRebuildClose
                     | Action::BundleClose
                     | Action::BatchClose
                     | Action::BatchHistoryClose
@@ -1766,6 +1814,19 @@ impl App {
                     | Action::BatchXmpApply(_)
                     | Action::BatchXmpCancel
                     | Action::BatchXmpClose
+            )
+        {
+            return;
+        }
+        if self.xmp_rebuild.modal()
+            && !matches!(
+                action,
+                Action::None
+                    | Action::XmpRebuildInventory(_)
+                    | Action::XmpRebuildApply(_)
+                    | Action::XmpRebuildReviewConflicts(_)
+                    | Action::XmpRebuildCancel
+                    | Action::XmpRebuildClose
             )
         {
             return;
@@ -2074,6 +2135,41 @@ impl App {
                     self.busy = true;
                 }
             }
+            Action::XmpRebuildOpen => self
+                .xmp_rebuild
+                .open(self.grid.selected.iter().cloned().collect()),
+            Action::XmpRebuildInventory(scope) => {
+                if self.request(library::Command::XmpRebuildInventory(scope)) {
+                    self.busy = true;
+                    self.xmp_rebuild.pending = true;
+                    self.info("RAW·DB·XMP 재구축 기준을 제한 검사하고 있습니다…".into());
+                }
+            }
+            Action::XmpRebuildApply(review) => {
+                if self.request(library::Command::XmpRebuildApply(review)) {
+                    self.busy = true;
+                    self.xmp_rebuild.pending = true;
+                    self.info("선택한 XMP를 재검사·원자 공개·재파싱하고 있습니다…".into());
+                }
+            }
+            Action::XmpRebuildReviewConflicts(ids) => {
+                self.xmp_rebuild = Default::default();
+                self.batch_xmp.open(ids.clone());
+                if self.request(library::Command::BatchXmpInventory(
+                    batch_xmp::Scope::Selected(ids),
+                )) {
+                    self.busy = true;
+                    self.batch_xmp.pending = true;
+                    self.info("충돌 사진의 XMP 원문과 카탈로그 정본을 읽고 있습니다…".into());
+                }
+            }
+            Action::XmpRebuildCancel => {
+                if let Some(worker) = &self.worker {
+                    worker.cancel_file_operation();
+                }
+                self.info("XMP 재구축 취소를 요청했습니다.".into());
+            }
+            Action::XmpRebuildClose => self.xmp_rebuild = Default::default(),
             Action::BatchXmpOpen => self
                 .batch_xmp
                 .open(self.grid.selected.iter().cloned().collect()),
@@ -2705,6 +2801,12 @@ enum Action {
     BatchHistoryDelete,
     BatchHistoryClear,
     BatchHistoryClose,
+    XmpRebuildOpen,
+    XmpRebuildInventory(xmp_rebuild::Scope),
+    XmpRebuildApply(xmp_rebuild::Review),
+    XmpRebuildReviewConflicts(Vec<photo_catalog::PhotoId>),
+    XmpRebuildCancel,
+    XmpRebuildClose,
     BatchXmpOpen,
     BatchXmpInventory(batch_xmp::Scope),
     BatchXmpApply(batch_xmp::Review),

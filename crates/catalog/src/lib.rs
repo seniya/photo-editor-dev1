@@ -11,7 +11,9 @@ pub use recovery::{
 };
 mod sync;
 pub mod xmp;
-pub use sync::{RAW_EXTENSIONS, SyncReport, SyncStatus, read_sidecar};
+pub use sync::{
+    RAW_EXTENSIONS, SyncReport, SyncStatus, XmpRebuildSource, preflight_xmp_rebuild, read_sidecar,
+};
 
 use photo_core::{
     capture::{CaptureMetadata, CaptureTime},

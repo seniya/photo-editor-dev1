@@ -42,6 +42,8 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    XmpRebuildInventory(super::xmp_rebuild::Scope),
+    XmpRebuildApply(super::xmp_rebuild::Review),
     BatchXmpInventory(super::batch_xmp::Scope),
     BatchXmpApply(super::batch_xmp::Review),
     BatchRelinkInventory(super::batch_relink::Scope),
@@ -137,6 +139,8 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    XmpRebuildInventory(Result<super::xmp_rebuild::Review, String>),
+    XmpRebuildApplied(Result<super::xmp_rebuild::Outcome, String>),
     BatchXmpInventory(Result<super::batch_xmp::Review, String>),
     BatchXmpApplied(Result<super::batch_xmp::Outcome, String>),
     BatchRelinkInventory(Result<super::batch_relink::Inventory, String>),
@@ -370,6 +374,8 @@ impl Worker {
                 | Command::BatchRelinkApply(_)
                 | Command::BatchXmpInventory(_)
                 | Command::BatchXmpApply(_)
+                | Command::XmpRebuildInventory(_)
+                | Command::XmpRebuildApply(_)
         ) {
             self.cancel.store(false, Ordering::Relaxed);
         }
@@ -545,6 +551,42 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::XmpRebuildInventory(scope) => {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                        output.send(Event::XmpRebuildInventory(Err(
+                            "진행 중인 가져오기/준비/출력을 마친 뒤 XMP 재구축을 계획하세요."
+                                .into(),
+                        )));
+                        continue;
+                    }
+                    let ids = match &scope {
+                        super::xmp_rebuild::Scope::All => None,
+                        super::xmp_rebuild::Scope::Selected(ids) => Some(ids.as_slice()),
+                    };
+                    let result = catalog
+                        .xmp_rebuild_sources(ids)
+                        .map_err(|error| error.to_string())
+                        .and_then(|sources| {
+                            super::xmp_rebuild::inventory(sources, &|| {
+                                cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                            })
+                        });
+                    output.send(Event::XmpRebuildInventory(result));
+                    Ok(())
+                }
+                Command::XmpRebuildApply(review) => {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                        output.send(Event::XmpRebuildApplied(Err(
+                            "진행 중인 가져오기/준비/출력을 마친 뒤 XMP를 재구축하세요.".into(),
+                        )));
+                        continue;
+                    }
+                    let result = super::xmp_rebuild::apply(&mut catalog, review, &|| {
+                        cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                    });
+                    output.send(Event::XmpRebuildApplied(result));
+                    publish_page(&catalog, offset, &filter, output)
+                }
                 Command::BatchXmpInventory(scope) => {
                     if scan.is_some() || preparation.is_some() || exports.is_some() {
                         output.send(Event::BatchXmpInventory(Err(
@@ -2245,6 +2287,57 @@ mod tests {
         let stored = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
         assert_eq!(stored.path, fs::canonicalize(candidate).unwrap());
         assert_eq!(stored.sync_state, "conflict");
+    }
+
+    /// 작업 스레드의 재구축 계획·적용 이벤트가 XMP 재파싱과 DB 불변 결과로 이어진다.
+    #[test]
+    fn worker_xmp_rebuild_pipeline_is_durable() {
+        let (_dir, db, photo) = fixture();
+        let original_revision = photo.revision;
+        let worker = Worker::start(db.clone(), Arc::new(|| {}));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        worker
+            .request(Command::XmpRebuildInventory(
+                super::super::xmp_rebuild::Scope::Selected(vec![photo.id.clone()]),
+            ))
+            .unwrap();
+        let Event::XmpRebuildInventory(Ok(mut review)) =
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("XMP 재구축 인벤토리 이벤트 필요");
+        };
+        assert!(matches!(
+            review.rows[0].status,
+            super::super::xmp_rebuild::RowStatus::Missing
+                | super::super::xmp_rebuild::RowStatus::Pending
+        ));
+        review.rows[0].included = true;
+        worker.request(Command::XmpRebuildApply(review)).unwrap();
+        let Event::XmpRebuildApplied(Ok(outcome)) =
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("XMP 재구축 적용 이벤트 필요");
+        };
+        assert_eq!(outcome.photos.len(), 1);
+        assert_eq!(
+            outcome.review.rows[0].status,
+            super::super::xmp_rebuild::RowStatus::Rebuilt
+        );
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        let stored = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
+        assert_eq!(stored.revision, original_revision);
+        assert_eq!(stored.sync_state, "synced");
+        let parsed =
+            photo_catalog::xmp::parse(&fs::read(photo.path.with_extension("xmp")).unwrap())
+                .unwrap();
+        assert_eq!(parsed.spec, stored.spec);
+        assert_eq!(parsed.selection, stored.selection);
     }
 
     /// 작업 스레드의 XMP 인벤토리와 혼합 선택 반영이 DB·파일 완료 이벤트로 이어진다.
