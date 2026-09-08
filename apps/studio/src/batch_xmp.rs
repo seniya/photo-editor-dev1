@@ -739,4 +739,321 @@ mod tests {
         );
         assert!(!photos[0].path.with_extension("xmp").exists());
     }
+
+    /// 카탈로그 유지 성공은 비소유 원문을 보존하고 이전 전체 바이트 백업을 남긴다.
+    #[test]
+    fn catalog_choice_preserves_unowned_xmp_and_records_backup() {
+        let (_dir, mut catalog, photos) = fixture(1);
+        let external = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:crs='http://ns.adobe.com/camera-raw-settings/1.0/' dc:rights='owner' crs:Exposure2012='-2'/></rdf:RDF></x:xmpmeta>";
+        fs::write(photos[0].path.with_extension("xmp"), external).unwrap();
+        let mut review = inventory(
+            catalog
+                .xmp_review_sources(Some(std::slice::from_ref(&photos[0].id)))
+                .unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        review.rows[0].choice = Choice::Catalog;
+        let outcome = apply(&mut catalog, review, &|| false).unwrap();
+        let row = &outcome.review.rows[0];
+        assert_eq!(row.status, RowStatus::Applied);
+        let backup = row.backup.as_ref().expect("기존 XMP 백업");
+        assert_eq!(fs::read(backup).unwrap(), external);
+        let merged = fs::read(photos[0].path.with_extension("xmp")).unwrap();
+        assert!(
+            std::str::from_utf8(&merged)
+                .unwrap()
+                .contains("dc:rights='owner'")
+        );
+        assert_eq!(
+            photo_catalog::xmp::parse(&merged).unwrap().spec,
+            photos[0].spec
+        );
+    }
+
+    /// DB 선택 성공 뒤 한 XMP 쓰기 실패는 다른 성공과 분리되고 실패만 재검토할 수 있다.
+    #[test]
+    fn file_write_failure_is_partial_after_atomic_database_choice() {
+        let (_dir, mut catalog, photos) = fixture(2);
+        for photo in &photos {
+            let external =
+                photo_catalog::xmp::merge(None, &EditSpec::neutral(), &Selection::default())
+                    .unwrap();
+            fs::write(photo.path.with_extension("xmp"), external).unwrap();
+        }
+        let mut review = inventory(
+            catalog
+                .xmp_review_sources(Some(
+                    &photos
+                        .iter()
+                        .map(|photo| photo.id.clone())
+                        .collect::<Vec<_>>(),
+                ))
+                .unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        for row in &mut review.rows {
+            row.choice = Choice::Catalog;
+        }
+        let readonly = photos[1].path.with_extension("xmp");
+        let mut permissions = fs::metadata(&readonly).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&readonly, permissions).unwrap();
+        let outcome = apply(&mut catalog, review, &|| false).unwrap();
+        let first = outcome
+            .review
+            .rows
+            .iter()
+            .find(|row| row.source.photo.id == photos[0].id)
+            .unwrap();
+        let second = outcome
+            .review
+            .rows
+            .iter()
+            .find(|row| row.source.photo.id == photos[1].id)
+            .unwrap();
+        assert_eq!(first.status, RowStatus::Applied);
+        assert_eq!(second.status, RowStatus::Failed);
+        assert_eq!(outcome.review.retry_ids(), vec![photos[1].id.clone()]);
+        assert_eq!(catalog.load(&photos[0].id).unwrap().sync_state, "synced");
+        assert_eq!(catalog.load(&photos[1].id).unwrap().sync_state, "failed");
+        assert!(catalog.load(&photos[0].id).unwrap().revision > photos[0].revision);
+        assert!(catalog.load(&photos[1].id).unwrap().revision > photos[1].revision);
+    }
+
+    /// 심볼릭 링크와 1MiB 초과 문서는 원문을 따라가거나 전부 읽지 않고 제한 상태로 남긴다.
+    #[cfg(unix)]
+    #[test]
+    fn symlink_and_oversized_sidecars_are_restricted() {
+        let (_dir, catalog, photos) = fixture(2);
+        let target = photos[0].path.with_file_name("external-target.xmp");
+        fs::write(&target, b"external target").unwrap();
+        std::os::unix::fs::symlink(&target, photos[0].path.with_extension("xmp")).unwrap();
+        fs::write(
+            photos[1].path.with_extension("xmp"),
+            vec![b'x'; photo_catalog::xmp::MAX_BYTES + 1],
+        )
+        .unwrap();
+        let review = inventory(
+            catalog
+                .xmp_review_sources(Some(
+                    &photos
+                        .iter()
+                        .map(|photo| photo.id.clone())
+                        .collect::<Vec<_>>(),
+                ))
+                .unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        assert!(
+            review
+                .rows
+                .iter()
+                .all(|row| row.status == RowStatus::Damaged && row.choice == Choice::Skip)
+        );
+        assert_eq!(fs::read(target).unwrap(), b"external target");
+    }
+
+    /// 중첩된 egui 도형에서 버튼 텍스트의 논리 좌표 중심을 찾는다.
+    fn shape_text_center(shape: &egui::epaint::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::epaint::Shape::Text(text) if text.galley.text() == label => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            egui::epaint::Shape::Vec(shapes) => shapes
+                .iter()
+                .find_map(|shape| shape_text_center(shape, label)),
+            _ => None,
+        }
+    }
+
+    /// 100행과 세 DPI에서 실패 재검토 행동이 스크롤 밖 고정 영역에 남는다.
+    #[test]
+    fn long_result_keeps_retry_action_reachable_at_minimum_window() {
+        let (_dir, _catalog, photos) = fixture(1);
+        for scale in [1.0, 1.5, 2.0] {
+            let rows = (0..100)
+                .map(|index| {
+                    let mut photo = photos[0].clone();
+                    photo.id = PhotoId::parse(&format!("{index:032x}")).unwrap();
+                    photo.path = std::path::PathBuf::from(format!(
+                        "D:/매우 긴 사진 보관 경로/2026-09-08/IMG_{index:05}.DNG"
+                    ));
+                    Row {
+                        source: XmpReviewSource { photo },
+                        bytes: None,
+                        external: None,
+                        status: RowStatus::Failed,
+                        differences: vec!["노출·톤", "구도", "선별"],
+                        choice: Choice::Skip,
+                        detail: "검토 뒤 XMP 원문이 변경되었습니다.".into(),
+                        backup: None,
+                    }
+                })
+                .collect();
+            let mut state = State::default();
+            state.inventoried(Ok(Review { rows }));
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            let input = || egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = None;
+            for _ in 0..3 {
+                output = Some(ctx.run(input(), |ctx| {
+                    state.ui(ctx);
+                }));
+            }
+            let point = output
+                .unwrap()
+                .shapes
+                .iter()
+                .find_map(|shape| shape_text_center(&shape.shape, "실패만 최신 기준 재검토"))
+                .expect("고정 재검토 버튼");
+            let mut action = Action::None;
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: input().screen_rect,
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| action = state.ui(ctx),
+                );
+            }
+            assert!(matches!(
+                action,
+                Action::BatchXmpInventory(Scope::Selected(ids)) if ids.len() == 100
+            ));
+        }
+    }
+
+    /// 1만 사진의 제한 병렬 인벤토리와 원자 외부 선택 비용을 release에서 잰다.
+    #[test]
+    #[ignore = "로드맵 23 1만 XMP release 측정: 명시적으로 실행"]
+    fn ten_thousand_sidecars_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        let xmp =
+            photo_catalog::xmp::merge(None, &EditSpec::neutral(), &Selection::default()).unwrap();
+        let seeded = std::time::Instant::now();
+        let mut ids = Vec::with_capacity(10_000);
+        for index in 0usize..10_000 {
+            let folder = dir.path().join(format!("{:03}", index / 100));
+            fs::create_dir_all(&folder).unwrap();
+            let raw = folder.join(format!("IMG_{index:05}.DNG"));
+            fs::write(&raw, index.to_le_bytes()).unwrap();
+            fs::write(raw.with_extension("xmp"), &xmp).unwrap();
+            ids.push(
+                catalog
+                    .register(&raw, &PhotoMetadata::default())
+                    .unwrap()
+                    .id,
+            );
+        }
+        let seed_seconds = seeded.elapsed().as_secs_f64();
+        let started = std::time::Instant::now();
+        let sources = catalog.xmp_review_sources(Some(&ids)).unwrap();
+        let source_seconds = started.elapsed().as_secs_f64();
+        let started = std::time::Instant::now();
+        let mut review = inventory(sources, &|| false).unwrap();
+        let inventory_seconds = started.elapsed().as_secs_f64();
+        assert!(
+            review
+                .rows
+                .iter()
+                .all(|row| row.status == RowStatus::Identical)
+        );
+        for row in &mut review.rows {
+            row.choice = Choice::External;
+        }
+        let started = std::time::Instant::now();
+        let outcome = apply(&mut catalog, review, &|| false).unwrap();
+        let apply_seconds = started.elapsed().as_secs_f64();
+        assert_eq!(outcome.photos.len(), 10_000);
+        println!(
+            "batch_xmp_10k seed_s={seed_seconds:.3} sources_s={source_seconds:.3} inventory_s={inventory_seconds:.3} apply_s={apply_seconds:.3} workers={READ_WORKERS}"
+        );
+    }
+
+    /// 실제 RAW에서 외부 XMP 선택·재시작 뒤 GPU 픽셀과 RAW/XMP 원문이 일치한다.
+    #[cfg(feature = "libraw")]
+    #[test]
+    fn actual_raw_external_xmp_restarts_with_equal_gpu_pixels() {
+        use photo_gpu::{DevelopPipeline, GpuContext};
+        use sha2::{Digest, Sha256};
+
+        let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/test-raw/DJI_FC6310.DNG");
+        assert!(corpus.is_file(), "실제 RAW 코퍼스 필요");
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("DJI_FC6310.DNG");
+        fs::copy(&corpus, &raw).unwrap();
+        let raw_hash = Sha256::digest(fs::read(&raw).unwrap());
+        let db = dir.path().join("catalog.sqlite");
+        let mut catalog = Catalog::open(&db).unwrap();
+        let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+        let mut catalog_spec = EditSpec::neutral();
+        catalog_spec.set_exposure_ev(1.5);
+        catalog
+            .save(
+                &photo.id,
+                photo.revision,
+                &catalog_spec,
+                &Selection::default(),
+            )
+            .unwrap();
+        let mut external = EditSpec::neutral();
+        external.set_exposure_ev(-0.75);
+        external.set_wb(0.2, -0.1);
+        let xmp = photo_catalog::xmp::merge(None, &external, &Selection::default()).unwrap();
+        fs::write(raw.with_extension("xmp"), &xmp).unwrap();
+        let mut review = inventory(
+            catalog
+                .xmp_review_sources(Some(std::slice::from_ref(&photo.id)))
+                .unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        review.rows[0].choice = Choice::External;
+        apply(&mut catalog, review, &|| false).unwrap();
+        drop(catalog);
+        let restored = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
+        assert_eq!(restored.spec, external);
+        let gpu = GpuContext::for_tests().expect("GPU 필수");
+        let pipeline = DevelopPipeline::new(&gpu);
+        let expected = crate::render::preview(
+            &gpu,
+            &pipeline,
+            &crate::decode(&raw).unwrap(),
+            &external,
+            256,
+        )
+        .unwrap();
+        let actual = crate::render::preview(
+            &gpu,
+            &pipeline,
+            &crate::decode(&restored.path).unwrap(),
+            &restored.spec,
+            256,
+        )
+        .unwrap();
+        assert_eq!(actual.rgba, expected.rgba);
+        assert_eq!(Sha256::digest(fs::read(raw).unwrap()), raw_hash);
+        assert_eq!(fs::read(restored.path.with_extension("xmp")).unwrap(), xmp);
+    }
 }

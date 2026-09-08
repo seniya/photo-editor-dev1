@@ -196,6 +196,8 @@ fn capture_workspaces() {
             "bundle-restore",
             "relink-mapping",
             "relink-review",
+            "xmp-review",
+            "xmp-result",
             "preset-transfer",
             "preset-transfer-import",
             "precision",
@@ -449,6 +451,63 @@ fn capture_workspaces() {
                     }));
                 }
             }
+            let mut xmp_state = crate::batch_xmp::State::default();
+            if workspace.starts_with("xmp-") {
+                let external = photo_catalog::xmp::State {
+                    spec: candidate,
+                    selection: photo_catalog::Selection {
+                        rating: 5,
+                        flag: 1,
+                        label: "외부 선별".into(),
+                    },
+                };
+                let rows = photos
+                    .iter()
+                    .take(3)
+                    .enumerate()
+                    .map(|(index, source)| {
+                        let mut photo = source.clone();
+                        photo.path = PathBuf::from(format!(
+                            "E:/이동한 사진 보관/2024/매우 긴 촬영 폴더/IMG_{index:03}.DNG"
+                        ));
+                        let result = workspace == "xmp-result";
+                        crate::batch_xmp::Row {
+                            source: photo_catalog::XmpReviewSource { photo },
+                            bytes: (index != 1).then(|| b"reviewed XMP".to_vec()),
+                            external: (index == 0).then(|| external.clone()),
+                            status: if result {
+                                match index {
+                                    0 => crate::batch_xmp::RowStatus::Applied,
+                                    1 => crate::batch_xmp::RowStatus::Failed,
+                                    _ => crate::batch_xmp::RowStatus::Damaged,
+                                }
+                            } else {
+                                match index {
+                                    0 => crate::batch_xmp::RowStatus::Different,
+                                    1 => crate::batch_xmp::RowStatus::Missing,
+                                    _ => crate::batch_xmp::RowStatus::Damaged,
+                                }
+                            },
+                            differences: if index == 0 {
+                                vec!["화이트 밸런스", "노출·톤", "구도", "선별"]
+                            } else {
+                                Vec::new()
+                            },
+                            choice: crate::batch_xmp::Choice::Skip,
+                            detail: match (result, index) {
+                                (true, 0) => "외부 소유 값을 카탈로그 정본으로 반영했고 XMP 원문은 바꾸지 않았습니다.",
+                                (true, 1) => "XMP가 읽기 전용입니다. 최신 기준으로 다시 검토하세요.",
+                                (_, 0) => "표시한 소유 그룹 중 사진 전체 한쪽을 선택하세요.",
+                                (_, 1) => "카탈로그 유지를 선택하면 새 sidecar를 만듭니다.",
+                                _ => "XMP XML 오류: 문서가 닫히지 않았습니다.",
+                            }
+                            .into(),
+                            backup: None,
+                        }
+                    })
+                    .collect();
+                xmp_state.inventoried(Ok(crate::batch_xmp::Review { rows }));
+            }
             if workspace == "precision" || workspace == "curve" || workspace.starts_with("replay") {
                 preset_state.precision(photos[0].id.clone(), spec);
                 let edit = preset_state.precision.as_mut().unwrap();
@@ -627,6 +686,7 @@ fn capture_workspaces() {
                         history_state.ui(ctx, false);
                         bundle_state.ui(ctx);
                         relink_state.ui(ctx);
+                        xmp_state.ui(ctx);
                         if workspace == "export" {
                             theme::export_dialog(
                                 ctx,
