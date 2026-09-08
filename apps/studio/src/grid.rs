@@ -1286,8 +1286,10 @@ mod tests {
     /// 제한 검색을 지우면 진입 전 페이지를 복원하고 검색끼리 바꾸면 첫 페이지를 쓴다.
     #[test]
     fn clearing_filters_restores_unfiltered_page_position() {
-        let mut grid = Grid::default();
-        grid.offset = 700;
+        let mut grid = Grid {
+            offset: 700,
+            ..Default::default()
+        };
         let filtered = Filter {
             rating_min: 3,
             ..Default::default()

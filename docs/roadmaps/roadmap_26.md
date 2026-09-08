@@ -1,6 +1,6 @@
 # Roadmap 26 — 1만 장 카탈로그 탐색·응답성 완주
 
-> 작성: 2026-09-08 · 상태: **26-A~K 구현·관련 Linux 검증 완료 · 26-L 통합 검증 중**
+> 작성: 2026-09-08 · 상태: **26-A~L 개발·Linux 검증 완료 / Windows 오너 검증 대기**
 > 상위: [제품 목표](../product/project.md) · 선행: [로드맵 25](roadmap_25.md)
 
 로드맵 25까지 장기 보관·복구 경계를 마련했다. 다음은 제품 목표의 1만 장 질의 p95 < 100ms와 UI 프레임
@@ -43,5 +43,8 @@ p95 < 16ms를 실제 반복 탐색 흐름에서 함께 측정하고, 긴 카탈�
 - 합성 1만 장 50회 조건별 질의의 최악 p95는 50.317ms, 100페이지 worker p95는 42.945ms,
   헤드리스 egui CPU 프레임 p95는 0.490ms였다. fixture 생성·release 빌드·RAW/GPU/네이티브 표시
   비용은 각각 분리했다. 최소 창 100/150/200%와 실제 Vulkan 화면 4개를 확인했다.
-- 관련 기본 검사는 카탈로그 전체와 Studio 204개(6개 명시 제외), 새 경계 검사와 캐시 재시작 검사가
-  통과했다. 남은 26-L은 LibRaw/Vulkan 전체 workspace, 정적/wasm/release와 문서·Windows 절차다.
+- 완료 검사는 기본 workspace 505개(6개 제외), LibRaw/Vulkan 570개(12개 제외), 두 clippy,
+  fmt/wasm/LibRaw release를 통과했다. 실제 RAW 동시 GPU와 Vulkan 화면 4개도 확인했다.
+  [검증](../validation/catalog-exploration.md), [Windows 절차](../guides/catalog-exploration.md).
+  개발은 완료했고 NTFS/D3D12 실기는 오너 #34에 남겼다. 다음 계획은
+  [로드맵 27](roadmap_27.md)의 5만 장 베타 카탈로그 확장·장시간 운용이다.

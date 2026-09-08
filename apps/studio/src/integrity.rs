@@ -804,7 +804,7 @@ mod tests {
                 database: DatabaseSummary {
                     check: "quick".into(),
                     healthy: false,
-                    schema_version: 4,
+                    schema_version: 5,
                     photos: 100,
                     missing_required_rows: 1,
                     foreign_key_errors: 0,

@@ -577,7 +577,7 @@ fn capture_workspaces() {
                     database: crate::integrity::DatabaseSummary {
                         check: "quick".into(),
                         healthy: false,
-                        schema_version: 4,
+                        schema_version: 5,
                         photos: 10_000,
                         missing_required_rows: 0,
                         foreign_key_errors: 0,
