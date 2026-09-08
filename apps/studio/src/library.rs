@@ -42,6 +42,8 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    BatchXmpInventory(super::batch_xmp::Scope),
+    BatchXmpApply(super::batch_xmp::Review),
     BatchRelinkInventory(super::batch_relink::Scope),
     BatchRelinkPreview {
         inventory: super::batch_relink::Inventory,
@@ -135,6 +137,8 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    BatchXmpInventory(Result<super::batch_xmp::Review, String>),
+    BatchXmpApplied(Result<super::batch_xmp::Outcome, String>),
     BatchRelinkInventory(Result<super::batch_relink::Inventory, String>),
     BatchRelinkReview(Result<super::batch_relink::Review, String>),
     BatchRelinkApplied(Result<super::batch_relink::Outcome, String>),
@@ -364,6 +368,8 @@ impl Worker {
                 | Command::BatchRelinkPreview { .. }
                 | Command::BatchRelinkVerify(_)
                 | Command::BatchRelinkApply(_)
+                | Command::BatchXmpInventory(_)
+                | Command::BatchXmpApply(_)
         ) {
             self.cancel.store(false, Ordering::Relaxed);
         }
@@ -539,6 +545,45 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::BatchXmpInventory(scope) => {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                        output.send(Event::BatchXmpInventory(Err(
+                            "진행 중인 가져오기/준비/출력을 마친 뒤 XMP를 검토하세요.".into(),
+                        )));
+                        continue;
+                    }
+                    let ids = match &scope {
+                        super::batch_xmp::Scope::AllConflicts => None,
+                        super::batch_xmp::Scope::Selected(ids) => Some(ids.as_slice()),
+                    };
+                    let result = catalog
+                        .xmp_review_sources(ids)
+                        .map_err(|error| error.to_string())
+                        .and_then(|sources| {
+                            super::batch_xmp::inventory(sources, &|| {
+                                cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                            })
+                        });
+                    output.send(Event::BatchXmpInventory(result));
+                    Ok(())
+                }
+                Command::BatchXmpApply(review) => {
+                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                        output.send(Event::BatchXmpApplied(Err(
+                            "진행 중인 가져오기/준비/출력을 마친 뒤 XMP 선택을 반영하세요.".into(),
+                        )));
+                        continue;
+                    }
+                    let result = super::batch_xmp::apply(&mut catalog, review, &|| {
+                        cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                    });
+                    if result.is_ok() {
+                        epochs.thumbnails.fetch_add(1, Ordering::Relaxed);
+                        epochs.preview.fetch_add(1, Ordering::Relaxed);
+                    }
+                    output.send(Event::BatchXmpApplied(result));
+                    publish_page(&catalog, offset, &filter, output)
+                }
                 Command::BatchRelinkInventory(scope) => {
                     if scan.is_some() || preparation.is_some() || exports.is_some() {
                         output.send(Event::BatchRelinkInventory(Err(
@@ -2200,6 +2245,56 @@ mod tests {
         let stored = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
         assert_eq!(stored.path, fs::canonicalize(candidate).unwrap());
         assert_eq!(stored.sync_state, "conflict");
+    }
+
+    /// 작업 스레드의 XMP 인벤토리와 혼합 선택 반영이 DB·파일 완료 이벤트로 이어진다.
+    #[test]
+    fn worker_batch_xmp_pipeline_is_durable() {
+        let (_dir, db, photo) = fixture();
+        let mut external = EditSpec::neutral();
+        external.set_exposure_ev(-1.75);
+        let bytes = photo_catalog::xmp::merge(None, &external, &Selection::default()).unwrap();
+        fs::write(photo.path.with_extension("xmp"), &bytes).unwrap();
+        let worker = Worker::start(db.clone(), Arc::new(|| {}));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        worker
+            .request(Command::BatchXmpInventory(
+                super::super::batch_xmp::Scope::Selected(vec![photo.id.clone()]),
+            ))
+            .unwrap();
+        let Event::BatchXmpInventory(Ok(mut review)) =
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("XMP 인벤토리 이벤트 필요");
+        };
+        assert_eq!(
+            review.rows[0].status,
+            super::super::batch_xmp::RowStatus::Different
+        );
+        review.rows[0].choice = super::super::batch_xmp::Choice::External;
+        worker.request(Command::BatchXmpApply(review)).unwrap();
+        let Event::BatchXmpApplied(Ok(outcome)) =
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("XMP 반영 이벤트 필요");
+        };
+        assert_eq!(outcome.photos.len(), 1);
+        assert_eq!(outcome.photos[0].spec, external);
+        assert_eq!(
+            outcome.review.rows[0].status,
+            super::super::batch_xmp::RowStatus::Applied
+        );
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        let stored = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
+        assert_eq!(stored.spec, external);
+        assert_eq!(stored.sync_state, "synced");
+        assert_eq!(fs::read(photo.path.with_extension("xmp")).unwrap(), bytes);
     }
 
     /// UI가 DB 작업 시작 전에 취소해도 취소 의도를 초기화하지 않는다.

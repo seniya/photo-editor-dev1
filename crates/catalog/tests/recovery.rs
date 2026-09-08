@@ -1,5 +1,7 @@
 //! 원본 이동·내용 변경·취소·복원·XMP 충돌 해결의 데이터 보존 회귀.
-use photo_catalog::{Catalog, Photo, PhotoMetadata, Selection, SourceStatus, XmpChoice};
+use photo_catalog::{
+    Catalog, Photo, PhotoMetadata, Selection, SourceStatus, XmpChoice, XmpResolution,
+};
 use photo_core::edit::EditSpec;
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -423,6 +425,132 @@ fn resolves_reviewed_xmp_and_keeps_recovery_history() {
         )
         .unwrap();
     assert_eq!(first_rating, 4);
+}
+
+/// 지정 ID 인벤토리는 안정 순서를 지키고 중복·없는 사진을 조용히 누락하지 않는다.
+#[test]
+fn xmp_batch_inventory_is_stable_and_exact() {
+    let (dir, _db, mut catalog, first) = fixture();
+    let second_path = dir.path().join("두 번째.NEF");
+    std::fs::write(&second_path, b"second raw content").unwrap();
+    let second = catalog
+        .register(&second_path, &PhotoMetadata::default())
+        .unwrap();
+    let sources = catalog
+        .xmp_review_sources(Some(&[second.id.clone(), first.id.clone()]))
+        .unwrap();
+    assert_eq!(sources.len(), 2);
+    assert!(sources[0].photo.id.as_str() < sources[1].photo.id.as_str());
+    assert!(
+        catalog
+            .xmp_review_sources(Some(&[first.id.clone(), first.id.clone()]))
+            .is_err()
+    );
+    let unknown = photo_catalog::PhotoId::parse("00000000000000000000000000000000").unwrap();
+    assert!(catalog.xmp_review_sources(Some(&[unknown])).is_err());
+}
+
+/// 외부/카탈로그 선택 묶음은 한 번에 DB에 반영되고 파일 쓰기는 이후 별도로 완료한다.
+#[test]
+fn xmp_batch_atomically_applies_mixed_choices_before_file_sync() {
+    let (dir, db, mut catalog, first) = fixture();
+    let second_path = dir.path().join("두 번째.NEF");
+    std::fs::write(&second_path, b"second raw content").unwrap();
+    let second = catalog
+        .register(&second_path, &PhotoMetadata::default())
+        .unwrap();
+    let mut external_spec = EditSpec::neutral();
+    external_spec.set_exposure_ev(-1.5);
+    external_spec.set_wb(0.25, -0.5);
+    let external_selection = Selection {
+        rating: 2,
+        flag: 1,
+        label: "외부 선택".into(),
+    };
+    let external = photo_catalog::xmp::merge(
+        Some(b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' dc:rights='keep'/></rdf:RDF></x:xmpmeta>"),
+        &external_spec,
+        &external_selection,
+    )
+    .unwrap();
+    std::fs::write(first.path.with_extension("xmp"), &external).unwrap();
+    let sources = catalog
+        .xmp_review_sources(Some(&[first.id.clone(), second.id.clone()]))
+        .unwrap();
+    let resolutions = sources
+        .into_iter()
+        .map(|source| {
+            let first_source = source.photo.id == first.id;
+            XmpResolution {
+                source,
+                reviewed: first_source.then(|| external.clone()),
+                choice: if first_source {
+                    XmpChoice::External
+                } else {
+                    XmpChoice::Catalog
+                },
+            }
+        })
+        .collect::<Vec<_>>();
+    let updated = catalog.resolve_xmp_batch(&resolutions, || false).unwrap();
+    assert_eq!(updated.len(), 2);
+    let imported = catalog.load(&first.id).unwrap();
+    assert_eq!(imported.spec, external_spec);
+    assert_eq!(imported.selection, external_selection);
+    assert_eq!(imported.sync_state, "synced");
+    let kept = catalog.load(&second.id).unwrap();
+    assert_eq!(kept.spec, second.spec);
+    assert_eq!(kept.sync_state, "pending");
+    assert!(!second.path.with_extension("xmp").exists());
+    let report = catalog.sync_xmp(&kept.id, kept.revision).unwrap();
+    assert_eq!(report.status, photo_catalog::SyncStatus::Synced);
+    assert!(second.path.with_extension("xmp").exists());
+    drop(catalog);
+    let catalog = Catalog::open(&db).unwrap();
+    assert_eq!(catalog.load(&first.id).unwrap().spec, external_spec);
+    assert_eq!(catalog.load(&second.id).unwrap().spec, second.spec);
+    let history: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM recovery_edits", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(history, 2);
+}
+
+/// 후속 편집·원문 변경·취소 중 하나라도 있으면 선택 묶음 전체를 보존한다.
+#[test]
+fn xmp_batch_rejects_stale_or_cancelled_selection_without_partial_commit() {
+    let (dir, db, mut catalog, first) = fixture();
+    let second_path = dir.path().join("atomic-second.NEF");
+    std::fs::write(&second_path, b"atomic second raw").unwrap();
+    let second = catalog
+        .register(&second_path, &PhotoMetadata::default())
+        .unwrap();
+    let sources = catalog
+        .xmp_review_sources(Some(&[first.id.clone(), second.id.clone()]))
+        .unwrap();
+    let resolutions = sources
+        .into_iter()
+        .map(|source| XmpResolution {
+            source,
+            reviewed: None,
+            choice: XmpChoice::Catalog,
+        })
+        .collect::<Vec<_>>();
+    assert!(catalog.resolve_xmp_batch(&resolutions, || true).is_err());
+    assert_eq!(catalog.load(&first.id).unwrap().revision, first.revision);
+    let mut writer = Catalog::open(&db).unwrap();
+    let mut later = first.spec;
+    later.set_exposure_ev(2.5);
+    writer
+        .save(&first.id, first.revision, &later, &first.selection)
+        .unwrap();
+    assert!(catalog.resolve_xmp_batch(&resolutions, || false).is_err());
+    let current = Catalog::open(&db).unwrap();
+    assert_eq!(current.load(&first.id).unwrap().spec, later);
+    assert_eq!(current.load(&second.id).unwrap().revision, second.revision);
+    assert!(!second.path.with_extension("xmp").exists());
+    std::fs::write(first.path.with_extension("xmp"), b"late invalid XMP").unwrap();
+    assert!(catalog.resolve_xmp_batch(&resolutions, || false).is_err());
 }
 
 /// 재현용 해시는 전체 원본 확인 후 반환하며 재시작·취소·동일 크기 변조를 구분한다.

@@ -27,7 +27,7 @@ const EDIT_NAMES: [&str; 15] = [
 ];
 
 /// 최초 가져오기에서 복원한 편집과 선별 값. 미지 속성만 있는 정상 문서는 중립이다.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct State {
     pub spec: EditSpec,
     pub selection: Selection,

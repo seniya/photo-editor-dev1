@@ -1,7 +1,7 @@
 //! 원본 내용 확인·재연결·복원과 명시적 XMP 충돌 해결. 기존 정본을 자동 폐기하지 않는다.
 use crate::{
-    APPLICATION_ID, Catalog, CatalogError, Photo, PhotoId, Result, SCHEMA_VERSION, codec, params,
-    xmp,
+    APPLICATION_ID, Catalog, CatalogError, PHOTO_QUERY, Photo, PhotoId, Result, SCHEMA_VERSION,
+    codec, params, read_photo, xmp,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -48,6 +48,20 @@ pub enum SourceStatus {
 pub enum XmpChoice {
     Catalog,
     External,
+}
+
+/// 일괄 XMP 검토가 파일 I/O 전에 고정하는 카탈로그 정본 스냅숏이다.
+#[derive(Clone, Debug)]
+pub struct XmpReviewSource {
+    pub photo: Photo,
+}
+
+/// 한 사진의 검토 원문과 명시적 승자를 원자 DB 반영에 전달한다.
+#[derive(Clone, Debug)]
+pub struct XmpResolution {
+    pub source: XmpReviewSource,
+    pub reviewed: Option<Vec<u8>>,
+    pub choice: XmpChoice,
 }
 
 /// 일반 파일의 크기와 수정시각을 읽는다. 동일 내용의 증거는 아니다.
@@ -176,6 +190,173 @@ impl Catalog {
             return Err(CatalogError::NotFound);
         }
         Ok(sources)
+    }
+
+    /// 전체 충돌 또는 지정 ID의 XMP 검토 정본을 안정 ID 순서로 읽고 파일은 열지 않는다.
+    pub fn xmp_review_sources(&self, ids: Option<&[PhotoId]>) -> Result<Vec<XmpReviewSource>> {
+        let requested = ids.map(|ids| ids.iter().cloned().collect::<HashSet<_>>());
+        if ids.is_some_and(|ids| ids.len() != requested.as_ref().map_or(0, HashSet::len)) {
+            return Err(CatalogError::InvalidData("중복 사진 ID가 있습니다.".into()));
+        }
+        let suffix = if requested.is_some() {
+            " ORDER BY p.id"
+        } else {
+            " WHERE x.state='conflict' ORDER BY p.id"
+        };
+        let mut statement = self.connection.prepare(&format!("{PHOTO_QUERY}{suffix}"))?;
+        let rows = statement.query_map([], read_photo)?;
+        let mut sources = Vec::new();
+        for row in rows {
+            let photo = row?;
+            if requested
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&photo.id))
+            {
+                continue;
+            }
+            sources.push(XmpReviewSource { photo });
+        }
+        if requested
+            .as_ref()
+            .is_some_and(|ids| ids.len() != sources.len())
+        {
+            return Err(CatalogError::NotFound);
+        }
+        Ok(sources)
+    }
+
+    /// 검토 원문·RAW 위치·revision이 그대로인 선택 묶음을 한 DB 트랜잭션으로 반영한다.
+    pub fn resolve_xmp_batch(
+        &mut self,
+        resolutions: &[XmpResolution],
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<Photo>> {
+        if resolutions.is_empty() {
+            return Err(CatalogError::InvalidData(
+                "반영할 XMP 선택이 없습니다.".into(),
+            ));
+        }
+        let mut ids = HashSet::new();
+        let mut parsed = Vec::with_capacity(resolutions.len());
+        for resolution in resolutions {
+            if !ids.insert(resolution.source.photo.id.clone()) {
+                return Err(CatalogError::InvalidData(
+                    "중복 사진 선택이 있습니다.".into(),
+                ));
+            }
+            if cancelled() {
+                return Err(CatalogError::InvalidData(
+                    "XMP 일괄 반영을 취소했습니다.".into(),
+                ));
+            }
+            let reviewed = resolution.reviewed.as_deref();
+            let state = reviewed
+                .map(xmp::parse)
+                .transpose()
+                .map_err(CatalogError::InvalidData)?;
+            if resolution.choice == XmpChoice::External && state.is_none() {
+                return Err(CatalogError::InvalidData(
+                    "가져올 외부 XMP가 없습니다.".into(),
+                ));
+            }
+            parsed.push(state);
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut expected_stamps = Vec::with_capacity(resolutions.len());
+        for (resolution, state) in resolutions.iter().zip(&parsed) {
+            if cancelled() {
+                return Err(CatalogError::InvalidData(
+                    "XMP 일괄 반영을 취소했습니다.".into(),
+                ));
+            }
+            let reviewed = resolution.reviewed.as_deref();
+            let current = tx.query_row(
+                &format!("{PHOTO_QUERY} WHERE p.id=?1"),
+                [resolution.source.photo.id.as_str()],
+                read_photo,
+            )?;
+            let expected: (i64, String) = tx.query_row(
+                "SELECT byte_size,modified_stamp FROM locations WHERE photo_id=?1",
+                [current.id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            if current.path != resolution.source.photo.path
+                || current.revision != resolution.source.photo.revision
+                || current.spec != resolution.source.photo.spec
+                || current.selection != resolution.source.photo.selection
+                || !current.online
+                || stamp(&current.path)? != expected
+                || crate::read_sidecar(&current.path.with_extension("xmp"))
+                    .map_err(CatalogError::InvalidData)?
+                    .as_deref()
+                    != reviewed
+            {
+                return Err(CatalogError::Conflict);
+            }
+            expected_stamps.push(expected);
+            tx.execute("INSERT INTO recovery_edits(photo_id,revision,payload,rating,flag,label,external_xmp,created_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,CAST(unixepoch('subsec')*1000 AS INTEGER))", params![current.id.as_str(),current.revision,codec::encode(&current.spec),current.selection.rating,current.selection.flag,current.selection.label,reviewed.unwrap_or_default()])?;
+            let next = current
+                .revision
+                .checked_add(1)
+                .ok_or(CatalogError::Conflict)?;
+            let (spec, selection) = if resolution.choice == XmpChoice::External {
+                let state = state.as_ref().expect("external XMP was validated");
+                (&state.spec, &state.selection)
+            } else {
+                (&current.spec, &current.selection)
+            };
+            tx.execute(
+                "UPDATE edits SET payload=?2,revision=?3 WHERE photo_id=?1 AND revision=?4",
+                params![
+                    current.id.as_str(),
+                    codec::encode(spec),
+                    next,
+                    current.revision
+                ],
+            )?;
+            tx.execute(
+                "UPDATE selections SET rating=?2,flag=?3,label=?4 WHERE photo_id=?1",
+                params![
+                    current.id.as_str(),
+                    selection.rating,
+                    selection.flag,
+                    selection.label
+                ],
+            )?;
+            tx.execute(
+                "UPDATE xmp_sync SET baseline=?2,state=?3,synced_revision=?4,last_error=NULL WHERE photo_id=?1",
+                params![
+                    current.id.as_str(),
+                    resolution.reviewed.as_deref(),
+                    if resolution.choice == XmpChoice::External {
+                        "synced"
+                    } else {
+                        "pending"
+                    },
+                    if resolution.choice == XmpChoice::External {
+                        Some(next)
+                    } else {
+                        None
+                    }
+                ],
+            )?;
+        }
+        for (resolution, expected) in resolutions.iter().zip(&expected_stamps) {
+            if stamp(&resolution.source.photo.path)? != *expected
+                || crate::read_sidecar(&resolution.source.photo.path.with_extension("xmp"))
+                    .map_err(CatalogError::InvalidData)?
+                    != resolution.reviewed
+            {
+                return Err(CatalogError::Conflict);
+            }
+        }
+        tx.commit()?;
+        resolutions
+            .iter()
+            .map(|resolution| self.load(&resolution.source.photo.id))
+            .collect()
     }
 
     /// 재검사한 후보만 한 트랜잭션에서 연결하고 충돌 시 어느 기존 경로도 바꾸지 않는다.

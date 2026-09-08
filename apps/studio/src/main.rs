@@ -34,6 +34,7 @@ mod batch_relink;
 mod batch_review;
 #[cfg(test)]
 mod batch_tests;
+mod batch_xmp;
 mod catalog_bundle;
 mod curve_editor;
 mod diagnostics;
@@ -198,6 +199,7 @@ struct App {
     batch_history: batch_history::State,
     batch_review: batch_review::State,
     batch_relink: batch_relink::State,
+    batch_xmp: batch_xmp::State,
     catalog_bundle: catalog_bundle::State,
     catalog_path: Option<PathBuf>,
     pending_bundle: Option<(PathBuf, catalog_bundle::Selection)>,
@@ -270,6 +272,7 @@ impl App {
             batch_history: Default::default(),
             batch_review: Default::default(),
             batch_relink: Default::default(),
+            batch_xmp: Default::default(),
             catalog_bundle: Default::default(),
             catalog_path: None,
             pending_bundle: None,
@@ -485,6 +488,53 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::BatchXmpInventory(result) => {
+                self.busy = false;
+                if let Ok(review) = &result {
+                    self.diagnostics.record(
+                        "XMP 일괄 인벤토리",
+                        &format!("범위 {} · {}", review.rows.len(), review.summary()),
+                    );
+                    self.info(format!(
+                        "XMP sidecar 검토 준비 완료 · {}장",
+                        review.rows.len()
+                    ));
+                } else if let Err(error) = &result {
+                    self.fail(error.clone());
+                }
+                self.batch_xmp.inventoried(result);
+            }
+            library::Event::BatchXmpApplied(result) => {
+                self.busy = false;
+                match result {
+                    Ok(outcome) => {
+                        let summary = outcome.review.summary();
+                        let photos = self.batch_xmp.finished(Ok(outcome)).unwrap_or_default();
+                        self.grid.invalidate_sources(&photos);
+                        for photo in &photos {
+                            if self
+                                .current
+                                .as_ref()
+                                .is_some_and(|current| current.id == photo.id)
+                            {
+                                self.current = Some(photo.clone());
+                                self.spec = photo.spec;
+                                self.selection = photo.selection.clone();
+                                self.dirty = true;
+                            }
+                        }
+                        self.diagnostics.record(
+                            "XMP 일괄 반영",
+                            &format!("범위 {} · {summary}", photos.len()),
+                        );
+                        self.info(format!("XMP 일괄 반영 완료 · {summary}"));
+                    }
+                    Err(error) => {
+                        let _ = self.batch_xmp.finished(Err(error.clone()));
+                        self.fail(error);
+                    }
+                }
+            }
             library::Event::BatchRelinkInventory(result) => {
                 self.busy = false;
                 if let Ok(inventory) = &result {
@@ -1463,6 +1513,7 @@ impl App {
             batch_history,
             batch_review,
             batch_relink,
+            batch_xmp,
             catalog_bundle,
             copy_groups,
             presets,
@@ -1478,7 +1529,7 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            let dialog_open = batch_review.modal() || batch_relink.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = batch_review.modal() || batch_relink.modal() || batch_xmp.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             action = ui(
@@ -1617,6 +1668,8 @@ impl App {
             if !matches!(next,Action::None) {action=next;}
             let next = batch_relink.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
+            let next = batch_xmp.ui(ui_ctx);
+            if !matches!(next,Action::None) {action=next;}
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
             if matches!(action, Action::None) {
@@ -1642,6 +1695,8 @@ impl App {
                     | Action::BundleCancel
                     | Action::BatchRelinkCancel
                     | Action::BatchRelinkClose
+                    | Action::BatchXmpCancel
+                    | Action::BatchXmpClose
                     | Action::BundleClose
                     | Action::BatchClose
                     | Action::BatchHistoryClose
@@ -1699,6 +1754,18 @@ impl App {
                     | Action::BatchRelinkApply(_)
                     | Action::BatchRelinkCancel
                     | Action::BatchRelinkClose
+            )
+        {
+            return;
+        }
+        if self.batch_xmp.modal()
+            && !matches!(
+                action,
+                Action::None
+                    | Action::BatchXmpInventory(_)
+                    | Action::BatchXmpApply(_)
+                    | Action::BatchXmpCancel
+                    | Action::BatchXmpClose
             )
         {
             return;
@@ -2007,6 +2074,30 @@ impl App {
                     self.busy = true;
                 }
             }
+            Action::BatchXmpOpen => self
+                .batch_xmp
+                .open(self.grid.selected.iter().cloned().collect()),
+            Action::BatchXmpInventory(scope) => {
+                if self.request(library::Command::BatchXmpInventory(scope)) {
+                    self.busy = true;
+                    self.batch_xmp.pending = true;
+                    self.info("XMP sidecar를 제한 병렬로 읽고 있습니다…".into());
+                }
+            }
+            Action::BatchXmpApply(review) => {
+                if self.request(library::Command::BatchXmpApply(review)) {
+                    self.busy = true;
+                    self.batch_xmp.pending = true;
+                    self.info("XMP 선택을 재검사하고 카탈로그 정본부터 반영합니다…".into());
+                }
+            }
+            Action::BatchXmpCancel => {
+                if let Some(worker) = &self.worker {
+                    worker.cancel_file_operation();
+                }
+                self.info("XMP 일괄 작업 취소를 요청했습니다.".into());
+            }
+            Action::BatchXmpClose => self.batch_xmp = Default::default(),
             Action::ResolveXmp(choice) => {
                 if let Some((photo, reviewed)) = self.xmp_review.clone()
                     && self.request(library::Command::ResolveXmp {
@@ -2614,6 +2705,11 @@ enum Action {
     BatchHistoryDelete,
     BatchHistoryClear,
     BatchHistoryClose,
+    BatchXmpOpen,
+    BatchXmpInventory(batch_xmp::Scope),
+    BatchXmpApply(batch_xmp::Review),
+    BatchXmpCancel,
+    BatchXmpClose,
     BatchUndo,
     Precision,
     PrecisionPreview,
