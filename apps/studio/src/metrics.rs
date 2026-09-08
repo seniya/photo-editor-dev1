@@ -1,16 +1,26 @@
 //! 선택적 오너 측정 CSV. 화면 광자 지연이나 전체 GPU 메모리를 추정하지 않는다.
 use std::{
+    collections::VecDeque,
     fs::{File, OpenOptions},
     io::{BufWriter, Write},
     path::Path,
     time::Instant,
 };
 
+const SAMPLE_LIMIT: usize = 4096;
+
 /// 최대 20만 행, 고정 크기 버퍼로 장시간 측정의 메모리 사용을 제한한다.
 pub struct Metrics {
     writer: Option<BufWriter<File>>,
     start: Instant,
     rows: u32,
+    frames: VecDeque<f64>,
+    queries: VecDeque<f64>,
+    thumbnail_hits: u64,
+    thumbnail_misses: u64,
+    page_requests: u64,
+    page_rejections: u64,
+    peak_textures: (u64, u64),
 }
 impl Metrics {
     /// 지정한 경우에만 새 파일을 생성한다. 기존 측정 결과는 덮어쓰지 않는다.
@@ -27,6 +37,13 @@ impl Metrics {
             writer,
             start: Instant::now(),
             rows: 0,
+            frames: VecDeque::new(),
+            queries: VecDeque::new(),
+            thumbnail_hits: 0,
+            thumbnail_misses: 0,
+            page_requests: 0,
+            page_rejections: 0,
+            peak_textures: (0, 0),
         }
     }
 
@@ -44,6 +61,9 @@ impl Metrics {
 
     /// draw 시작부터 present 호출 반환까지의 CPU 경과와 캐시 텍스처 논리 크기를 기록한다.
     pub fn record(&mut self, phase: &str, draw_ms: f64, input_ms: Option<f64>, bytes: (u64, u64)) {
+        push_sample(&mut self.frames, draw_ms);
+        self.peak_textures.0 = self.peak_textures.0.max(bytes.0);
+        self.peak_textures.1 = self.peak_textures.1.max(bytes.1);
         let Some(writer) = self.writer.as_mut() else {
             return;
         };
@@ -72,6 +92,71 @@ impl Metrics {
             self.writer = None;
         }
     }
+
+    /// 완료된 최신 페이지 질의만 제한 표본에 추가한다.
+    pub fn record_query(&mut self, elapsed_ms: f64) {
+        if elapsed_ms.is_finite() && elapsed_ms >= 0.0 {
+            push_sample(&mut self.queries, elapsed_ms);
+        }
+    }
+
+    /// 페이지 제어 큐의 수락/포화를 제한 카운터로 기록한다.
+    pub fn record_page_request(&mut self, accepted: bool) {
+        self.page_requests = self.page_requests.saturating_add(1);
+        if !accepted {
+            self.page_rejections = self.page_rejections.saturating_add(1);
+        }
+    }
+
+    /// 썸네일 캐시 hit/miss만 세고 사진 식별자나 경로는 보관하지 않는다.
+    pub fn record_thumbnail(&mut self, cache_hit: bool) {
+        if cache_hit {
+            self.thumbnail_hits = self.thumbnail_hits.saturating_add(1);
+        } else {
+            self.thumbnail_misses = self.thumbnail_misses.saturating_add(1);
+        }
+    }
+
+    /// 경로·사진 내용 없이 최근 질의/프레임·캐시·논리 텍스처 범위를 요약한다.
+    pub fn report(&self) -> String {
+        let (frame_p50, frame_p95, frame_max) = percentiles(&self.frames);
+        let (query_p50, query_p95, query_max) = percentiles(&self.queries);
+        format!(
+            "탐색 응답성 (최근 최대 {SAMPLE_LIMIT}표본; 세션 메모리; 자동 전송 없음)\n\
+             프레임: n={} p50={frame_p50:.3}ms p95={frame_p95:.3}ms max={frame_max:.3}ms\n\
+             페이지 질의: n={} p50={query_p50:.3}ms p95={query_p95:.3}ms max={query_max:.3}ms\n\
+             페이지 큐: 요청={} 거부={}\n\
+             썸네일 캐시: hit={} miss={} · 논리 텍스처 peak={}B/{}B\n\
+             범위: CPU draw/present 호출 반환과 worker SQLite 질의. 광자 지연·전체 VRAM·Windows D3D12는 별도.",
+            self.frames.len(),
+            self.queries.len(),
+            self.page_requests,
+            self.page_rejections,
+            self.thumbnail_hits,
+            self.thumbnail_misses,
+            self.peak_textures.0,
+            self.peak_textures.1,
+        )
+    }
+}
+
+/// 오래된 측정부터 버려 세션 메모리와 보고서 비용을 고정한다.
+fn push_sample(samples: &mut VecDeque<f64>, value: f64) {
+    if samples.len() == SAMPLE_LIMIT {
+        samples.pop_front();
+    }
+    samples.push_back(value);
+}
+
+/// 빈 표본은 0으로 표시하고 나머지는 nearest-rank p50/p95와 최댓값을 계산한다.
+fn percentiles(samples: &VecDeque<f64>) -> (f64, f64, f64) {
+    if samples.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let mut values: Vec<_> = samples.iter().copied().collect();
+    values.sort_by(f64::total_cmp);
+    let rank = |percent: usize| values[(values.len() * percent).div_ceil(100) - 1];
+    (rank(50), rank(95), *values.last().unwrap())
 }
 
 #[cfg(test)]
@@ -86,6 +171,13 @@ mod tests {
             writer: Some(Metrics::writer(&path).unwrap()),
             start: Instant::now(),
             rows: 0,
+            frames: VecDeque::new(),
+            queries: VecDeque::new(),
+            thumbnail_hits: 0,
+            thumbnail_misses: 0,
+            page_requests: 0,
+            page_rejections: 0,
+            peak_textures: (0, 0),
         };
         metrics.record("library", 12.5, None, (1024, 0));
         drop(metrics);
@@ -93,5 +185,27 @@ mod tests {
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains(",library,12.500,,1024,0"));
         assert_eq!(text.lines().count(), 2);
+    }
+
+    /// 제한 표본의 p50/p95와 경로 없는 캐시·텍스처 집계를 고정한다.
+    #[test]
+    fn bounded_responsiveness_report_uses_recent_samples() {
+        let mut metrics = Metrics::from_environment();
+        for value in 1..=SAMPLE_LIMIT + 4 {
+            metrics.record("library", value as f64, None, (value as u64, 0));
+        }
+        for value in 1..=100 {
+            metrics.record_query(value as f64);
+        }
+        metrics.record_thumbnail(true);
+        metrics.record_thumbnail(false);
+        metrics.record_page_request(true);
+        metrics.record_page_request(false);
+        let report = metrics.report();
+        assert!(report.contains("프레임: n=4096"));
+        assert!(report.contains("페이지 질의: n=100 p50=50.000ms p95=95.000ms"));
+        assert!(report.contains("hit=1 miss=1"));
+        assert!(report.contains("페이지 큐: 요청=2 거부=1"));
+        assert!(!report.contains("/home/"));
     }
 }

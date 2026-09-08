@@ -215,12 +215,17 @@ pub struct Catalog {
 }
 
 const APPLICATION_ID: i64 = 1346913329;
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
     s.rating,s.flag,s.label,l.online,x.state,x.last_error,
     p.capture_read,p.iso,p.exposure_seconds,p.aperture,p.focal_length_mm,p.lens,p.shot_original,p.offset_original,p.capture_flags,p.capture_errors FROM photos p
     JOIN locations l ON l.photo_id=p.id JOIN edits e ON e.photo_id=p.id
     JOIN selections s ON s.photo_id=p.id JOIN xmp_sync x ON x.photo_id=p.id";
+const FILTER_CLAUSE: &str = " WHERE s.rating>=?1 AND (?2 IS NULL OR s.flag=?2) AND (?3 IS NULL OR s.label=?3)
+    AND (?4='' OR instr(lower(l.path),lower(?4))>0 OR instr(lower(p.make || ' ' || p.model),lower(?4))>0 OR instr(lower(s.label),lower(?4))>0)
+    AND (?5='' OR p.shot_local>=?5 || 'T00:00:00') AND (?6='' OR p.shot_local<=?6 || 'T23:59:59')
+    AND (?7=0 OR p.iso>=?7) AND (?8=0 OR p.iso<=?8)
+    AND (?9='' OR instr(lower(p.lens),lower(?9))>0)";
 
 impl Catalog {
     /// DB를 열거나 최신 스키마로 초기화한다. 이전 버전은 백업 후 이행한다.
@@ -233,9 +238,7 @@ impl Catalog {
         let tables: i64 =
             connection.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
         let empty = application == 0 && version == 0 && tables == 0;
-        if !empty
-            && (application != APPLICATION_ID || !matches!(version, 1 | 2 | 3 | SCHEMA_VERSION))
-        {
+        if !empty && (application != APPLICATION_ID || !(1..=SCHEMA_VERSION).contains(&version)) {
             return Err(CatalogError::UnsupportedDatabase);
         }
         connection.pragma_update(None, "foreign_keys", "ON")?;
@@ -252,6 +255,7 @@ impl Catalog {
             tx.execute_batch(include_str!("schema.sql"))?;
             tx.execute_batch(include_str!("migrations/0002_capture.sql"))?;
             migrate_sort(&tx)?;
+            tx.execute_batch(include_str!("migrations/0005_explore.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -281,9 +285,11 @@ impl Catalog {
             }
             if matches!(current, 1 | 2) {
                 migrate_sort(&tx)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            } else if current != 3 && current != SCHEMA_VERSION {
+            } else if !(3..=SCHEMA_VERSION).contains(&current) {
                 return Err(CatalogError::UnsupportedDatabase);
+            }
+            if current < SCHEMA_VERSION {
+                tx.execute_batch(include_str!("migrations/0005_explore.sql"))?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -494,39 +500,13 @@ impl Catalog {
 
     /// 사용자 검색어는 SQL 매개변수로 전달하며 와일드카드도 문자 그대로 취급한다.
     pub fn search(&self, filter: &Filter, offset: u32, limit: u32) -> Result<Page> {
-        if filter.rating_min > 5
-            || filter.flag.is_some_and(|flag| !(-1..=1).contains(&flag))
-            || filter.text.chars().count() > 512
-        {
-            return Err(CatalogError::InvalidData("검색 조건 범위 오류".into()));
-        }
-        for date in [&filter.date_from, &filter.date_to] {
-            if !date.is_empty() && !photo_core::capture::valid_date(date) {
-                return Err(CatalogError::InvalidData(
-                    "날짜는 YYYY-MM-DD 형식이어야 합니다.".into(),
-                ));
-            }
-        }
-        if (!filter.date_from.is_empty()
-            && !filter.date_to.is_empty()
-            && filter.date_from > filter.date_to)
-            || (filter.iso_max != 0 && filter.iso_min > filter.iso_max)
-        {
-            return Err(CatalogError::InvalidData(
-                "검색 범위의 시작이 끝보다 큽니다.".into(),
-            ));
-        }
-        let clause = " WHERE s.rating>=?1 AND (?2 IS NULL OR s.flag=?2) AND (?3 IS NULL OR s.label=?3)
-            AND (?4='' OR instr(lower(l.path),lower(?4))>0 OR instr(lower(p.make || ' ' || p.model),lower(?4))>0 OR instr(lower(s.label),lower(?4))>0)
-            AND (?5='' OR p.shot_local>=?5 || 'T00:00:00') AND (?6='' OR p.shot_local<=?6 || 'T23:59:59')
-            AND (?7=0 OR p.iso>=?7) AND (?8=0 OR p.iso<=?8)
-            AND (?9='' OR instr(lower(p.lens),lower(?9))>0)";
+        validate_filter(filter)?;
         let tx = self.connection.unchecked_transaction()?;
-        let count: i64 = tx.query_row(&format!("SELECT count(*) FROM photos p JOIN locations l ON l.photo_id=p.id JOIN selections s ON s.photo_id=p.id{clause}"),
+        let count: i64 = tx.query_row(&format!("SELECT count(*) FROM photos p JOIN locations l ON l.photo_id=p.id JOIN selections s ON s.photo_id=p.id{FILTER_CLAUSE}"),
             params![filter.rating_min, filter.flag, filter.label, filter.text, filter.date_from, filter.date_to, filter.iso_min, filter.iso_max, filter.lens], |row| row.get(0))?;
         let photos = {
             let mut statement = tx.prepare(&format!(
-                "{PHOTO_QUERY}{clause} ORDER BY {} LIMIT ?10 OFFSET ?11",
+                "{PHOTO_QUERY}{FILTER_CLAUSE} ORDER BY {} LIMIT ?10 OFFSET ?11",
                 filter.sort.order(filter.descending)
             ))?;
             let rows = statement.query_map(
@@ -552,6 +532,31 @@ impl Catalog {
             photos,
             total: count as u64,
         })
+    }
+
+    /// 지원 필터의 SQLite 실행 계획을 경로·사진 내용 없이 진단할 수 있게 반환한다.
+    pub fn search_plan(&self, filter: &Filter) -> Result<Vec<String>> {
+        validate_filter(filter)?;
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT p.id FROM photos p JOIN locations l ON l.photo_id=p.id JOIN selections s ON s.photo_id=p.id{FILTER_CLAUSE} ORDER BY {} LIMIT 100 OFFSET 0",
+            filter.sort.order(filter.descending)
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map(
+            params![
+                filter.rating_min,
+                filter.flag,
+                filter.label,
+                filter.text,
+                filter.date_from,
+                filter.date_to,
+                filter.iso_min,
+                filter.iso_max,
+                filter.lens,
+            ],
+            |row| row.get(3),
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     /// 원본 부재 상태만 변경한다. 사진 행·편집·선별은 삭제하지 않는다.
@@ -610,6 +615,38 @@ fn migrate_sort(tx: &rusqlite::Transaction<'_>) -> Result<()> {
             "UPDATE photos SET file_name=?2 WHERE id=?1",
             params![id, name],
         )?;
+    }
+    Ok(())
+}
+
+/// 검색과 실행 계획 진단에 같은 입력 범위 계약을 적용한다.
+fn validate_filter(filter: &Filter) -> Result<()> {
+    if filter.rating_min > 5
+        || filter.flag.is_some_and(|flag| !(-1..=1).contains(&flag))
+        || filter.text.chars().count() > 512
+        || filter.lens.chars().count() > 512
+        || filter
+            .label
+            .as_ref()
+            .is_some_and(|label| label.chars().count() > 256)
+    {
+        return Err(CatalogError::InvalidData("검색 조건 범위 오류".into()));
+    }
+    for date in [&filter.date_from, &filter.date_to] {
+        if !date.is_empty() && !photo_core::capture::valid_date(date) {
+            return Err(CatalogError::InvalidData(
+                "날짜는 YYYY-MM-DD 형식이어야 합니다.".into(),
+            ));
+        }
+    }
+    if (!filter.date_from.is_empty()
+        && !filter.date_to.is_empty()
+        && filter.date_from > filter.date_to)
+        || (filter.iso_max != 0 && filter.iso_min > filter.iso_max)
+    {
+        return Err(CatalogError::InvalidData(
+            "검색 범위의 시작이 끝보다 큽니다.".into(),
+        ));
     }
     Ok(())
 }

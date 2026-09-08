@@ -121,3 +121,39 @@ fn upgrades_v2_and_preserves_unknown_import_time() {
     assert_eq!(name, "A.ARW");
     assert_eq!(imported, None);
 }
+
+/// v5 이행은 복합 탐색 인덱스를 만들고 실행 계획을 개인정보 없이 조회한다.
+#[test]
+fn upgrades_search_indexes_and_reports_query_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("catalog.sqlite");
+    let catalog = Catalog::open(&db).unwrap();
+    let plan = catalog
+        .search_plan(&Filter {
+            rating_min: 3,
+            flag: Some(1),
+            date_from: "2024-01-01".into(),
+            date_to: "2024-12-31".into(),
+            iso_min: 100,
+            iso_max: 1600,
+            lens: "prime".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!plan.is_empty());
+    assert!(
+        plan.iter()
+            .all(|line| !line.contains(dir.path().to_string_lossy().as_ref()))
+    );
+    let connection = Connection::open(db).unwrap();
+    let indexes: Vec<String> = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'photos_%' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(indexes.contains(&"photos_shot_local".to_string()));
+    assert!(indexes.contains(&"photos_iso".to_string()));
+    assert!(indexes.contains(&"photos_lens_nocase".to_string()));
+}

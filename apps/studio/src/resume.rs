@@ -58,10 +58,7 @@ impl App {
             }
         };
         if !self.workspace_restore_allowed {
-            self.request(library::Command::Page {
-                offset: self.grid.offset,
-                filter: self.grid.filter.clone(),
-            });
+            self.request_page(self.grid.offset, self.grid.filter.clone());
             return;
         }
         self.presets.preferences = state.preset_browser.clone();
@@ -87,10 +84,7 @@ impl App {
                 d.insert_temp(egui::Id::new("develop-panel-visible"), state.panel_open)
             });
         }
-        self.request(library::Command::Page {
-            offset: state.offset,
-            filter: state.filter.clone(),
-        });
+        self.request_page(state.offset, state.filter.clone());
         // CLI 파일 또는 이미 시작한 사용자 작업을 저장된 사진으로 바꾸지 않는다.
         if self.path_input.is_empty()
             && !self.busy

@@ -380,6 +380,26 @@ impl App {
         }
     }
 
+    /// 탐색 세대를 올려 빠른 검색·정렬·페이지 전환의 늦은 응답을 폐기한다.
+    fn request_page(&mut self, offset: u32, filter: photo_catalog::Filter) -> bool {
+        let result = self
+            .worker
+            .as_ref()
+            .ok_or_else(|| "카탈로그가 준비되지 않았습니다.".to_string())
+            .and_then(|worker| worker.page(offset, filter));
+        self.metrics.record_page_request(result.is_ok());
+        match result {
+            Ok(_) => {
+                self.grid.query_pending = true;
+                true
+            }
+            Err(error) => {
+                self.fail(error);
+                false
+            }
+        }
+    }
+
     /// 저장 응답 후 이동·종료한다. 실패하면 현재 화면에 미저장 값을 남긴다.
     fn save(&mut self, after: AfterSave) {
         if self.busy {
@@ -429,10 +449,7 @@ impl App {
             AfterSave::ExportBatch => self.export_batch(),
             AfterSave::Library => {
                 self.grid.shown = true;
-                self.request(library::Command::Page {
-                    offset: self.grid.offset,
-                    filter: self.grid.filter.clone(),
-                });
+                self.request_page(self.grid.offset, self.grid.filter.clone());
             }
             AfterSave::Close => self.close_ready = true,
             AfterSave::ReplayOutput(output) => {
@@ -963,12 +980,20 @@ impl App {
                 self.info(format!("복원한 카탈로그를 열었습니다: {}", path.display()));
             }
             library::Event::Page {
+                generation,
                 offset,
                 total,
                 photos,
                 filter,
+                query_ms,
             } => {
-                if filter == self.grid.filter {
+                if self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.page_generation() == generation)
+                    && filter == self.grid.filter
+                {
+                    self.metrics.record_query(query_ms);
                     self.grid.page(offset, total, photos);
                 }
             }
@@ -1075,10 +1100,7 @@ impl App {
                     self.current = Some(photo);
                 }
                 if self.grid.shown {
-                    self.request(library::Command::Page {
-                        offset: self.grid.offset,
-                        filter: self.grid.filter.clone(),
-                    });
+                    self.request_page(self.grid.offset, self.grid.filter.clone());
                 }
                 if !matches!(self.after_save, AfterSave::Opening | AfterSave::Close) {
                     self.busy = false;
@@ -1153,6 +1175,7 @@ impl App {
                 generation,
                 id,
                 revision,
+                cache_hit,
                 result,
             } => {
                 if self
@@ -1170,6 +1193,7 @@ impl App {
                 {
                     return;
                 }
+                self.metrics.record_thumbnail(cache_hit);
                 let pixels = result.map(|image| {
                     (
                         library::Pixels {
@@ -1185,6 +1209,9 @@ impl App {
                 }
             }
             library::Event::Error { message, operation } => {
+                if operation == library::Operation::Page {
+                    self.grid.query_pending = false;
+                }
                 if operation == library::Operation::Fatal {
                     self.replay.abort();
                     self.suspend_precision_preview();
@@ -1564,6 +1591,7 @@ impl App {
             xmp_review,
             support_open,
             diagnostics,
+            metrics,
             environment,
             export_selection,
             export_options,
@@ -1723,8 +1751,10 @@ impl App {
                         ui.label(environment.as_str());
                         ui.separator();
                         ui.label("최근 200건 · 경로/파일명/카메라 정보가 포함될 수 있습니다. 저장 전 아래 내용을 확인하세요. 자동 전송하지 않습니다.");
+                        if ui.button("탐색 측정만 새 파일로 저장…").clicked() { action = Action::SaveExplorationMetrics; }
                         if ui.button("진단 기록을 새 파일로 저장…").clicked() { action = Action::SaveDiagnostics; }
-                        ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(diagnostics.report(environment)); });
+                        ui.collapsing("탐색 응답성", |ui| { ui.label(metrics.report()); });
+                        ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(format!("{}\n\n{}", diagnostics.report(environment), metrics.report())); });
                         ui.collapsing("서드파티 고지 (초안)", |ui| { ui.label(diagnostics::NOTICES); });
                         ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
                     });
@@ -2117,7 +2147,11 @@ impl App {
             }
             Action::Support => self.support_open = true,
             Action::SaveDiagnostics => {
-                let report = self.diagnostics.report(&self.environment);
+                let report = format!(
+                    "{}\n\n{}",
+                    self.diagnostics.report(&self.environment),
+                    self.metrics.report()
+                );
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name("studio-diagnostics.txt")
                     .save_file()
@@ -2127,6 +2161,20 @@ impl App {
                         Err(error) => {
                             self.fail(format!("진단 저장 실패 (새 파일명을 선택하세요): {error}"))
                         }
+                    }
+                }
+            }
+            Action::SaveExplorationMetrics => {
+                let report = self.metrics.report();
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("studio-exploration-metrics.txt")
+                    .save_file()
+                {
+                    match diagnostics::save(&path, &report) {
+                        Ok(()) => self.info(format!("탐색 측정 저장: {}", path.display())),
+                        Err(error) => self.fail(format!(
+                            "탐색 측정 저장 실패 (새 파일명을 선택하세요): {error}"
+                        )),
                     }
                 }
             }
@@ -2343,10 +2391,8 @@ impl App {
                 }
             }
             Action::Search(filter) => {
-                if self.request(library::Command::Page {
-                    offset: 0,
-                    filter: filter.clone(),
-                }) {
+                let offset = self.grid.search_offset(&filter);
+                if self.request_page(offset, filter.clone()) {
                     self.grid.filter = filter;
                 }
             }
@@ -2403,10 +2449,7 @@ impl App {
                 }
             }
             Action::Page(offset) => {
-                self.request(library::Command::Page {
-                    offset,
-                    filter: self.grid.filter.clone(),
-                });
+                self.request_page(offset, self.grid.filter.clone());
             }
             Action::OpenPath(path) => {
                 let width = self.image_target_width();
@@ -2946,6 +2989,7 @@ enum Action {
     Reproduction,
     Support,
     SaveDiagnostics,
+    SaveExplorationMetrics,
     ExportBatch,
     ExportStart,
     ExportFolder,

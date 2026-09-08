@@ -180,6 +180,7 @@ fn capture_workspaces() {
             "library-empty",
             "library-search",
             "library-importing",
+            "library-scale",
             "develop",
             "export",
             "presets",
@@ -709,6 +710,22 @@ fn capture_workspaces() {
                     });
                 }
                 grid.importing = workspace == "library-importing";
+            }
+            if workspace == "library-scale" {
+                grid.total = 10_000;
+                grid.restore_filter(photo_catalog::Filter {
+                    sort: photo_catalog::SortKey::Captured,
+                    descending: true,
+                    text: "가을 촬영 긴 검색어".into(),
+                    rating_min: 3,
+                    flag: Some(1),
+                    label: Some("검토".into()),
+                    date_from: "2024-09-01".into(),
+                    date_to: "2024-11-30".into(),
+                    iso_min: 400,
+                    iso_max: 3200,
+                    lens: "Prime 35mm".into(),
+                });
             }
             let mut spec = spec;
             let mut selection = photo_catalog::Selection::default();

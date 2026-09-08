@@ -75,6 +75,8 @@ fn measure(
     runs: usize,
     expected: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let plan = catalog.search_plan(filter)?;
+    eprintln!("QUERY_PLAN {name}: {}", plan.join(" | "));
     let mut timings = Vec::with_capacity(runs);
     for _ in 0..runs {
         let start = Instant::now();

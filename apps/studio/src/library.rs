@@ -23,6 +23,7 @@ pub const THUMB_EDGE: u32 = 256;
 pub struct ImageRequest {
     pub photo: Photo,
     pub generation: u64,
+    pub deliver: bool,
 }
 
 /// UI와 작업 스레드가 공유하는 폐기 세대. DB 저장 요청에는 적용하지 않는다.
@@ -30,6 +31,7 @@ pub struct ImageRequest {
 struct ImageEpochs {
     thumbnails: AtomicU64,
     preview: AtomicU64,
+    pages: AtomicU64,
 }
 
 /// 편집 당시 버전과 값을 함께 보낸다. UI 값을 작업 중 다시 읽지 않는다.
@@ -120,6 +122,7 @@ pub enum Command {
         choice: photo_catalog::XmpChoice,
     },
     Page {
+        generation: u64,
         offset: u32,
         filter: Filter,
     },
@@ -212,10 +215,12 @@ pub enum Event {
         result: Result<photo_core::camera_look::LookEstimate, String>,
     },
     Page {
+        generation: u64,
         filter: Filter,
         offset: u32,
         total: u64,
         photos: Vec<Photo>,
+        query_ms: f64,
     },
     Progress {
         imported: u32,
@@ -251,6 +256,7 @@ pub enum Event {
         generation: u64,
         id: PhotoId,
         revision: i64,
+        cache_hit: bool,
         result: Result<CachedImage, String>,
     },
     Error {
@@ -393,12 +399,51 @@ impl Worker {
             .map_err(|e| format!("작업 요청 실패: {e}"))
     }
 
+    /// 새 탐색 세대를 먼저 알리고 큐가 찼으면 이전 세대를 복구해 화면을 그대로 둔다.
+    pub fn page(&self, offset: u32, filter: Filter) -> Result<u64, String> {
+        let previous = self.epochs.pages.fetch_add(1, Ordering::Relaxed);
+        let generation = previous.wrapping_add(1);
+        match self.commands.try_send(Command::Page {
+            generation,
+            offset,
+            filter,
+        }) {
+            Ok(()) => Ok(generation),
+            Err(error) => {
+                let _ = self.epochs.pages.compare_exchange(
+                    generation,
+                    previous,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
+                Err(format!("작업 요청 실패: {error}"))
+            }
+        }
+    }
+
+    /// UI가 늦은 페이지 응답을 한 번 더 거를 수 있도록 최신 탐색 세대를 반환한다.
+    pub fn page_generation(&self) -> u64 {
+        self.epochs.pages.load(Ordering::Relaxed)
+    }
+
     /// 보이는 썸네일 요청만 받는다. 큐가 차면 다음 UI 프레임에서 다시 시도한다.
     pub fn thumbnail(&self, photo: Photo) -> bool {
         self.thumbnails
             .try_send(ImageRequest {
                 photo,
                 generation: self.thumbnail_generation(),
+                deliver: true,
+            })
+            .is_ok()
+    }
+
+    /// 가시 카드 다음 후보를 디스크 캐시에만 준비하며 UI 텍스처 결과는 보내지 않는다.
+    pub fn warm_thumbnail(&self, photo: Photo) -> bool {
+        self.thumbnails
+            .try_send(ImageRequest {
+                photo,
+                generation: self.thumbnail_generation(),
+                deliver: false,
             })
             .is_ok()
     }
@@ -420,7 +465,11 @@ impl Worker {
             .preview
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
-        self.request(Command::Preview(ImageRequest { photo, generation }))?;
+        self.request(Command::Preview(ImageRequest {
+            photo,
+            generation,
+            deliver: true,
+        }))?;
         Ok(generation)
     }
 
@@ -528,10 +577,19 @@ fn run(
     let mut preparation: Option<Preparation> = None;
     let mut offset = 0;
     let mut filter = Filter::default();
+    // 기본 목록은 세대 0이다. worker 시작 전에 들어온 UI 요청의 새 세대를 빌려 표시하지 않는다.
+    let mut page_generation = 0;
     let mut resume_sync = true;
     let mut exports: Option<ExportJob> = None;
     if !restored_workspace {
-        publish_page(&catalog, offset, &filter, output)?;
+        publish_page(
+            &catalog,
+            offset,
+            &filter,
+            page_generation,
+            &epochs.pages,
+            output,
+        )?;
     }
     while !stop.load(Ordering::Relaxed) {
         let command = match commands.try_recv() {
@@ -613,7 +671,14 @@ fn run(
                         cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
                     });
                     output.send(Event::XmpRebuildApplied(result));
-                    publish_page(&catalog, offset, &filter, output)
+                    publish_page(
+                        &catalog,
+                        offset,
+                        &filter,
+                        page_generation,
+                        &epochs.pages,
+                        output,
+                    )
                 }
                 Command::BatchXmpInventory(scope) => {
                     if scan.is_some() || preparation.is_some() || exports.is_some() {
@@ -652,7 +717,14 @@ fn run(
                         epochs.preview.fetch_add(1, Ordering::Relaxed);
                     }
                     output.send(Event::BatchXmpApplied(result));
-                    publish_page(&catalog, offset, &filter, output)
+                    publish_page(
+                        &catalog,
+                        offset,
+                        &filter,
+                        page_generation,
+                        &epochs.pages,
+                        output,
+                    )
                 }
                 Command::BatchRelinkInventory(scope) => {
                     if scan.is_some() || preparation.is_some() || exports.is_some() {
@@ -713,7 +785,14 @@ fn run(
                         epochs.preview.fetch_add(1, Ordering::Relaxed);
                     }
                     output.send(Event::BatchRelinkApplied(result));
-                    publish_page(&catalog, offset, &filter, output)
+                    publish_page(
+                        &catalog,
+                        offset,
+                        &filter,
+                        page_generation,
+                        &epochs.pages,
+                        output,
+                    )
                 }
                 Command::BundleCreate {
                     destination,
@@ -787,6 +866,8 @@ fn run(
                                 };
                                 epochs.thumbnails.fetch_add(1, Ordering::Relaxed);
                                 epochs.preview.fetch_add(1, Ordering::Relaxed);
+                                page_generation =
+                                    epochs.pages.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
                                 (cache, previews) = open_caches(&catalog_path);
                                 renderer = super::render::ThumbnailRenderer::default();
                                 offset = 0;
@@ -810,7 +891,14 @@ fn run(
                                         state.map(|state| state.map(Box::new)),
                                     ));
                                 }
-                                publish_page(&catalog, offset, &filter, output)
+                                publish_page(
+                                    &catalog,
+                                    offset,
+                                    &filter,
+                                    page_generation,
+                                    &epochs.pages,
+                                    output,
+                                )
                             }
                             Err(error) => {
                                 output.send(Event::BundleRestored(Err(error)));
@@ -1000,7 +1088,14 @@ fn run(
                         fallback: history.as_ref().err().map(|_| entry),
                         result: history,
                     });
-                    publish_page(&catalog, offset, &filter, output)
+                    publish_page(
+                        &catalog,
+                        offset,
+                        &filter,
+                        page_generation,
+                        &epochs.pages,
+                        output,
+                    )
                 }
                 Command::Batch { saves, undoing } => {
                     if saves.len() > 100 {
@@ -1023,7 +1118,14 @@ fn run(
                                 result: history,
                             });
                         }
-                        publish_page(&catalog, offset, &filter, output)
+                        publish_page(
+                            &catalog,
+                            offset,
+                            &filter,
+                            page_generation,
+                            &epochs.pages,
+                            output,
+                        )
                     }
                 }
                 Command::Histogram {
@@ -1081,6 +1183,8 @@ fn run(
                                 // 이전 카탈로그 요청과 텍스처는 새 카탈로그에 반영하지 않는다.
                                 epochs.thumbnails.fetch_add(1, Ordering::Relaxed);
                                 epochs.preview.fetch_add(1, Ordering::Relaxed);
+                                page_generation =
+                                    epochs.pages.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
                                 (cache, previews) = open_caches(&destination);
                                 renderer = super::render::ThumbnailRenderer::default();
                                 offset = 0;
@@ -1096,7 +1200,14 @@ fn run(
                                     result: history,
                                     fallback: None,
                                 });
-                                publish_page(&catalog, offset, &filter, output)
+                                publish_page(
+                                    &catalog,
+                                    offset,
+                                    &filter,
+                                    page_generation,
+                                    &epochs.pages,
+                                    output,
+                                )
                             })
                     }
                 }
@@ -1122,7 +1233,14 @@ fn run(
                             .map_err(|e| e.to_string())
                             .and_then(|photo| {
                                 output.send(Event::Saved(photo));
-                                publish_page(&catalog, offset, &filter, output)
+                                publish_page(
+                                    &catalog,
+                                    offset,
+                                    &filter,
+                                    page_generation,
+                                    &epochs.pages,
+                                    output,
+                                )
                             })
                     }
                 }
@@ -1151,12 +1269,25 @@ fn run(
                         }
                     }),
                 Command::Page {
+                    generation,
                     offset: page,
                     filter: query,
                 } => {
-                    offset = page;
-                    filter = query;
-                    publish_page(&catalog, offset, &filter, output)
+                    if generation != epochs.pages.load(Ordering::Relaxed) {
+                        Ok(())
+                    } else {
+                        page_generation = generation;
+                        offset = page;
+                        filter = query;
+                        publish_page(
+                            &catalog,
+                            offset,
+                            &filter,
+                            page_generation,
+                            &epochs.pages,
+                            output,
+                        )
+                    }
                 }
                 Command::Sync { id, revision } => {
                     sync(&mut catalog, &id, revision, output);
@@ -1304,9 +1435,14 @@ fn run(
                 continue;
             }
             let photo = request.photo;
-            let result = prepare_thumbnail(&mut catalog, &mut cache, &mut renderer, &photo);
+            let result =
+                prepare_thumbnail_observed(&mut catalog, &mut cache, &mut renderer, &photo);
             if request.generation != epochs.thumbnails.load(Ordering::Relaxed) {
                 // 오래된 요청으로 꽉 찼던 큐에 새 가시 요청을 다시 넣을 기회를 준다.
+                (output.wake)();
+                continue;
+            }
+            if !request.deliver {
                 (output.wake)();
                 continue;
             }
@@ -1314,7 +1450,8 @@ fn run(
                 generation: request.generation,
                 id: photo.id,
                 revision: photo.revision,
-                result,
+                cache_hit: result.as_ref().is_ok_and(|(_, hit)| *hit),
+                result: result.map(|(image, _)| image),
             }) {
                 break;
             }
@@ -1348,7 +1485,14 @@ fn run(
                         ));
                         output.send(preparation.as_ref().unwrap().progress(false));
                     }
-                    publish_page(&catalog, offset, &filter, output)?;
+                    publish_page(
+                        &catalog,
+                        offset,
+                        &filter,
+                        page_generation,
+                        &epochs.pages,
+                        output,
+                    )?;
                     continue;
                 }
             }
@@ -1356,7 +1500,14 @@ fn run(
                 if !output.send(job.progress(false)) {
                     break;
                 }
-                publish_page(&catalog, offset, &filter, output)?;
+                publish_page(
+                    &catalog,
+                    offset,
+                    &filter,
+                    page_generation,
+                    &epochs.pages,
+                    output,
+                )?;
             }
         } else if resume_sync {
             match catalog.pending_xmp(1) {
@@ -1415,7 +1566,14 @@ fn run(
                     let verifying = job.verifying;
                     preparation = None;
                     if verifying {
-                        publish_page(&catalog, offset, &filter, output)?;
+                        publish_page(
+                            &catalog,
+                            offset,
+                            &filter,
+                            page_generation,
+                            &epochs.pages,
+                            output,
+                        )?;
                     }
                 }
                 Err(error) => {
@@ -1455,8 +1613,14 @@ fn publish_page(
     catalog: &Catalog,
     offset: u32,
     filter: &Filter,
+    generation: u64,
+    latest: &AtomicU64,
     output: &Output,
 ) -> Result<(), String> {
+    if generation != latest.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let started = std::time::Instant::now();
     let mut page = catalog
         .search(filter, offset, PAGE_SIZE)
         .map_err(|e| e.to_string())?;
@@ -1470,11 +1634,16 @@ fn publish_page(
     } else {
         offset
     };
+    if generation != latest.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     output.send(Event::Page {
+        generation,
         filter: filter.clone(),
         offset,
         total: page.total,
         photos: page.photos,
+        query_ms: started.elapsed().as_secs_f64() * 1000.0,
     });
     Ok(())
 }
@@ -1635,7 +1804,17 @@ fn prepare_thumbnail(
     renderer: &mut super::render::ThumbnailRenderer,
     photo: &Photo,
 ) -> Result<CachedImage, String> {
-    prepare_image(catalog, cache, renderer, photo, THUMB_EDGE)
+    prepare_thumbnail_observed(catalog, cache, renderer, photo).map(|(image, _)| image)
+}
+
+/// 가시 요청 진단에만 캐시 hit 여부를 덧붙이고 이미지 준비 계약은 그대로 유지한다.
+fn prepare_thumbnail_observed(
+    catalog: &mut Catalog,
+    cache: &mut Option<Cache>,
+    renderer: &mut super::render::ThumbnailRenderer,
+    photo: &Photo,
+) -> Result<(CachedImage, bool), String> {
+    prepare_image_observed(catalog, cache, renderer, photo, THUMB_EDGE)
 }
 
 /// 썸네일과 큰 프리뷰는 같은 원본/편집 검증을 사용하되 캐시와 출력 크기를 분리한다.
@@ -1646,15 +1825,28 @@ fn prepare_image(
     photo: &Photo,
     edge: u32,
 ) -> Result<CachedImage, String> {
+    prepare_image_observed(catalog, cache, renderer, photo, edge).map(|(image, _)| image)
+}
+
+/// 원본 검증·캐시·현상을 수행하고 제한 진단용 hit 여부를 함께 돌려준다.
+fn prepare_image_observed(
+    catalog: &mut Catalog,
+    cache: &mut Option<Cache>,
+    renderer: &mut super::render::ThumbnailRenderer,
+    photo: &Photo,
+    edge: u32,
+) -> Result<(CachedImage, bool), String> {
     let (thumb, key) = if edge == THUMB_EDGE {
         cached_thumbnail(catalog, cache, photo)
     } else {
         cached_image(catalog, cache, photo, edge)
     };
+    let thumb = thumb?;
+    let cache_hit = matches!(thumb, Thumb::Cached(_));
     let image = if edge == THUMB_EDGE {
-        renderer.finish(thumb?)?
+        renderer.finish(thumb)?
     } else {
-        renderer.finish_sized(thumb?, edge)?
+        renderer.finish_sized(thumb, edge)?
     };
     validate_source(catalog, photo)?;
     if let (Some(store), Some(key)) = (cache.as_mut(), key)
@@ -1663,7 +1855,7 @@ fn prepare_image(
         eprintln!("썸네일 캐시 쓰기 실패 · 이번 실행에서 비활성: {error}");
         *cache = None;
     }
-    Ok(image)
+    Ok((image, cache_hit))
 }
 
 /// 검증된 캐시 hit는 LibRaw를 건너뛴다. 오류는 디스크 캐시만 비활성화하고 원본 경로로 폴백한다.
@@ -2821,6 +3013,92 @@ mod tests {
             Event::Stopped
         ));
         assert!(Catalog::open(&db).unwrap().load(&photo.id).is_ok());
+    }
+
+    /// 빠르게 연속 요청한 페이지 중 최신 세대만 worker 결과로 공개한다.
+    #[test]
+    fn stale_page_generation_cannot_replace_latest_search() {
+        let (_dir, db, _photo) = fixture();
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let worker_gate = gate.clone();
+        let first_wake = AtomicBool::new(true);
+        let worker = Worker::start(
+            db,
+            Arc::new(move || {
+                if first_wake.swap(false, Ordering::Relaxed) {
+                    worker_gate.wait();
+                }
+            }),
+        );
+        let old = Filter {
+            text: "old".into(),
+            ..Default::default()
+        };
+        let latest = Filter {
+            text: "latest".into(),
+            ..Default::default()
+        };
+        assert_eq!(worker.page(0, old).unwrap(), 1);
+        assert_eq!(worker.page(0, latest.clone()).unwrap(), 2);
+        gate.wait();
+        let mut found_latest = false;
+        for _ in 0..2 {
+            match worker.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::Page { generation: 0, .. } => {}
+                Event::Page {
+                    generation: 2,
+                    filter,
+                    ..
+                } if filter == latest => {
+                    found_latest = true;
+                    break;
+                }
+                Event::Page { generation, .. } => panic!("오래된 탐색 세대 공개: {generation}"),
+                _ => panic!("예상하지 않은 작업 응답"),
+            }
+        }
+        assert!(found_latest);
+        worker.request(Command::Shutdown(None)).unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Stopped
+        ));
+    }
+
+    /// 인접 워밍은 UI 결과를 만들지 않고 뒤따른 가시 요청이 디스크 hit로 완료된다.
+    #[test]
+    fn adjacent_warm_precedes_visible_thumbnail_without_upload() {
+        let (_dir, db, photo) = fixture();
+        let mut cache_path = db.as_os_str().to_os_string();
+        cache_path.push(".thumb-cache.sqlite");
+        let mut cache = Cache::open(Path::new(&cache_path), DISK_BUDGET).unwrap();
+        let expected = CachedImage {
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 255],
+            camera: true,
+        };
+        cache
+            .put(&CacheKey::for_photo(&photo).unwrap(), &expected)
+            .unwrap();
+        drop(cache);
+        let worker = Worker::start(db, Arc::new(|| {}));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        assert!(worker.warm_thumbnail(photo.clone()));
+        assert!(worker.thumbnail(photo));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Thumbnail { cache_hit: true, result: Ok(image), .. } if image == expected
+        ));
+        assert!(matches!(worker.events.try_recv(), Err(TryRecvError::Empty)));
+        worker.request(Command::Shutdown(None)).unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Stopped
+        ));
     }
 }
 

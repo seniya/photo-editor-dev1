@@ -35,17 +35,13 @@ fn ten_thousand_rows_page_and_grid_probe() {
             ..Default::default()
         };
         let start = Instant::now();
-        worker
-            .request(library::Command::Page {
-                offset: page * 100,
-                filter: filter.clone(),
-            })
-            .unwrap();
+        worker.page(page * 100, filter.clone()).unwrap();
         let library::Event::Page {
             offset,
             total,
             photos,
             filter: received,
+            ..
         } = worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
         else {
             panic!("페이지 응답 누락")
@@ -100,6 +96,11 @@ fn ten_thousand_rows_page_and_grid_probe() {
             ui_times.push(start.elapsed().as_secs_f64() * 1000.0);
             assert!(!output.shapes.is_empty());
         }
+        let (resident, _) = grid.texture_bytes();
+        assert!(
+            resident < 50 * 256 * 256 * 4,
+            "가시 행 밖 텍스처가 남음: {resident}"
+        );
     }
     page_times.sort_by(f64::total_cmp);
     ui_times.sort_by(f64::total_cmp);
@@ -110,6 +111,8 @@ fn ten_thousand_rows_page_and_grid_probe() {
     println!(
         "scope=synthetic rows + egui CPU; excludes RAW decode, GPU upload, native presentation and Windows"
     );
+    assert!(page_times[94] < 100.0, "페이지 질의 p95 목표 초과");
+    assert!(ui_times[284] < 16.0, "헤드리스 UI 프레임 p95 목표 초과");
     worker.request(library::Command::Shutdown(None)).unwrap();
     assert!(matches!(
         worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),

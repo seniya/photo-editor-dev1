@@ -32,11 +32,14 @@ pub struct Grid {
     pub preparation_progress: String,
     pub preparation_error: Option<String>,
     pub progress: String,
+    pub query_pending: bool,
     pub filter: Filter,
     query: Filter,
     textures: HashMap<PhotoId, CachedThumb>,
     requested: HashMap<PhotoId, i64>,
+    warming: HashMap<PhotoId, i64>,
     visible: Vec<(PhotoId, i64)>,
+    search_origin: u32,
     preview: Option<Preview>,
 }
 impl Default for Grid {
@@ -53,9 +56,12 @@ impl Default for Grid {
             preparation_progress: String::new(),
             preparation_error: None,
             progress: String::new(),
+            query_pending: true,
             textures: HashMap::new(),
             requested: HashMap::new(),
+            warming: HashMap::new(),
             visible: Vec::new(),
+            search_origin: 0,
             preview: None,
             filter: Filter::default(),
             query: Filter::default(),
@@ -89,6 +95,7 @@ impl Grid {
 
     /// 페이지 밖 자원을 즉시 해제하며 같은 페이지의 가져오기 갱신에서는 재사용한다.
     pub fn page(&mut self, offset: u32, total: u64, photos: Vec<Photo>) {
+        self.query_pending = false;
         self.offset = offset;
         self.total = total;
         let ids: HashMap<_, _> = photos.iter().map(|p| (p.id.clone(), p.revision)).collect();
@@ -96,8 +103,24 @@ impl Grid {
             .retain(|id, thumb| ids.get(id) == Some(&thumb.revision));
         self.requested
             .retain(|id, revision| ids.get(id) == Some(revision));
+        self.warming
+            .retain(|id, revision| ids.get(id) == Some(revision));
         self.selected.retain(|id| ids.contains_key(id));
         self.photos = photos;
+    }
+
+    /// 제한 탐색에 들어가기 전 페이지를 기억하고 조건 해제 때 그 위치로 돌아간다.
+    pub fn search_offset(&mut self, next: &Filter) -> u32 {
+        let current_limited = has_search(&self.filter);
+        let next_limited = has_search(next);
+        if !current_limited && next_limited {
+            self.search_origin = self.offset;
+            0
+        } else if current_limited && !next_limited {
+            self.search_origin
+        } else {
+            0
+        }
     }
 
     /// 저장한 사진의 버전만 갱신하고 그 사진의 오래된 썸네일을 폐기한다.
@@ -126,6 +149,7 @@ impl Grid {
             .collect::<std::collections::HashSet<_>>();
         self.textures.retain(|id, _| !ids.contains(id));
         self.requested.retain(|id, _| !ids.contains(id));
+        self.warming.retain(|id, _| !ids.contains(id));
         if self
             .preview
             .as_ref()
@@ -192,6 +216,10 @@ impl Grid {
                 ui.horizontal(|ui| {
                     ui.heading("사진 보관함");
                     ui.weak(format!("검색 결과 {}장", self.total));
+                    if self.query_pending {
+                        ui.spinner();
+                        ui.weak("목록 조회 중 · 입력 가능");
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.menu_button("관리 · 복구", |ui| {
                             let idle = !busy && !self.importing && !self.preparing;
@@ -289,6 +317,17 @@ impl Grid {
                                 .desired_width(150.0)
                                 .hint_text("렌즈 이름"),
                         );
+                        let mut label = self.query.label.clone().unwrap_or_default();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut label)
+                                    .desired_width(110.0)
+                                    .hint_text("라벨 정확히"),
+                            )
+                            .changed()
+                        {
+                            self.query.label = (!label.is_empty()).then_some(label);
+                        }
                     });
                     ui.horizontal_wrapped(|ui| {
                         let previous = (self.query.sort, self.query.descending);
@@ -867,6 +906,25 @@ impl Grid {
                     self.requested.insert(photo.id.clone(), photo.revision);
                 }
             }
+            let visible_indices: Vec<_> = self
+                .photos
+                .iter()
+                .enumerate()
+                .filter(|(_, photo)| self.visible.contains(&(photo.id.clone(), photo.revision)))
+                .map(|(index, _)| index)
+                .collect();
+            if let (Some(first), Some(last)) = (visible_indices.first(), visible_indices.last()) {
+                let start = first.saturating_sub(4);
+                let end = (*last + 5).min(self.photos.len());
+                for photo in &self.photos[start..end] {
+                    if !self.visible.contains(&(photo.id.clone(), photo.revision))
+                        && !self.warming.contains_key(&photo.id)
+                        && worker.warm_thumbnail(photo.clone())
+                    {
+                        self.warming.insert(photo.id.clone(), photo.revision);
+                    }
+                }
+            }
         }
     }
 
@@ -877,6 +935,9 @@ impl Grid {
                 worker.invalidate_thumbnails();
             }
             self.requested.clear();
+            self.warming.clear();
+            self.textures
+                .retain(|id, thumb| visible.contains(&(id.clone(), thumb.revision)));
             self.visible = visible;
         }
     }
@@ -1083,6 +1144,7 @@ mod tests {
             super::super::library::ImageRequest {
                 photo: photo.clone(),
                 generation: 1,
+                deliver: true,
             },
             Err("stale".into()),
         );
@@ -1092,6 +1154,7 @@ mod tests {
             super::super::library::ImageRequest {
                 photo: photo.clone(),
                 generation: 2,
+                deliver: true,
             },
             Ok(photo_catalog::cache::Image {
                 width: 2,
@@ -1110,6 +1173,7 @@ mod tests {
             super::super::library::ImageRequest {
                 photo,
                 generation: 2,
+                deliver: true,
             },
             Err("closed".into()),
         );
@@ -1123,6 +1187,37 @@ mod tests {
             egui::epaint::Shape::Vec(shapes) => shapes.iter().map(filename_count).sum(),
             _ => 0,
         }
+    }
+
+    /// 시작 목록을 기다리는 동안 진행 상태와 입력 가능한 검색 화면을 함께 구성한다.
+    #[test]
+    fn startup_page_progress_does_not_replace_library_controls() {
+        let mut grid = Grid::default();
+        let ctx = egui::Context::default();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                grid.ui(ctx, None, false);
+            },
+        );
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|text| text == "목록 조회 중 · 입력 가능"));
+        assert!(texts.iter().any(|text| text == "검색 적용"));
+        grid.page(0, 0, Vec::new());
+        assert!(!grid.query_pending);
     }
 
     /// 실제 텍스처가 있는 화면에서도 100개 카드 전체가 아닌 보이는 행만 구성한다.
@@ -1145,6 +1240,20 @@ mod tests {
                 true,
             )),
         );
+        grid.thumbnail(
+            &ctx,
+            photos[99].id.clone(),
+            photos[99].revision,
+            Ok((
+                Pixels {
+                    width: 2,
+                    height: 1,
+                    rgba: vec![0, 255, 0, 255, 0, 0, 0, 255],
+                },
+                true,
+            )),
+        );
+        grid.selected.insert(photos[99].id.clone());
         let mut count = 0;
         for _ in 0..2 {
             let output = ctx.run(
@@ -1167,6 +1276,37 @@ mod tests {
                 .sum();
         }
         assert!(count > 0 && count < 30, "구성한 카드 수: {count}");
+        assert_eq!(grid.textures.len(), 1, "가시 범위 밖 텍스처 즉시 해제");
+        assert!(
+            grid.selected.contains(&photos[99].id),
+            "가상화가 안정 ID 선택을 지우면 안 됨"
+        );
+    }
+
+    /// 제한 검색을 지우면 진입 전 페이지를 복원하고 검색끼리 바꾸면 첫 페이지를 쓴다.
+    #[test]
+    fn clearing_filters_restores_unfiltered_page_position() {
+        let mut grid = Grid::default();
+        grid.offset = 700;
+        let filtered = Filter {
+            rating_min: 3,
+            ..Default::default()
+        };
+        assert_eq!(grid.search_offset(&filtered), 0);
+        grid.filter = filtered;
+        grid.offset = 0;
+        assert_eq!(grid.search_offset(&Filter::default()), 700);
+        grid.filter = Filter {
+            text: "first".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            grid.search_offset(&Filter {
+                text: "second".into(),
+                ..Default::default()
+            }),
+            0
+        );
     }
     /// 실제 검색 버튼 클릭이 촬영정보와 기존 선별 조건을 함께 전달한다.
     #[test]
@@ -1178,6 +1318,7 @@ mod tests {
                 date_from: "2024-02-29".into(),
                 iso_min: 400,
                 lens: "Prime".into(),
+                label: Some("검토".into()),
                 rating_min: 3,
                 ..Default::default()
             },
