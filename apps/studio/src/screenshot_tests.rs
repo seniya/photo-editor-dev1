@@ -192,6 +192,8 @@ fn capture_workspaces() {
             "batch-copy-review",
             "batch-result",
             "batch-history",
+            "bundle-backup",
+            "bundle-restore",
             "preset-transfer",
             "preset-transfer-import",
             "precision",
@@ -353,6 +355,26 @@ fn capture_workspaces() {
                         });
                     }
                 }
+            }
+            let mut bundle_state = crate::catalog_bundle::State::default();
+            if workspace == "bundle-backup" {
+                bundle_state.begin_backup("촬영작업.sqlite".into(), 64, 100);
+            } else if workspace == "bundle-restore" {
+                bundle_state.begin_inspect();
+                bundle_state.inspected(
+                    PathBuf::from("D:/백업/catalog-work.pewb"),
+                    Ok(crate::catalog_bundle::Preview {
+                        created_unix_ms: 1_788_710_400_000,
+                        source_catalog_name: "촬영작업.sqlite".into(),
+                        files: vec![
+                            (crate::catalog_bundle::Role::Catalog, 10_240_000),
+                            (crate::catalog_bundle::Role::Workspace, 3_200),
+                            (crate::catalog_bundle::Role::UserPresets, 12_400),
+                            (crate::catalog_bundle::Role::BatchHistory, 88_000),
+                        ],
+                        total_bytes: 10_343_600,
+                    }),
+                );
             }
             if workspace == "precision" || workspace == "curve" || workspace.starts_with("replay") {
                 preset_state.precision(photos[0].id.clone(), spec);
@@ -530,6 +552,7 @@ fn capture_workspaces() {
                         }
                         batch_state.ui(ctx, false, 1);
                         history_state.ui(ctx, false);
+                        bundle_state.ui(ctx);
                         if workspace == "export" {
                             theme::export_dialog(
                                 ctx,

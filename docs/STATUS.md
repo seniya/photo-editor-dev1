@@ -160,12 +160,17 @@ RSS 381.25MiB이며 RAW/DB/worker/XMP/GPU 준비/비교를 포함한 검사 비�
 원본/경로 비노출, 작은 창 4개 화면을 확인했다. release 이력 검사 실행 파일 8개는 0.23초·최대
 RSS 약 11.77MiB이며 전체 창/Windows 지연이 아니다.
 [20 검증](validation/batch-history.md), [결정](adr/ADR-0047-제한된-일괄-이력과-안전한-후속-행동.md),
-[Windows O20](guides/batch-history.md). 오너 #28은 재개 대기다. 다음 [로드맵 21](roadmaps/roadmap_21.md)은
-개발 중이다. 첫 체크포인트는 무압축 `.pewb` v1의 역할/크기/SHA-256 manifest, worker의 미저장
-편집 선행 커밋과 DB/설정 논리 스냅숏, 새 파일/새 디렉터리 원자 공개, 전체 제한 검증, 부속 선택과
-workspace/정의의 새 카탈로그 경로 재결합을 구현했다. 경로 탈출·중복/미래 버전·절단/해시·취소·
-동시 writer/재복원과 최소 창 관련 검사를 통과했으며 대량/실제 RAW·전체 통합과 Windows 안내는 남았다.
-[결정](adr/ADR-0048-제한-컨테이너와-새-디렉터리-작업-묶음-복원.md). 이후 로드맵도 기본 10개 이상의 독립 개발
+[Windows O20](guides/batch-history.md). 오너 #28은 재개 대기다.
+[로드맵 21](roadmaps/roadmap_21.md)의 21-A~L 개발·Linux 검증도 완료했다. 무압축 `.pewb` v1은
+역할/크기/SHA-256 manifest로 DB와 선택한 workspace·사용자 정의·일괄 이력을 묶고 RAW/XMP/캐시는
+제외한다. worker가 미저장 편집을 먼저 커밋하며 새 파일/새 디렉터리만 원자 공개하고, 전체 제한 검증
+뒤 workspace/정의의 카탈로그 경로를 재결합한다. 기본 workspace 457개(2 제외), LibRaw/Vulkan
+518개(8 제외), 두 clippy/fmt/wasm/release와 실제 DJI RAW 원본 불변, 8개 화면을 확인했다.
+1만 사진·64정의·100이력의 9.85MiB release 표본은 생성 0.050초, 검사 0.005초, 복원 1.441초,
+최대 RSS 약 28.4MiB였다. [21 검증](validation/catalog-bundle.md), [Windows O21](guides/catalog-bundle.md).
+오너 #29는 재개 대기다. 다음 [로드맵 22](roadmaps/roadmap_22.md)는 이동 뒤 오프라인 원본의 새 루트를
+내용 확인 후 일괄 재연결한다. [결정](adr/ADR-0048-제한-컨테이너와-새-디렉터리-작업-묶음-복원.md).
+이후 로드맵도 기본 10개 이상의 독립 개발
 항목을 한 수직 결과로 묶는다 ([ADR-0046](adr/ADR-0046-로드맵-개발-주기와-완주-단위-확대.md)).
 Sony 밝은 원본/색/출시 판정은 별도다.
 편집 payload는 PED1/PED2를 읽고 WB/구도는 PED3로 저장한다. 현재 DB는 v4이며 이행 전 백업을 남긴다.
@@ -559,7 +564,7 @@ GPU 표시 픽셀은 헤드리스로 검증했다. Windows 빌드·실행·단�
 동작 보고를 받았으며 두 사진의 노출·별점 저장과 정상 종료 후 재실행 복원도 확인했다.
 Windows 표시 색·전체 UI 지연과 03-B~E 종합 시나리오 판정은 미완료다.
 [정렬/복구/측정 도구](guides/library-owner-validation.md)를 준비했으며 오너의 전반적 정상 보고를 받았으며 세부 항목/수치 판정은 남았다.
-이 오너 판정은 개발 완료와 분리한다. 로드맵 04~20의 개발·Linux 검증을 마쳤으며 로드맵 21은 개발 중이다.
+이 오너 판정은 개발 완료와 분리한다. 로드맵 04~21의 개발·Linux 검증을 마쳤으며 다음은 로드맵 22다.
 E3는 기록된 Fujifilm 크롭의 오너 판정 범위로 유지한다.
 문서 역할과 현재 기준은 [문서 안내](README.md), 정합성 수정 내역은
 [점검 보고서](reviews/20260905-documentation-audit.md)를 참고한다.

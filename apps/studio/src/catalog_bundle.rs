@@ -855,6 +855,7 @@ mod tests {
     use super::*;
     use photo_catalog::PhotoMetadata;
     use std::sync::{Arc, Barrier};
+    use std::time::Instant;
 
     /// 실제 DB와 세 부속 파일을 묶고 새 디렉터리 복원·경로 재결합을 확인한다.
     #[test]
@@ -958,6 +959,32 @@ mod tests {
         assert!(restore(&package, &canceled, Selection::default(), || true).is_err());
         assert!(!canceled.exists());
         assert_eq!(fs::read(&package).unwrap(), original);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.path().join("locked");
+            fs::create_dir(&locked).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+            let denied_bundle = locked.join("denied.pewb");
+            let denied_restore = locked.join("denied-restore");
+            assert!(
+                create(
+                    &catalog,
+                    &db,
+                    &denied_bundle,
+                    &workspace::State::default(),
+                    &presets,
+                    &history,
+                    Selection::default(),
+                    || false,
+                )
+                .is_err()
+            );
+            assert!(restore(&package, &denied_restore, Selection::default(), || false).is_err());
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(!denied_bundle.exists());
+            assert!(!denied_restore.exists());
+        }
     }
 
     /// 중복 역할·경로 탈출·미래 버전·압축 표기를 payload 읽기 전에 거부한다.
@@ -1190,6 +1217,152 @@ mod tests {
             );
             assert!(matches!(action, Action::BundleCancel));
         }
+    }
+
+    /// 실제 RAW는 묶음에 복제하지 않고 복원 DB가 같은 읽기 전용 원본 경로를 가리킨다.
+    #[cfg(feature = "libraw")]
+    #[test]
+    fn actual_raw_remains_external_and_byte_identical() {
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw/DJI_FC6310.DNG");
+        assert!(source.is_file(), "실제 RAW 코퍼스 필요");
+        let source = fs::canonicalize(source).unwrap();
+        let before = hash_reader(&mut fs::File::open(&source).unwrap(), &|| false).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let mut catalog = Catalog::open(&db).unwrap();
+        let photo = catalog
+            .register(&source, &PhotoMetadata::default())
+            .unwrap();
+        let (presets, _) = user_presets::Store::open(&db);
+        let (history, _) = batch_history::Store::open(&db);
+        let package = dir.path().join("actual.pewb");
+        create(
+            &catalog,
+            &db,
+            &package,
+            &workspace::State::default(),
+            &presets,
+            &history,
+            Selection::default(),
+            || false,
+        )
+        .unwrap();
+        assert!(fs::metadata(&package).unwrap().len() < fs::metadata(&source).unwrap().len());
+        let restored = restore(
+            &package,
+            &dir.path().join("restored"),
+            Selection::default(),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(restored.catalog.load(&photo.id).unwrap().path, source);
+        let after = hash_reader(&mut fs::File::open(&source).unwrap(), &|| false).unwrap();
+        assert_eq!(after, before);
+    }
+
+    /// 1만 사진·64정의·100이력의 전체 묶음/검증/복원 시간과 크기를 release에서 측정한다.
+    #[test]
+    #[ignore = "로드맵 21 대량 묶음 release 측정: 명시적으로 실행"]
+    fn ten_thousand_photos_full_limits_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let source_dir = dir.path().join("raws");
+        fs::create_dir(&source_dir).unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let mut catalog = Catalog::open(&db).unwrap();
+        let start_seed = Instant::now();
+        let mut selected = Vec::new();
+        let mut first = None;
+        for index in 0..10_000 {
+            let path = source_dir.join(format!("synthetic-{index:05}.raw"));
+            fs::write(&path, format!("synthetic bundle source {index}")).unwrap();
+            let photo = catalog.register(&path, &PhotoMetadata::default()).unwrap();
+            if selected.len() < 100 {
+                selected.push(photo.id.as_str().to_owned());
+            }
+            first.get_or_insert(photo);
+        }
+        let first = first.unwrap();
+        let mut spec = first.spec;
+        spec.set_exposure_ev(0.25);
+        catalog
+            .save(&first.id, first.revision, &spec, &first.selection)
+            .unwrap();
+        let first = catalog.load(&first.id).unwrap();
+        let (mut presets, _) = user_presets::Store::open(&db);
+        for index in 0..64 {
+            presets
+                .change(user_presets::Change::Add(
+                    user_presets::Definition::capture(
+                        format!("정의 {index:02}"),
+                        [true, false, false],
+                        &spec,
+                    ),
+                ))
+                .unwrap();
+        }
+        let (mut history, _) = batch_history::Store::open(&db);
+        for _ in 0..100 {
+            history
+                .append(batch_history::Entry::completed(
+                    None,
+                    std::slice::from_ref(&first),
+                    &[],
+                ))
+                .unwrap();
+        }
+        let workspace = workspace::State {
+            selected,
+            ..Default::default()
+        };
+        let seed_seconds = start_seed.elapsed().as_secs_f64();
+        let package = dir.path().join("large.pewb");
+        let start_create = Instant::now();
+        let preview = create(
+            &catalog,
+            &db,
+            &package,
+            &workspace,
+            &presets,
+            &history,
+            Selection::default(),
+            || false,
+        )
+        .unwrap();
+        let create_seconds = start_create.elapsed().as_secs_f64();
+        let start_inspect = Instant::now();
+        inspect(&package, || false).unwrap();
+        let inspect_seconds = start_inspect.elapsed().as_secs_f64();
+        let start_restore = Instant::now();
+        let restored = restore(
+            &package,
+            &dir.path().join("restored-large"),
+            Selection::default(),
+            || false,
+        )
+        .unwrap();
+        let restore_seconds = start_restore.elapsed().as_secs_f64();
+        assert_eq!(restored.catalog.count().unwrap(), 10_000);
+        assert_eq!(
+            user_presets::Store::open(&restored.catalog_path)
+                .1
+                .unwrap()
+                .definitions
+                .len(),
+            64
+        );
+        assert_eq!(
+            batch_history::Store::open(&restored.catalog_path)
+                .1
+                .unwrap()
+                .entries
+                .len(),
+            100
+        );
+        println!(
+            "bundle_10k seed_s={seed_seconds:.3} create_s={create_seconds:.3} inspect_s={inspect_seconds:.3} restore_s={restore_seconds:.3} bytes={} photos=10000 presets=64 history=100",
+            preview.total_bytes
+        );
     }
 
     /// egui 묶음 도형 안까지 내려가 검토 버튼 텍스트를 찾는다.
