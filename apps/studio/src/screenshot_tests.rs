@@ -200,6 +200,7 @@ fn capture_workspaces() {
             "xmp-result",
             "xmp-rebuild-review",
             "xmp-rebuild-result",
+            "integrity-review",
             "preset-transfer",
             "preset-transfer-import",
             "precision",
@@ -565,6 +566,60 @@ fn capture_workspaces() {
                     .collect();
                 rebuild_state.inventoried(Ok(crate::xmp_rebuild::Review { rows }));
             }
+            let mut integrity_state = crate::integrity::State::default();
+            if workspace == "integrity-review" {
+                integrity_state.open(Vec::new());
+                integrity_state.inspected(Ok(crate::integrity::Report {
+                    version: 1,
+                    generated_unix_ms: 0,
+                    scope: "all".into(),
+                    database: crate::integrity::DatabaseSummary {
+                        check: "quick".into(),
+                        healthy: false,
+                        schema_version: 4,
+                        photos: 10_000,
+                        missing_required_rows: 0,
+                        foreign_key_errors: 0,
+                        issues: Vec::new(),
+                        issues_truncated: false,
+                        scope_token: "0123456789abcdef".repeat(4),
+                    },
+                    raw_counts: [9_970, 12, 5, 11, 2],
+                    xmp_counts: [9_940, 20, 18, 17, 5],
+                    attachments: vec![crate::integrity::Attachment {
+                        role: "thumbnail_cache".into(),
+                        present: true,
+                        healthy: false,
+                        bytes: 58_720_256,
+                        entries: 0,
+                        detail: "체크섬이 손상된 캐시 행 · 정본은 정상".into(),
+                    }],
+                    findings: photos
+                        .iter()
+                        .enumerate()
+                        .map(|(index, photo)| crate::integrity::Finding {
+                            photo_id: photo.id.as_str().into(),
+                            raw: if index % 2 == 0 {
+                                crate::integrity::RawStatus::Missing
+                            } else {
+                                crate::integrity::RawStatus::StampChanged
+                            },
+                            xmp: if index % 2 == 0 {
+                                crate::integrity::XmpStatus::Missing
+                            } else {
+                                crate::integrity::XmpStatus::Conflict
+                            },
+                            detail: "경로 없이 안정 ID로 기록한 제한 경고".into(),
+                        })
+                        .collect(),
+                    findings_omitted: 35,
+                    next_actions: vec![
+                        "2. 원본 연결 확인 또는 원본 루트 일괄 재연결".into(),
+                        "3. 충돌·손상 XMP를 사진별 검토".into(),
+                        "4. 카탈로그 정본에서 XMP 재구축".into(),
+                    ],
+                }));
+            }
             if workspace == "precision" || workspace == "curve" || workspace.starts_with("replay") {
                 preset_state.precision(photos[0].id.clone(), spec);
                 let edit = preset_state.precision.as_mut().unwrap();
@@ -745,6 +800,7 @@ fn capture_workspaces() {
                         relink_state.ui(ctx);
                         xmp_state.ui(ctx);
                         rebuild_state.ui(ctx);
+                        integrity_state.ui(ctx);
                         if workspace == "export" {
                             theme::export_dialog(
                                 ctx,

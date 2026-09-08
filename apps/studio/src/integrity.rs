@@ -122,6 +122,15 @@ impl Report {
             .filter_map(|finding| PhotoId::parse(&finding.photo_id))
             .collect()
     }
+
+    /// XMP 충돌·손상 상세만 기존 사진별 검토 범위로 전달한다.
+    pub fn xmp_review_ids(&self) -> Vec<PhotoId> {
+        self.findings
+            .iter()
+            .filter(|finding| matches!(finding.xmp, XmpStatus::Conflict | XmpStatus::Damaged))
+            .filter_map(|finding| PhotoId::parse(&finding.photo_id))
+            .collect()
+    }
 }
 
 /// payload 해시를 포함해 저장 후 절단·변경을 검증하는 JSON 봉투다.
@@ -273,7 +282,7 @@ impl State {
                             action = Action::IntegrityVerify(path.clone());
                         }
                         if !self.report.as_ref().unwrap().retry_ids().is_empty()
-                            && ui.button("경고 사진만 재검사").clicked()
+                            && ui.button("표시된 경고만 재검사").clicked()
                         {
                             action = Action::IntegrityInspect {
                                 scope: Scope::Selected(self.report.as_ref().unwrap().retry_ids()),
@@ -624,8 +633,26 @@ fn text_report(report: &Report, hash: &str) -> String {
         report.summary(),
         report.scope
     );
+    text.push_str(&format!(
+        "database_check: {} healthy={} photos={} missing_required={} foreign_keys={}\nscope_token: {}\nraw_counts: {:?}\nxmp_counts: {:?}\nfindings_omitted: {}\n\n",
+        report.database.check,
+        report.database.healthy,
+        report.database.photos,
+        report.database.missing_required_rows,
+        report.database.foreign_key_errors,
+        report.database.scope_token,
+        report.raw_counts,
+        report.xmp_counts,
+        report.findings_omitted
+    ));
     for action in &report.next_actions {
         text.push_str(&format!("{action}\n"));
+    }
+    for item in &report.attachments {
+        text.push_str(&format!(
+            "attachment={} present={} healthy={} bytes={} entries={} {}\n",
+            item.role, item.present, item.healthy, item.bytes, item.entries, item.detail
+        ));
     }
     for finding in &report.findings {
         text.push_str(&format!(
@@ -721,6 +748,13 @@ mod tests {
         save(&path, &report).unwrap();
         assert!(verify_saved(&path, &catalog).unwrap().contains("1장"));
         assert!(save(&path, &report).is_err());
+        let text_path = dir.path().join("report.txt");
+        save(&text_path, &report).unwrap();
+        let text = fs::read_to_string(&text_path).unwrap();
+        assert!(text.contains("payload_sha256:"));
+        assert!(text.contains("database_check: quick"));
+        assert!(!text.contains(raw.to_string_lossy().as_ref()));
+        assert!(verify_saved(&text_path, &catalog).is_err());
         let tampered = dir.path().join("tampered.json");
         let mut envelope: Envelope = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         envelope.report.scope = "tampered".into();
@@ -728,7 +762,8 @@ mod tests {
         assert!(verify_saved(&tampered, &catalog).is_err());
         let second = dir.path().join("second.dng");
         fs::write(&second, b"second").unwrap();
-        catalog
+        let mut concurrent = Catalog::open(&db).unwrap();
+        concurrent
             .register(&second, &PhotoMetadata::default())
             .unwrap();
         assert!(verify_saved(&path, &catalog).is_err());
@@ -791,6 +826,7 @@ mod tests {
                 findings_omitted: 0,
                 next_actions: vec!["1. 백업 복원".into()],
             });
+            assert_eq!(state.report.as_ref().unwrap().xmp_review_ids().len(), 100);
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(scale);
             let input = || egui::RawInput {

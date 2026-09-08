@@ -2239,7 +2239,7 @@ impl App {
                     .integrity
                     .report
                     .as_ref()
-                    .map_or_else(Vec::new, integrity::Report::retry_ids);
+                    .map_or_else(Vec::new, integrity::Report::xmp_review_ids);
                 self.integrity = Default::default();
                 self.batch_xmp.open(ids);
             }
