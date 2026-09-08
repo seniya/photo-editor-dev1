@@ -13,7 +13,7 @@ docs/
 ├── product/              제품 목표·범위·성공 기준
 │   └── project.md
 ├── roadmaps/             단계별 개발 계획과 진행 이력
-│   └── roadmap_01.md ~ roadmap_22.md
+│   └── roadmap_01.md ~ roadmap_23.md
 ├── design/               설계 원리·형식·호환성 설명
 │   ├── working-color-space.md
 │   └── xmp-compatibility.md
@@ -39,7 +39,7 @@ docs/
 | 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
 | 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
 | 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_22](roadmaps/roadmap_22.md) | 12개 완주 항목: 오프라인 원본 인벤토리·루트 매핑·내용 확인·원자 재연결·통합 검증 |
+| 다음 개발 순서 | [roadmap_23](roadmaps/roadmap_23.md) | 12개 완주 항목: 재연결 후 XMP 충돌 인벤토리·차이/선택·원문 재검사·통합 검증 |
 | 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md), [roadmap_03](roadmaps/roadmap_03.md), [roadmap_04](roadmaps/roadmap_04.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
 | 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
 | 개발 시간·검증 생략 기준 | [운영 안내](guides/development-timing.md), [첫 측정](validation/development-timing.md) | 시간은 기존 state에 기록, CI와 실제 대기 구분 |
@@ -70,7 +70,8 @@ docs/
 [18 안내](guides/batch-preset-review.md), [검증·화면](validation/batch-preset-review.md). 로드맵 19의 보정 복사 일괄 검토·최근 결과 재열기도 개발·Linux 검증을 마쳤다.
 [19 안내](guides/batch-copy-review.md), [검증·화면](validation/batch-copy-review.md). 로드맵 20의 제한된 일괄 이력·복구·후속 행동도 개발·Linux 검증을 마쳤다.
 [20 안내](guides/batch-history.md), [검증·화면](validation/batch-history.md). 로드맵 21의 이동 가능한 카탈로그 작업 묶음도 개발·Linux 검증을 마쳤다.
-[21 안내](guides/catalog-bundle.md), [검증·화면](validation/catalog-bundle.md). 다음 계획은 로드맵 22이며 Windows 오너 테스트는 현재 불가하여 대기한다.
+[21 안내](guides/catalog-bundle.md), [검증·화면](validation/catalog-bundle.md). 로드맵 22의 내용 확인 원본 루트 일괄 재연결도 개발·Linux 검증을 마쳤다.
+[22 안내](guides/source-relink.md), [검증·화면](validation/source-relink.md). 다음 계획은 로드맵 23이며 Windows 오너 테스트는 현재 불가하여 대기한다.
 [Windows 베타 안내](guides/beta-guide.md)와 [검증 근거](validation/beta-readiness.md)를 제공한다.
 C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책은 여전히 미완료다.
 
@@ -78,6 +79,7 @@ C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책�
 
 | 문서 | 근거의 범위 |
 |---|---|
+| [원본 루트 일괄 재연결](validation/source-relink.md) | 성분 경계 매핑·4-worker SHA-256·적용 직전 재검사·원자 위치 갱신·1만 사진·실제 RAW/최소 창과 Windows 미판정 |
 | [카탈로그 작업 묶음](validation/catalog-bundle.md) | 제한 `.pewb`·스냅숏/해시·새 디렉터리 복원·1만 사진·실제 RAW·최소 창과 Windows 미판정 |
 | [일괄 이력·복구](validation/batch-history.md) | v1/상한·원자 병합/격리·재시작·사진 찾기/선택 실패·revision·실제 RAW/최소 창과 Windows 미판정 |
 | [작업 공간 재개·반복](validation/workspace-resume.md) | UI v1 실패 보존·ID 복원·대상 확인·공통 보정 그룹·실제 RAW 반복/화면과 Windows 미판정 |
