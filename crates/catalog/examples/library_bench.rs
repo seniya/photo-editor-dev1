@@ -1,4 +1,4 @@
-//! 합성 파일/촬영정보 1만 행의 등록·복합 질의 측정. 실제 RAW 디코딩·UI 측정과 구별한다.
+//! 합성 파일/촬영정보 5만 행의 등록·복합 질의 측정. 실제 RAW 디코딩·UI 측정과 구별한다.
 use photo_catalog::{Catalog, Filter, InitialState, PhotoMetadata, Registration, Selection};
 use photo_core::{
     capture::{CaptureMetadata, CaptureTime},
@@ -278,7 +278,7 @@ fn run(root: &Path, rows: usize, runs: usize) -> Result<(), Box<dyn std::error::
         runs,
         &[],
     )?;
-    // 정렬 결과는 SQL과 독립적인 Rust 비교로 검증한다. 경로순 ID가 원래 입력 순서다.
+    // 정렬 결과는 SQL과 독립적인 Rust 비교로 검증하고 동점은 불투명 안정 ID로 맞춘다.
     for sort in [
         photo_catalog::SortKey::FileName,
         photo_catalog::SortKey::Captured,
@@ -302,7 +302,7 @@ fn run(root: &Path, rows: usize, runs: usize) -> Result<(), Box<dyn std::error::
                 };
                 (if descending { order.reverse() } else { order }).then(all[a].cmp(&all[b]))
             });
-            // 실제 가져온 밀리초가 같은 인접 행은 경로순을 유지하므로 별도 값으로 대조한다.
+            // 실제 가져온 밀리초 분포는 등록 시계에 달려 있으므로 DB 값과 안정 ID로 대조한다.
             if sort == photo_catalog::SortKey::Imported {
                 let connection = rusqlite::Connection::open(&db)?;
                 let mut statement =

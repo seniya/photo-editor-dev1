@@ -124,6 +124,63 @@ fn import_checkpoint_survives_restart_and_only_completion_clears_resume() {
     assert_eq!(pending_frames, 0);
 }
 
+/// v5 카탈로그는 백업 뒤 재개 표와 정렬 인덱스를 추가하고 기존 사진을 그대로 읽는다.
+#[test]
+fn v5_migration_adds_import_operation_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("catalog.sqlite");
+    let raw = dir.path().join("existing.ARW");
+    std::fs::write(&raw, b"existing").unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    let id = catalog
+        .register(&raw, &PhotoMetadata::default())
+        .unwrap()
+        .id;
+    drop(catalog);
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    connection
+        .execute_batch(
+            "DROP TABLE import_checkpoint;
+             DROP INDEX photos_file_name_order_asc;
+             DROP INDEX photos_file_name_order_desc;
+             DROP INDEX photos_captured_order_asc;
+             DROP INDEX photos_captured_order_desc;
+             DROP INDEX photos_imported_order_asc;
+             DROP INDEX photos_imported_order_desc;
+             DROP INDEX selections_rating_order_desc;
+             PRAGMA user_version=5;",
+        )
+        .unwrap();
+    drop(connection);
+    let catalog = Catalog::open(&db).unwrap();
+    assert!(catalog.migration_backup().unwrap().exists());
+    assert_eq!(catalog.load(&id).unwrap().path, raw.canonicalize().unwrap());
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM import_checkpoint", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        6
+    );
+    assert_eq!(
+        connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('photos_file_name_order_asc','photos_file_name_order_desc','photos_captured_order_asc','photos_captured_order_desc','photos_imported_order_asc','photos_imported_order_desc','selections_rating_order_desc')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+        7
+    );
+}
+
 /// 짧은 chunk writer와 별도 reader/editor가 겹쳐도 최신 목록과 기존 사진 revision을 보존한다.
 #[test]
 fn chunk_import_allows_bounded_concurrent_search_and_edit() {

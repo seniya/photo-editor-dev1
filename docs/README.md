@@ -77,9 +77,10 @@ XMP 일괄 재구축·출력 후 재파싱 검증도 개발·Linux 검증을 마
 [24 안내](guides/xmp-rebuild.md), [검증·화면](validation/xmp-rebuild.md). 로드맵 25의 읽기 전용
 카탈로그 무결성 점검·제한 보고서도 개발·Linux 검증을 마쳤다.
 [25 안내](guides/catalog-integrity.md), [검증·화면](validation/catalog-integrity.md). 로드맵 26의 1만 장
-탐색·응답성도 개발·Linux 검증을 마쳤다.
-[26 안내](guides/catalog-exploration.md), [검증·화면](validation/catalog-exploration.md). 다음 계획은 로드맵 27이며
-Windows 오너 테스트는 현재 불가하여 대기한다.
+탐색·응답성과 로드맵 27의 제한 5만 장 가져오기·재개·장시간 운용도 개발·Linux 검증을 마쳤다.
+[26 안내](guides/catalog-exploration.md), [검증·화면](validation/catalog-exploration.md),
+[27 안내](guides/catalog-operation.md), [검증](validation/catalog-operation.md). 다음 계획은
+[로드맵 28](roadmaps/roadmap_28.md)의 수동 렌즈 보정이며 Windows 오너 테스트는 현재 불가하여 대기한다.
 [Windows 베타 안내](guides/beta-guide.md)와 [검증 근거](validation/beta-readiness.md)를 제공한다.
 C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책은 여전히 미완료다.
 
@@ -87,6 +88,8 @@ C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책�
 
 | 문서 | 근거의 범위 |
 |---|---|
+| [5만 장 카탈로그 운영](validation/catalog-operation.md) | 32장 chunk·재개/경합·동적 질의와 깊은 페이지·30분 DB/RAM/WAL·500페이지/논리 텍스처·실제 RAW/Vulkan 화면과 Windows 미판정 |
+| [1만 장 카탈로그 탐색](validation/catalog-exploration.md) | 요청 세대·가시 자원/썸네일 우선순위·복합 필터·경로 없는 지표·1만 사진/최소 창과 Windows 미판정 |
 | [카탈로그 무결성 점검](validation/catalog-integrity.md) | DB quick/full·필수 행, RAW/XMP/캐시·부속 구분, 경로 없는 제한 보고서·재검증, 1만 사진·실제 RAW/최소 창과 Windows 미판정 |
 | [카탈로그 정본 XMP 재구축](validation/xmp-rebuild.md) | 최신/누락/대기/충돌/손상·제한 계획·baseline 비소유 복원·원자 공개/재파싱·부분 결과·1만 사진·실제 RAW/최소 창과 Windows 미판정 |
 | [XMP sidecar 일괄 정합](validation/xmp-reconcile.md) | 제한 읽기·소유 그룹 차이·사진별 선택·원문/revision 재검사·DB 우선/파일 부분 결과·1만 사진·실제 RAW/최소 창과 Windows 미판정 |

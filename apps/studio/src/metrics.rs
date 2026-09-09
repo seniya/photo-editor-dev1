@@ -165,6 +165,15 @@ impl Metrics {
     pub fn report(&self) -> String {
         let (frame_p50, frame_p95, frame_max) = percentiles(&self.frames);
         let (query_p50, query_p95, query_max) = percentiles(&self.queries);
+        let frame_status = limit_status(self.frames.len(), frame_p95, 16.0);
+        let query_status = limit_status(self.queries.len(), query_p95, 200.0);
+        let wal_status = if self.import_attempt == 0 {
+            "INSUFFICIENT"
+        } else if self.wal_pending_peak <= 16_384 {
+            "PASS"
+        } else {
+            "WARN"
+        };
         format!(
             "탐색 응답성 (최근 최대 {SAMPLE_LIMIT}표본; 세션 메모리; 자동 전송 없음)\n\
              프레임: n={} p50={frame_p50:.3}ms p95={frame_p95:.3}ms max={frame_max:.3}ms\n\
@@ -172,6 +181,7 @@ impl Metrics {
              페이지 큐: 요청={} 거부={}\n\
              썸네일 캐시: hit={} miss={} · 논리 텍스처 peak={}B/{}B\n\
              가져오기: 시도={} 확인={} 실패={} 경과={:.3}ms 취소={} · WAL busy={} pending_peak={} pages\n\
+             제한 판정: frame_p95<16ms={frame_status} · query_p95<200ms={query_status} · WAL_pending<=16384pages={wal_status}\n\
              범위: CPU draw/present 호출 반환과 worker SQLite 질의. 광자 지연·전체 VRAM·Windows D3D12는 별도.",
             self.frames.len(),
             self.queries.len(),
@@ -209,6 +219,17 @@ fn percentiles(samples: &VecDeque<f64>) -> (f64, f64, f64) {
     values.sort_by(f64::total_cmp);
     let rank = |percent: usize| values[(values.len() * percent).div_ceil(100) - 1];
     (rank(50), rank(95), *values.last().unwrap())
+}
+
+/// 표본 20개 전에는 성능 통과를 주장하지 않고 충분한 표본만 상한과 비교한다.
+fn limit_status(samples: usize, value: f64, limit: f64) -> &'static str {
+    if samples < 20 {
+        "INSUFFICIENT"
+    } else if value < limit {
+        "PASS"
+    } else {
+        "WARN"
+    }
 }
 
 #[cfg(test)]
@@ -260,6 +281,11 @@ mod tests {
         metrics.record_thumbnail(false);
         metrics.record_page_request(true);
         metrics.record_page_request(false);
+        assert!(
+            metrics
+                .report()
+                .contains("WAL_pending<=16384pages=INSUFFICIENT")
+        );
         metrics.record_import(1250.0, 32, 2, 2, true, true, 0, 3);
         let report = metrics.report();
         assert!(report.contains("프레임: n=4096"));
@@ -268,6 +294,9 @@ mod tests {
         assert!(report.contains("페이지 큐: 요청=2 거부=1"));
         assert!(report.contains("시도=2 확인=32 실패=2 경과=1250.000ms 취소=1"));
         assert!(report.contains("pending_peak=3 pages"));
+        assert!(report.contains("frame_p95<16ms=WARN"));
+        assert!(report.contains("query_p95<200ms=PASS"));
+        assert!(report.contains("WAL_pending<=16384pages=PASS"));
         assert!(!report.contains("/home/"));
     }
 }

@@ -1508,7 +1508,7 @@ fn run(
                             u64::from(job.processed),
                             u64::from(job.imported),
                             u64::from(job.failed),
-                            (!canceled).then_some(u64::from(job.discovered)),
+                            (!job.discovering).then_some(u64::from(job.discovered)),
                             job.last_error.as_deref(),
                         )
                         .map_err(|error| error.to_string())?;
@@ -1544,7 +1544,7 @@ fn run(
                         u64::from(job.processed),
                         u64::from(job.imported),
                         u64::from(job.failed),
-                        None,
+                        (!job.discovering).then_some(u64::from(job.discovered)),
                         job.last_error.as_deref(),
                     )
                     .map_err(|error| error.to_string())?;
@@ -2046,7 +2046,7 @@ fn flush_import(catalog: &mut Catalog, scan: &mut Scan) -> Result<(), String> {
             u64::from(scan.processed),
             u64::from(scan.imported),
             u64::from(scan.failed),
-            None,
+            (!scan.discovering).then_some(u64::from(scan.discovered)),
             scan.last_error.as_deref(),
         )
         .map_err(|error| error.to_string())?;
@@ -2360,7 +2360,7 @@ impl Scan {
         Some(Ok(None))
     }
 
-    /// 파일별 오류 하나를 남기고 누적 결과 크기는 일정하게 유지한다.
+    /// 현재 제한 순회의 공개 집계를 경로 없는 worker 진행 이벤트로 만든다.
     fn progress(&self, done: bool, canceled: bool) -> Event {
         Event::Progress {
             imported: self.imported,
@@ -2535,6 +2535,38 @@ mod tests {
             found,
             vec![dir.path().join("A.ARW"), dir.path().join("하위 폴더/B.3Fr")]
         );
+        assert_eq!(scan.discovered, 2);
+        assert!(!scan.discovering);
+        assert!(scan.pending.is_empty());
+    }
+
+    /// 두 번째 순회의 완료 총수는 첫 chunk부터 중단 체크포인트에 남아 재시작 진행률을 복원한다.
+    #[test]
+    fn import_chunk_persists_discovered_total_for_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("A.ARW"), b"a").unwrap();
+        fs::write(dir.path().join("B.DNG"), b"b").unwrap();
+        let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        let checkpoint = catalog.start_import(dir.path()).unwrap();
+        let mut scan = Scan::new(checkpoint).unwrap();
+        while scan.discovering {
+            assert!(scan.next().unwrap().unwrap().is_none());
+        }
+        let path = loop {
+            if let Some(path) = scan.next().unwrap().unwrap() {
+                break path;
+            }
+        };
+        scan.processed = 1;
+        scan.pending.push(Registration {
+            path,
+            metadata: PhotoMetadata::default(),
+            initial: None,
+        });
+        flush_import(&mut catalog, &mut scan).unwrap();
+        let pending = catalog.pending_import().unwrap().unwrap();
+        assert_eq!(pending.discovered, Some(2));
+        assert_eq!((pending.processed, pending.imported), (1, 1));
     }
 
     /// 순환 심볼릭 링크를 따라가지 않아 폴더 탐색이 끝난다.
@@ -2909,6 +2941,61 @@ mod tests {
         assert_eq!((total, camera, sensor), (13, 11, 2));
         assert_eq!(catalog.count().unwrap(), 13);
     }
+
+    /// 실제 혼합 RAW 13종을 제한 chunk로 등록하고 재등록에서 ID·편집/XMP 초기값을 유지한다.
+    #[cfg(feature = "libraw")]
+    #[test]
+    fn corpus_chunk_import_is_resumable_and_stable() {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw");
+        if !corpus.join("Canon_5D_Mark_IV.CR2").is_file() {
+            eprintln!("SKIP: 로컬 RAW 코퍼스 없음");
+            return;
+        }
+        let baseline: std::collections::HashSet<_> =
+            include_str!("../../../assets/test-raw/manifest.toml")
+                .lines()
+                .filter_map(|line| line.strip_prefix("file = \"")?.strip_suffix('"'))
+                .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let mut catalog = Catalog::open(&db).unwrap();
+        let mut scan = scan_for(&corpus);
+        let mut requests = Vec::new();
+        while let Some(step) = scan.next() {
+            let Some(path) = step.unwrap() else {
+                continue;
+            };
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| baseline.contains(name))
+            {
+                requests.push(import_request(&path).unwrap());
+            }
+        }
+        assert_eq!(requests.len(), 13);
+        let repeated = requests.clone();
+        let first = catalog.register_many(requests).unwrap();
+        assert!(first.failures.is_empty());
+        assert_eq!(first.photos.len(), 13);
+        assert!(first.photos.iter().all(|photo| photo.revision == 1));
+        let ids: std::collections::HashSet<_> =
+            first.photos.iter().map(|photo| photo.id.clone()).collect();
+        drop(catalog);
+        let mut catalog = Catalog::open(&db).unwrap();
+        let second = catalog.register_many(repeated).unwrap();
+        assert!(second.failures.is_empty());
+        assert_eq!(
+            second
+                .photos
+                .iter()
+                .map(|photo| photo.id.clone())
+                .collect::<std::collections::HashSet<_>>(),
+            ids
+        );
+        assert_eq!(catalog.count().unwrap(), 13);
+    }
+
     /// 디코딩할 수 없는 원본도 검증된 캐시로 표시하며 오래된 편집/오프라인 캐시는 사용하지 않는다.
     #[test]
     fn worker_uses_disk_cache_without_raw_decode_and_rejects_stale_sources() {

@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-08 · 브랜치 `dev`
+> 기준일: 2026-09-09 · 브랜치 `dev`
 > 상위: [project.md](product/project.md) · 결정 기록: [docs/adr/](adr) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 이 문서 하나만 읽으면 **지금 무엇이 서 있고 무엇이 열려 있는지** 알 수 있게 하는 것이
@@ -213,11 +213,22 @@ release와 실제 DJI RAW 불변, Vulkan 화면 4개를 확인했다. 1만 사�
 Vulkan 화면 4개를 확인했다. [26 검증](validation/catalog-exploration.md),
 [결정](adr/ADR-0053-세대별-대형-카탈로그-탐색과-제한-응답성-측정.md),
 [Windows O26](guides/catalog-exploration.md). 오너 #34는 재개 대기다. 다음은
-[로드맵 27](roadmaps/roadmap_27.md)의 5만 장 베타 카탈로그 확장·장시간 운용이다.
+[로드맵 27](roadmaps/roadmap_27.md)의 27-A~L 개발·Linux 검증도 완료했다. DB v6는 최대 32장
+`FULL` chunk와 가져오기 재개 체크포인트, 양방향 안정 정렬 인덱스를 제공한다. Studio는 전체 경로
+manifest 없이 폴더를 두 번 제한 순회하고 완료 chunk만 공개하며, 취소·재시작에서 같은 파일의 ID와
+편집을 유지한다. 합성 5만 장 등록은 24.901초, 질의 최악 p95 155.882ms, 500페이지 worker p95
+96.622ms, 헤드리스 egui CPU p95 0.453ms였다. 30분 DB 표본은 질의 p95 104.700ms·최대 RSS
+34,668KiB·WAL pending 0이었고 Studio 직접 500페이지 표본은 최대 RSS 64,648KiB였다. 기본
+workspace 512개(6 제외), LibRaw/Vulkan 578개(12 제외), 두 clippy/fmt/wasm/release와 가져오기 중
+탐색·편집, 실제 혼합 RAW 재등록, Vulkan 진행/재개 화면 8개를 확인했다.
+[27 검증](validation/catalog-operation.md),
+[결정](adr/ADR-0054-제한-chunk-가져오기와-5만-장-운영.md),
+[Windows O27](guides/catalog-operation.md). 오너 #35는 재개 대기다. 다음은
+[로드맵 28](roadmaps/roadmap_28.md)의 수동 렌즈 보정·재현 가능한 출력이다.
 이후 로드맵도 기본 10개 이상의 독립 개발
 항목을 한 수직 결과로 묶는다 ([ADR-0046](adr/ADR-0046-로드맵-개발-주기와-완주-단위-확대.md)).
 Sony 밝은 원본/색/출시 판정은 별도다.
-편집 payload는 PED1/PED2를 읽고 WB/구도는 PED3로 저장한다. 현재 DB는 v5이며 이행 전 백업을 남긴다.
+편집 payload는 PED1/PED2를 읽고 WB/구도는 PED3로 저장한다. 현재 DB는 v6이며 이행 전 백업을 남긴다.
 [ADR-0028](adr/ADR-0028-기본-편집과-출력-계약.md). Windows 신규 기능의 실기 판정은 별도 대기다.
 개발 진행과 오너 검증을 분리한다 ([ADR-0027](adr/ADR-0027-개발-로드맵과-오너-검증-분리.md)).
 
@@ -312,6 +323,7 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 | 이미지 방향 적용 | `photo-core::orientation` | 세로 촬영 |
 | XMP 명세 변환 왕복 | `photo-core::xmp` | 왕복 후 현상 결과가 바이트 일치 |
 | 폴더 가져오기·썸네일 그리드 | `apps/studio` | 100장 페이지·가시 행, 임베디드 JPEG와 센서 폴백 |
+| 5만 장 제한 가져오기·재개 | `photo-catalog`, `studio` | 최대 32장 내구 chunk·DB v6 체크포인트·두 번 제한 순회·남은 수/부분 실패·취소/재시작 재개 |
 | 촬영정보·선별 검색 | `photo-catalog`, `studio` | 현지 날짜·ISO·렌즈·별점/플래그, 미수집/미보고 구분 |
 | 편집 DB 저장·복원 | `photo-catalog`, `studio` | 전환 전 커밋·XMP 보존 병합/충돌·정상 종료 전 작업 마무리 |
 | 창에 표시하고 편집 | `apps/studio` | egui + wgpu, 우리 GPU 디바이스를 공유 |
@@ -335,7 +347,7 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
 | 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | [OWNER-ACTIONS #9](OWNER-ACTIONS.md) |
-| 대량 라이브러리의 전체 성능 판정 | Linux 1만 행/큐·캐시·RAW 동시 작업 표본 확인. Windows 전체 화면·자원 피크 실측 남음 | [오너 검증](OWNER-ACTIONS.md#로드맵-03에서-이관한-검증) |
+| 대량 라이브러리의 Windows 전체 성능 판정 | Linux 5만 행 등록·질의/500페이지·30분 DB와 혼합 RAW/Vulkan 표본 확인. 실제 5만 RAW·NTFS/D3D12 전체 화면·30분 RAM/VRAM 실측 남음 | [오너 #35](OWNER-ACTIONS.md#35-로드맵-27-windows-5만-장-카탈로그장시간-운용) |
 | 로컬 보정 (브러시·그라디언트) | Phase 3 | |
 | 색 그레이딩·자유 곡선 모델 | 의도적으로 미루었다. 기존 카메라 33점 곡선은 정밀 입력 제공 | [research-agenda.md](research/research-agenda.md) |
 
@@ -556,6 +568,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0051](adr/ADR-0051-카탈로그-정본-XMP-재구축과-출력-후-검증.md) | 카탈로그 정본 XMP 재구축·출력 후 검증 | 정본/baseline 인벤토리·명시적 쓰기 계획·적용 직전 재검사·비소유 복원·원자 공개 뒤 바이트/재파싱 확인 |
 | [0052](adr/ADR-0052-읽기-전용-카탈로그-무결성-점검과-제한-보고서.md) | 읽기 전용 카탈로그 무결성 점검·제한 보고서 | DB/RAW/XMP/캐시·부속 구분, 자동 복구 금지, 경로 없는 상한 보고서·SHA-256/현재 범위 재검증 |
 | [0053](adr/ADR-0053-세대별-대형-카탈로그-탐색과-제한-응답성-측정.md) | 세대별 대형 카탈로그 탐색·제한 응답성 측정 | DB v5 인덱스/계획·페이지 세대 폐기·가시 자원/우선순위·경로 없는 제한 지표 |
+| [0054](adr/ADR-0054-제한-chunk-가져오기와-5만-장-운영.md) | 제한 chunk 가져오기·5만 장 운영 | DB v6·32장 트랜잭션·두 번 제한 순회/재개·동적 질의/안정 정렬·장시간 지표 |
 
 ADR-0008은 결번이다.
 
@@ -618,7 +631,7 @@ GPU 표시 픽셀은 헤드리스로 검증했다. Windows 빌드·실행·단�
 동작 보고를 받았으며 두 사진의 노출·별점 저장과 정상 종료 후 재실행 복원도 확인했다.
 Windows 표시 색·전체 UI 지연과 03-B~E 종합 시나리오 판정은 미완료다.
 [정렬/복구/측정 도구](guides/library-owner-validation.md)를 준비했으며 오너의 전반적 정상 보고를 받았으며 세부 항목/수치 판정은 남았다.
-이 오너 판정은 개발 완료와 분리한다. 로드맵 04~26의 개발·Linux 검증을 마쳤으며 다음은 로드맵 27이다.
+이 오너 판정은 개발 완료와 분리한다. 로드맵 04~27의 개발·Linux 검증을 마쳤으며 다음은 로드맵 28이다.
 E3는 기록된 Fujifilm 크롭의 오너 판정 범위로 유지한다.
 문서 역할과 현재 기준은 [문서 안내](README.md), 정합성 수정 내역은
 [점검 보고서](reviews/20260905-documentation-audit.md)를 참고한다.
