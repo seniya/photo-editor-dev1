@@ -313,6 +313,14 @@ fn diagnostics_preserve_operation_results_and_cancel_requests() {
     app.receive(library::Event::Progress {
         imported: 2,
         failed: 1,
+        processed: 3,
+        attempt: 1,
+        root: std::env::temp_dir(),
+        discovered: Some(3),
+        canceled: false,
+        elapsed_ms: 12.0,
+        wal_busy: 0,
+        wal_pending_frames: 0,
         done: true,
         last_error: Some("손상된 RAW".into()),
     });

@@ -181,6 +181,7 @@ fn capture_workspaces() {
             "library-search",
             "library-importing",
             "library-scale",
+            "library-resume",
             "develop",
             "export",
             "presets",
@@ -577,8 +578,8 @@ fn capture_workspaces() {
                     database: crate::integrity::DatabaseSummary {
                         check: "quick".into(),
                         healthy: false,
-                        schema_version: 5,
-                        photos: 10_000,
+                        schema_version: 6,
+                        photos: 50_000,
                         missing_required_rows: 0,
                         foreign_key_errors: 0,
                         issues: Vec::new(),
@@ -712,7 +713,7 @@ fn capture_workspaces() {
                 grid.importing = workspace == "library-importing";
             }
             if workspace == "library-scale" {
-                grid.total = 10_000;
+                grid.total = 50_000;
                 grid.restore_filter(photo_catalog::Filter {
                     sort: photo_catalog::SortKey::Captured,
                     descending: true,
@@ -726,6 +727,20 @@ fn capture_workspaces() {
                     iso_max: 3200,
                     lens: "Prime 35mm".into(),
                 });
+            }
+            if workspace == "library-resume" {
+                grid.total = 50_000;
+                grid.resume_import = Some(photo_catalog::ImportCheckpoint {
+                    root: dir.path().to_path_buf(),
+                    attempt: 2,
+                    processed: 18_432,
+                    imported: 18_420,
+                    failed: 12,
+                    discovered: Some(50_000),
+                    last_error: Some("읽을 수 없는 RAW 12장".into()),
+                    completed: false,
+                });
+                grid.progress = "가져오기 중단 · 1차 시도 · 확인 18432장 · 남음 31568장".into();
             }
             let mut spec = spec;
             let mut selection = photo_catalog::Selection::default();

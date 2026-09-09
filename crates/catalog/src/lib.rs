@@ -21,7 +21,7 @@ use photo_core::{
     capture::{CaptureMetadata, CaptureTime},
     edit::EditSpec,
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, types::Value};
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -112,6 +112,50 @@ pub struct PhotoMetadata {
     pub capture: Option<CaptureMetadata>,
 }
 
+/// 새 사진에만 적용할 XMP 기반 최초 편집·선별 상태다.
+#[derive(Clone, Debug)]
+pub struct InitialState {
+    pub spec: EditSpec,
+    pub selection: Selection,
+    pub baseline: Option<Vec<u8>>,
+    pub warning: Option<String>,
+}
+
+/// 제한 일괄 등록의 한 입력이다. 한 chunk에서 최대 32개만 받는다.
+#[derive(Clone, Debug)]
+pub struct Registration {
+    pub path: PathBuf,
+    pub metadata: PhotoMetadata,
+    pub initial: Option<InitialState>,
+}
+
+/// 한 입력만 거부된 이유다. 다른 유효 입력은 같은 chunk에서 계속 처리한다.
+#[derive(Clone, Debug)]
+pub struct RegistrationFailure {
+    pub index: usize,
+    pub message: String,
+}
+
+/// 원자 chunk 등록 결과다. 성공 사진과 제한된 입력별 실패만 반환한다.
+#[derive(Debug, Default)]
+pub struct RegistrationBatch {
+    pub photos: Vec<Photo>,
+    pub failures: Vec<RegistrationFailure>,
+}
+
+/// 중단된 폴더 가져오기를 재시작할 수 있는 제한 체크포인트다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportCheckpoint {
+    pub root: PathBuf,
+    pub attempt: u32,
+    pub processed: u64,
+    pub imported: u64,
+    pub failed: u64,
+    pub discovered: Option<u64>,
+    pub last_error: Option<String>,
+    pub completed: bool,
+}
+
 /// 선별 값. 별점과 선택/거부는 서로 다른 의미다.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
@@ -146,7 +190,7 @@ impl SortKey {
         }
     }
 
-    /// 누락 값은 방향과 무관하게 마지막, 동점은 경로·ID 오름차순이다.
+    /// 누락 값은 방향과 무관하게 마지막, 동점은 5만 장에서도 인덱스를 쓰는 안정 ID 순서다.
     fn order(self, descending: bool) -> String {
         let column = match self {
             Self::Path => "l.path",
@@ -156,7 +200,11 @@ impl SortKey {
             Self::Rating => "s.rating",
         };
         let direction = if descending { "DESC" } else { "ASC" };
-        format!("{column} IS NULL ASC,{column} {direction},l.path ASC,p.id ASC")
+        match self {
+            Self::Path => format!("{column} {direction},p.id ASC"),
+            Self::Rating => format!("{column} {direction},s.photo_id ASC"),
+            _ => format!("{column} IS NULL ASC,{column} {direction},p.id ASC"),
+        }
     }
 }
 
@@ -215,18 +263,14 @@ pub struct Catalog {
 }
 
 const APPLICATION_ID: i64 = 1346913329;
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
+/// 한 SQLite 트랜잭션이 오래 writer 잠금을 잡지 않도록 제한한 등록 장수다.
+pub const REGISTER_CHUNK_LIMIT: usize = 32;
 const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
     s.rating,s.flag,s.label,l.online,x.state,x.last_error,
     p.capture_read,p.iso,p.exposure_seconds,p.aperture,p.focal_length_mm,p.lens,p.shot_original,p.offset_original,p.capture_flags,p.capture_errors FROM photos p
     JOIN locations l ON l.photo_id=p.id JOIN edits e ON e.photo_id=p.id
     JOIN selections s ON s.photo_id=p.id JOIN xmp_sync x ON x.photo_id=p.id";
-const FILTER_CLAUSE: &str = " WHERE s.rating>=?1 AND (?2 IS NULL OR s.flag=?2) AND (?3 IS NULL OR s.label=?3)
-    AND (?4='' OR instr(lower(l.path),lower(?4))>0 OR instr(lower(p.make || ' ' || p.model),lower(?4))>0 OR instr(lower(s.label),lower(?4))>0)
-    AND (?5='' OR p.shot_local>=?5 || 'T00:00:00') AND (?6='' OR p.shot_local<=?6 || 'T23:59:59')
-    AND (?7=0 OR p.iso>=?7) AND (?8=0 OR p.iso<=?8)
-    AND (?9='' OR instr(lower(p.lens),lower(?9))>0)";
-
 impl Catalog {
     /// DB를 열거나 최신 스키마로 초기화한다. 이전 버전은 백업 후 이행한다.
     pub fn open(path: &Path) -> Result<Self> {
@@ -256,6 +300,7 @@ impl Catalog {
             tx.execute_batch(include_str!("migrations/0002_capture.sql"))?;
             migrate_sort(&tx)?;
             tx.execute_batch(include_str!("migrations/0005_explore.sql"))?;
+            tx.execute_batch(include_str!("migrations/0006_import.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -289,7 +334,10 @@ impl Catalog {
                 return Err(CatalogError::UnsupportedDatabase);
             }
             if current < SCHEMA_VERSION {
-                tx.execute_batch(include_str!("migrations/0005_explore.sql"))?;
+                if current < 5 {
+                    tx.execute_batch(include_str!("migrations/0005_explore.sql"))?;
+                }
+                tx.execute_batch(include_str!("migrations/0006_import.sql"))?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -305,80 +353,138 @@ impl Catalog {
 
     /// 기존 원본을 등록한다. 같은 정규 경로 재등록은 편집·선별 값을 초기화하지 않는다.
     pub fn register(&mut self, path: &Path, metadata: &PhotoMetadata) -> Result<Photo> {
-        validate_capture(metadata.capture.as_ref())?;
-        let path = std::fs::canonicalize(path)?;
-        let path_text = path
-            .to_str()
-            .ok_or_else(|| CatalogError::InvalidData("UTF-8로 표현할 수 없는 경로".into()))?;
-        let stat = std::fs::metadata(&path)?;
-        if !stat.is_file() {
-            return Err(CatalogError::InvalidData("일반 파일이 아닙니다.".into()));
-        }
-        let modified_stamp = match stat.modified()?.duration_since(std::time::UNIX_EPOCH) {
-            Ok(duration) => duration.as_nanos().to_string(),
-            Err(error) => format!("-{}", error.duration().as_nanos()),
+        let request = Registration {
+            path: path.to_path_buf(),
+            metadata: metadata.clone(),
+            initial: None,
         };
-        let size = i64::try_from(stat.len())
-            .map_err(|_| CatalogError::InvalidData("파일이 너무 큽니다.".into()))?;
+        let prepared = prepare_registration(0, request)?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let found: Option<(String, i64, String, bool)> = tx
-            .query_row(
-                "SELECT photo_id,byte_size,modified_stamp,online FROM locations WHERE path=?1",
-                [path_text],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        let id = match found {
-            Some((id, old_size, old_stamp, online)) => {
-                if !online || size != old_size || modified_stamp != old_stamp {
-                    return Err(CatalogError::SourceChanged);
-                }
-                id
-            }
-            None => {
-                let id: String =
-                    tx.query_row("INSERT INTO photos(imported_ms) VALUES(CAST(unixepoch('subsec') * 1000 AS INTEGER)) RETURNING id", [], |r| {
-                        r.get(0)
-                    })?;
-                tx.execute(
-                    "INSERT INTO locations(photo_id,path,byte_size,modified_stamp) VALUES(?1,?2,?3,?4)",
-                    params![id, path_text, size, modified_stamp],
-                )?;
-                tx.execute(
-                    "INSERT INTO edits(photo_id,payload) VALUES(?1,?2)",
-                    params![id, codec::encode(&EditSpec::neutral())],
-                )?;
-                tx.execute("INSERT INTO selections(photo_id) VALUES(?1)", [&id])?;
-                tx.execute("INSERT INTO xmp_sync(photo_id) VALUES(?1)", [&id])?;
-                id
-            }
-        };
-        tx.execute(
-            "UPDATE photos SET make=?2,model=?3,width=?4,height=?5,file_name=?6 WHERE id=?1",
-            params![
-                id,
-                metadata.make,
-                metadata.model,
-                metadata.width,
-                metadata.height,
-                path.file_name().and_then(|name| name.to_str())
-            ],
-        )?;
-        let capture = metadata.capture.clone().unwrap_or_default();
-        tx.execute(
-            "UPDATE photos SET capture_read=?2,iso=?3,exposure_seconds=?4,aperture=?5,focal_length_mm=?6,lens=?7,shot_original=?8,offset_original=?9,shot_local=?10,shot_offset_minutes=?11,capture_flags=?12,capture_errors=?13 WHERE id=?1",
-            params![id, metadata.capture.is_some(), capture.iso, capture.exposure_seconds, capture.aperture,
-                capture.focal_length_mm, capture.lens, capture.time.original, capture.time.offset_original,
-                capture.time.local, capture.time.offset_minutes, capture.time.source_flags, capture.errors.join("\n")],
-        )?;
-        tx.execute(
-            "UPDATE locations SET online=1,byte_size=?2 WHERE photo_id=?1",
-            params![id, size],
-        )?;
+        let id = register_prepared(&tx, &prepared)?;
         tx.commit()?;
         self.load(&PhotoId(id))
+    }
+
+    /// 유효 입력 최대 32개를 한 FULL 트랜잭션으로 커밋하고 입력 오류는 행별로 제한한다.
+    pub fn register_many(&mut self, requests: Vec<Registration>) -> Result<RegistrationBatch> {
+        if requests.len() > REGISTER_CHUNK_LIMIT {
+            return Err(CatalogError::InvalidData(format!(
+                "등록 chunk는 최대 {REGISTER_CHUNK_LIMIT}장입니다."
+            )));
+        }
+        let mut batch = RegistrationBatch::default();
+        let mut prepared = Vec::with_capacity(requests.len());
+        for (index, request) in requests.into_iter().enumerate() {
+            match prepare_registration(index, request) {
+                Ok(value) => prepared.push(value),
+                Err(error) => batch.failures.push(RegistrationFailure {
+                    index,
+                    message: error.to_string(),
+                }),
+            }
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ids = Vec::with_capacity(prepared.len());
+        for value in &prepared {
+            match register_prepared(&tx, value) {
+                Ok(id) => ids.push(id),
+                Err(CatalogError::SourceChanged | CatalogError::InvalidData(_)) => {
+                    batch.failures.push(RegistrationFailure {
+                        index: value.index,
+                        message: "원본 파일이 변경되었거나 등록 값이 잘못되었습니다.".into(),
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        tx.commit()?;
+        for id in ids {
+            batch.photos.push(self.load(&PhotoId(id))?);
+        }
+        batch.failures.sort_by_key(|failure| failure.index);
+        Ok(batch)
+    }
+
+    /// 새 가져오기 시도를 기록한다. 같은 미완료 루트는 시도 번호를 올려 재검증한다.
+    pub fn start_import(&mut self, root: &Path) -> Result<ImportCheckpoint> {
+        let root = std::fs::canonicalize(root)?;
+        if !root.is_dir() {
+            return Err(CatalogError::InvalidData(
+                "가져오기 루트가 폴더가 아닙니다.".into(),
+            ));
+        }
+        let root = root
+            .to_str()
+            .ok_or_else(|| CatalogError::InvalidData("UTF-8로 표현할 수 없는 경로".into()))?;
+        self.connection.execute(
+            "INSERT INTO import_checkpoint(slot,root,updated_ms) VALUES(1,?1,CAST(unixepoch('subsec') * 1000 AS INTEGER))
+             ON CONFLICT(slot) DO UPDATE SET root=excluded.root,attempt=CASE WHEN import_checkpoint.root=excluded.root AND import_checkpoint.completed=0 THEN import_checkpoint.attempt+1 ELSE 1 END,processed=0,imported=0,failed=0,discovered=NULL,last_error=NULL,completed=0,updated_ms=excluded.updated_ms",
+            [root],
+        )?;
+        self.pending_import()?.ok_or(CatalogError::NotFound)
+    }
+
+    /// 처리한 파일 경계에서만 진행을 갱신해 재시작 시 부분 chunk를 완료로 오인하지 않는다.
+    pub fn update_import(
+        &mut self,
+        root: &Path,
+        processed: u64,
+        imported: u64,
+        failed: u64,
+        discovered: Option<u64>,
+        last_error: Option<&str>,
+    ) -> Result<()> {
+        let processed = sqlite_count(processed)?;
+        let imported = sqlite_count(imported)?;
+        let failed = sqlite_count(failed)?;
+        let discovered = discovered.map(sqlite_count).transpose()?;
+        let changed = self.connection.execute(
+            "UPDATE import_checkpoint SET processed=?2,imported=?3,failed=?4,discovered=?5,last_error=?6,updated_ms=CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE slot=1 AND root=?1 AND completed=0",
+            params![path_text(root)?, processed, imported, failed, discovered, last_error],
+        )?;
+        if changed != 1 {
+            return Err(CatalogError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// 정상 완주만 완료로 표시한다. 취소·종료는 미완료 체크포인트를 남긴다.
+    pub fn finish_import(&mut self, root: &Path) -> Result<()> {
+        if self.connection.execute(
+            "UPDATE import_checkpoint SET completed=1,discovered=processed,updated_ms=CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE slot=1 AND root=?1 AND completed=0",
+            [path_text(root)?],
+        )? != 1
+        {
+            return Err(CatalogError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// 마지막 미완료 가져오기만 반환하며 완료된 과거 루트는 재개 대상으로 노출하지 않는다.
+    pub fn pending_import(&self) -> Result<Option<ImportCheckpoint>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT root,attempt,processed,imported,failed,discovered,last_error,completed FROM import_checkpoint WHERE slot=1 AND completed=0",
+                [],
+                read_import_checkpoint,
+            )
+            .optional()?)
+    }
+
+    /// 현재 WAL 파일의 논리 크기와 수동 passive checkpoint 결과를 제한 진단에 제공한다.
+    pub fn wal_status(&self) -> Result<(u64, u64)> {
+        let (busy, log, checkpointed): (i64, i64, i64) =
+            self.connection
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
+        let pending = log.saturating_sub(checkpointed) as u64;
+        Ok((busy.max(0) as u64, pending))
     }
 
     /// 편집·선별·XMP 동기화 대기를 같은 트랜잭션에 저장한다.
@@ -501,30 +607,24 @@ impl Catalog {
     /// 사용자 검색어는 SQL 매개변수로 전달하며 와일드카드도 문자 그대로 취급한다.
     pub fn search(&self, filter: &Filter, offset: u32, limit: u32) -> Result<Page> {
         validate_filter(filter)?;
+        let (clause, mut values) = filter_clause(filter);
         let tx = self.connection.unchecked_transaction()?;
-        let count: i64 = tx.query_row(&format!("SELECT count(*) FROM photos p JOIN locations l ON l.photo_id=p.id JOIN selections s ON s.photo_id=p.id{FILTER_CLAUSE}"),
-            params![filter.rating_min, filter.flag, filter.label, filter.text, filter.date_from, filter.date_to, filter.iso_min, filter.iso_max, filter.lens], |row| row.get(0))?;
+        let count: i64 = tx.query_row(
+            &format!("SELECT count(*) FROM photos p JOIN locations l ON l.photo_id=p.id JOIN selections s ON s.photo_id=p.id{clause}"),
+            rusqlite::params_from_iter(values.iter()),
+            |row| row.get(0),
+        )?;
         let photos = {
+            values.push(Value::Integer(i64::from(limit.min(1000))));
+            let limit_parameter = values.len();
+            values.push(Value::Integer(i64::from(offset)));
+            let offset_parameter = values.len();
             let mut statement = tx.prepare(&format!(
-                "{PHOTO_QUERY}{FILTER_CLAUSE} ORDER BY {} LIMIT ?10 OFFSET ?11",
+                "{PHOTO_QUERY}{clause} ORDER BY {} LIMIT ?{limit_parameter} OFFSET ?{offset_parameter}",
                 filter.sort.order(filter.descending)
             ))?;
-            let rows = statement.query_map(
-                params![
-                    filter.rating_min,
-                    filter.flag,
-                    filter.label,
-                    filter.text,
-                    filter.date_from,
-                    filter.date_to,
-                    filter.iso_min,
-                    filter.iso_max,
-                    filter.lens,
-                    limit.min(1000),
-                    offset
-                ],
-                read_photo,
-            )?;
+            let rows =
+                statement.query_map(rusqlite::params_from_iter(values.iter()), read_photo)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()?
         };
         tx.commit()?;
@@ -537,25 +637,14 @@ impl Catalog {
     /// 지원 필터의 SQLite 실행 계획을 경로·사진 내용 없이 진단할 수 있게 반환한다.
     pub fn search_plan(&self, filter: &Filter) -> Result<Vec<String>> {
         validate_filter(filter)?;
+        let (clause, values) = filter_clause(filter);
         let sql = format!(
-            "EXPLAIN QUERY PLAN SELECT p.id FROM photos p JOIN locations l ON l.photo_id=p.id JOIN selections s ON s.photo_id=p.id{FILTER_CLAUSE} ORDER BY {} LIMIT 100 OFFSET 0",
+            "EXPLAIN QUERY PLAN SELECT p.id FROM photos p JOIN locations l ON l.photo_id=p.id JOIN selections s ON s.photo_id=p.id{clause} ORDER BY {} LIMIT 100 OFFSET 0",
             filter.sort.order(filter.descending)
         );
         let mut statement = self.connection.prepare(&sql)?;
-        let rows = statement.query_map(
-            params![
-                filter.rating_min,
-                filter.flag,
-                filter.label,
-                filter.text,
-                filter.date_from,
-                filter.date_to,
-                filter.iso_min,
-                filter.iso_max,
-                filter.lens,
-            ],
-            |row| row.get(3),
-        )?;
+        let rows =
+            statement.query_map(rusqlite::params_from_iter(values.iter()), |row| row.get(3))?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
@@ -595,6 +684,233 @@ impl Catalog {
             .map_err(|e| CatalogError::Io(e.error))?;
         Ok(())
     }
+}
+
+/// 파일 시스템 확인을 SQLite writer 잠금 밖에서 마친 등록 입력이다.
+struct PreparedRegistration {
+    index: usize,
+    path: PathBuf,
+    path_text: String,
+    size: i64,
+    modified_stamp: String,
+    metadata: PhotoMetadata,
+    initial: Option<InitialState>,
+}
+
+/// 한 등록 입력의 경로·크기·초기 상태를 검증하고 트랜잭션용 값으로 고정한다.
+fn prepare_registration(index: usize, request: Registration) -> Result<PreparedRegistration> {
+    validate_capture(request.metadata.capture.as_ref())?;
+    if let Some(initial) = &request.initial {
+        validate_selection(&initial.selection)?;
+        if initial
+            .baseline
+            .as_ref()
+            .is_some_and(|bytes| bytes.len() > 1024 * 1024)
+        {
+            return Err(CatalogError::InvalidData("XMP가 1 MiB를 넘습니다.".into()));
+        }
+    }
+    let path = std::fs::canonicalize(request.path)?;
+    let path_text = path
+        .to_str()
+        .ok_or_else(|| CatalogError::InvalidData("UTF-8로 표현할 수 없는 경로".into()))?
+        .to_owned();
+    let stat = std::fs::metadata(&path)?;
+    if !stat.is_file() {
+        return Err(CatalogError::InvalidData("일반 파일이 아닙니다.".into()));
+    }
+    let modified_stamp = match stat.modified()?.duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos().to_string(),
+        Err(error) => format!("-{}", error.duration().as_nanos()),
+    };
+    let size = i64::try_from(stat.len())
+        .map_err(|_| CatalogError::InvalidData("파일이 너무 큽니다.".into()))?;
+    Ok(PreparedRegistration {
+        index,
+        path,
+        path_text,
+        size,
+        modified_stamp,
+        metadata: request.metadata,
+        initial: request.initial,
+    })
+}
+
+/// 한 검증 입력을 열린 chunk 트랜잭션에 추가하거나 같은 경로의 안정 ID를 재확인한다.
+fn register_prepared(
+    connection: &rusqlite::Connection,
+    prepared: &PreparedRegistration,
+) -> Result<String> {
+    let found: Option<(String, i64, String, bool)> = connection
+        .query_row(
+            "SELECT photo_id,byte_size,modified_stamp,online FROM locations WHERE path=?1",
+            [&prepared.path_text],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let (id, inserted) = match found {
+        Some((id, old_size, old_stamp, online)) => {
+            if !online || prepared.size != old_size || prepared.modified_stamp != old_stamp {
+                return Err(CatalogError::SourceChanged);
+            }
+            (id, false)
+        }
+        None => {
+            let id: String = connection.query_row(
+                "INSERT INTO photos(imported_ms) VALUES(CAST(unixepoch('subsec') * 1000 AS INTEGER)) RETURNING id",
+                [],
+                |row| row.get(0),
+            )?;
+            connection.execute(
+                "INSERT INTO locations(photo_id,path,byte_size,modified_stamp) VALUES(?1,?2,?3,?4)",
+                params![
+                    id,
+                    prepared.path_text,
+                    prepared.size,
+                    prepared.modified_stamp
+                ],
+            )?;
+            connection.execute(
+                "INSERT INTO edits(photo_id,payload) VALUES(?1,?2)",
+                params![id, codec::encode(&EditSpec::neutral())],
+            )?;
+            connection.execute("INSERT INTO selections(photo_id) VALUES(?1)", [&id])?;
+            connection.execute("INSERT INTO xmp_sync(photo_id) VALUES(?1)", [&id])?;
+            (id, true)
+        }
+    };
+    connection.execute(
+        "UPDATE photos SET make=?2,model=?3,width=?4,height=?5,file_name=?6 WHERE id=?1",
+        params![
+            id,
+            prepared.metadata.make,
+            prepared.metadata.model,
+            prepared.metadata.width,
+            prepared.metadata.height,
+            prepared.path.file_name().and_then(|name| name.to_str())
+        ],
+    )?;
+    let capture = prepared.metadata.capture.clone().unwrap_or_default();
+    connection.execute(
+        "UPDATE photos SET capture_read=?2,iso=?3,exposure_seconds=?4,aperture=?5,focal_length_mm=?6,lens=?7,shot_original=?8,offset_original=?9,shot_local=?10,shot_offset_minutes=?11,capture_flags=?12,capture_errors=?13 WHERE id=?1",
+        params![id, prepared.metadata.capture.is_some(), capture.iso, capture.exposure_seconds, capture.aperture,
+            capture.focal_length_mm, capture.lens, capture.time.original, capture.time.offset_original,
+            capture.time.local, capture.time.offset_minutes, capture.time.source_flags, capture.errors.join("\n")],
+    )?;
+    connection.execute(
+        "UPDATE locations SET online=1,byte_size=?2 WHERE photo_id=?1",
+        params![id, prepared.size],
+    )?;
+    if inserted && let Some(initial) = &prepared.initial {
+        connection.execute(
+            "UPDATE edits SET payload=?2,revision=1 WHERE photo_id=?1",
+            params![id, codec::encode(&initial.spec)],
+        )?;
+        connection.execute(
+            "UPDATE selections SET rating=?2,flag=?3,label=?4 WHERE photo_id=?1",
+            params![
+                id,
+                initial.selection.rating,
+                initial.selection.flag,
+                initial.selection.label
+            ],
+        )?;
+        connection.execute(
+            "UPDATE xmp_sync SET baseline=?2,state=?3,last_error=?4,synced_revision=?5 WHERE photo_id=?1",
+            params![
+                id,
+                initial.baseline,
+                if initial.warning.is_some() { "conflict" } else { "synced" },
+                initial.warning,
+                if initial.warning.is_none() { Some(1) } else { None }
+            ],
+        )?;
+    }
+    Ok(id)
+}
+
+/// 체크포인트 루트는 시작 시 canonicalize한 UTF-8 경로만 허용한다.
+fn path_text(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| CatalogError::InvalidData("UTF-8로 표현할 수 없는 경로".into()))
+}
+
+/// 공개 누적 수를 SQLite signed 정수 범위 안으로 제한한다.
+fn sqlite_count(value: u64) -> Result<i64> {
+    i64::try_from(value).map_err(|_| CatalogError::InvalidData("가져오기 수 범위 오류".into()))
+}
+
+/// 활성 조건만 포함한 매개변수 SQL을 만들어 비활성 OR 조건의 잘못된 query plan을 피한다.
+fn filter_clause(filter: &Filter) -> (String, Vec<Value>) {
+    let mut clauses = Vec::new();
+    let mut values = Vec::new();
+    let mut parameter = |value: Value| {
+        values.push(value);
+        format!("?{}", values.len())
+    };
+    if filter.rating_min > 0 {
+        let value = parameter(Value::Integer(i64::from(filter.rating_min)));
+        clauses.push(format!("s.rating>={value}"));
+    }
+    if let Some(flag) = filter.flag {
+        let value = parameter(Value::Integer(i64::from(flag)));
+        clauses.push(format!("s.flag={value}"));
+    }
+    if let Some(label) = &filter.label {
+        let value = parameter(Value::Text(label.clone()));
+        clauses.push(format!("s.label={value}"));
+    }
+    if !filter.text.is_empty() {
+        let value = parameter(Value::Text(filter.text.clone()));
+        clauses.push(format!(
+            "(instr(lower(l.path),lower({value}))>0 OR instr(lower(p.make || ' ' || p.model),lower({value}))>0 OR instr(lower(s.label),lower({value}))>0)"
+        ));
+    }
+    if !filter.date_from.is_empty() {
+        let value = parameter(Value::Text(filter.date_from.clone()));
+        clauses.push(format!("p.shot_local>={value} || 'T00:00:00'"));
+    }
+    if !filter.date_to.is_empty() {
+        let value = parameter(Value::Text(filter.date_to.clone()));
+        clauses.push(format!("p.shot_local<={value} || 'T23:59:59'"));
+    }
+    if filter.iso_min > 0 {
+        let value = parameter(Value::Integer(i64::from(filter.iso_min)));
+        clauses.push(format!("p.iso>={value}"));
+    }
+    if filter.iso_max > 0 {
+        let value = parameter(Value::Integer(i64::from(filter.iso_max)));
+        clauses.push(format!("p.iso<={value}"));
+    }
+    if !filter.lens.is_empty() {
+        let value = parameter(Value::Text(filter.lens.clone()));
+        clauses.push(format!("instr(lower(p.lens),lower({value}))>0"));
+    }
+    let clause = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    (clause, values)
+}
+
+/// SQLite 행을 공개 가져오기 체크포인트 값으로 변환한다.
+fn read_import_checkpoint(row: &rusqlite::Row<'_>) -> rusqlite::Result<ImportCheckpoint> {
+    let attempt: i64 = row.get(1)?;
+    let processed: i64 = row.get(2)?;
+    let imported: i64 = row.get(3)?;
+    let failed: i64 = row.get(4)?;
+    let discovered: Option<i64> = row.get(5)?;
+    Ok(ImportCheckpoint {
+        root: PathBuf::from(row.get::<_, String>(0)?),
+        attempt: attempt as u32,
+        processed: processed as u64,
+        imported: imported as u64,
+        failed: failed as u64,
+        discovered: discovered.map(|value| value as u64),
+        last_error: row.get(6)?,
+        completed: row.get(7)?,
+    })
 }
 
 /// 과거 가져온 시간은 NULL로 남기며 파일명은 저장된 경로에서만 추출한다.

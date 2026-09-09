@@ -53,17 +53,27 @@ fn sorts_pages_with_missing_values_and_stable_ties() {
             [ids[1].as_str()],
         )
         .unwrap();
+    let rating_tie = if ids[0].as_str() < ids[2].as_str() {
+        [0, 2]
+    } else {
+        [2, 0]
+    };
+    let name_tie = if ids[1].as_str() < ids[2].as_str() {
+        [1, 2]
+    } else {
+        [2, 1]
+    };
     for (sort, descending, expected) in [
         (SortKey::Path, false, [0, 1, 2]),
         (SortKey::Path, true, [2, 1, 0]),
-        (SortKey::FileName, false, [1, 2, 0]),
-        (SortKey::FileName, true, [0, 1, 2]),
+        (SortKey::FileName, false, [name_tie[0], name_tie[1], 0]),
+        (SortKey::FileName, true, [0, name_tie[0], name_tie[1]]),
         (SortKey::Captured, false, [2, 0, 1]),
         (SortKey::Captured, true, [0, 2, 1]),
-        (SortKey::Imported, false, [0, 2, 1]),
-        (SortKey::Imported, true, [0, 2, 1]),
-        (SortKey::Rating, false, [0, 2, 1]),
-        (SortKey::Rating, true, [1, 0, 2]),
+        (SortKey::Imported, false, [rating_tie[0], rating_tie[1], 1]),
+        (SortKey::Imported, true, [rating_tie[0], rating_tie[1], 1]),
+        (SortKey::Rating, false, [rating_tie[0], rating_tie[1], 1]),
+        (SortKey::Rating, true, [1, rating_tie[0], rating_tie[1]]),
     ] {
         let filter = Filter {
             sort,

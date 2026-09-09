@@ -33,6 +33,7 @@ pub struct Grid {
     pub preparation_error: Option<String>,
     pub progress: String,
     pub query_pending: bool,
+    pub resume_import: Option<photo_catalog::ImportCheckpoint>,
     pub filter: Filter,
     query: Filter,
     textures: HashMap<PhotoId, CachedThumb>,
@@ -57,6 +58,7 @@ impl Default for Grid {
             preparation_error: None,
             progress: String::new(),
             query_pending: true,
+            resume_import: None,
             textures: HashMap::new(),
             requested: HashMap::new(),
             warming: HashMap::new(),
@@ -414,6 +416,25 @@ impl Grid {
                         });
                         if ui.button("작업 취소").clicked() {
                             action = Action::CancelImport;
+                        }
+                    });
+                }
+                if let Some(checkpoint) = &self.resume_import
+                    && !self.importing
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(
+                            crate::theme::ACCENT,
+                            format!(
+                                "중단된 가져오기 · 이전 시도 {}장 확인 · 실패 {}장",
+                                checkpoint.processed, checkpoint.failed
+                            ),
+                        );
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("가져오기 재개"))
+                            .clicked()
+                        {
+                            action = Action::ResumeImport(checkpoint.root.clone());
                         }
                     });
                 }
@@ -1680,6 +1701,24 @@ mod workflow_tests {
         );
         grid.restore_filter(filter);
         assert!(!has_search(&grid.filter));
+    }
+
+    /// 최소 창에서도 중단 진행과 재개 버튼을 표시하고 선택한 canonical 루트를 그대로 요청한다.
+    #[test]
+    fn interrupted_import_exposes_resume_action() {
+        let (dir, mut grid) = fixture();
+        grid.resume_import = Some(photo_catalog::ImportCheckpoint {
+            root: dir.path().to_path_buf(),
+            attempt: 2,
+            processed: 12_345,
+            imported: 12_340,
+            failed: 5,
+            discovered: None,
+            last_error: Some("최근 오류".into()),
+            completed: false,
+        });
+        let action = click(&mut grid, "가져오기 재개", false, false, 2.0);
+        assert!(matches!(action, Action::ResumeImport(path) if path == dir.path()));
     }
 
     /// 정렬만 있는 빈 카탈로그·검색 없음·가져오기·빈 페이지의 안내를 구분한다.

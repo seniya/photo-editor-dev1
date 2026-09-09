@@ -1,6 +1,9 @@
 //! 라이브러리 작업 스레드. DB·폴더 탐색·LibRaw·센서 썸네일 GPU/캐시를 직렬 처리한다.
 use photo_catalog::cache::{Cache, DISK_BUDGET, Image as CachedImage, Key as CacheKey};
-use photo_catalog::{Catalog, Filter, Photo, PhotoId, PhotoMetadata, Selection, SyncReport};
+use photo_catalog::{
+    Catalog, Filter, ImportCheckpoint, InitialState, Photo, PhotoId, PhotoMetadata,
+    REGISTER_CHUNK_LIMIT, Registration, Selection, SyncReport,
+};
 use photo_core::{edit::EditSpec, raw_frame::RawFrame};
 use std::{
     collections::VecDeque,
@@ -222,9 +225,18 @@ pub enum Event {
         photos: Vec<Photo>,
         query_ms: f64,
     },
+    ImportAvailable(ImportCheckpoint),
     Progress {
         imported: u32,
         failed: u32,
+        processed: u32,
+        attempt: u32,
+        root: PathBuf,
+        discovered: Option<u32>,
+        canceled: bool,
+        elapsed_ms: f64,
+        wal_busy: u64,
+        wal_pending_frames: u64,
         done: bool,
         last_error: Option<String>,
     },
@@ -548,6 +560,9 @@ fn run(
     let mut active_path = path.clone();
     if let Some(backup) = catalog.migration_backup() {
         println!("카탈로그 이행 전 백업: {}", backup.display());
+    }
+    if session && let Some(checkpoint) = catalog.pending_import().map_err(|e| e.to_string())? {
+        output.send(Event::ImportAvailable(checkpoint));
     }
     let mut restored_workspace = false;
     let (mut batch_history_store, batch_history) = super::batch_history::Store::open(&path);
@@ -1310,11 +1325,16 @@ fn run(
                     if scan.is_some() {
                         Err("이미 가져오는 중입니다.".into())
                     } else {
-                        match Scan::new(&folder) {
+                        match catalog
+                            .start_import(&folder)
+                            .map_err(|error| error.to_string())
+                            .and_then(Scan::new)
+                        {
                             Ok(job) => {
                                 if let Some(previous) = preparation.take() {
                                     output.send(previous.progress(true));
                                 }
+                                output.send(job.progress(false, false));
                                 scan = Some(job);
                                 Ok(())
                             }
@@ -1458,28 +1478,49 @@ fn run(
             continue;
         }
         if let Some(job) = scan.as_mut() {
-            let next = if cancel.load(Ordering::Relaxed) {
-                None
-            } else {
-                job.next()
-            };
+            let canceled = cancel.load(Ordering::Relaxed);
+            let next = if canceled { None } else { job.next() };
             match next {
-                Some(Ok(Some(path))) => match register(&mut catalog, &path) {
-                    Ok(_) => job.imported += 1,
-                    Err(e) => {
-                        job.failed += 1;
-                        job.last_error = Some(format!("{}: {e}", path.display()));
+                Some(Ok(Some(path))) => {
+                    job.processed = job.processed.saturating_add(1);
+                    match import_request(&path) {
+                        Ok(request) => job.pending.push(request),
+                        Err(e) => {
+                            job.failed = job.failed.saturating_add(1);
+                            job.last_error = Some(format!("{}: {e}", path.display()));
+                        }
                     }
-                },
+                    if job.pending.len() == REGISTER_CHUNK_LIMIT {
+                        flush_import(&mut catalog, job)?;
+                    }
+                }
                 Some(Ok(None)) => continue,
                 Some(Err(e)) => {
-                    job.failed += 1;
+                    job.processed = job.processed.saturating_add(1);
+                    job.failed = job.failed.saturating_add(1);
                     job.last_error = Some(e);
                 }
                 None => {
-                    output.send(job.progress(true));
+                    flush_import(&mut catalog, job)?;
+                    catalog
+                        .update_import(
+                            &job.root,
+                            u64::from(job.processed),
+                            u64::from(job.imported),
+                            u64::from(job.failed),
+                            (!canceled).then_some(u64::from(job.discovered)),
+                            job.last_error.as_deref(),
+                        )
+                        .map_err(|error| error.to_string())?;
+                    if !canceled {
+                        catalog
+                            .finish_import(&job.root)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    refresh_import_wal(&catalog, job);
+                    output.send(job.progress(true, canceled));
                     scan = None;
-                    if !cancel.load(Ordering::Relaxed) && cache.is_some() {
+                    if !canceled && cache.is_some() {
                         preparation = Some(Preparation::new(
                             catalog.count().map_err(|e| e.to_string())?,
                         ));
@@ -1496,8 +1537,18 @@ fn run(
                     continue;
                 }
             }
-            if (job.imported + job.failed).is_multiple_of(8) {
-                if !output.send(job.progress(false)) {
+            if job.processed.is_multiple_of(8) {
+                catalog
+                    .update_import(
+                        &job.root,
+                        u64::from(job.processed),
+                        u64::from(job.imported),
+                        u64::from(job.failed),
+                        None,
+                        job.last_error.as_deref(),
+                    )
+                    .map_err(|error| error.to_string())?;
+                if !output.send(job.progress(false, false)) {
                     break;
                 }
                 publish_page(
@@ -1949,6 +2000,68 @@ fn register(catalog: &mut Catalog, path: &Path) -> Result<Photo, String> {
         .map_err(|e| e.to_string())
 }
 
+/// RAW 메타데이터와 XMP 최초 상태를 writer 잠금 밖에서 한 batch 입력으로 준비한다.
+fn import_request(path: &Path) -> Result<Registration, String> {
+    let metadata = metadata(path)?;
+    let seed = read_sidecar(path);
+    Ok(Registration {
+        path: path.to_path_buf(),
+        metadata,
+        initial: Some(InitialState {
+            spec: seed.spec,
+            selection: seed.selection,
+            baseline: seed.bytes,
+            warning: seed.warning,
+        }),
+    })
+}
+
+/// 준비한 최대 32장을 한 FULL 트랜잭션으로 등록하고 최신 제한 진행을 보존한다.
+fn flush_import(catalog: &mut Catalog, scan: &mut Scan) -> Result<(), String> {
+    if scan.pending.is_empty() {
+        return Ok(());
+    }
+    let pending = std::mem::take(&mut scan.pending);
+    let count = pending.len() as u32;
+    match catalog.register_many(pending) {
+        Ok(batch) => {
+            scan.imported = scan.imported.saturating_add(batch.photos.len() as u32);
+            scan.failed = scan.failed.saturating_add(batch.failures.len() as u32);
+            if let Some(failure) = batch.failures.last() {
+                scan.last_error = Some(format!(
+                    "chunk 입력 {}: {}",
+                    failure.index.saturating_add(1),
+                    failure.message
+                ));
+            }
+        }
+        Err(error) => {
+            scan.failed = scan.failed.saturating_add(count);
+            scan.last_error = Some(format!("등록 chunk 실패: {error}"));
+        }
+    }
+    catalog
+        .update_import(
+            &scan.root,
+            u64::from(scan.processed),
+            u64::from(scan.imported),
+            u64::from(scan.failed),
+            None,
+            scan.last_error.as_deref(),
+        )
+        .map_err(|error| error.to_string())?;
+    refresh_import_wal(catalog, scan);
+    Ok(())
+}
+
+/// passive checkpoint 결과를 가져오기 진행에 붙이되 실패는 사진 등록 결과와 섞지 않는다.
+fn refresh_import_wal(catalog: &Catalog, scan: &mut Scan) {
+    if let Ok((busy, pending)) = catalog.wal_status() {
+        scan.wal_busy = busy;
+        scan.wal_pending_frames = pending;
+    }
+}
+
 struct Seed {
     spec: EditSpec,
     selection: Selection,
@@ -2161,30 +2274,58 @@ impl Preparation {
 
 /// 파일명 전체 목록 대신 깊이별 디렉터리 핸들만 유지한다. 심볼릭 링크는 따라가지 않는다.
 struct Scan {
+    root: PathBuf,
+    attempt: u32,
     stack: Vec<ReadDir>,
+    discovering: bool,
+    discovered: u32,
+    pending: Vec<Registration>,
+    started: std::time::Instant,
+    processed: u32,
     imported: u32,
     failed: u32,
     last_error: Option<String>,
+    wal_busy: u64,
+    wal_pending_frames: u64,
 }
 impl Scan {
-    /// 선택한 폴더를 열되 전체 트리를 먼저 수집하지 않는다.
-    fn new(folder: &Path) -> Result<Self, String> {
+    /// 체크포인트의 canonical 루트를 열되 5만 경로 전체를 메모리에 먼저 모으지 않는다.
+    fn new(checkpoint: ImportCheckpoint) -> Result<Self, String> {
         Ok(Self {
-            stack: vec![fs::read_dir(folder).map_err(|e| e.to_string())?],
+            stack: vec![fs::read_dir(&checkpoint.root).map_err(|e| e.to_string())?],
+            discovering: true,
+            discovered: 0,
+            root: checkpoint.root,
+            attempt: checkpoint.attempt,
+            pending: Vec::with_capacity(REGISTER_CHUNK_LIMIT),
+            started: std::time::Instant::now(),
+            processed: 0,
             imported: 0,
             failed: 0,
             last_error: None,
+            wal_busy: 0,
+            wal_pending_frames: 0,
         })
     }
 
     /// 확장자는 대소문자를 구분하지 않으며 읽을 수 없는 항목은 오류로 계수한다.
     fn next(&mut self) -> Option<Result<Option<PathBuf>, String>> {
-        let entry = match self.stack.last_mut()?.next() {
+        let entry = match self.stack.last_mut().and_then(Iterator::next) {
             Some(Ok(entry)) => entry,
             Some(Err(e)) => return Some(Err(e.to_string())),
             None => {
-                self.stack.pop();
-                return Some(Ok(None));
+                if self.stack.pop().is_some() {
+                    return Some(Ok(None));
+                }
+                if self.discovering {
+                    self.discovering = false;
+                    match fs::read_dir(&self.root) {
+                        Ok(root) => self.stack.push(root),
+                        Err(error) => return Some(Err(error.to_string())),
+                    }
+                    return Some(Ok(None));
+                }
+                return None;
             }
         };
         let kind = match entry.file_type() {
@@ -2210,16 +2351,28 @@ impl Scan {
                         .any(|raw| raw.eq_ignore_ascii_case(ext))
                 })
         {
+            if self.discovering {
+                self.discovered = self.discovered.saturating_add(1);
+                return Some(Ok(None));
+            }
             return Some(Ok(Some(entry.path())));
         }
         Some(Ok(None))
     }
 
     /// 파일별 오류 하나를 남기고 누적 결과 크기는 일정하게 유지한다.
-    fn progress(&self, done: bool) -> Event {
+    fn progress(&self, done: bool, canceled: bool) -> Event {
         Event::Progress {
             imported: self.imported,
             failed: self.failed,
+            processed: self.processed,
+            attempt: self.attempt,
+            root: self.root.clone(),
+            discovered: (!self.discovering).then_some(self.discovered),
+            canceled,
+            elapsed_ms: self.started.elapsed().as_secs_f64() * 1000.0,
+            wal_busy: self.wal_busy,
+            wal_pending_frames: self.wal_pending_frames,
             done,
             last_error: self.last_error.clone(),
         }
@@ -2311,6 +2464,21 @@ mod tests {
         (dir, db, photo)
     }
 
+    /// worker 없이 Scan 단위 검사를 위한 첫 시도 체크포인트를 만든다.
+    fn scan_for(root: &Path) -> Scan {
+        Scan::new(ImportCheckpoint {
+            root: fs::canonicalize(root).unwrap(),
+            attempt: 1,
+            processed: 0,
+            imported: 0,
+            failed: 0,
+            discovered: None,
+            last_error: None,
+            completed: false,
+        })
+        .unwrap()
+    }
+
     /// 없는·깨진 사이드카는 중립이며 읽기만으로 파일을 바꾸지 않는다.
     #[test]
     fn sidecar_missing_corrupt_and_large_are_neutral() {
@@ -2355,7 +2523,7 @@ mod tests {
         fs::write(dir.path().join("하위 폴더/B.3Fr"), b"b").unwrap();
         fs::write(dir.path().join("C.xmp"), b"xmp").unwrap();
         fs::write(dir.path().join("D.jpg"), b"jpeg").unwrap();
-        let mut scan = Scan::new(dir.path()).unwrap();
+        let mut scan = scan_for(dir.path());
         let mut found = Vec::new();
         while let Some(step) = scan.next() {
             if let Some(path) = step.unwrap() {
@@ -2375,10 +2543,18 @@ mod tests {
     fn scan_skips_symlink_cycles() {
         let dir = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(dir.path(), dir.path().join("loop")).unwrap();
-        let mut scan = Scan::new(dir.path()).unwrap();
-        assert!(scan.next().unwrap().unwrap().is_none());
-        assert!(scan.next().unwrap().unwrap().is_none());
-        assert!(scan.next().is_none());
+        let mut scan = scan_for(dir.path());
+        let mut ended = false;
+        for _ in 0..8 {
+            match scan.next() {
+                Some(step) => assert!(step.unwrap().is_none()),
+                None => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        assert!(ended, "두 번의 제한 순회가 심볼릭 링크에서 끝나야 함");
     }
 
     /// 축소 결과의 메모리 상한과 세로 방향·픽셀 대응을 검증한다.
@@ -2635,15 +2811,20 @@ mod tests {
             worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
             Event::Page { .. }
         ));
-        assert!(matches!(
-            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
-            Event::Progress {
-                imported: 0,
-                failed: 0,
-                done: true,
-                ..
+        loop {
+            if matches!(
+                worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+                Event::Progress {
+                    imported: 0,
+                    failed: 0,
+                    canceled: true,
+                    done: true,
+                    ..
+                }
+            ) {
+                break;
             }
-        ));
+        }
     }
 
     /// 원본이 사라졌을 때 실패를 표시하고 DB의 편집·안정 ID는 유지한다.
@@ -2695,7 +2876,7 @@ mod tests {
             13,
             "공개 코퍼스 변경 시 기대 경로 수도 갱신할 것"
         );
-        let mut scan = Scan::new(&corpus).unwrap();
+        let mut scan = scan_for(&corpus);
         let (mut total, mut camera, mut sensor) = (0, 0, 0);
         while let Some(step) = scan.next() {
             let Some(path) = step.unwrap() else {

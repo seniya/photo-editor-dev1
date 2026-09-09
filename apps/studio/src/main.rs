@@ -1026,23 +1026,73 @@ impl App {
                         .record("준비 결과", &self.grid.preparation_progress);
                 }
             }
+            library::Event::ImportAvailable(checkpoint) => {
+                self.grid.resume_import = Some(checkpoint);
+            }
             library::Event::Progress {
                 imported,
                 failed,
+                processed,
+                attempt,
+                root,
+                discovered,
+                canceled,
+                elapsed_ms,
+                wal_busy,
+                wal_pending_frames,
                 done,
                 last_error,
             } => {
                 if let Some(error) = &last_error {
                     self.diagnostics.record("가져오기 오류", error);
                 }
+                self.metrics.record_import(
+                    elapsed_ms,
+                    u64::from(processed),
+                    u64::from(failed),
+                    attempt,
+                    done,
+                    canceled,
+                    wal_busy,
+                    wal_pending_frames,
+                );
                 self.grid.importing = !done;
+                self.grid.resume_import = if done && canceled {
+                    Some(photo_catalog::ImportCheckpoint {
+                        root,
+                        attempt,
+                        processed: u64::from(processed),
+                        imported: u64::from(imported),
+                        failed: u64::from(failed),
+                        discovered: discovered.map(u64::from),
+                        last_error: last_error.clone(),
+                        completed: false,
+                    })
+                } else if done {
+                    None
+                } else {
+                    self.grid.resume_import.take()
+                };
                 self.grid.progress = format!(
-                    "{} · 등록/재확인 {imported}장 · 실패 {failed}장{}",
+                    "{} · {}차 시도 · 확인 {processed}장 · 등록/재확인 {imported}장 · 실패 {failed}장{}{}",
                     if done {
-                        "가져오기 종료"
+                        if canceled {
+                            "가져오기 중단"
+                        } else {
+                            "가져오기 종료"
+                        }
                     } else {
                         "가져오는 중"
                     },
+                    attempt,
+                    discovered
+                        .map(|total| {
+                            format!(
+                                " · 전체 {total}장 · 남음 {}장",
+                                total.saturating_sub(processed)
+                            )
+                        })
+                        .unwrap_or_else(|| " · 전체 확인 중".into()),
                     last_error
                         .map(|e| format!(" · 최근 오류: {e}"))
                         .unwrap_or_default()
@@ -2428,6 +2478,14 @@ impl App {
                     self.grid.progress = "가져오기 준비 중…".into();
                 }
             }
+            Action::ResumeImport(folder) => {
+                if self.request(library::Command::Import(folder)) {
+                    self.grid.importing = true;
+                    self.grid.resume_import = None;
+                    self.grid.shown = true;
+                    self.grid.progress = "중단 지점 재검증 준비 중…".into();
+                }
+            }
             Action::Prepare => {
                 if self.request(library::Command::Prepare) {
                     self.grid.preparing = true;
@@ -3029,6 +3087,7 @@ enum Action {
     Develop,
     Navigate(i32),
     Import,
+    ResumeImport(PathBuf),
     CancelImport,
     Prepare,
     Page(u32),
