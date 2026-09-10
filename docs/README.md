@@ -39,7 +39,7 @@ docs/
 | 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
 | 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
 | 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_27](roadmaps/roadmap_27.md) | 12개 완주 항목: 5만 장 베타 카탈로그 확장·장시간 운용 |
+| 다음 개발 순서 | [roadmap_28](roadmaps/roadmap_28.md) | 수동 렌즈 보정: 28-A 좌표/CPU 기준 완료, 다음은 28-B 편집 모델·저장 형식 |
 | 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md), [roadmap_03](roadmaps/roadmap_03.md), [roadmap_04](roadmaps/roadmap_04.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
 | 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
 | 개발 시간·검증 생략 기준 | [운영 안내](guides/development-timing.md), [첫 측정](validation/development-timing.md) | 시간은 기존 state에 기록, CI와 실제 대기 구분 |
@@ -80,7 +80,8 @@ XMP 일괄 재구축·출력 후 재파싱 검증도 개발·Linux 검증을 마
 탐색·응답성과 로드맵 27의 제한 5만 장 가져오기·재개·장시간 운용도 개발·Linux 검증을 마쳤다.
 [26 안내](guides/catalog-exploration.md), [검증·화면](validation/catalog-exploration.md),
 [27 안내](guides/catalog-operation.md), [검증](validation/catalog-operation.md). 다음 계획은
-[로드맵 28](roadmaps/roadmap_28.md)의 수동 렌즈 보정이며 Windows 오너 테스트는 현재 불가하여 대기한다.
+[로드맵 28](roadmaps/roadmap_28.md)의 수동 렌즈 보정이며 28-A 좌표 계약·CPU 기준 계산까지 완료했다.
+다음은 28-B 편집 모델·저장 형식이다. Windows 오너 테스트는 현재 불가하여 대기한다.
 [Windows 베타 안내](guides/beta-guide.md)와 [검증 근거](validation/beta-readiness.md)를 제공한다.
 C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책은 여전히 미완료다.
 
