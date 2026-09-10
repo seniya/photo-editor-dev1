@@ -760,16 +760,27 @@ fn capture_workspaces() {
             let mut selection = photo_catalog::Selection::default();
             let mut path = String::new();
             let mut band = 0;
+            let lens_scroll = std::env::var("PHOTO_UI_CAPTURE_SCROLL")
+                .ok()
+                .and_then(|value| value.parse::<f32>().ok())
+                .unwrap_or(if workspace == "lens" { 650.0 } else { 0.0 });
             for pass in 0..6 {
                 let output = egui_ctx.run(
                     egui::RawInput {
                         time: Some(pass as f64 * 0.25),
-                        events: if pass == 2 && workspace == "lens" {
+                        events: if pass == 2 && workspace.starts_with("lens") && lens_scroll > 0.0 {
                             vec![
-                                egui::Event::PointerMoved(egui::pos2(width as f32 - 140.0, 300.0)),
+                                egui::Event::PointerMoved(egui::pos2(
+                                    if workspace == "lens-precision" {
+                                        width as f32 / 2.0
+                                    } else {
+                                        width as f32 - 140.0
+                                    },
+                                    300.0,
+                                )),
                                 egui::Event::MouseWheel {
                                     unit: egui::MouseWheelUnit::Point,
-                                    delta: egui::vec2(0.0, -650.0),
+                                    delta: egui::vec2(0.0, -lens_scroll),
                                     modifiers: egui::Modifiers::default(),
                                 },
                             ]
