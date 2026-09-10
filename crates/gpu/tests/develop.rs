@@ -3156,3 +3156,69 @@ fn user_wb_with_applied_capture_balance() {
     assert!(warm[0] > baseline[0] + 15 && warm[2] + 15 < baseline[2]);
     assert!(warm[1].abs_diff(baseline[1]) <= 1);
 }
+
+/// 선형 float는 8-bit 계단 없이 센서 ramp를 유지하며 중립/톤/HSL/렌즈의 기존 픽셀과 일치한다.
+#[test]
+fn linear_float_precision_and_existing_output() {
+    let Some(ctx) = context() else { return };
+    let linear = DevelopPipeline::new_linear(ctx);
+    let mut meta = test_metadata(1031, 19, BlackLevel::uniform(0, [0; 4]), 65535);
+    meta.cfa = CfaPattern::Monochrome;
+    meta.colors = 1;
+    let frame = RawFrame::new(
+        meta,
+        (0..1031 * 19).map(|i| ((i % 1031) * 63) as u16).collect(),
+        1031,
+    )
+    .unwrap();
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: 1031,
+        height: 19,
+    };
+    for adjusted in [false, true] {
+        let mut spec = photo_core::edit::EditSpec::neutral();
+        if adjusted {
+            spec.set_exposure_ev(-0.3);
+            spec.set_hsl_band(2, 0.05, 0.1, -0.1);
+            spec.set_lens(photo_core::lens::Lens::new([0.3, 0.3, 0.7, 1.0, 1.0, 0.5]).unwrap());
+        }
+        let params = DevelopParams::from_edit(&spec, 1);
+        let bytes = linear.render_tile(ctx, &frame, params, tile).unwrap();
+        let old = pipeline(ctx)
+            .render_tile(ctx, &frame, params, tile)
+            .unwrap();
+        assert_eq!(bytes.len(), old.len() * 4);
+        let values: Vec<f32> = bytes
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        for (i, p) in values.chunks_exact(4).enumerate() {
+            assert_eq!(p[3], 1.0);
+            for c in 0..3 {
+                assert!(p[c].is_finite() && (0.0..=1.0).contains(&p[c]));
+                assert!(expected_byte(p[c]).abs_diff(old[i * 4 + c]) <= 1);
+            }
+        }
+        if !adjusted {
+            let codes: std::collections::HashSet<_> = values
+                .chunks_exact(4)
+                .take(1031)
+                .map(|p| (linear_to_srgb(p[0]) * 65535.).round() as u16)
+                .collect();
+            assert!(codes.len() > 1000);
+            for x in [0, 1, 100, 1000] {
+                assert!((values[x * 4] - ((x * 63) as f32 / 65535.)).abs() < 0.00001);
+            }
+        }
+        let split = Tile { width: 512, ..tile };
+        let part = linear.render_tile(ctx, &frame, params, split).unwrap();
+        for y in 0..19 {
+            assert_eq!(
+                &part[y * 512 * 16..(y + 1) * 512 * 16],
+                &bytes[y * 1031 * 16..y * 1031 * 16 + 512 * 16]
+            );
+        }
+    }
+}

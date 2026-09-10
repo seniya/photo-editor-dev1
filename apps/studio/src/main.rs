@@ -67,6 +67,9 @@ mod screenshot_tests;
 mod session_tests;
 mod shortcuts;
 mod theme;
+mod tiff_export;
+#[cfg(test)]
+mod tiff_tests;
 mod user_preset_browser;
 mod user_presets;
 mod view;

@@ -145,7 +145,9 @@ pub fn export_dialog(
                 ui.label("형식");
                 ui.selectable_value(&mut options.format,export::Format::Jpeg,"JPEG · 공유용");
                 ui.selectable_value(&mut options.format,export::Format::Png,"PNG · 무손실");
+                ui.selectable_value(&mut options.format,export::Format::Tiff16,"TIFF · 16-bit");
             });
+            if options.format==export::Format::Tiff16 { ui.label("RGB 16-bit · sRGB ICC · 무압축 약 6바이트/픽셀"); ui.weak("60MP 약 360MB · 작업 예산 1GiB · HDR/광색역 아님"); }
             if options.format==export::Format::Jpeg { ui.add(egui::Slider::new(&mut options.quality,1..=100).text("품질")); }
             ui.horizontal(|ui| {
                 ui.label("크기");
@@ -157,7 +159,7 @@ pub fn export_dialog(
             ui.horizontal(|ui| { ui.label("접미사");ui.add(egui::TextEdit::singleline(&mut options.suffix).desired_width(240.0)); });
             if let Some(photo)=photos.first() {
                 let stem=photo.path.file_stem().unwrap_or_default().to_string_lossy();
-                let ext=if options.format==export::Format::Jpeg {"jpg"} else {"png"};
+                let ext=match options.format {export::Format::Jpeg=>"jpg",export::Format::Png=>"png",export::Format::Tiff16=>"tif"};
                 ui.add(egui::Label::new(format!("예: {stem}{}.{ext}",options.suffix)).truncate());
             }
             ui.separator();
@@ -326,6 +328,18 @@ mod tests {
                     export_dialog(ctx, &photos, &mut options, ExportContext::default(), false);
                 },
             ));
+        }
+        let tiff = label_position(output.as_ref().unwrap(), "TIFF · 16-bit");
+        for pressed in [true, false] {
+            let _ = ctx.run(pointer(tiff, pressed), |ctx| {
+                export_dialog(ctx, &photos, &mut options, ExportContext::default(), false);
+            });
+        }
+        assert_eq!(options.format, export::Format::Tiff16);
+        for _ in 0..3 {
+            output = Some(ctx.run(pointer(egui::pos2(0.0, 0.0), false), |ctx| {
+                export_dialog(ctx, &photos, &mut options, ExportContext::default(), false);
+            }));
         }
         let pos = label_position(output.as_ref().unwrap(), "1600px");
         for pressed in [true, false] {

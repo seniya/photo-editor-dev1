@@ -459,7 +459,12 @@ impl DevelopTargets {
                 u64::from(t.source_size.0)
                     * u64::from(t.source_size.1)
                     * if t.channels == 1 { 2 } else { 8 }
-                    + t.tile.pixel_count() * 4
+                    + t.tile.pixel_count()
+                        * if t.output.format() == OUTPUT_FORMAT {
+                            4
+                        } else {
+                            16
+                        }
             })
             .sum()
     }
@@ -470,7 +475,17 @@ impl DevelopTargets {
 
     /// 출력 텍스처가 차지하는 GPU 메모리 (바이트). 예산 관리와 진단용이다.
     pub fn output_byte_size(&self) -> u64 {
-        self.tiles.iter().map(|t| t.tile.pixel_count() * 4).sum()
+        self.tiles
+            .iter()
+            .map(|t| {
+                t.tile.pixel_count()
+                    * if t.output.format() == OUTPUT_FORMAT {
+                        4
+                    } else {
+                        16
+                    }
+            })
+            .sum()
     }
 
     /// 타일별 출력 텍스처와 크기.
@@ -687,6 +702,7 @@ fn build_shader_params(
 pub struct DevelopPipeline {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
+    output_format: wgpu::TextureFormat,
 }
 
 impl DevelopPipeline {
@@ -730,11 +746,36 @@ impl DevelopPipeline {
     }
     /// 셰이더를 컴파일하고 파이프라인을 만든다.
     pub fn new(ctx: &GpuContext) -> Self {
+        Self::with_output(ctx, false)
+    }
+
+    /// TIFF 전용 선형 RGBA32Float 경로. 기존 현상 수학 뒤 전달 함수만 생략한다.
+    pub fn new_linear(ctx: &GpuContext) -> Self {
+        Self::with_output(ctx, true)
+    }
+
+    /// 공통 셰이더에 출력 저장 형식과 마지막 전달 함수만 선택한다.
+    fn with_output(ctx: &GpuContext, linear: bool) -> Self {
+        let output_format = if linear {
+            wgpu::TextureFormat::Rgba32Float
+        } else {
+            OUTPUT_FORMAT
+        };
+        let source = include_str!("../shaders/develop.wgsl");
+        let source = if linear {
+            source
+                .replace("rgba8unorm", "rgba32float")
+                .replace("linear_to_srgb(srgb_linear.r)", "srgb_linear.r")
+                .replace("linear_to_srgb(srgb_linear.g)", "srgb_linear.g")
+                .replace("linear_to_srgb(srgb_linear.b)", "srgb_linear.b")
+        } else {
+            source.to_owned()
+        };
         let device = ctx.device();
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("develop.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/develop.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
 
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -790,7 +831,7 @@ impl DevelopPipeline {
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::StorageTexture {
                         access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: OUTPUT_FORMAT,
+                        format: output_format,
                         view_dimension: wgpu::TextureViewDimension::D2,
                     },
                     count: None,
@@ -813,7 +854,11 @@ impl DevelopPipeline {
             cache: None,
         });
 
-        Self { pipeline, layout }
+        Self {
+            pipeline,
+            layout,
+            output_format,
+        }
     }
 
     /// 센서 데이터를 GPU에 올린다.
@@ -1046,7 +1091,7 @@ impl DevelopPipeline {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: OUTPUT_FORMAT,
+                format: self.output_format,
                 // TEXTURE_BINDING은 화면에 그릴 때 필요하다. 서피스 포맷이 출력
                 // 포맷과 달라 복사할 수 없으므로, 렌더 패스에서 이 텍스처를 표본으로
                 // 읽는다 ([`crate::surface::BlitPipeline`]).
@@ -1191,7 +1236,7 @@ impl DevelopPipeline {
         Ok(())
     }
 
-    /// 마지막으로 렌더링한 결과를 타일별 RGBA8 픽셀로 읽어온다.
+    /// 마지막 결과의 바이트를 읽는다. 기본은 RGBA8, new_linear는 little-endian RGBA32Float다.
     ///
     /// 반환 순서는 [`Self::create_targets`]에 넘긴 타일 순서와 같고, 각 벡터의 길이는
     /// `tile.width * tile.height * 4`다.
@@ -1214,7 +1259,12 @@ impl DevelopPipeline {
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
 
         for target in &targets.tiles {
-            let unpadded_row = target.tile.width * 4;
+            let unpadded_row = target.tile.width
+                * if self.output_format == OUTPUT_FORMAT {
+                    4
+                } else {
+                    16
+                };
             let padded_row = unpadded_row.div_ceil(256) * 256;
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("develop readback"),

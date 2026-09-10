@@ -342,8 +342,28 @@ fn render_export(
 #[derive(Default)]
 pub struct ThumbnailRenderer {
     gpu: Option<(GpuContext, DevelopPipeline)>,
+    linear: Option<DevelopPipeline>,
 }
 impl ThumbnailRenderer {
+    /// 작업 스레드 디바이스를 재사용하되 선형 float 파이프라인은 TIFF 요청 때만 만든다.
+    pub fn export_linear(
+        &mut self,
+        frame: &RawFrame,
+        spec: &EditSpec,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<super::tiff_export::LinearPixels, String> {
+        if self.gpu.is_none() {
+            let ctx = GpuContext::new().map_err(|e| e.to_string())?;
+            let pipeline = DevelopPipeline::new(&ctx);
+            self.gpu = Some((ctx, pipeline));
+        }
+        let (ctx, _) = self.gpu.as_ref().unwrap();
+        let pipeline = self
+            .linear
+            .get_or_insert_with(|| DevelopPipeline::new_linear(ctx));
+        super::tiff_export::render(ctx, pipeline, frame, spec, cancel)
+    }
+
     /// 작업 스레드 디바이스에서 출력하며 UI의 map/poll과 분리한다.
     pub fn export(
         &mut self,

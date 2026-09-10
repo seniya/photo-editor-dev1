@@ -233,7 +233,7 @@ DJI 맞춤 프리뷰의 최종 release p95는 10.780ms(684×456·배율 8)이며
 100%·원본 출력은 해상도를 유지하며 네이티브 창 전체 지연/Windows 성능을 보장하지 않는다.
 [좌표 계약](adr/ADR-0055-수동-렌즈-보정의-전체-좌표와-표본-계약.md),
 [통합 결정](adr/ADR-0056-렌즈-편집-형식과-타일-현상-통합.md), [검증](validation/manual-lens.md),
-[Windows O28](guides/manual-lens.md). 오너 #36은 대기다. 다음은 [로드맵 29](roadmaps/roadmap_29.md)의 고정밀 TIFF 출력이다.
+[Windows O28](guides/manual-lens.md). 오너 #36은 대기다. [로드맵 29](roadmaps/roadmap_29.md)는 개발 중이다. 선형 RGBA32Float→RGB32 합성/면적 축소→RGB16 sRGB ICC TIFF, 작업 공간 v5/재현 v3와 출력 큐를 연결했다. 관련 GPU/태그/버전/큐 검사는 통과했고 코퍼스·60MP·전체 통합 검증은 진행 중이다.
 이후 로드맵도 기본 10개 이상의 독립 개발
 항목을 한 수직 결과로 묶는다 ([ADR-0046](adr/ADR-0046-로드맵-개발-주기와-완주-단위-확대.md)).
 Sony 밝은 원본/색/출시 판정은 별도다.

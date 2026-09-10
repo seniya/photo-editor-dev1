@@ -32,6 +32,17 @@ impl Drop for WorkerGuard {
 /// 보정 복사·재시작 뒤 두 사진을 출력하며 이름 충돌과 취소에서 파일을 보존한다.
 #[test]
 fn actual_raw_queue_continues_after_collision() {
+    queue_case(export::Format::Png);
+}
+
+/// 같은 worker 큐의 TIFF 부분 실패와 취소도 기존 파일을 보존한다.
+#[test]
+fn tiff_raw_queue_continues_after_collision() {
+    queue_case(export::Format::Tiff16);
+}
+
+/// JPEG와 다른 형식을 섞어 worker 스냅숏·충돌/취소 계약을 실행한다.
+fn queue_case(second_format: export::Format) {
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw/DJI_FC6310.DNG");
     assert!(
         corpus.is_file(),
@@ -95,7 +106,7 @@ fn actual_raw_queue_continues_after_collision() {
         vec![second],
         dir.path(),
         &export::Options {
-            format: export::Format::Png,
+            format: second_format,
             ..options.clone()
         },
     )
@@ -145,15 +156,25 @@ fn actual_raw_queue_continues_after_collision() {
         ),
         (120, 60)
     );
-    let png = png::Decoder::new(std::io::BufReader::new(
-        std::fs::File::open(png_destination).unwrap(),
-    ))
-    .read_info()
-    .unwrap();
-    assert_eq!((png.info().width, png.info().height), (120, 80));
+    if second_format == export::Format::Png {
+        let png = png::Decoder::new(std::io::BufReader::new(
+            std::fs::File::open(png_destination).unwrap(),
+        ))
+        .read_info()
+        .unwrap();
+        assert_eq!((png.info().width, png.info().height), (120, 80));
+    } else {
+        let mut tiff = tiff::decoder::Decoder::new(std::io::BufReader::new(
+            std::fs::File::open(png_destination).unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(tiff.dimensions().unwrap(), (120, 80));
+        assert_eq!(tiff.colortype().unwrap(), tiff::ColorType::RGB(16));
+    }
     // 이미 취소한 작업은 기존 성공 파일을 삭제하거나 새 파일을 공개하지 않는다.
     let cancel_options = export::Options {
         suffix: "_cancel".into(),
+        format: second_format,
         ..options
     };
     let canceled = export::items(vec![photo], dir.path(), &cancel_options).unwrap();

@@ -65,7 +65,7 @@ impl Record {
     pub fn new(spec: &EditSpec, environment: &str, options: &export::Options) -> Self {
         Self {
             format: "studio-reproduction".into(),
-            version: 2,
+            version: 3,
             sha256: String::new(),
             byte_size: 0,
             engine: diagnostics::version(),
@@ -89,8 +89,9 @@ impl Record {
     /// 형식/실행본/해시/출력/모든 보정을 검사하며 미지원 데이터는 추정하거나 버리지 않는다.
     pub fn spec(&self) -> Result<EditSpec, String> {
         if self.format != "studio-reproduction"
-            || ![1, 2].contains(&self.version)
-            || self.values.len() != if self.version == 2 { 38 } else { 32 }
+            || ![1, 2, 3].contains(&self.version)
+            || self.values.len() != if self.version >= 2 { 38 } else { 32 }
+            || (self.version < 3 && self.output.format == export::Format::Tiff16)
             || self.engine != diagnostics::version()
         {
             return Err(
@@ -1137,5 +1138,33 @@ mod tests {
             );
         }
         assert!(matches!(action, Action::ReplayCancel));
+    }
+}
+
+#[cfg(test)]
+mod tiff_tests {
+    use super::*;
+    /// v3는 TIFF16을 재사용하며 구버전의 새 형식과 알 수 없는 비트 깊이를 추정하지 않는다.
+    #[test]
+    fn tiff_replay_version_and_format_validation() {
+        let options = export::Options {
+            format: export::Format::Tiff16,
+            ..Default::default()
+        };
+        let mut record = Record::new(&EditSpec::neutral(), "test", &options);
+        record.sha256 = "0".repeat(64);
+        record.byte_size = 1;
+        assert!(record.spec().is_ok());
+        assert_eq!(
+            record.output.options(&export::Options::default()).format,
+            export::Format::Tiff16
+        );
+        record.version = 2;
+        assert!(record.spec().is_err());
+        record.output.format = export::Format::Png;
+        assert!(record.spec().is_ok());
+        let mut json = serde_json::to_value(record).unwrap();
+        json["output"]["format"] = "Tiff8".into();
+        assert!(serde_json::from_value::<Record>(json).is_err());
     }
 }

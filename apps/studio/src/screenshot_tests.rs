@@ -189,6 +189,7 @@ fn capture_workspaces() {
             "lens",
             "lens-precision",
             "export",
+            "export-tiff",
             "presets",
             "preset-recent",
             "preset-user",
@@ -870,11 +871,18 @@ fn capture_workspaces() {
                         xmp_state.ui(ctx);
                         rebuild_state.ui(ctx);
                         integrity_state.ui(ctx);
-                        if workspace == "export" {
+                        if workspace == "export" || workspace == "export-tiff" {
                             theme::export_dialog(
                                 ctx,
                                 &photos[..2],
-                                &mut export::Options::default(),
+                                &mut export::Options {
+                                    format: if workspace == "export-tiff" {
+                                        export::Format::Tiff16
+                                    } else {
+                                        export::Format::Jpeg
+                                    },
+                                    ..Default::default()
+                                },
                                 theme::ExportContext {
                                     directory: Some(dir.path()),
                                     recent: Some(dir.path()),

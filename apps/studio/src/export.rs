@@ -10,6 +10,7 @@ use std::{
 pub enum Format {
     Jpeg,
     Png,
+    Tiff16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -73,6 +74,7 @@ pub fn items(
             let extension = match options.format {
                 Format::Jpeg => "jpg",
                 Format::Png => "png",
+                Format::Tiff16 => "tif",
             };
             let destination = directory.join(format!("{stem}{}.{extension}", options.suffix));
             Ok(Item {
@@ -257,7 +259,7 @@ pub fn write(
 }
 
 /// 완료한 파일만 공개한다. 인코더 실패·공간 부족·경합·취소는 RAII로 임시 파일을 지운다.
-fn publish(
+pub(crate) fn publish(
     destination: &Path,
     cancel: &AtomicBool,
     encode_file: impl FnOnce(&mut std::fs::File) -> Result<(), String>,
@@ -303,6 +305,7 @@ impl<W: Write> Write for CancelWriter<'_, W> {
 fn encode(destination: impl Write, pixels: &Pixels, options: &Options) -> Result<(), String> {
     let mut writer = std::io::BufWriter::new(destination);
     match options.format {
+        Format::Tiff16 => return Err("TIFF는 고정밀 현상 경로가 필요합니다.".into()),
         Format::Png => {
             let mut encoder = png::Encoder::new(&mut writer, pixels.width, pixels.height);
             encoder.set_color(png::ColorType::Rgba);

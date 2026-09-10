@@ -2408,6 +2408,21 @@ fn export_one(
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
     }
+    if item.options.format == super::export::Format::Tiff16 {
+        let pixels = renderer.export_linear(&frame, &item.photo.spec, cancel)?;
+        let orientation = frame.metadata.orientation;
+        drop(frame);
+        validate_source(catalog, &item.photo)?;
+        super::tiff_export::write(
+            &item.destination,
+            &pixels,
+            orientation,
+            &item.photo.spec,
+            item.options.long_edge,
+            cancel,
+        )?;
+        return Ok(());
+    }
     let pixels = renderer.export(&frame, &item.photo.spec, item.options.long_edge, cancel)?;
     drop(frame); // 인코딩 전에 출력 디코더 센서 버퍼를 해제한다.
     validate_source(catalog, &item.photo)?;

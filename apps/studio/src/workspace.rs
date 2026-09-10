@@ -71,7 +71,7 @@ impl Default for State {
     /// UI 저장이 없는 카탈로그는 라이브러리·중립 보기로 시작한다.
     fn default() -> Self {
         Self {
-            version: 4,
+            version: 5,
             catalog: PathBuf::new(),
             current: None,
             library: true,
@@ -95,8 +95,9 @@ impl Default for State {
 impl State {
     /// JSON이 유효해도 예상 밖 범위·미래 버전은 적용하지 않는다.
     fn validate(&self) -> Result<(), String> {
-        if !(1..=4).contains(&self.version)
+        if !(1..=5).contains(&self.version)
             || (self.version < 4 && self.copy_lens)
+            || (self.version < 5 && self.export.format == export::Format::Tiff16)
             || !self.preset_browser.valid()
             || !self.user_preset_browser.valid()
             || self.selected.len() > 100
@@ -135,7 +136,7 @@ impl State {
 /// 현재 UI 상태를 지정한 카탈로그에 결합한 이동 묶음용 JSON으로 만든다.
 pub fn portable_bytes(state: &State, catalog: &Path) -> Result<Vec<u8>, String> {
     let mut state = state.clone();
-    state.version = 4;
+    state.version = 5;
     state.catalog = fs::canonicalize(catalog).unwrap_or_else(|_| catalog.to_path_buf());
     state.validate()?;
     let bytes = serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())?;
@@ -219,7 +220,7 @@ impl Store {
         let mut state = state.clone();
         state.catalog = self.catalog.clone();
         state.validate()?;
-        state.version = 4;
+        state.version = 5;
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err("작업 공간 설정이 64KiB를 넘습니다.".into());
@@ -300,7 +301,7 @@ mod tests {
             b"{".to_vec(),
             vec![b' '; MAX_BYTES as usize + 1],
         ];
-        for version in [0, 5] {
+        for version in [0, 6] {
             variants.push(
                 serde_json::to_vec(&State {
                     version,
@@ -384,7 +385,7 @@ mod preset_tests {
         assert_eq!(loaded.version, 1);
         assert_eq!(loaded.preset_browser, Preferences::default());
         first.save(&loaded).unwrap();
-        assert_eq!(Store::open(&db).1.unwrap().unwrap().version, 4);
+        assert_eq!(Store::open(&db).1.unwrap().unwrap().version, 5);
         let (mut other, _) = Store::open(&db);
         let mut state = State::default();
         state.preset_browser.toggle(3);
@@ -392,7 +393,7 @@ mod preset_tests {
         first.save(&state).unwrap();
         let (_, loaded) = Store::open(&db);
         let loaded = loaded.unwrap().unwrap();
-        assert_eq!(loaded.version, 4);
+        assert_eq!(loaded.version, 5);
         assert_eq!(loaded.preset_browser, state.preset_browser);
         let bytes = fs::read(&path).unwrap();
         assert!(other.save(&State::default()).is_err());
@@ -407,5 +408,30 @@ mod preset_tests {
         let (mut store, result) = Store::open(&different);
         assert!(result.is_err());
         assert!(store.save(&State::default()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod tiff_tests {
+    use super::*;
+    /// TIFF 비트 깊이는 형식 자체에 고정하며 v5 재개·v1~4 거부를 확인한다.
+    #[test]
+    fn tiff_workspace_version_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let mut state = State::default();
+        state.export.format = export::Format::Tiff16;
+        assert!(state.validate().is_ok());
+        for version in 1..5 {
+            state.version = version;
+            assert!(state.validate().is_err());
+        }
+        state.version = 5;
+        let (mut store, _) = Store::open(&db);
+        store.save(&state).unwrap();
+        assert_eq!(
+            Store::open(&db).1.unwrap().unwrap().export.format,
+            export::Format::Tiff16
+        );
     }
 }

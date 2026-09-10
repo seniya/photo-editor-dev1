@@ -22,6 +22,7 @@ egui-winit = { version = "0.33", default-features = false }
 winit = "0.30"
 wgpu = { version = "27", default-features = false }
 png = "0.18"
+tiff = { version = "0.11.3", default-features = false }
 # 파일 선택 대화상자. Windows는 네이티브 API, Linux는 XDG 포털을 쓴다 —
 # GTK 개발 패키지를 요구하지 않는 구성이어야 우리 빌드 규율에 맞는다. MIT.
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
