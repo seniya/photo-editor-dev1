@@ -1,6 +1,6 @@
 # Roadmap 29 — 고정밀 TIFF 출력·색 표현과 재현
 
-> 작성: 2026-09-10 · 상태: **개발 중 · 고정밀 출력/저장/큐 구현, 통합 검증 진행**
+> 작성: 2026-09-10 · 상태: **29-A~L 개발·Linux 검증 완료 · Windows 오너 #37 대기**
 > 상위: [제품 목표](../product/project.md) · 선행: [로드맵 28](roadmap_28.md)
 
 수동 렌즈까지 편집한 결과를 다른 작업 도구에 넘길 때 기존 RGBA8/JPEG·PNG만으로는 정밀도를
@@ -42,3 +42,12 @@ Linux 확인과 Windows 오너 판정을 구분하며, 모든 보류 항목과 �
 ## 진행 기록
 
 - 2026-09-10: A~I 구현 연결. GPU 선형 계조/기존 출력, TIFF 태그/면적/보존, workspace v5/재현 v3와 혼합 큐 관련 검사 통과. J~L 코퍼스/60MP/통합 검증 진행 중.
+
+## 검증 근거와 다음 계획
+
+- [고정밀/파일/큐·13종/60MP·화면 검증](../validation/tiff-export.md)
+- [ADR-0057](../adr/ADR-0057-선형-float-현상과-16-bit-sRGB-TIFF.md)
+- [Windows 오너 절차](../guides/tiff-export.md), 오너 #37 대기
+- 다음은 [로드맵 30](roadmap_30.md)의 수동 노이즈 감소·정밀 재현 계획이다.
+
+- 2026-09-10 최종: A~L 완료. 기본 536/LibRaw 603 합산 회귀·두 clippy/fmt/wasm·release, 13종×4경로 TIFF 동일·60MP·기존 PNG36 동일·최소 창 4화면 통과. Windows는 별도 대기하며 다음 개발은 roadmap_30이다.

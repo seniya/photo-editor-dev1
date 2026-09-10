@@ -1239,7 +1239,7 @@ impl DevelopPipeline {
     /// 마지막 결과의 바이트를 읽는다. 기본은 RGBA8, new_linear는 little-endian RGBA32Float다.
     ///
     /// 반환 순서는 [`Self::create_targets`]에 넘긴 타일 순서와 같고, 각 벡터의 길이는
-    /// `tile.width * tile.height * 4`다.
+    /// 기본은 `tile.width * tile.height * 4`, 선형 출력은 픽셀당 16바이트다.
     ///
     /// **이 함수는 반복 렌더링 경로에 두지 않는다.** PNG 저장처럼 CPU가 결과를 봐야
     /// 할 때만 부른다. 리드백은 GPU→CPU 전송과 매핑 대기를 수반해 프레임 예산을
@@ -1340,9 +1340,9 @@ impl DevelopPipeline {
         Ok(out)
     }
 
-    /// 올려 둔 센서 데이터로 타일 하나를 현상해 RGBA8 픽셀을 반환한다.
+    /// 센서 타일을 현상해 선택한 출력 형식의 원시 바이트를 반환한다.
     ///
-    /// 반환 길이는 `tile.width * tile.height * 4`다. `upload`가 담고 있는 영역이
+    /// 픽셀당 기본 RGBA8은 4바이트, new_linear의 RGBA32Float는 16바이트다. `upload` 영역이
     /// 이 타일을 덮어야 하며, 그렇지 않으면 범위 밖 표본이 0으로 처리되어 경계가
     /// 어두워진다.
     ///

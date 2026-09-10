@@ -47,3 +47,12 @@ python3 scripts/collect-notices.py --metadata target/windows-metadata.json --out
 
 실제 Windows PE 실행·MSVC/시스템 런타임·활성 native 기능과 고지 대조, LibRaw 소스
 공개 경로와 상용 법률 검토는 여전히 오너 작업이다. [설계 결정](../adr/ADR-0030-출시-근거와-검증된-버전-폴더.md).
+
+## 로드맵 29 추가 확인 (2026-09-10)
+
+Linux에서 Windows 대상 metadata를 다시 해석한 계획 고지는 외부 **162개**다.
+TIFF 추가분 `tiff 0.11.3`(MIT), `quick-error 2.0.1`(MIT/Apache-2.0 선택)의
+원문 LICENSE와 `.crate` checksum을 기존 수집기로 확인했다. 기존 06의 157개는 당시 기록이다.
+근거: `target/task-timing/roadmap29/windows-notices/inventory.json`.
+고정 sRGB 프로파일은 [생성 출처](../../apps/studio/assets/README.md)를 따르며 자유 사용
+copyright 태그를 포함한다. 실제 Windows 패키지·법률 검토 완료를 뜻하지 않는다.

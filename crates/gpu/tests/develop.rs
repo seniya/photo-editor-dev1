@@ -3191,10 +3191,12 @@ fn linear_float_precision_and_existing_output() {
             .unwrap();
         assert_eq!(bytes.len(), old.len() * 4);
         let values: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
             .collect();
-        for (i, p) in values.chunks_exact(4).enumerate() {
+        for (i, p) in values.as_chunks::<4>().0.iter().enumerate() {
             assert_eq!(p[3], 1.0);
             for c in 0..3 {
                 assert!(p[c].is_finite() && (0.0..=1.0).contains(&p[c]));
@@ -3203,7 +3205,9 @@ fn linear_float_precision_and_existing_output() {
         }
         if !adjusted {
             let codes: std::collections::HashSet<_> = values
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .take(1031)
                 .map(|p| (linear_to_srgb(p[0]) * 65535.).round() as u16)
                 .collect();

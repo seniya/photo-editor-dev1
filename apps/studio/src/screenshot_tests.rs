@@ -696,7 +696,14 @@ fn capture_workspaces() {
             let plan = export::plan(
                 photos.iter().take(2).cloned().collect(),
                 dir.path(),
-                &export::Options::default(),
+                &export::Options {
+                    format: if workspace == "export-tiff" {
+                        export::Format::Tiff16
+                    } else {
+                        export::Format::Jpeg
+                    },
+                    ..Default::default()
+                },
             )
             .unwrap();
             for p in &photos {

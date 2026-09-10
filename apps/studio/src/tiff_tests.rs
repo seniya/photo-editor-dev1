@@ -127,7 +127,11 @@ fn tiff_corpus_replay() {
         let frame = match decode(&original) {
             Ok(f) => f,
             Err(e) => {
-                assert!(original.to_string_lossy().contains("HE"), "{e}");
+                assert!(
+                    original.file_name().unwrap().to_string_lossy()
+                        == "Nikon_Z8_high_efficiency.NEF",
+                    "{e}"
+                );
                 rejected += 1;
                 continue;
             }
@@ -175,7 +179,24 @@ fn tiff_corpus_replay() {
         )
         .unwrap();
         let record = replay::Record::read(&record_path).unwrap();
-        let specs = [spec, photo.spec, xmp, record.spec().unwrap()];
+        let mut other =
+            photo_catalog::Catalog::open(&dir.path().join(format!("other-{count}.db"))).unwrap();
+        let target = other.register(&raw, &Default::default()).unwrap();
+        let restored = replay::run(
+            &mut other,
+            replay::Job {
+                id: 2,
+                photo: target,
+                cancel: Arc::new(AtomicBool::new(false)),
+                task: replay::Task::Verify(record),
+            },
+            &stop,
+        )
+        .unwrap()
+        .unwrap()
+        .spec()
+        .unwrap();
+        let specs = [spec, photo.spec, xmp, restored];
         let mut expected = None;
         for (stage, spec) in specs.iter().enumerate() {
             let pixels = renderer.export_linear(&frame, spec, &stop).unwrap();

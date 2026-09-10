@@ -1,7 +1,7 @@
 # ADR-0057: 선형 float 현상과 16-bit sRGB TIFF
 
 - 날짜: 2026-09-10
-- 상태: 채택 · 로드맵 29 구현/검증 중
+- 상태: 채택 · 로드맵 29 개발·Linux 검증 완료
 
 ## 배경
 
@@ -17,7 +17,7 @@ EXIF/구도 gather·선형 면적 평균(f64 누산) 뒤 sRGB 전달 함수와 r
 기존 구도 표본 정책을 유지한다. alpha/HDR/광색역/인쇄 proof 지원으로 해석하지 않는다.
 
 무압축 Classic TIFF RGB16 unsigned, chunky, orientation=1, 행 단위 strip과 고정 sRGB ICC를
-기록한다. tiff 0.11.3(MIT), 기본 압축 의존성 비활성화를 채택한다. 새 quick-error는 MIT다.
+기록한다. tiff 0.11.3(MIT), 기본 압축 의존성 비활성화를 채택한다. 새 quick-error는 MIT/Apache-2.0 선택이며 MIT로 고지한다.
 프로파일은 Little CMS의 표준 생성 API로 만들었고 내부 copyright는 자유 사용을 명시한다.
 원본 메타/GPS는 추가하지 않는다. workspace v5/재현 v3에서 `Tiff16`을 허용하고 이전
 버전에서는 거부한다. 비트 깊이/색 표현을 형식에 고정해 모순된 옵션 조합을 없앤다.
@@ -48,3 +48,5 @@ Windows 외부 앱 ICC/16-bit 인식과 D3D12 결과는 오너 검증으로 구�
 - [tiff strip encoder API](https://docs.rs/tiff/0.11.3/tiff/encoder/struct.ImageEncoder.html)
 - [ICC sRGB 명세](https://registry.color.org/rgb-registry/files/sRGB.pdf)
 - [Little CMS 공개 구현](https://github.com/mm2/Little-CMS)
+
+실제 결과는 [29 검증](../validation/tiff-export.md)에 기록했다.

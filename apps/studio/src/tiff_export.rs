@@ -250,7 +250,9 @@ mod tests {
         assert_eq!(rgb[0], 0);
         assert_eq!(*rgb.last().unwrap(), 65535);
         assert_eq!(
-            rgb.chunks_exact(3)
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
                 .map(|p| p[0])
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
@@ -347,5 +349,54 @@ mod tests {
             .is_err()
         );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+    /// 기존 독립 RGBA8 좌표 라벨 변환으로 8방향·자르기·수평의 고정밀 gather를 대조한다.
+    #[test]
+    fn tiff_crop_rotation_matches_coordinate_reference() {
+        let (w, h) = (33, 17);
+        let pixels = LinearPixels {
+            width: w,
+            height: h,
+            rgb: (0..w * h)
+                .flat_map(|i| [i as f32 / (w * h) as f32; 3])
+                .collect(),
+        };
+        let labels: Vec<u8> = (0..w * h)
+            .flat_map(|i| [i as u8, (i >> 8) as u8, 0, 255])
+            .collect();
+        for flip in 0..8 {
+            let orientation = Orientation::from_libraw_flip(flip);
+            for angle in [-7.5, 0., 31.] {
+                let mut spec = EditSpec::neutral();
+                spec.set_adjustments([0., 0., 0.13, 0.07, 0.91, 0.84, angle]);
+                let (oriented, ow, oh) = orientation.apply_rgba8(labels.clone(), w, h);
+                let geometry = Geometry::new(ow, oh, &spec);
+                let (reference, gw, gh) = geometry.apply(oriented, ow, oh).unwrap();
+                for y in 0..gh {
+                    let actual = row(
+                        &pixels,
+                        orientation,
+                        &geometry,
+                        (gw, gh),
+                        y,
+                        &AtomicBool::new(false),
+                    )
+                    .unwrap();
+                    for x in 0..gw {
+                        let i = (y * gw + x) as usize * 4;
+                        let index = reference[i] as usize + ((reference[i + 1] as usize) << 8);
+                        assert_eq!(
+                            actual[x as usize * 3],
+                            quantize(f64::from(pixels.rgb[index * 3]))
+                        );
+                    }
+                }
+            }
+        }
     }
 }
