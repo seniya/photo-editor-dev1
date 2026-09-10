@@ -8,7 +8,8 @@ const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const X: &str = "adobe:ns:meta/";
-const EDIT_NAMES: [&str; 15] = [
+const EDIT_NAMES: [&str; 16] = [
+    "LensV1",
     "CameraLookV1",
     "AdjustmentsV1",
     "ExposureEv",
@@ -192,6 +193,8 @@ fn read_state(parsed: &Parsed<'_>) -> Result<State, String> {
             let components: Vec<_> = value.split_whitespace().collect();
             let expected = if key == "pdev:CameraLookV1" {
                 99
+            } else if key == "pdev:LensV1" {
+                6
             } else if key == "pdev:AdjustmentsV1" {
                 7
             } else if key.starts_with("pdev:Hsl") {

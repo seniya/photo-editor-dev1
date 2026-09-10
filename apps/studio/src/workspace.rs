@@ -57,6 +57,8 @@ pub struct State {
     pub export: export::Options,
     pub recent_directory: Option<PathBuf>,
     pub copy_groups: [bool; 4],
+    #[serde(default)]
+    pub copy_lens: bool,
     pub preset_browser: crate::preset_browser::Preferences,
     pub user_preset_browser: crate::user_preset_browser::Preferences,
 }
@@ -69,7 +71,7 @@ impl Default for State {
     /// UI 저장이 없는 카탈로그는 라이브러리·중립 보기로 시작한다.
     fn default() -> Self {
         Self {
-            version: 3,
+            version: 4,
             catalog: PathBuf::new(),
             current: None,
             library: true,
@@ -84,6 +86,7 @@ impl Default for State {
             export: export::Options::default(),
             recent_directory: None,
             copy_groups: [true, true, true, false],
+            copy_lens: false,
             preset_browser: Default::default(),
             user_preset_browser: Default::default(),
         }
@@ -92,7 +95,8 @@ impl Default for State {
 impl State {
     /// JSON이 유효해도 예상 밖 범위·미래 버전은 적용하지 않는다.
     fn validate(&self) -> Result<(), String> {
-        if !(1..=3).contains(&self.version)
+        if !(1..=4).contains(&self.version)
+            || (self.version < 4 && self.copy_lens)
             || !self.preset_browser.valid()
             || !self.user_preset_browser.valid()
             || self.selected.len() > 100
@@ -131,7 +135,7 @@ impl State {
 /// 현재 UI 상태를 지정한 카탈로그에 결합한 이동 묶음용 JSON으로 만든다.
 pub fn portable_bytes(state: &State, catalog: &Path) -> Result<Vec<u8>, String> {
     let mut state = state.clone();
-    state.version = 3;
+    state.version = 4;
     state.catalog = fs::canonicalize(catalog).unwrap_or_else(|_| catalog.to_path_buf());
     state.validate()?;
     let bytes = serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())?;
@@ -215,7 +219,7 @@ impl Store {
         let mut state = state.clone();
         state.catalog = self.catalog.clone();
         state.validate()?;
-        state.version = 3;
+        state.version = 4;
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err("작업 공간 설정이 64KiB를 넘습니다.".into());
@@ -296,7 +300,7 @@ mod tests {
             b"{".to_vec(),
             vec![b' '; MAX_BYTES as usize + 1],
         ];
-        for version in [0, 4] {
+        for version in [0, 5] {
             variants.push(
                 serde_json::to_vec(&State {
                     version,
@@ -380,7 +384,7 @@ mod preset_tests {
         assert_eq!(loaded.version, 1);
         assert_eq!(loaded.preset_browser, Preferences::default());
         first.save(&loaded).unwrap();
-        assert_eq!(Store::open(&db).1.unwrap().unwrap().version, 3);
+        assert_eq!(Store::open(&db).1.unwrap().unwrap().version, 4);
         let (mut other, _) = Store::open(&db);
         let mut state = State::default();
         state.preset_browser.toggle(3);
@@ -388,7 +392,7 @@ mod preset_tests {
         first.save(&state).unwrap();
         let (_, loaded) = Store::open(&db);
         let loaded = loaded.unwrap().unwrap();
-        assert_eq!(loaded.version, 3);
+        assert_eq!(loaded.version, 4);
         assert_eq!(loaded.preset_browser, state.preset_browser);
         let bytes = fs::read(&path).unwrap();
         assert!(other.save(&State::default()).is_err());

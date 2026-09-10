@@ -17,6 +17,9 @@ fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, Catalog) {
 /// XMP 소수점 반올림으로는 보존할 수 없는 값을 포함한 편집 명세를 만든다.
 fn edited() -> EditSpec {
     let mut spec = EditSpec::neutral();
+    spec.set_lens(
+        photo_core::lens::Lens::new([-0.123_456_79, 0.3, 0.7, 1.234_567_9, 1.25, 0.6]).unwrap(),
+    );
     spec.set_exposure_ev(f32::from_bits(0x3eaaaaab));
     spec.set_contrast(1.21);
     spec.set_shadows(-0.2);

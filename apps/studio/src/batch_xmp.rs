@@ -277,6 +277,9 @@ fn differences(photo: &Photo, external: &photo_catalog::xmp::State) -> Vec<&'sta
     if photo.spec.hsl() != external.spec.hsl() {
         groups.push("HSL");
     }
+    if photo.spec.lens() != external.spec.lens() {
+        groups.push("수동 렌즈");
+    }
     if photo.spec.camera_look() != external.spec.camera_look() {
         groups.push("카메라 곡선");
     }

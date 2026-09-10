@@ -512,7 +512,7 @@ fn prepare(
     for (i, tile) in plan.render_tiles().into_iter().enumerate() {
         uploads.push(
             pipeline
-                .upload(ctx, frame, tile, plan.scale())
+                .upload_for_params(ctx, frame, tile, params)
                 .map_err(|e| format!("타일 {i} 업로드 실패: {e}"))?,
         );
     }

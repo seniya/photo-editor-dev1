@@ -323,7 +323,7 @@ impl Browser {
         let mut action = Action::None;
         ui.collapsing("저장·이름·이동 관리", |ui| {
             ui.label("이 카탈로그의 사용자 설정");
-            ui.weak("곡선·구도·선별은 유지합니다. 다른 사진의 같은 색을 보증하지 않습니다.");
+            ui.weak("렌즈·곡선·구도·선별은 유지합니다. 다른 사진의 같은 색을 보증하지 않습니다.");
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(

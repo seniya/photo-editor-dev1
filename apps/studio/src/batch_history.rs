@@ -37,6 +37,8 @@ pub enum Source {
     Clipboard {
         name: String,
         groups: [bool; 4],
+        #[serde(default)]
+        lens: bool,
     },
     Undo,
 }
@@ -65,6 +67,7 @@ impl Source {
             Some(batch_review::Source::Clipboard { name, groups, .. }) => Self::Clipboard {
                 name: safe_label(name),
                 groups: [groups.wb, groups.tone, groups.hsl, groups.crop],
+                lens: groups.lens,
             },
             None => Self::Undo,
         }
@@ -75,12 +78,15 @@ impl Source {
         match self {
             Self::BuiltIn { name, strength, .. } => format!("기본 제공 · {name} · {strength}%"),
             Self::User { name, strength, .. } => format!("사용자 · {name} · {strength}%"),
-            Self::Clipboard { name, groups } => {
-                let names: Vec<_> = groups
+            Self::Clipboard { name, groups, lens } => {
+                let mut names: Vec<_> = groups
                     .iter()
                     .zip(["WB", "노출·톤", "HSL", "자르기·수평"])
                     .filter_map(|(enabled, name)| enabled.then_some(name))
                     .collect();
+                if *lens {
+                    names.push("수동 렌즈");
+                }
                 format!("보정 복사 · {name} · {}", names.join(" · "))
             }
             Self::Undo => "일괄 되돌리기".into(),
@@ -126,8 +132,9 @@ impl Source {
                 .ok_or_else(|| {
                     "당시 사용자 정의가 없거나 바뀌었습니다. 현재 목록에서 다시 선택하세요.".into()
                 }),
-            Self::Clipboard { name, groups }
+            Self::Clipboard { name, groups, lens }
                 if clipboard.is_some()
+                    && copy_groups.lens == *lens
                     && clipboard_name == name
                     && [
                         copy_groups.wb,
@@ -175,8 +182,8 @@ impl Source {
                 }
                 (name, Some(*strength))
             }
-            Self::Clipboard { name, groups } => {
-                if !groups.iter().any(|value| *value) {
+            Self::Clipboard { name, groups, lens } => {
+                if !*lens && !groups.iter().any(|value| *value) {
                     return Err("복사 출처 그룹이 비어 있습니다.".into());
                 }
                 (name, None)

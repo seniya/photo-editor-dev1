@@ -81,6 +81,8 @@ pub const HEADROOM_MAX: f32 = 4.0;
 /// 파이프라인 파라미터로 변환한다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EditSpec {
+    /// 전체 사진 기준 수동 렌즈 보정.
+    lens: crate::lens::Lens,
     /// 선택한 카메라 참조 곡선. 없음은 기존 중립 현상이다.
     camera_look: Option<crate::camera_look::CameraLook>,
     /// 따뜻함·색조·정규화 자르기 사각형·수평 각도.
@@ -127,6 +129,7 @@ impl EditSpec {
     /// 임포트 직후의 사진이 갖는 초기 상태이며, `Default`와 동일한 값을 돌려준다.
     pub fn neutral() -> Self {
         Self {
+            lens: crate::lens::Lens::default(),
             camera_look: None,
             adjustments: [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
             exposure_ev: 0.0,
@@ -138,6 +141,16 @@ impl EditSpec {
             white_point: 1.0,
             highlight_headroom: HEADROOM_NEUTRAL,
         }
+    }
+
+    /// 검증된 전체 렌즈 그룹을 반환한다.
+    pub fn lens(&self) -> crate::lens::Lens {
+        self.lens
+    }
+
+    /// 이미 원자 검증된 렌즈 그룹을 교체한다.
+    pub fn set_lens(&mut self, lens: crate::lens::Lens) {
+        self.lens = lens;
     }
 
     /// 버전 저장용 WB·구도 값을 반환한다.
@@ -323,7 +336,8 @@ impl EditSpec {
     /// 참이면 렌더링 계층이 보정 단계를 건너뛸 수 있어, 임포트 직후 그리드를 그릴 때
     /// 불필요한 연산을 피할 수 있다.
     pub fn is_neutral(&self) -> bool {
-        self.adjustments == Self::neutral().adjustments
+        self.lens == crate::lens::Lens::default()
+            && self.adjustments == Self::neutral().adjustments
             && self.camera_look.is_none()
             && self.exposure_ev == 0.0
             && self.contrast == CONTRAST_NEUTRAL

@@ -52,6 +52,12 @@ impl TilePlan {
         // 한계를 꽉 채우면 드라이버가 여유 메모리를 확보하지 못해 실패하는 경우가
         // 있어 절반으로 잡되, 너무 작으면 타일 수가 폭증하므로 하한을 둔다.
         let max_tile = (device_max / 2).max(256).min(device_max);
+        // 왜곡 Jacobian과 홀수 축소의 반올림 여유를 남겨 원본 ROI가 장치 한계를 넘지 않게 한다.
+        let max_tile = if params.lens.is_identity() {
+            max_tile
+        } else {
+            max_tile.min(512).min((device_max / 4).max(1))
+        };
 
         let tiles = split(
             Tile {

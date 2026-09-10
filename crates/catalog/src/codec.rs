@@ -4,6 +4,18 @@ use photo_core::edit::EditSpec;
 
 /// 확장 보정이 없으면 PED1/PED2를 유지하고 WB·구도가 있으면 PED3로 감싼다.
 pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
+    if spec.lens() != photo_core::lens::Lens::default() {
+        let mut base = *spec;
+        base.set_lens(Default::default());
+        let legacy = encode(&base);
+        let mut bytes = b"PED4".to_vec();
+        bytes.extend_from_slice(&(legacy.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&legacy);
+        for value in spec.lens().values() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        return bytes;
+    }
     let neutral = EditSpec::neutral().adjustments();
     if spec.adjustments() != neutral {
         let mut base = *spec;
@@ -41,6 +53,35 @@ pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
 
 /// 길이·버전·유한 값·허용 범위를 확인하고 잘못된 DB 값을 조용히 클램프하지 않는다.
 pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
+    if bytes.starts_with(b"PED4") {
+        if ![134, 168, 332, 366].contains(&bytes.len()) {
+            return Err(CatalogError::InvalidData("잘린 PED4".into()));
+        }
+        let size = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        if ![104, 138, 302, 336].contains(&size)
+            || size + 30 != bytes.len()
+            || ![b"PED1".as_slice(), b"PED2".as_slice(), b"PED3".as_slice()]
+                .contains(&&bytes[6..10])
+        {
+            return Err(CatalogError::InvalidData("잘못된 PED4 기반 형식".into()));
+        }
+        let mut spec = decode(&bytes[6..6 + size])?;
+        let values = std::array::from_fn(|i| {
+            f32::from_le_bytes(
+                bytes[6 + size + i * 4..10 + size + i * 4]
+                    .try_into()
+                    .unwrap(),
+            )
+        });
+        spec.set_lens(
+            photo_core::lens::Lens::new(values)
+                .ok_or_else(|| CatalogError::InvalidData("잘못된 렌즈 값".into()))?,
+        );
+        if encode(&spec) != bytes {
+            return Err(CatalogError::InvalidData("비정규 PED4".into()));
+        }
+        return Ok(spec);
+    }
     if bytes.starts_with(b"PED3") {
         if ![138, 336].contains(&bytes.len()) {
             return Err(CatalogError::InvalidData("잘린 PED3".into()));
@@ -110,6 +151,48 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// PED1~3 기반별 렌즈 정확 왕복, 모든 절단/비정규 중첩/비유한/범위 오류를 거부한다.
+    #[test]
+    fn lens_payload_preserves_legacy_and_rejects_corruption() {
+        for curve in [false, true] {
+            for adjusted in [false, true] {
+                let mut spec = EditSpec::neutral();
+                if curve {
+                    spec.set_camera_look(photo_core::camera_look::CameraLook::new(
+                        std::array::from_fn(|i| {
+                            [((i as f32 / 32.0).sqrt() * 65535.0).round() as u16; 3]
+                        }),
+                    ));
+                }
+                if adjusted {
+                    spec.set_wb(0.25, -0.25);
+                }
+                let legacy = encode(&spec);
+                assert_eq!(decode(&legacy).unwrap().lens(), Default::default());
+                spec.set_lens(
+                    photo_core::lens::Lens::new([-0.123_456_79, 0.3, 0.7, 1.234_567_9, 1.25, 0.6])
+                        .unwrap(),
+                );
+                let encoded = encode(&spec);
+                assert_eq!(&encoded[..4], b"PED4");
+                assert_eq!(decode(&encoded).unwrap(), spec);
+                for end in 0..encoded.len() {
+                    assert!(decode(&encoded[..end]).is_err());
+                }
+                for invalid in [f32::NAN, f32::INFINITY, 0.51] {
+                    let mut bad = encoded.clone();
+                    let start = encoded.len() - 24;
+                    bad[start..start + 4].copy_from_slice(&invalid.to_le_bytes());
+                    assert!(decode(&bad).is_err());
+                }
+                let mut nested = encoded.clone();
+                nested[6..10].copy_from_slice(b"PED4");
+                assert!(decode(&nested).is_err());
+                spec.set_lens(Default::default());
+                assert_eq!(encode(&spec), legacy);
+            }
+        }
+    }
     /// 두 payload 버전을 왕복하고 잘린 곡선·범위 역전·미지원 버전을 거부한다.
     #[test]
     fn camera_curve_payload_preserves_legacy_and_rejects_corruption() {

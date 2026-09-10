@@ -143,7 +143,10 @@ fn capture_workspaces() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw/DJI_FC6310.DNG");
     let frame = Arc::new(decode(&source).unwrap());
     let mut photo = OpenPhoto::build(&gpu, &pipeline, source, frame.clone(), 1000).unwrap();
-    let spec = EditSpec::neutral();
+    let mut spec = EditSpec::neutral();
+    if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name.starts_with("lens")) {
+        spec.set_lens(photo_core::lens::Lens::new([0.2, 0.4, 0.6, 1.0, 1.0, 0.5]).unwrap());
+    }
     let pixels = render::preview(&gpu, &pipeline, &frame, &spec, 1600).unwrap();
     photo.histogram = Some((
         spec,
@@ -183,6 +186,8 @@ fn capture_workspaces() {
             "library-scale",
             "library-resume",
             "develop",
+            "lens",
+            "lens-precision",
             "export",
             "presets",
             "preset-recent",
@@ -286,6 +291,7 @@ fn capture_workspaces() {
                     source: crate::batch_history::Source::Clipboard {
                         name: "IMG_000.DNG".into(),
                         groups: [true, true, true, false],
+                        lens: false,
                     },
                     items: vec![
                         crate::batch_history::Item {
@@ -622,13 +628,21 @@ fn capture_workspaces() {
                     ],
                 }));
             }
-            if workspace == "precision" || workspace == "curve" || workspace.starts_with("replay") {
+            if workspace == "precision"
+                || workspace == "curve"
+                || workspace.starts_with("replay")
+                || workspace == "lens-precision"
+            {
                 preset_state.precision(photos[0].id.clone(), spec);
                 let edit = preset_state.precision.as_mut().unwrap();
                 edit.values = photo_core::preset::Field::all()
                     .map(|f| f.value(&candidate).unwrap().to_string())
                     .collect();
                 edit.changes_only = true;
+                if workspace == "lens-precision" {
+                    edit.group = crate::precision::Group::Lens;
+                    edit.changes_only = false;
+                }
                 if workspace.starts_with("replay") {
                     edit.preview = true;
                     edit.before = workspace == "replay-before";
@@ -750,6 +764,18 @@ fn capture_workspaces() {
                 let output = egui_ctx.run(
                     egui::RawInput {
                         time: Some(pass as f64 * 0.25),
+                        events: if pass == 2 && workspace == "lens" {
+                            vec![
+                                egui::Event::PointerMoved(egui::pos2(width as f32 - 140.0, 300.0)),
+                                egui::Event::MouseWheel {
+                                    unit: egui::MouseWheelUnit::Point,
+                                    delta: egui::vec2(0.0, -650.0),
+                                    modifiers: egui::Modifiers::default(),
+                                },
+                            ]
+                        } else {
+                            vec![]
+                        },
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
                             egui::vec2(width as f32, height as f32),

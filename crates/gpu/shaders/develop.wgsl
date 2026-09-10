@@ -26,6 +26,9 @@ const COLOR_OTHER: u32 = 3u;
 const SAMPLE_RADIUS: i32 = 2;
 
 struct Params {
+    active_area: vec4<u32>,
+    lens_geometry: vec4<f32>,
+    lens_vignette: vec4<f32>,
     // 센서 전체 크기 (마진 포함). 표본 범위 판정의 기준이다.
     sensor_size: vec2<u32>,
     // 이 타일이 센서에서 차지하는 좌상단 좌표.
@@ -1255,18 +1258,8 @@ fn camera_look_channel(value: f32, channel: u32) -> f32 {
     return pow((encoded + 0.055) / 1.055, 2.4);
 }
 
-/// 한 출력 픽셀의 센서 현상과 사용자 보정을 수행한다.
-@compute @workgroup_size(8, 8, 1)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if gid.x >= params.tile_size.x || gid.y >= params.tile_size.y {
-        return;
-    }
-
-    // 출력 좌표를 센서 좌표로 옮긴다. 축소 시 표본 위치가 건너뛰지만, CFA 색과
-    // 블랙 레벨을 절대 좌표로 조회하므로 위상은 항상 정확하다.
-    let sensor_col = params.tile_origin.x + gid.x * params.scale;
-    let sensor_row = params.tile_origin.y + gid.y * params.scale;
-
+/// 절대 센서 표본을 선형 sRGB로 현상하고 원본 위치의 비네팅을 톤 전에 적용한다.
+fn lens_linear_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> {
     var rgb: vec3<f32>;
     if params.needs_demosaic == 1u {
         if params.cfa_size.x == 2u && params.cfa_size.y == 2u {
@@ -1299,6 +1292,67 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         dot(params.matrix_g, src),
         dot(params.matrix_b, src),
     );
+
+
+    if params.lens_geometry.w != 0.0 && params.lens_vignette.x != 0.0 {
+        let uv = (vec2<f32>(f32(sensor_col), f32(sensor_row)) - vec2<f32>(params.active_area.xy) + vec2<f32>(0.5)) / vec2<f32>(params.active_area.zw);
+        let radius = sqrt(lens_radius_squared(uv)) / params.lens_vignette.y;
+        let t = clamp((radius - params.lens_vignette.z) / (1.0 - params.lens_vignette.z), 0.0, 1.0);
+        srgb_linear *= exp2(params.lens_vignette.x * t * t * (3.0 - 2.0 * t));
+    }
+    return srgb_linear;
+}
+
+/// 전체 활성 영역과 센서 방향 중심으로 픽셀 등방성 반경을 계산한다.
+fn lens_radius_squared(uv: vec2<f32>) -> f32 {
+    let dims = vec2<f32>(params.active_area.zw);
+    let aspect = dims / max(dims.x, dims.y);
+    let center = params.lens_geometry.yz;
+    let far = max(center, vec2<f32>(1.0) - center) * aspect;
+    let delta = (uv - center) * aspect;
+    return dot(delta, delta) / dot(far, far);
+}
+
+/// 한 출력 픽셀의 센서 현상과 사용자 보정을 수행한다.
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= params.tile_size.x || gid.y >= params.tile_size.y {
+        return;
+    }
+
+    // 출력 좌표를 센서 좌표로 옮긴다. 축소 시 표본 위치가 건너뛰지만, CFA 색과
+    // 블랙 레벨을 절대 좌표로 조회하므로 위상은 항상 정확하다.
+    let sensor_col = params.tile_origin.x + gid.x * params.scale;
+    let sensor_row = params.tile_origin.y + gid.y * params.scale;
+
+    var srgb_linear: vec3<f32>;
+    if params.lens_geometry.w == 0.0 {
+        srgb_linear = lens_linear_sample(sensor_row, sensor_col);
+    } else {
+        let dims = vec2<f32>(params.active_area.zw);
+        let output_size = max(params.active_area.zw / params.scale, vec2<u32>(1u));
+        let index = (params.tile_origin - params.active_area.xy) / params.scale + gid.xy;
+        let q = (vec2<f32>(index) + vec2<f32>(0.5)) / vec2<f32>(output_size);
+        let center = params.lens_geometry.yz;
+        var p = q;
+        if params.lens_geometry.x != 0.0 {
+            p = center + (q - center) * (1.0 + params.lens_geometry.x * lens_radius_squared(q));
+        }
+        if any(p < vec2<f32>(0.0)) || any(p > vec2<f32>(1.0)) {
+            textureStore(output, vec2<i32>(gid.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+            return;
+        }
+        let pixel = clamp(p * dims - vec2<f32>(0.5), vec2<f32>(0.0), dims - vec2<f32>(1.0));
+        let low = vec2<u32>(floor(pixel));
+        let high = min(low + vec2<u32>(1u), params.active_area.zw - vec2<u32>(1u));
+        let f = fract(pixel);
+        let origin = params.active_area.xy;
+        let a = lens_linear_sample(origin.y + low.y, origin.x + low.x);
+        let b = lens_linear_sample(origin.y + low.y, origin.x + high.x);
+        let c = lens_linear_sample(origin.y + high.y, origin.x + low.x);
+        let d = lens_linear_sample(origin.y + high.y, origin.x + high.x);
+        srgb_linear = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    }
 
     // 선택한 외관 곡선은 사용자 보정 앞에 적용한다. 끔이면 기존 산술을 그대로 유지한다.
     if params.look_active != 0u {

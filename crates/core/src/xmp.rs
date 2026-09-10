@@ -115,6 +115,18 @@ pub fn to_xmp(spec: &EditSpec) -> String {
     // 색상 밴드는 한 줄에 하나씩, 밴드 이름을 태그에 넣는다. 사람이 열어 볼 수 있는
     // 파일이므로 `Hsl0`보다 `HslRed`가 낫다.
     let mut hsl = hsl_elements(spec);
+    if spec.lens() != crate::lens::Lens::default() {
+        let values = spec
+            .lens()
+            .values()
+            .iter()
+            .map(f32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        hsl.push_str(&format!(
+            "   <{NS_PREFIX}:LensV1>{values}</{NS_PREFIX}:LensV1>\n"
+        ));
+    }
     if spec.adjustments() != EditSpec::neutral().adjustments() {
         let values = spec
             .adjustments()
@@ -301,6 +313,23 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
         found = true;
     }
 
+    let tag = format!("{NS_PREFIX}:LensV1");
+    if let Some(raw) = find_property(text, &tag) {
+        let values = raw
+            .split_whitespace()
+            .map(|v| parse_number(&tag, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let lens = values
+            .try_into()
+            .ok()
+            .and_then(crate::lens::Lens::new)
+            .ok_or(XmpError::InvalidValue {
+                property: tag,
+                value: raw,
+            })?;
+        spec.set_lens(lens);
+        found = true;
+    }
     let tag = format!("{NS_PREFIX}:AdjustmentsV1");
     if let Some(raw) = find_property(text, &tag) {
         let values = raw

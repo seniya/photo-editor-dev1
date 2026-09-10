@@ -196,6 +196,7 @@ fn blit_matches_pipeline_output() {
     let (w, h) = (48u32, 32u32);
     let f = frame(w, h, positional_data(w, h));
     let params = DevelopParams {
+        lens: Default::default(),
         wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,
@@ -306,6 +307,7 @@ fn blit_works_for_rgba_target() {
         height: h,
     };
     let params = DevelopParams {
+        lens: Default::default(),
         wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,

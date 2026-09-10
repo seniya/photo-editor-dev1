@@ -50,12 +50,17 @@ pub fn bar(
                     ui.checkbox(&mut groups.tone, "노출·톤");
                     ui.checkbox(&mut groups.hsl, "HSL");
                     ui.checkbox(&mut groups.crop, "자르기·수평");
+                    ui.checkbox(&mut groups.lens, "수동 렌즈");
                 });
                 if ui
                     .add_enabled(
                         can_paste
                             && selected > 0
-                            && (groups.wb || groups.tone || groups.hsl || groups.crop),
+                            && (groups.wb
+                                || groups.tone
+                                || groups.hsl
+                                || groups.crop
+                                || groups.lens),
                         egui::Button::new("선택에 적용"),
                     )
                     .clicked()

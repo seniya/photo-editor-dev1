@@ -54,6 +54,8 @@ const HALO: u32 = 4;
 /// 이 구조체만 갱신해 다시 실행한다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DevelopParams {
+    /// 전체 방향 적용 사진의 수동 렌즈 보정.
+    pub lens: photo_core::lens::Lens,
     /// 유효 촬영 WB 뒤에 한 번 적용할 사용자 채널 승수.
     pub wb_adjust: [f32; 4],
     /// 선택적 카메라 프리뷰 근사 곡선. 사용자 노출·톤 앞에 적용한다.
@@ -122,6 +124,7 @@ impl Default for DevelopParams {
     /// 보정 없이 원본 해상도로 처리한다.
     fn default() -> Self {
         Self {
+            lens: Default::default(),
             camera_look: None,
             wb_adjust: [1.0; 4],
             exposure_ev: 0.0,
@@ -141,6 +144,7 @@ impl DevelopParams {
     /// 모든 앱의 화면·썸네일·출력이 같은 편집 필드를 전달하도록 변환한다.
     pub fn from_edit(spec: &photo_core::edit::EditSpec, scale: u32) -> Self {
         Self {
+            lens: spec.lens(),
             wb_adjust: spec.wb_gains(),
             camera_look: spec.camera_look(),
             exposure_ev: spec.exposure_ev(),
@@ -258,6 +262,9 @@ impl Tile {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct ShaderParams {
+    active_area: [u32; 4],
+    lens_geometry: [f32; 4],
+    lens_vignette: [f32; 4],
     sensor_size: [u32; 2],
     tile_origin: [u32; 2],
     tile_size: [u32; 2],
@@ -444,6 +451,18 @@ pub struct DevelopTargets {
 }
 
 impl DevelopTargets {
+    /// 현재 타일의 센서와 RGBA 텍스처 논리 바이트 합계다. 드라이버 전체 메모리와 구분한다.
+    pub fn resident_byte_size(&self) -> u64 {
+        self.tiles
+            .iter()
+            .map(|t| {
+                u64::from(t.source_size.0)
+                    * u64::from(t.source_size.1)
+                    * if t.channels == 1 { 2 } else { 8 }
+                    + t.tile.pixel_count() * 4
+            })
+            .sum()
+    }
     /// 담고 있는 타일 수.
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
@@ -505,6 +524,76 @@ fn effective_black_scalar(meta: &RawMetadata) -> f32 {
         .unwrap_or(meta.black_level.global) as f32
 }
 
+/// 방향 적용 중심을 센서 정규화 좌표로 옮기며 픽셀 거리와 방사 계수는 유지한다.
+fn sensor_lens(meta: &RawMetadata, lens: photo_core::lens::Lens) -> photo_core::lens::Lens {
+    let mut values = lens.values();
+    if meta.orientation.swap_xy {
+        values.swap(1, 2);
+    }
+    if meta.orientation.flip_x {
+        values[1] = 1.0 - values[1];
+    }
+    if meta.orientation.flip_y {
+        values[2] = 1.0 - values[2];
+    }
+    photo_core::lens::Lens::new(values).expect("검증된 중심의 방향 변환")
+}
+
+/// 단조 축과 교차축 중심 극값을 함께 평가해 bilinear 표본을 포함한 센서 사각형을 구한다.
+fn lens_region(meta: &RawMetadata, params: DevelopParams, tile: Tile) -> Result<Tile, GpuError> {
+    let area = meta.active_area;
+    let scale = params.effective_scale();
+    let width = (area.width / scale).max(1);
+    let height = (area.height / scale).max(1);
+    let error =
+        || GpuError::DeviceUnavailable("렌즈 출력 타일이 활성 사진 범위를 벗어났습니다.".into());
+    let x = tile.x.checked_sub(area.left).ok_or_else(error)?;
+    let y = tile.y.checked_sub(area.top).ok_or_else(error)?;
+    if tile.width == 0
+        || tile.height == 0
+        || x % scale != 0
+        || y % scale != 0
+        || u64::from(x / scale) + u64::from(tile.width) > u64::from(width)
+        || u64::from(y / scale) + u64::from(tile.height) > u64::from(height)
+    {
+        return Err(error());
+    }
+    let lens = sensor_lens(meta, params.lens);
+    let transform =
+        photo_core::lens::LensTransform::new(area.width, area.height, lens).ok_or_else(error)?;
+    let a = [(x / scale) as f32 + 0.5, (y / scale) as f32 + 0.5];
+    let b = [
+        a[0] + (tile.width - 1) as f32,
+        a[1] + (tile.height - 1) as f32,
+    ];
+    let a = [a[0] / width as f32, a[1] / height as f32];
+    let b = [b[0] / width as f32, b[1] / height as f32];
+    let center = lens.values();
+    let mut lo = [f32::INFINITY; 2];
+    let mut hi = [f32::NEG_INFINITY; 2];
+    for qx in [a[0], b[0], center[1].clamp(a[0], b[0])] {
+        for qy in [a[1], b[1], center[2].clamp(a[1], b[1])] {
+            let p = transform.source_coordinates([qx, qy]).ok_or_else(error)?;
+            for i in 0..2 {
+                lo[i] = lo[i].min(p[i]);
+                hi[i] = hi[i].max(p[i]);
+            }
+        }
+    }
+    let left = ((lo[0] * area.width as f32 - 2.0).floor().max(0.0) as u32).min(area.width - 1);
+    let top = ((lo[1] * area.height as f32 - 2.0).floor().max(0.0) as u32).min(area.height - 1);
+    let right =
+        ((hi[0] * area.width as f32 + 2.0).ceil().max(1.0) as u32).clamp(left + 1, area.width);
+    let bottom =
+        ((hi[1] * area.height as f32 + 2.0).ceil().max(1.0) as u32).clamp(top + 1, area.height);
+    Ok(Tile {
+        x: area.left + left,
+        y: area.top + top,
+        width: right - left,
+        height: bottom - top,
+    })
+}
+
 /// 타일 하나에 넘길 셰이더 유니폼을 채운다.
 fn build_shader_params(
     meta: &RawMetadata,
@@ -527,6 +616,20 @@ fn build_shader_params(
     let m = &meta.color.rgb_from_camera;
 
     ShaderParams {
+        active_area: [
+            meta.active_area.left,
+            meta.active_area.top,
+            meta.active_area.width,
+            meta.active_area.height,
+        ],
+        lens_geometry: {
+            let [k, cx, cy, ..] = sensor_lens(meta, params.lens).values();
+            [k, cx, cy, if params.lens.is_identity() { 0.0 } else { 1.0 }]
+        },
+        lens_vignette: {
+            let [_, _, _, ev, radius, midpoint] = params.lens.values();
+            [ev, radius, midpoint, 0.0]
+        },
         sensor_size: [meta.sensor_width, meta.sensor_height],
         tile_origin: [target.tile.x, target.tile.y],
         tile_size: [target.tile.width, target.tile.height],
@@ -587,6 +690,44 @@ pub struct DevelopPipeline {
 }
 
 impl DevelopPipeline {
+    /// 할당 전에 렌즈/CFA halo 포함 업로드 바이트를 계산한다.
+    pub fn upload_byte_estimate(
+        frame: &RawFrame,
+        tile: Tile,
+        params: DevelopParams,
+    ) -> Result<u64, GpuError> {
+        let region = if params.lens.is_identity() {
+            Tile {
+                width: tile.width * params.effective_scale(),
+                height: tile.height * params.effective_scale(),
+                ..tile
+            }
+        } else {
+            lens_region(&frame.metadata, params, tile)?
+        };
+        let left = region.x.saturating_sub(HALO);
+        let top = region.y.saturating_sub(HALO);
+        let right = (region.x + region.width + HALO).min(frame.metadata.sensor_width);
+        let bottom = (region.y + region.height + HALO).min(frame.metadata.sensor_height);
+        Ok(u64::from(right.saturating_sub(left))
+            * u64::from(bottom.saturating_sub(top))
+            * if frame.channels() == 1 { 2 } else { 8 })
+    }
+    /// 렌즈 역매핑 영역과 CFA halo만 올린다. 중립 경로는 기존 업로드를 그대로 사용한다.
+    pub fn upload_for_params(
+        &self,
+        ctx: &GpuContext,
+        frame: &RawFrame,
+        tile: Tile,
+        params: DevelopParams,
+    ) -> Result<SensorUpload, GpuError> {
+        if params.lens.is_identity() {
+            self.upload(ctx, frame, tile, params.effective_scale())
+        } else {
+            let region = lens_region(&frame.metadata, params, tile)?;
+            self.upload(ctx, frame, region, 1)
+        }
+    }
     /// 셰이더를 컴파일하고 파이프라인을 만든다.
     pub fn new(ctx: &GpuContext) -> Self {
         let device = ctx.device();
@@ -996,6 +1137,22 @@ impl DevelopPipeline {
 
         // 바뀐 것은 파라미터뿐이다. 버퍼 내용만 덮어쓴다.
         for target in &targets.tiles {
+            if !params.lens.is_identity() {
+                let region = lens_region(meta, params, target.tile)?;
+                let left = region.x.saturating_sub(HALO);
+                let top = region.y.saturating_sub(HALO);
+                let right = (region.x + region.width + HALO).min(meta.sensor_width);
+                let bottom = (region.y + region.height + HALO).min(meta.sensor_height);
+                if left < target.source_origin.0
+                    || top < target.source_origin.1
+                    || right > target.source_origin.0 + target.source_size.0
+                    || bottom > target.source_origin.1 + target.source_size.1
+                {
+                    return Err(GpuError::DeviceUnavailable(
+                        "렌즈 값이 바뀌어 센서 영역을 다시 준비해야 합니다.".into(),
+                    ));
+                }
+            }
             let shader_params = build_shader_params(meta, targets, target, params);
             queue.write_buffer(&target.params, 0, as_bytes(&shader_params));
         }
@@ -1172,7 +1329,7 @@ impl DevelopPipeline {
         params: DevelopParams,
         tile: Tile,
     ) -> Result<Vec<u8>, GpuError> {
-        let upload = self.upload(ctx, frame, tile, params.effective_scale())?;
+        let upload = self.upload_for_params(ctx, frame, tile, params)?;
         self.render(ctx, &upload, &frame.metadata, params, tile)
     }
 
@@ -1364,7 +1521,7 @@ mod tests {
         // 스칼라·벡터 208바이트, HSL 96바이트, 카메라 곡선(vec4 × 33) 528바이트다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 832,
+            size, 880,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

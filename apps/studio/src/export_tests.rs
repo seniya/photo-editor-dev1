@@ -111,7 +111,12 @@ fn actual_raw_queue_continues_after_collision() {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         assert!(std::time::Instant::now() < deadline, "출력 큐 시간 초과");
-        match worker.events.recv_timeout(Duration::from_secs(10)).unwrap() {
+        let event = match worker.events.recv_timeout(Duration::from_secs(10)) {
+            Ok(event) => event,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(error) => panic!("출력 worker 연결 종료: {error}"),
+        };
+        match event {
             Event::Export {
                 completed,
                 total,

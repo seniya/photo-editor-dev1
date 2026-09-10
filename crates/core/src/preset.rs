@@ -34,6 +34,8 @@ pub enum Field {
     Angle,
     /// HSL 밴드와 채널(색상/채도/휘도).
     Hsl(usize, usize),
+    /// 렌즈 왜곡/중심/비네팅 여섯 값.
+    Lens(usize),
 }
 
 impl Field {
@@ -57,6 +59,7 @@ impl Field {
         ]
         .into_iter()
         .chain((0..6).flat_map(|band| (0..3).map(move |channel| Self::Hsl(band, channel))))
+        .chain((0..6).map(Self::Lens))
     }
 
     /// 공개 정밀 도구의 표시 이름과 단위다.
@@ -82,6 +85,17 @@ impl Field {
                 ["색상 회전", "채도", "휘도"][c]
             ),
             Self::Hsl(_, _) => "지원하지 않는 HSL 필드".into(),
+            Self::Lens(i) => [
+                "렌즈 왜곡",
+                "렌즈 중심 X",
+                "렌즈 중심 Y",
+                "비네팅 EV",
+                "비네팅 반경",
+                "비네팅 중간점",
+            ]
+            .get(i)
+            .unwrap_or(&"지원하지 않는 렌즈 필드")
+            .to_string(),
         }
     }
 
@@ -103,14 +117,15 @@ impl Field {
             Self::Bottom => spec.adjustments()[5],
             Self::Angle => spec.adjustments()[6],
             Self::Hsl(b, c) => *spec.hsl().get(b)?.get(c)?,
+            Self::Lens(i) => *spec.lens().values().get(i)?,
         })
     }
 }
 
 /// 모든 정밀 입력을 검증한 후 반환한다. 클램프/부분 적용으로 사용자의 값을 바꾸지 않는다.
 pub fn from_values(base: &EditSpec, values: &[f32]) -> Result<EditSpec, &'static str> {
-    if values.len() != 32 || values.iter().any(|v| !v.is_finite()) {
-        return Err("32개 유한 숫자가 필요합니다.");
+    if ![32, 38].contains(&values.len()) || values.iter().any(|v| !v.is_finite()) {
+        return Err("32개 또는 렌즈 포함 38개 유한 숫자가 필요합니다.");
     }
     let mut result = *base;
     result.set_exposure_ev(values[0]);
@@ -124,8 +139,14 @@ pub fn from_values(base: &EditSpec, values: &[f32]) -> Result<EditSpec, &'static
     if !result.set_adjustments(values[7..14].try_into().unwrap()) {
         return Err("WB·자르기·수평 범위를 확인하세요.");
     }
-    for (i, v) in values[14..].as_chunks::<3>().0.iter().enumerate() {
+    for (i, v) in values[14..32].as_chunks::<3>().0.iter().enumerate() {
         result.set_hsl_band(i, v[0], v[1], v[2]);
+    }
+    if values.len() == 38 {
+        result.set_lens(
+            crate::lens::Lens::new(values[32..].try_into().unwrap())
+                .ok_or("렌즈 범위를 확인하세요.")?,
+        );
     }
     if Field::all()
         .zip(values)

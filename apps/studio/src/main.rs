@@ -45,6 +45,9 @@ mod fonts;
 mod grid;
 mod history;
 mod integrity;
+mod lens_editor;
+#[cfg(test)]
+mod lens_tests;
 mod library;
 mod metrics;
 mod precision;
@@ -3344,6 +3347,11 @@ fn ui(
                                 }
                             });
                         ui.separator();
+                        egui::CollapsingHeader::new("수동 렌즈 보정")
+                            .default_open(spec.lens() != Default::default())
+                            .show(ui, |ui| {
+                                changed |= lens_editor::ui(ui, spec);
+                            });
                         ui.collapsing("톤 범위", |ui| {
                             let mut headroom = spec.highlight_headroom();
                             if theme::adjustment(

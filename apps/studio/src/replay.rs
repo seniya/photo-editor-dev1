@@ -48,7 +48,7 @@ pub struct Record {
     engine: String,
     environment: String,
     output: Output,
-    values: [f32; 32],
+    values: Vec<f32>,
     #[serde(deserialize_with = "required_curve")]
     camera_curve: Option<Vec<[u16; 3]>>,
 }
@@ -65,7 +65,7 @@ impl Record {
     pub fn new(spec: &EditSpec, environment: &str, options: &export::Options) -> Self {
         Self {
             format: "studio-reproduction".into(),
-            version: 1,
+            version: 2,
             sha256: String::new(),
             byte_size: 0,
             engine: diagnostics::version(),
@@ -81,11 +81,7 @@ impl Record {
                 quality: options.quality,
                 long_edge: options.long_edge,
             },
-            values: Field::all()
-                .map(|f| f.value(spec).unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap(),
+            values: Field::all().map(|f| f.value(spec).unwrap()).collect(),
             camera_curve: spec.camera_look().map(|c| c.samples().to_vec()),
         }
     }
@@ -93,7 +89,8 @@ impl Record {
     /// 형식/실행본/해시/출력/모든 보정을 검사하며 미지원 데이터는 추정하거나 버리지 않는다.
     pub fn spec(&self) -> Result<EditSpec, String> {
         if self.format != "studio-reproduction"
-            || self.version != 1
+            || ![1, 2].contains(&self.version)
+            || self.values.len() != if self.version == 2 { 38 } else { 32 }
             || self.engine != diagnostics::version()
         {
             return Err(
@@ -656,7 +653,7 @@ mod tests {
         let bad_path = dir.path().join("bad.json");
         for (key, value) in [
             ("engine", serde_json::json!("another")),
-            ("version", serde_json::json!(2)),
+            ("version", serde_json::json!(99)),
             ("format", serde_json::json!("studio-precision")),
             ("sha256", serde_json::json!("xyz")),
             ("extra", serde_json::json!(true)),

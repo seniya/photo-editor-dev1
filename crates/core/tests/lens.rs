@@ -28,6 +28,41 @@ fn parameters_are_atomic_finite_and_exact() {
     assert!(Lens::new([0.5, 0.75, 0.75, 3.0, 2.0, 0.9]).is_some());
 }
 
+/// 공개 정밀 값/XMP가 여섯 값을 정확히 보존하며 기본·명시 복사의 렌즈 범위를 구분한다.
+#[test]
+fn lens_edit_xmp_precision_and_copy_are_exact() {
+    use photo_core::{
+        copy_edits::CopyGroups,
+        edit::EditSpec,
+        preset::{BUILT_INS, Field, from_values},
+        xmp,
+    };
+    let mut spec = EditSpec::neutral();
+    spec.set_lens(Lens::new([-0.123_456_79, 0.3, 0.7, 1.234_567_9, 1.25, 0.6]).unwrap());
+    assert!(!spec.is_neutral());
+    let values: Vec<_> = Field::all().map(|f| f.value(&spec).unwrap()).collect();
+    assert_eq!(values.len(), 38);
+    assert_eq!(from_values(&EditSpec::neutral(), &values).unwrap(), spec);
+    let xml = xmp::to_xmp(&spec);
+    assert_eq!(xmp::from_xmp(&xml).unwrap(), spec);
+    assert!(xmp::from_xmp(&xml.replace("-0.12345679", "NaN")).is_err());
+    let neutral = EditSpec::neutral();
+    assert_eq!(CopyGroups::default().apply(&spec, &neutral), neutral);
+    assert_eq!(
+        CopyGroups {
+            lens: true,
+            ..Default::default()
+        }
+        .apply(&spec, &neutral),
+        spec
+    );
+    for preset in BUILT_INS {
+        for strength in [0, 50, 100] {
+            assert_eq!(preset.apply(&spec, strength).unwrap().lens(), spec.lens());
+        }
+    }
+}
+
 /// 중심/반경만 바꿔도 강도 0은 좌표와 승수의 정확한 항등이다.
 #[test]
 fn identity_is_exact_at_all_sizes() {

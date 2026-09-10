@@ -18,6 +18,7 @@ pub enum Group {
     Hsl,
     Crop,
     Curve,
+    Lens,
 }
 impl Group {
     /// 보기 그룹은 32개 값의 일부를 숨길 뿐 전체 원자 반영의 범위를 바꾸지 않는다.
@@ -28,7 +29,8 @@ impl Group {
             Self::Tone => index < 7,
             Self::Wb => (7..9).contains(&index),
             Self::Crop => (9..14).contains(&index),
-            Self::Hsl => index >= 14,
+            Self::Hsl => (14..32).contains(&index),
+            Self::Lens => (32..38).contains(&index),
         }
     }
 }
@@ -42,7 +44,7 @@ struct Packet {
     photo_id: String,
     #[serde(deserialize_with = "required_curve")]
     camera_curve: Option<Vec<[u16; 3]>>,
-    values: [f32; 32],
+    values: Vec<f32>,
 }
 
 /// 곡선 필드 누락을 null(해제)로 오인하지 않고 명시적 필드를 요구한다.
@@ -121,15 +123,11 @@ impl Precision {
         let spec = self.result()?;
         serde_json::to_string_pretty(&Packet {
             format: "studio-precision".into(),
-            version: 2,
+            version: 3,
             engine: diagnostics::version(),
             photo_id: self.id.as_str().into(),
             camera_curve: spec.camera_look().map(|c| c.samples().to_vec()),
-            values: Field::all()
-                .map(|f| f.value(&spec).unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap(),
+            values: Field::all().map(|f| f.value(&spec).unwrap()).collect(),
         })
         .map_err(|e| e.to_string())
     }
@@ -139,11 +137,12 @@ impl Precision {
         if self.paste.len() > MAX_BYTES {
             return Err("숫자 묶음이 16KiB를 넘습니다.".into());
         }
-        let packet: Packet = serde_json::from_str(&self.paste)
+        let mut packet: Packet = serde_json::from_str(&self.paste)
             .map_err(|_| "‘입력값 복사’로 만든 숫자 묶음을 붙여넣으세요.".to_string())?;
         if packet.format != "studio-precision"
-            || ![1, 2].contains(&packet.version)
+            || ![1, 2, 3].contains(&packet.version)
             || packet.engine != diagnostics::version()
+            || packet.values.len() != if packet.version == 3 { 38 } else { 32 }
         {
             return Err("형식 또는 앱 버전이 다릅니다. 현재 실행본에서 다시 복사하세요.".into());
         }
@@ -171,6 +170,9 @@ impl Precision {
                 )
             }
         };
+        if packet.version < 3 {
+            packet.values.extend(photo_core::lens::NEUTRAL);
+        }
         preset::from_values(&self.base, &packet.values)?;
         self.curve = crate::curve_editor::CurveEditor::new(curve);
         self.values = packet.values.iter().map(f32::to_string).collect();
@@ -248,10 +250,10 @@ impl Precision {
                         if let Some(note) = &self.replay_note {ui.collapsing("원본 확인 완료 · 출력 조건 확인", |ui| {ui.label(note);});}
                         ui.label("보기와 관계없이 모든 입력값을 함께 반영합니다.");
                         ui.horizontal_wrapped(|ui| {
-                            for (group,label) in [(Group::All,"전체"),(Group::Tone,"노출·톤"),(Group::Wb,"WB"),(Group::Hsl,"HSL"),(Group::Crop,"구도"),(Group::Curve,"카메라 곡선")] {ui.selectable_value(&mut self.group,group,label);}
+                            for (group,label) in [(Group::All,"전체"),(Group::Tone,"노출·톤"),(Group::Wb,"WB"),(Group::Hsl,"HSL"),(Group::Crop,"구도"),(Group::Lens,"렌즈"),(Group::Curve,"카메라 곡선")] {ui.selectable_value(&mut self.group,group,label);}
                         });
                         ui.checkbox(&mut self.changes_only,"변경 값만");
-                        let count=(0..32).filter(|i|self.changed(*i)).count();ui.label(format!("변경 {count}개 · 기준 → 입력값"));
+                        let count=(0..38).filter(|i|self.changed(*i)).count();ui.label(format!("변경 {count}개 · 기준 → 입력값"));
                         let curve_changed = self.curve.result().map(|c|c != self.base.camera_look()).unwrap_or(true);
                         if curve_changed { ui.colored_label(theme::ACCENT,"카메라 곡선 변경 포함 · ‘카메라 곡선’에서 점과 해제를 확인하세요."); }
                         ui.separator();
@@ -270,7 +272,7 @@ impl Precision {
                             }
                         });
                         }
-                        if self.group != Group::Curve && !(0..32).any(|i|self.group.contains(i) && (!self.changes_only || self.changed(i))) {ui.weak("이 보기에는 표시할 값이 없습니다. 그룹이나 ‘변경 값만’을 확인하세요.");}
+                        if self.group != Group::Curve && !(0..38).any(|i|self.group.contains(i) && (!self.changes_only || self.changed(i))) {ui.weak("이 보기에는 표시할 값이 없습니다. 그룹이나 ‘변경 값만’을 확인하세요.");}
                         if self.group == Group::All || self.group == Group::Curve {
                             self.curve.ui(ui, self.base.camera_look(), self.changes_only);
                         }
@@ -360,7 +362,7 @@ mod tests {
         for (key, value) in [
             ("photo_id", serde_json::json!("another")),
             ("engine", serde_json::json!("another engine")),
-            ("version", serde_json::json!(3)),
+            ("version", serde_json::json!(99)),
             ("extra", serde_json::json!(true)),
             ("camera_curve", serde_json::json!([[0, 0, 0]])),
         ] {
@@ -388,13 +390,13 @@ mod tests {
         assert!(target.changed(0));
     }
 
-    /// 그룹 합집합은 32개이며 숨겨진 잘못된 값도 반영/복사에서 거부한다.
+    /// 그룹 합집합은 38개이며 숨겨진 잘못된 값도 반영/복사에서 거부한다.
     #[test]
     fn groups_and_difference_filter_never_drop_hidden_values() {
         let (_dir, mut target) = fixture();
-        for i in 0..32 {
+        for i in 0..38 {
             assert_eq!(
-                [Group::Tone, Group::Wb, Group::Hsl, Group::Crop]
+                [Group::Tone, Group::Wb, Group::Hsl, Group::Crop, Group::Lens]
                     .iter()
                     .filter(|g| g.contains(i))
                     .count(),
@@ -620,6 +622,7 @@ mod curve_tests {
         let good: serde_json::Value = serde_json::from_str(&target.paste).unwrap();
         let mut legacy = good.clone();
         legacy["version"] = serde_json::json!(1);
+        legacy["values"].as_array_mut().unwrap().truncate(32);
         target.paste = legacy.to_string();
         assert!(target.review().is_err());
         let mut based = Precision::new(photo.id.clone(), expected);
