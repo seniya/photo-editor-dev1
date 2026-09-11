@@ -8,8 +8,9 @@ const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const X: &str = "adobe:ns:meta/";
-const EDIT_NAMES: [&str; 16] = [
+const EDIT_NAMES: [&str; 17] = [
     "LensV1",
+    "DenoiseV1",
     "CameraLookV1",
     "AdjustmentsV1",
     "ExposureEv",
@@ -193,6 +194,8 @@ fn read_state(parsed: &Parsed<'_>) -> Result<State, String> {
             let components: Vec<_> = value.split_whitespace().collect();
             let expected = if key == "pdev:CameraLookV1" {
                 99
+            } else if key == "pdev:DenoiseV1" {
+                3
             } else if key == "pdev:LensV1" {
                 6
             } else if key == "pdev:AdjustmentsV1" {
@@ -417,6 +420,7 @@ mod tests {
         let input = input.replace("</r:RDF>", &format!("{other}</r:RDF>"));
         let mut spec = EditSpec::neutral();
         spec.set_exposure_ev(1.75);
+        spec.set_denoise(photo_core::denoise::Denoise::new([0.3, 0.8, 0.6]).unwrap());
         let selection = Selection {
             rating: 4,
             flag: 1,

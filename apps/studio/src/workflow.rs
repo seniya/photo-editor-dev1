@@ -51,6 +51,7 @@ pub fn bar(
                     ui.checkbox(&mut groups.hsl, "HSL");
                     ui.checkbox(&mut groups.crop, "자르기·수평");
                     ui.checkbox(&mut groups.lens, "수동 렌즈");
+                    ui.checkbox(&mut groups.denoise, "노이즈 감소");
                 });
                 if ui
                     .add_enabled(
@@ -60,7 +61,8 @@ pub fn bar(
                                 || groups.tone
                                 || groups.hsl
                                 || groups.crop
-                                || groups.lens),
+                                || groups.lens
+                                || groups.denoise),
                         egui::Button::new("선택에 적용"),
                     )
                     .clicked()

@@ -14,6 +14,8 @@ pub struct CopyGroups {
     pub crop: bool,
     /// 사진/렌즈별 수동 보정. 기본 제외하며 명시적으로 복사한다.
     pub lens: bool,
+    /// 수동 노이즈 감소. 기본 제외.
+    pub denoise: bool,
 }
 
 impl Default for CopyGroups {
@@ -25,6 +27,7 @@ impl Default for CopyGroups {
             hsl: true,
             crop: false,
             lens: false,
+            denoise: false,
         }
     }
 }
@@ -33,6 +36,9 @@ impl CopyGroups {
     /// 선택한 그룹만 대상 명세에 적용하고 그 밖의 값은 보존한다.
     pub fn apply(self, source: &EditSpec, target: &EditSpec) -> EditSpec {
         let mut result = *target;
+        if self.denoise {
+            result.set_denoise(source.denoise());
+        }
         if self.lens {
             result.set_lens(source.lens());
         }

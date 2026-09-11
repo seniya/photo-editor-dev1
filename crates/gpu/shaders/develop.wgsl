@@ -27,6 +27,7 @@ const SAMPLE_RADIUS: i32 = 2;
 
 struct Params {
     active_area: vec4<u32>,
+    denoise: vec4<f32>,
     lens_geometry: vec4<f32>,
     lens_vignette: vec4<f32>,
     // 센서 전체 크기 (마진 포함). 표본 범위 판정의 기준이다.
@@ -1303,6 +1304,30 @@ fn lens_linear_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> {
     return srgb_linear;
 }
 
+/// 원본 픽셀 반경 1의 밝기 유도 필터. 강도 0은 기존 산술을 그대로 반환한다.
+fn denoise_sample(row: u32, col: u32) -> vec3<f32> {
+    let center = lens_linear_sample(row, col);
+    if params.denoise.x == 0.0 && params.denoise.y == 0.0 { return center; }
+    let y = dot(center, LUMA_709);
+    let sigma = 0.005 + 0.195 * (1.0 - params.denoise.z);
+    var total = vec3<f32>(0.0);
+    var weights = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let pos = clamp(vec2<i32>(i32(col)+dx, i32(row)+dy), vec2<i32>(params.active_area.xy), vec2<i32>(params.active_area.xy + params.active_area.zw - vec2<u32>(1u)));
+            let sample = lens_linear_sample(u32(pos.y), u32(pos.x));
+            let delta = dot(sample, LUMA_709) - y;
+            let spatial = select(0.5, 1.0, dx == 0) * select(0.5, 1.0, dy == 0);
+            let w = spatial / (1.0 + delta*delta/(sigma*sigma));
+            total += sample*w;
+            weights += w;
+        }
+    }
+    let average = total/weights;
+    let ay = dot(average, LUMA_709);
+    return center + vec3<f32>(params.denoise.x*(ay-y)) + params.denoise.y*((average-vec3<f32>(ay))-(center-vec3<f32>(y)));
+}
+
 /// 전체 활성 영역과 센서 방향 중심으로 픽셀 등방성 반경을 계산한다.
 fn lens_radius_squared(uv: vec2<f32>) -> f32 {
     let dims = vec2<f32>(params.active_area.zw);
@@ -1327,7 +1352,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var srgb_linear: vec3<f32>;
     if params.lens_geometry.w == 0.0 {
-        srgb_linear = lens_linear_sample(sensor_row, sensor_col);
+        srgb_linear = denoise_sample(sensor_row, sensor_col);
     } else {
         let dims = vec2<f32>(params.active_area.zw);
         let output_size = max(params.active_area.zw / params.scale, vec2<u32>(1u));
@@ -1347,10 +1372,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let high = min(low + vec2<u32>(1u), params.active_area.zw - vec2<u32>(1u));
         let f = fract(pixel);
         let origin = params.active_area.xy;
-        let a = lens_linear_sample(origin.y + low.y, origin.x + low.x);
-        let b = lens_linear_sample(origin.y + low.y, origin.x + high.x);
-        let c = lens_linear_sample(origin.y + high.y, origin.x + low.x);
-        let d = lens_linear_sample(origin.y + high.y, origin.x + high.x);
+        let a = denoise_sample(origin.y + low.y, origin.x + low.x);
+        let b = denoise_sample(origin.y + low.y, origin.x + high.x);
+        let c = denoise_sample(origin.y + high.y, origin.x + low.x);
+        let d = denoise_sample(origin.y + high.y, origin.x + high.x);
         srgb_linear = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
     }
 

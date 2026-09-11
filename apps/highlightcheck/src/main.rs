@@ -194,6 +194,7 @@ fn run() -> Result<(), String> {
                 &f,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev,

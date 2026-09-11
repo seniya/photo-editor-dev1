@@ -37,6 +37,9 @@ mod batch_tests;
 mod batch_xmp;
 mod catalog_bundle;
 mod curve_editor;
+mod denoise_editor;
+#[cfg(test)]
+mod denoise_tests;
 mod diagnostics;
 mod export;
 #[cfg(all(test, feature = "libraw"))]
@@ -3350,6 +3353,11 @@ fn ui(
                                 }
                             });
                         ui.separator();
+                        egui::CollapsingHeader::new("수동 노이즈 감소")
+                            .default_open(!spec.denoise().is_identity())
+                            .show(ui, |ui| {
+                                changed |= denoise_editor::ui(ui, spec);
+                            });
                         egui::CollapsingHeader::new("수동 렌즈 보정")
                             .default_open(spec.lens() != Default::default())
                             .show(ui, |ui| {

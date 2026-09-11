@@ -33,6 +33,7 @@ fn v3_backup_adjustments_sync_and_restore() {
     );
     let mut spec = EditSpec::neutral();
     spec.set_adjustments([0.5, -0.5, 0.1, 0.2, 0.9, 0.8, -3.5]);
+    spec.set_denoise(photo_core::denoise::Denoise::new([0.12345679, 0.8, 0.6]).unwrap());
     spec.set_lens(photo_core::lens::Lens::new([0.234_567_9, 0.3, 0.7, 1.25, 0.75, 0.6]).unwrap());
     let saved = catalog
         .save(&photo.id, photo.revision, &spec, &Selection::default())

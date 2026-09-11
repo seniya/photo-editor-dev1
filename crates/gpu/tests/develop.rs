@@ -245,6 +245,7 @@ fn exposure_doubles_linear_value() {
             &f,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -267,6 +268,7 @@ fn exposure_doubles_linear_value() {
             &f,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 1.0,
@@ -517,6 +519,7 @@ fn scale_produces_decimated_output() {
             &f,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -581,6 +584,7 @@ fn reused_targets_reflect_parameter_changes() {
 
     let params = DevelopParams {
         lens: Default::default(),
+        denoise: Default::default(),
         wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,
@@ -612,6 +616,7 @@ fn reused_targets_reflect_parameter_changes() {
             &f.metadata,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 exposure_ev: 1.0,
                 contrast: 1.0,
                 shadows: 0.0,
@@ -661,6 +666,7 @@ fn batched_tiles_match_individual_rendering() {
     ];
     let params = DevelopParams {
         lens: Default::default(),
+        denoise: Default::default(),
         wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.3,
@@ -732,6 +738,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
             &f,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -756,6 +763,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
                 &f,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: 0.0,
@@ -815,6 +823,7 @@ fn contrast_preserves_neutrality() {
                     &f,
                     DevelopParams {
                         lens: Default::default(),
+                        denoise: Default::default(),
                         wb_adjust: [1.0; 4],
                         camera_look: None,
                         exposure_ev: 0.0,
@@ -878,6 +887,7 @@ fn contrast_preserves_tonal_order() {
                     &f,
                     DevelopParams {
                         lens: Default::default(),
+                        denoise: Default::default(),
                         wb_adjust: [1.0; 4],
                         camera_look: None,
                         exposure_ev: 0.0,
@@ -939,6 +949,7 @@ fn white_stays_white_across_contrast() {
                 &f,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: 0.0,
@@ -1004,6 +1015,7 @@ fn highlight_desaturates_instead_of_shifting_hue() {
                 &f,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: ev,
@@ -1076,6 +1088,7 @@ fn directional_demosaic_reconstructs_one_dimensional_pattern() {
             &f,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -1160,6 +1173,7 @@ fn chroma_does_not_bleed_across_color_edge() {
             &f,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -1244,6 +1258,7 @@ fn separated_channels_pass_through_without_demosaic() {
             &f,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -1317,6 +1332,7 @@ fn region_adjustments_never_invert_tonal_order() {
                         &f,
                         DevelopParams {
                             lens: Default::default(),
+                            denoise: Default::default(),
                             wb_adjust: [1.0; 4],
                             camera_look: None,
                             exposure_ev: 0.0,
@@ -1380,6 +1396,7 @@ fn region_adjustments_preserve_black_and_white() {
                         &f,
                         DevelopParams {
                             lens: Default::default(),
+                            denoise: Default::default(),
                             wb_adjust: [1.0; 4],
                             camera_look: None,
                             exposure_ev: 0.0,
@@ -1441,6 +1458,7 @@ fn region_adjustments_preserve_neutrality() {
                     &f,
                     DevelopParams {
                         lens: Default::default(),
+                        denoise: Default::default(),
                         wb_adjust: [1.0; 4],
                         camera_look: None,
                         exposure_ev: 0.0,
@@ -1501,6 +1519,7 @@ fn shadow_lift_affects_dark_tones_more() {
                 &f,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: 0.0,
@@ -1596,6 +1615,7 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
             &f,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -1698,6 +1718,7 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
             &frame,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -1893,6 +1914,7 @@ fn xtrans_reconstructs_one_dimensional_pattern() {
             &frame,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -1955,6 +1977,7 @@ fn xtrans_uniform_sensor_stays_neutral() {
             &frame,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -2022,6 +2045,7 @@ fn xtrans_nyquist_pattern_collapses_toward_neutral() {
             &frame,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -2106,6 +2130,7 @@ fn neutral_headroom_changes_nothing() {
     };
     let base = DevelopParams {
         lens: Default::default(),
+        denoise: Default::default(),
         wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,
@@ -2128,6 +2153,7 @@ fn neutral_headroom_changes_nothing() {
                 &frame,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     highlight_headroom: headroom,
                     ..base
                 },
@@ -2170,6 +2196,7 @@ fn headroom_preserves_channel_ratios() {
     };
     let params = |headroom: f32| DevelopParams {
         lens: Default::default(),
+        denoise: Default::default(),
         wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,
@@ -2254,6 +2281,7 @@ fn headroom_never_inverts_tonal_order() {
                 &frame,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: 0.0,
@@ -2352,6 +2380,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
             &frame,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 wb_adjust: [1.0; 4],
                 camera_look: None,
                 exposure_ev: 0.0,
@@ -2386,6 +2415,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                 &frame,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     wb_adjust: [1.0; 4],
                     camera_look: None,
                     exposure_ev: 0.0,
@@ -2448,6 +2478,7 @@ fn neutral_hsl_changes_nothing() {
     };
     let base = DevelopParams {
         lens: Default::default(),
+        denoise: Default::default(),
         hsl: [[0.0; 3]; 6],
         ..DevelopParams::default()
     };
@@ -2456,6 +2487,7 @@ fn neutral_hsl_changes_nothing() {
     // NaN이 섞여 들어와도 0으로 취급되어 결과가 같아야 한다.
     let with_nan = DevelopParams {
         lens: Default::default(),
+        denoise: Default::default(),
         hsl: [[f32::NAN, 0.0, 0.0]; 6],
         ..base
     };
@@ -2514,6 +2546,7 @@ fn hsl_saturation_scales_chroma_and_keeps_luminance() {
                 &f,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     hsl: [[0.0, sat, 0.0]; 6],
                     ..DevelopParams::default()
                 },
@@ -2559,6 +2592,7 @@ fn hsl_saturation_minus_one_makes_neutral() {
             &f,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 hsl: [[0.0, -1.0, 0.0]; 6],
                 ..DevelopParams::default()
             },
@@ -2616,6 +2650,7 @@ fn hsl_leaves_achromatic_pixels_alone() {
             &f,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 hsl: [[0.25, 1.0, 0.0]; 6],
                 ..DevelopParams::default()
             },
@@ -2671,6 +2706,7 @@ fn hsl_uniform_bands_apply_evenly_across_hues() {
                 &f,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     hsl,
                     ..DevelopParams::default()
                 },
@@ -2755,6 +2791,7 @@ fn neutral_levels_change_nothing() {
             &frame,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 black_point: 0.0,
                 white_point: 1.0,
                 ..DevelopParams::default()
@@ -2791,6 +2828,7 @@ fn black_point_clips_to_black() {
             &frame,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 // 선형 0.25 아래는 검정으로.
                 black_point: 0.25,
                 ..DevelopParams::default()
@@ -2837,6 +2875,7 @@ fn white_point_lifts_to_white() {
             &frame,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 white_point: 0.5,
                 ..DevelopParams::default()
             },
@@ -2880,6 +2919,7 @@ fn levels_never_invert_tonal_order() {
                 &frame,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     black_point: black,
                     white_point: white_pt,
                     ..DevelopParams::default()
@@ -2952,6 +2992,7 @@ fn levels_preserve_channel_ratios() {
             &f,
             DevelopParams {
                 lens: Default::default(),
+                denoise: Default::default(),
                 black_point: 0.05,
                 white_point: 0.7,
                 ..DevelopParams::default()
@@ -3070,6 +3111,7 @@ fn camera_look_gpu_matches_cpu_and_restores_neutral() {
         .unwrap();
     let params = DevelopParams {
         lens: Default::default(),
+        denoise: Default::default(),
         camera_look: Some(look),
         ..DevelopParams::default()
     };
@@ -3097,6 +3139,7 @@ fn camera_look_gpu_matches_cpu_and_restores_neutral() {
                 &frame,
                 DevelopParams {
                     lens: Default::default(),
+                    denoise: Default::default(),
                     camera_look: restored.camera_look(),
                     ..DevelopParams::default()
                 },
@@ -3226,3 +3269,6 @@ fn linear_float_precision_and_existing_output() {
         }
     }
 }
+
+#[path = "develop/denoise.rs"]
+mod denoise_tests;

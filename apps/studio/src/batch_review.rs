@@ -104,6 +104,7 @@ fn groups_label(groups: CopyGroups) -> String {
         (groups.hsl, "HSL"),
         (groups.crop, "자르기·수평"),
         (groups.lens, "수동 렌즈"),
+        (groups.denoise, "노이즈 감소"),
     ]
     .into_iter()
     .filter_map(|(selected, label)| selected.then_some(label))
@@ -333,7 +334,7 @@ fn photo_label(ui: &mut egui::Ui, photo: &Photo, status: &str) {
 
 /// 실제 값이 달라지는 그룹만 요약하고 0%/항등은 변경 없음으로 표시한다.
 fn changed_groups(save: &Save) -> String {
-    let mut groups = [false; 5];
+    let mut groups = [false; 6];
     for (index, field) in Field::all().enumerate() {
         if field.value(&save.photo.spec) != field.value(&save.spec) {
             match index {
@@ -342,13 +343,21 @@ fn changed_groups(save: &Save) -> String {
                 9..=13 => groups[2] = true,
                 14..=31 => groups[3] = true,
                 32..=37 => groups[4] = true,
+                38..=40 => groups[5] = true,
                 _ => {}
             }
         }
     }
     let labels: Vec<_> = groups
         .iter()
-        .zip(["노출·톤", "WB", "자르기·수평", "HSL", "수동 렌즈"])
+        .zip([
+            "노출·톤",
+            "WB",
+            "자르기·수평",
+            "HSL",
+            "수동 렌즈",
+            "노이즈 감소",
+        ])
         .filter_map(|(on, label)| on.then_some(label))
         .collect();
     if labels.is_empty() {
@@ -439,7 +448,8 @@ impl App {
             || self.copy_groups.tone
             || self.copy_groups.hsl
             || self.copy_groups.crop
-            || self.copy_groups.lens)
+            || self.copy_groups.lens
+            || self.copy_groups.denoise)
         {
             self.info("적용할 보정 그룹을 하나 이상 선택하세요.".into());
             return;
@@ -821,6 +831,7 @@ mod tests {
         source.set_wb(0.6, -0.3);
         source.set_exposure_ev(1.25);
         source.set_hsl_band(0, -0.2, -0.4, 0.1);
+        source.set_denoise(photo_core::denoise::Denoise::new([0.7, 0.8, 0.6]).unwrap());
         source.set_lens(photo_core::lens::Lens::new([0.2, 0.4, 0.6, 1.0, 1.0, 0.5]).unwrap());
         assert!(source.set_adjustments([0.6, -0.3, 0.1, 0.2, 0.8, 0.9, 4.5]));
         let mut source_curve = crate::curve_editor::CurveEditor::new(None);
@@ -835,6 +846,7 @@ mod tests {
             hsl: false,
             crop: true,
             lens: true,
+            denoise: true,
         };
 
         app.handle(Action::PasteBatch);
@@ -844,7 +856,7 @@ mod tests {
         assert!(matches!(prepared.source, Source::Clipboard { .. }));
         assert_eq!(
             changed_groups(&prepared.saves[0]),
-            "변경: 노출·톤 · WB · 자르기·수평 · 수동 렌즈"
+            "변경: 노출·톤 · WB · 자르기·수평 · 수동 렌즈 · 노이즈 감소"
         );
         let expected = app.copy_groups.apply(&source, &base);
         assert_eq!(prepared.saves[0].spec, expected);

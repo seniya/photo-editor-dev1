@@ -46,7 +46,8 @@ pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 ///
 /// 3이 아니라 4로 둔 이유는 여유를 한 칸 두는 비용이 거의 없기 때문이다 — 45MP
 /// 프리뷰에서 업로드가 0.1% 늘어난다.
-const HALO: u32 = 4;
+// 노이즈 필터의 원본 반경 1 + 기존 CFA 여유 4.
+const HALO: u32 = 5;
 
 /// 사용자가 조정하는 현상 파라미터.
 ///
@@ -56,6 +57,8 @@ const HALO: u32 = 4;
 pub struct DevelopParams {
     /// 전체 방향 적용 사진의 수동 렌즈 보정.
     pub lens: photo_core::lens::Lens,
+    /// 원본 공간의 밝기/색 노이즈 감소.
+    pub denoise: photo_core::denoise::Denoise,
     /// 유효 촬영 WB 뒤에 한 번 적용할 사용자 채널 승수.
     pub wb_adjust: [f32; 4],
     /// 선택적 카메라 프리뷰 근사 곡선. 사용자 노출·톤 앞에 적용한다.
@@ -125,6 +128,7 @@ impl Default for DevelopParams {
     fn default() -> Self {
         Self {
             lens: Default::default(),
+            denoise: Default::default(),
             camera_look: None,
             wb_adjust: [1.0; 4],
             exposure_ev: 0.0,
@@ -145,6 +149,7 @@ impl DevelopParams {
     pub fn from_edit(spec: &photo_core::edit::EditSpec, scale: u32) -> Self {
         Self {
             lens: spec.lens(),
+            denoise: spec.denoise(),
             wb_adjust: spec.wb_gains(),
             camera_look: spec.camera_look(),
             exposure_ev: spec.exposure_ev(),
@@ -263,6 +268,7 @@ impl Tile {
 #[derive(Debug, Clone, Copy)]
 struct ShaderParams {
     active_area: [u32; 4],
+    denoise: [f32; 4],
     lens_geometry: [f32; 4],
     lens_vignette: [f32; 4],
     sensor_size: [u32; 2],
@@ -637,6 +643,10 @@ fn build_shader_params(
             meta.active_area.width,
             meta.active_area.height,
         ],
+        denoise: {
+            let [l, c, d] = params.denoise.values();
+            [l, c, d, 0.0]
+        },
         lens_geometry: {
             let [k, cx, cy, ..] = sensor_lens(meta, params.lens).values();
             [k, cx, cy, if params.lens.is_identity() { 0.0 } else { 1.0 }]
@@ -1569,9 +1579,10 @@ mod tests {
         let size = size_of::<ShaderParams>();
         assert_eq!(size % 16, 0, "유니폼 구조체는 16바이트 배수여야 한다");
         // 스칼라·벡터 208바이트, HSL 96바이트, 카메라 곡선(vec4 × 33) 528바이트다.
+        // 렌즈 32바이트·활성 영역 16바이트·노이즈 16바이트를 더한다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 880,
+            size, 896,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

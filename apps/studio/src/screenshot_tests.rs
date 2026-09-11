@@ -147,6 +147,9 @@ fn capture_workspaces() {
     if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name.starts_with("lens")) {
         spec.set_lens(photo_core::lens::Lens::new([0.2, 0.4, 0.6, 1.0, 1.0, 0.5]).unwrap());
     }
+    if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name.starts_with("denoise")) {
+        spec.set_denoise(photo_core::denoise::Denoise::new([0.65, 0.8, 0.4]).unwrap());
+    }
     let pixels = render::preview(&gpu, &pipeline, &frame, &spec, 1600).unwrap();
     photo.histogram = Some((
         spec,
@@ -188,6 +191,8 @@ fn capture_workspaces() {
             "develop",
             "lens",
             "lens-precision",
+            "denoise",
+            "denoise-precision",
             "export",
             "export-tiff",
             "presets",
@@ -293,6 +298,7 @@ fn capture_workspaces() {
                         name: "IMG_000.DNG".into(),
                         groups: [true, true, true, false],
                         lens: false,
+                        denoise: false,
                     },
                     items: vec![
                         crate::batch_history::Item {
@@ -633,6 +639,7 @@ fn capture_workspaces() {
                 || workspace == "curve"
                 || workspace.starts_with("replay")
                 || workspace == "lens-precision"
+                || workspace == "denoise-precision"
             {
                 preset_state.precision(photos[0].id.clone(), spec);
                 let edit = preset_state.precision.as_mut().unwrap();
@@ -640,6 +647,10 @@ fn capture_workspaces() {
                     .map(|f| f.value(&candidate).unwrap().to_string())
                     .collect();
                 edit.changes_only = true;
+                if workspace == "denoise-precision" {
+                    edit.group = crate::precision::Group::Denoise;
+                    edit.changes_only = false;
+                }
                 if workspace == "lens-precision" {
                     edit.group = crate::precision::Group::Lens;
                     edit.changes_only = false;
@@ -771,15 +782,24 @@ fn capture_workspaces() {
             let lens_scroll = std::env::var("PHOTO_UI_CAPTURE_SCROLL")
                 .ok()
                 .and_then(|value| value.parse::<f32>().ok())
-                .unwrap_or(if workspace == "lens" { 650.0 } else { 0.0 });
+                .unwrap_or(if workspace == "denoise" {
+                    550.0
+                } else if workspace == "lens" {
+                    650.0
+                } else {
+                    0.0
+                });
             for pass in 0..6 {
                 let output = egui_ctx.run(
                     egui::RawInput {
                         time: Some(pass as f64 * 0.25),
-                        events: if pass == 2 && workspace.starts_with("lens") && lens_scroll > 0.0 {
+                        events: if pass == 2
+                            && (workspace.starts_with("lens") || workspace.starts_with("denoise"))
+                            && lens_scroll > 0.0
+                        {
                             vec![
                                 egui::Event::PointerMoved(egui::pos2(
-                                    if workspace == "lens-precision" {
+                                    if workspace.ends_with("-precision") {
                                         width as f32 / 2.0
                                     } else {
                                         width as f32 - 140.0

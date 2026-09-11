@@ -19,6 +19,7 @@ pub enum Group {
     Crop,
     Curve,
     Lens,
+    Denoise,
 }
 impl Group {
     /// 보기 그룹은 32개 값의 일부를 숨길 뿐 전체 원자 반영의 범위를 바꾸지 않는다.
@@ -31,6 +32,7 @@ impl Group {
             Self::Crop => (9..14).contains(&index),
             Self::Hsl => (14..32).contains(&index),
             Self::Lens => (32..38).contains(&index),
+            Self::Denoise => (38..41).contains(&index),
         }
     }
 }
@@ -123,7 +125,7 @@ impl Precision {
         let spec = self.result()?;
         serde_json::to_string_pretty(&Packet {
             format: "studio-precision".into(),
-            version: 3,
+            version: 4,
             engine: diagnostics::version(),
             photo_id: self.id.as_str().into(),
             camera_curve: spec.camera_look().map(|c| c.samples().to_vec()),
@@ -140,9 +142,16 @@ impl Precision {
         let mut packet: Packet = serde_json::from_str(&self.paste)
             .map_err(|_| "‘입력값 복사’로 만든 숫자 묶음을 붙여넣으세요.".to_string())?;
         if packet.format != "studio-precision"
-            || ![1, 2, 3].contains(&packet.version)
+            || ![1, 2, 3, 4].contains(&packet.version)
             || packet.engine != diagnostics::version()
-            || packet.values.len() != if packet.version == 3 { 38 } else { 32 }
+            || packet.values.len()
+                != if packet.version == 4 {
+                    41
+                } else if packet.version == 3 {
+                    38
+                } else {
+                    32
+                }
         {
             return Err("형식 또는 앱 버전이 다릅니다. 현재 실행본에서 다시 복사하세요.".into());
         }
@@ -172,6 +181,9 @@ impl Precision {
         };
         if packet.version < 3 {
             packet.values.extend(photo_core::lens::NEUTRAL);
+        }
+        if packet.version < 4 {
+            packet.values.extend(photo_core::denoise::NEUTRAL);
         }
         preset::from_values(&self.base, &packet.values)?;
         self.curve = crate::curve_editor::CurveEditor::new(curve);
@@ -208,6 +220,12 @@ impl Precision {
         }
         ui.collapsing("숫자 묶음 붙여넣기", |ui| {
             ui.label("복사한 묶음을 Ctrl+V로 붙여넣으세요. 검토 뒤 반영해야 사진이 바뀝니다.");
+            if ui.button("입력 검토").clicked()
+                && let Err(e) = self.review()
+            {
+                self.error = Some(e);
+                self.message = None;
+            }
             egui::ScrollArea::vertical()
                 .id_salt("precision-paste-scroll")
                 .max_height(96.0)
@@ -220,12 +238,6 @@ impl Precision {
                             .char_limit(MAX_BYTES),
                     );
                 });
-            if ui.button("입력 검토").clicked()
-                && let Err(e) = self.review()
-            {
-                self.error = Some(e);
-                self.message = None;
-            }
         });
     }
 
@@ -250,10 +262,10 @@ impl Precision {
                         if let Some(note) = &self.replay_note {ui.collapsing("원본 확인 완료 · 출력 조건 확인", |ui| {ui.label(note);});}
                         ui.label("보기와 관계없이 모든 입력값을 함께 반영합니다.");
                         ui.horizontal_wrapped(|ui| {
-                            for (group,label) in [(Group::All,"전체"),(Group::Tone,"노출·톤"),(Group::Wb,"WB"),(Group::Hsl,"HSL"),(Group::Crop,"구도"),(Group::Lens,"렌즈"),(Group::Curve,"카메라 곡선")] {ui.selectable_value(&mut self.group,group,label);}
+                            for (group,label) in [(Group::All,"전체"),(Group::Tone,"노출·톤"),(Group::Wb,"WB"),(Group::Hsl,"HSL"),(Group::Crop,"구도"),(Group::Lens,"렌즈"),(Group::Denoise,"노이즈"),(Group::Curve,"카메라 곡선")] {ui.selectable_value(&mut self.group,group,label);}
                         });
                         ui.checkbox(&mut self.changes_only,"변경 값만");
-                        let count=(0..38).filter(|i|self.changed(*i)).count();ui.label(format!("변경 {count}개 · 기준 → 입력값"));
+                        let count=(0..41).filter(|i|self.changed(*i)).count();ui.label(format!("변경 {count}개 · 기준 → 입력값"));
                         let curve_changed = self.curve.result().map(|c|c != self.base.camera_look()).unwrap_or(true);
                         if curve_changed { ui.colored_label(theme::ACCENT,"카메라 곡선 변경 포함 · ‘카메라 곡선’에서 점과 해제를 확인하세요."); }
                         ui.separator();
@@ -272,7 +284,7 @@ impl Precision {
                             }
                         });
                         }
-                        if self.group != Group::Curve && !(0..38).any(|i|self.group.contains(i) && (!self.changes_only || self.changed(i))) {ui.weak("이 보기에는 표시할 값이 없습니다. 그룹이나 ‘변경 값만’을 확인하세요.");}
+                        if self.group != Group::Curve && !(0..41).any(|i|self.group.contains(i) && (!self.changes_only || self.changed(i))) {ui.weak("이 보기에는 표시할 값이 없습니다. 그룹이나 ‘변경 값만’을 확인하세요.");}
                         if self.group == Group::All || self.group == Group::Curve {
                             self.curve.ui(ui, self.base.camera_look(), self.changes_only);
                         }
@@ -390,16 +402,23 @@ mod tests {
         assert!(target.changed(0));
     }
 
-    /// 그룹 합집합은 38개이며 숨겨진 잘못된 값도 반영/복사에서 거부한다.
+    /// 그룹 합집합은 41개이며 숨겨진 잘못된 값도 반영/복사에서 거부한다.
     #[test]
     fn groups_and_difference_filter_never_drop_hidden_values() {
         let (_dir, mut target) = fixture();
-        for i in 0..38 {
+        for i in 0..41 {
             assert_eq!(
-                [Group::Tone, Group::Wb, Group::Hsl, Group::Crop, Group::Lens]
-                    .iter()
-                    .filter(|g| g.contains(i))
-                    .count(),
+                [
+                    Group::Tone,
+                    Group::Wb,
+                    Group::Hsl,
+                    Group::Crop,
+                    Group::Lens,
+                    Group::Denoise
+                ]
+                .iter()
+                .filter(|g| g.contains(i))
+                .count(),
                 1
             );
         }

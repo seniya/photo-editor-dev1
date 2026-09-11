@@ -65,7 +65,7 @@ impl Record {
     pub fn new(spec: &EditSpec, environment: &str, options: &export::Options) -> Self {
         Self {
             format: "studio-reproduction".into(),
-            version: 3,
+            version: 4,
             sha256: String::new(),
             byte_size: 0,
             engine: diagnostics::version(),
@@ -89,8 +89,15 @@ impl Record {
     /// 형식/실행본/해시/출력/모든 보정을 검사하며 미지원 데이터는 추정하거나 버리지 않는다.
     pub fn spec(&self) -> Result<EditSpec, String> {
         if self.format != "studio-reproduction"
-            || ![1, 2, 3].contains(&self.version)
-            || self.values.len() != if self.version >= 2 { 38 } else { 32 }
+            || ![1, 2, 3, 4].contains(&self.version)
+            || self.values.len()
+                != if self.version == 4 {
+                    41
+                } else if self.version >= 2 {
+                    38
+                } else {
+                    32
+                }
             || (self.version < 3 && self.output.format == export::Format::Tiff16)
             || self.engine != diagnostics::version()
         {
@@ -1160,6 +1167,7 @@ mod tiff_tests {
             export::Format::Tiff16
         );
         record.version = 2;
+        record.values.truncate(38);
         assert!(record.spec().is_err());
         record.output.format = export::Format::Png;
         assert!(record.spec().is_ok());

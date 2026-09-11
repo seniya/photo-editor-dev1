@@ -41,6 +41,7 @@ impl App {
                 self.copy_groups.crop,
             ],
             copy_lens: self.copy_groups.lens,
+            copy_denoise: self.copy_groups.denoise,
             ..Default::default()
         }
     }
@@ -73,6 +74,7 @@ impl App {
             self.copy_groups.crop,
         ] = state.copy_groups;
         self.copy_groups.lens = state.copy_lens;
+        self.copy_groups.denoise = state.copy_denoise;
         self.grid.restore_filter(state.filter.clone());
         self.grid.offset = state.offset;
         self.grid.selected = state
@@ -160,6 +162,7 @@ mod tests {
         first.export_options.long_edge = 1600;
         first.copy_groups.crop = true;
         first.copy_groups.lens = true;
+        first.copy_groups.denoise = true;
         first.presets.preferences.toggle(3);
         first.presets.preferences.applied(1, 37);
         let d = crate::user_presets::Definition::capture("반복".into(), [true; 3], &first.spec);
@@ -174,6 +177,7 @@ mod tests {
         assert_eq!(next.export_options.long_edge, 1600);
         assert!(next.copy_groups.crop);
         assert!(next.copy_groups.lens);
+        assert!(next.copy_groups.denoise);
         assert_eq!(next.presets.preferences, first.presets.preferences);
         assert_eq!(
             next.presets.users.preferences,

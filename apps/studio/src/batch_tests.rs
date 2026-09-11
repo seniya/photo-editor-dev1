@@ -16,6 +16,7 @@ fn partial_batch_and_conflicting_undo_preserve_new_edits() {
         .collect();
     let mut spec = EditSpec::neutral();
     spec.set_exposure_ev(1.0);
+    spec.set_denoise(photo_core::denoise::Denoise::new([0.7, 0.8, 0.6]).unwrap());
     catalog
         .save(
             &photos[1].id,
@@ -37,6 +38,7 @@ fn partial_batch_and_conflicting_undo_preserve_new_edits() {
     assert_eq!(catalog.load(&photos[0].id).unwrap().spec, spec);
     let mut later = spec;
     later.set_wb(0.4, 0.5);
+    later.set_denoise(photo_core::denoise::Denoise::new([0.2, 0.3, 0.4]).unwrap());
     catalog
         .save(&saved[0].id, saved[0].revision, &later, &saved[0].selection)
         .unwrap();

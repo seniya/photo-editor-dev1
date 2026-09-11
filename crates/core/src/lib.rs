@@ -47,6 +47,7 @@ pub mod histogram;
 
 pub mod geometry;
 
+pub mod denoise;
 pub mod lens;
 
 pub mod copy_edits;
