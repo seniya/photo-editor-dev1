@@ -163,7 +163,7 @@ impl State {
         action
     }
 
-    /// 일반 정밀 도구는 38개 숫자를 한 번에 검증하며 잘못된 입력을 조용히 클램프하지 않는다.
+    /// 일반 정밀 도구는 41개 숫자를 한 번에 검증하며 잘못된 입력을 조용히 클램프하지 않는다.
     pub fn precision_ui(&mut self, ctx: &egui::Context, busy: bool) -> Action {
         self.precision
             .as_mut()
@@ -213,9 +213,9 @@ impl State {
             text.push_str("\n사전 설정 출처는 이 실행에 없습니다. 아래 최종 숫자는 출처와 독립적으로 재현할 수 있습니다.\n");
         }
         if photo.spec.camera_look().is_some() {
-            text.push_str("\n카메라 곡선이 있습니다. 중립부터 정밀 값의 카메라 곡선을 켜고 아래 33점 RGB 정수와 38개 숫자를 입력해 함께 반영하세요. 입력축은 i/32, 출력은 정수/65535입니다.\n");
+            text.push_str("\n카메라 곡선이 있습니다. 중립부터 정밀 값의 카메라 곡선을 켜고 아래 33점 RGB 정수와 41개 숫자를 입력해 함께 반영하세요. 입력축은 i/32, 출력은 정수/65535입니다.\n");
         } else {
-            text.push_str("\n중립 초기 현상에서 ‘정밀 값’에 아래 38개 최종 숫자를 입력하고 함께 반영하세요.\n");
+            text.push_str("\n중립 초기 현상에서 ‘정밀 값’에 아래 41개 최종 숫자를 입력하고 함께 반영하세요.\n");
         }
         if let Some(curve) = photo.spec.camera_look() {
             text.push_str("\n## 카메라 곡선 점\n\n| i/32 | R | G | B |\n|---|---:|---:|---:|\n");

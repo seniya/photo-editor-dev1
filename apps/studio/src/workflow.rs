@@ -55,14 +55,7 @@ pub fn bar(
                 });
                 if ui
                     .add_enabled(
-                        can_paste
-                            && selected > 0
-                            && (groups.wb
-                                || groups.tone
-                                || groups.hsl
-                                || groups.crop
-                                || groups.lens
-                                || groups.denoise),
+                        can_paste && selected > 0 && groups.any(),
                         egui::Button::new("선택에 적용"),
                     )
                     .clicked()

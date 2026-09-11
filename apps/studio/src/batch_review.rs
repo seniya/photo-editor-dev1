@@ -36,9 +36,7 @@ impl Source {
                 definition,
                 strength,
             } => definition.apply(base, *strength),
-            Self::Clipboard { spec, groups, .. }
-                if groups.wb || groups.tone || groups.hsl || groups.crop =>
-            {
+            Self::Clipboard { spec, groups, .. } if groups.any() => {
                 Ok(groups.apply(spec.as_ref(), base))
             }
             Self::Clipboard { .. } => Err("적용할 보정 그룹이 없습니다.".into()),
@@ -67,7 +65,7 @@ impl Source {
         (match self {
             Self::User { definition, .. } => definitions.contains(definition),
             Self::BuiltIn { index, .. } => *index < BUILT_INS.len(),
-            Self::Clipboard { groups, .. } => groups.wb || groups.tone || groups.hsl || groups.crop,
+            Self::Clipboard { groups, .. } => groups.any(),
         }) && self.apply(&EditSpec::neutral()).is_ok()
     }
 
@@ -444,13 +442,7 @@ impl App {
             self.info("편집 화면에서 먼저 보정을 복사하세요.".into());
             return;
         };
-        if !(self.copy_groups.wb
-            || self.copy_groups.tone
-            || self.copy_groups.hsl
-            || self.copy_groups.crop
-            || self.copy_groups.lens
-            || self.copy_groups.denoise)
-        {
+        if !self.copy_groups.any() {
             self.info("적용할 보정 그룹을 하나 이상 선택하세요.".into());
             return;
         }

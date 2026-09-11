@@ -22,7 +22,7 @@ pub enum Group {
     Denoise,
 }
 impl Group {
-    /// 보기 그룹은 32개 값의 일부를 숨길 뿐 전체 원자 반영의 범위를 바꾸지 않는다.
+    /// 보기 그룹은 41개 값의 일부를 숨길 뿐 전체 원자 반영의 범위를 바꾸지 않는다.
     pub fn contains(self, index: usize) -> bool {
         match self {
             Self::All => true,

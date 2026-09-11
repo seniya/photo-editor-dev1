@@ -33,6 +33,11 @@ impl Default for CopyGroups {
 }
 
 impl CopyGroups {
+    /// 확장 그룹까지 포함해 명시한 보정이 하나라도 있는지 공통 판정한다.
+    pub fn any(self) -> bool {
+        self.wb || self.tone || self.hsl || self.crop || self.lens || self.denoise
+    }
+
     /// 선택한 그룹만 대상 명세에 적용하고 그 밖의 값은 보존한다.
     pub fn apply(self, source: &EditSpec, target: &EditSpec) -> EditSpec {
         let mut result = *target;

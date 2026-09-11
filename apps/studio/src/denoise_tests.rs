@@ -59,10 +59,13 @@ fn denoise_precision_replay_legacy_history_and_presets() {
     input.review().unwrap();
     assert_eq!(input.result().unwrap(), spec);
     let good: serde_json::Value = serde_json::from_str(&input.paste).unwrap();
-    for version in [1, 2] {
+    for version in [1, 2, 3] {
         let mut legacy = good.clone();
         legacy["version"] = version.into();
-        legacy["values"].as_array_mut().unwrap().truncate(32);
+        legacy["values"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(if version == 3 { 38 } else { 32 });
         input.paste = legacy.to_string();
         input.review().unwrap();
         assert_eq!(input.result().unwrap().denoise(), Denoise::default());
@@ -75,11 +78,16 @@ fn denoise_precision_replay_legacy_history_and_presets() {
     assert_eq!(input.result().unwrap(), before);
     let record = record(&mut catalog, &photo, dir.path().join("record.json"));
     assert_eq!(record.spec().unwrap(), spec);
-    let mut legacy = serde_json::to_value(&record).unwrap();
-    legacy["version"] = 1.into();
-    legacy["values"].as_array_mut().unwrap().truncate(32);
-    let legacy: replay::Record = serde_json::from_value(legacy).unwrap();
-    assert_eq!(legacy.spec().unwrap().denoise(), Denoise::default());
+    for version in 1..=3 {
+        let mut legacy = serde_json::to_value(&record).unwrap();
+        legacy["version"] = version.into();
+        legacy["values"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(if version >= 2 { 38 } else { 32 });
+        let legacy: replay::Record = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.spec().unwrap().denoise(), Denoise::default());
+    }
     let mut history = history::History::default();
     history.observe(&photo.id, EditSpec::neutral(), false);
     history.observe(&photo.id, spec, false);
@@ -160,4 +168,51 @@ fn denoise_preview_performance() {
     assert!(times[28] < 16.0, "노이즈 맞춤 프리뷰 p95 예산 초과");
     photo.render(&gpu, &pipeline, &EditSpec::neutral()).unwrap();
     assert_eq!(photo.plan.scale(), original_scale);
+}
+
+/// 노이즈/렌즈 단독 선택도 빈 출처로 오인하지 않고 검토·재시도까지 전달한다.
+#[test]
+fn denoise_only_batch_source_is_valid() {
+    use photo_core::copy_edits::CopyGroups;
+    let empty = CopyGroups {
+        wb: false,
+        tone: false,
+        hsl: false,
+        crop: false,
+        lens: false,
+        denoise: false,
+    };
+    assert!(!empty.any());
+    for groups in [
+        CopyGroups {
+            denoise: true,
+            ..empty
+        },
+        CopyGroups {
+            lens: true,
+            ..empty
+        },
+    ] {
+        let mut edits = spec();
+        edits.set_lens(photo_core::lens::Lens::new([0.2, 0.3, 0.7, 0.5, 1.0, 0.5]).unwrap());
+        let source = batch_review::Source::Clipboard {
+            spec: Box::new(edits),
+            name: "fixture".into(),
+            groups,
+        };
+        assert!(groups.any());
+        assert!(source.valid(&[]));
+        assert_eq!(
+            source.apply(&EditSpec::neutral()).unwrap(),
+            groups.apply(&edits, &EditSpec::neutral())
+        );
+        let stored = batch_history::Source::capture(Some(&source));
+        assert!(
+            stored
+                .retry(&[], Some(edits), "fixture", groups)
+                .unwrap()
+                .valid(&[])
+        );
+        assert!(stored.retry(&[], Some(edits), "fixture", empty).is_err());
+    }
 }
