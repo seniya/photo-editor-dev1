@@ -104,3 +104,9 @@ header/sensor_task_ms는 각 종류의 마지막 완료 시간이며 같은 요�
 
 모든 검증은 로컬 Linux에서 실행했다. GitHub Actions/대체 CI/러너는 실행하지 않았다.
 다음 계획은 [44](../roadmaps/roadmap_44.md)다.
+
+## 최종 실행 파일
+
+완료 코드 `8604da58d01a`를 반영한 release 앱 재빌드40.79초가 통과했다.
+`studio --version`은 `studio 0.0.0 (8604da58d01a; linux-x86_64; libraw=true)`다.
+그 뒤 변경은 이 빌드 결과·시간 기록 문서뿐이며 최종 문서 커밋과 앱 코드 커밋은 구분한다.

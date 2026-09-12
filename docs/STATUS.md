@@ -23,6 +23,7 @@ A~J 개발·Linux 검증을 완료했다. 원본 전용 작업자·최신 요청
 전체 기본616개·LibRaw687개, 후속 기본30개와 두 clippy/fmt/wasm, 실제13종48출력·60MP·8화면을 확인했다.
 Sony 첫 원본 뒤 페이지375.545→0.527ms, 저장376.679→2.551ms(각1회)다. 원본 자체 가속 수치는 아니다.
 60초 혼합107회(성공72/취소35), 저장 응답p95=3.208ms와 RAW/재개 정합성을 확인했다.
+완료 코드8604da58d01a의 release 앱 빌드와 버전 표시도 확인했다.
 [검증·한계](validation/source-navigation.md), [Windows 안내](guides/source-navigation.md),
 [오너49](OWNER-ACTIONS.md#49-로드맵-4143-windows-원본-준비-중-탐색복귀). 다음은 [44](roadmaps/roadmap_44.md) 썸네일/큰 프리뷰 분리다.
 
