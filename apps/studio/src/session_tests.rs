@@ -789,3 +789,76 @@ fn preset_transfer_worker_preserves_photo_and_review_on_failure() {
     app.save(AfterSave::Close);
     wait_for_edit(&mut app);
 }
+
+/// GPU 준비 중 저장은 최신 편집값을 사용하고 이전 사진/세대 결과는 현재 사진을 덮지 않는다.
+#[test]
+fn async_preview_save_switch_and_restore_keep_latest_state() {
+    let Some(ctx) = GpuContext::for_tests() else {
+        return;
+    };
+    let (_dir, db, mut app) = fixture();
+    let frame = crate::detail_tests::frame(96, 64);
+    let first = app.current.as_ref().unwrap().clone();
+    app.preview_worker = Some(crate::preview_worker::Worker::start(ctx, Arc::new(|| {})));
+    app.receive(library::Event::Opened {
+        photo: first.clone(),
+        frame: frame.clone(),
+    });
+    assert!(
+        app.photo.is_none(),
+        "RAW 수신에서 GPU 준비를 기다리지 않는다"
+    );
+    app.render_if_dirty();
+    app.spec.set_exposure_ev(1.25);
+    app.dirty = true;
+    app.render_if_dirty();
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    assert_eq!(
+        Catalog::open(&db)
+            .unwrap()
+            .load(&first.id)
+            .unwrap()
+            .spec
+            .exposure_ev(),
+        1.25
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.preview_pending {
+        app.poll_preview();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(app.photo.as_ref().unwrap().rendered_spec, Some(app.spec));
+    let path = db.with_file_name("next.raw");
+    std::fs::write(&path, b"second photo").unwrap();
+    let second = Catalog::open(&db)
+        .unwrap()
+        .register(&path, &PhotoMetadata::default())
+        .unwrap();
+    app.spec.set_exposure_ev(-1.0);
+    app.dirty = true;
+    app.render_if_dirty();
+    app.receive(library::Event::Opened {
+        photo: second.clone(),
+        frame: crate::detail_tests::frame(128, 96),
+    });
+    app.render_if_dirty();
+    while app.preview_pending {
+        app.poll_preview();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(app.photo.as_ref().unwrap().path, path);
+    assert_eq!(app.spec, second.spec);
+    app.receive(library::Event::Restored(db));
+    app.poll_preview();
+    assert!(app.photo.is_none());
+    assert!(app.preview_source.is_none());
+    let worker = app.preview_worker.as_ref().unwrap();
+    worker.stop();
+    while !worker.stopped() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}

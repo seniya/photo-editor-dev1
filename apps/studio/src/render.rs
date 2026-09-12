@@ -82,6 +82,7 @@ impl OpenPhoto {
         };
         let plan = TilePlan::build(ctx, &frame, params).map_err(|e| format!("타일 계획: {e}"))?;
 
+        preview_budget(&frame, &plan.render_tiles(), params, 0)?;
         let mut uploads = Vec::with_capacity(plan.tiles().len());
         for tile in plan.render_tiles() {
             uploads.push(
@@ -112,6 +113,28 @@ impl OpenPhoto {
         })
     }
 
+    /// 센서/명세는 공유하고 출력은 복사한 불변 표시 결과를 만든다. 디테일 캐시는 작업자에 남긴다.
+    pub fn snapshot(&self, ctx: &GpuContext, pipeline: &DevelopPipeline) -> Result<Self, String> {
+        Ok(Self {
+            prepared_lens: self.prepared_lens,
+            prepared_denoise_active: self.prepared_denoise_active,
+            prepared_viewport: self.prepared_viewport,
+            requested_viewport: self.requested_viewport,
+            prepared_sharpen: self.prepared_sharpen,
+            rendered_spec: self.rendered_spec,
+            histogram: self.histogram.clone(),
+            path: self.path.clone(),
+            orientation: self.orientation,
+            frame: self.frame.clone(),
+            plan: self.plan.clone(),
+            targets: pipeline
+                .snapshot_targets(ctx, &self.targets)
+                .map_err(|e| e.to_string())?,
+            built_for_width: self.built_for_width,
+            last_render_ms: self.last_render_ms,
+        })
+    }
+
     /// 편집 명세를 파이프라인 파라미터로 옮긴다.
     pub fn params(&self, spec: &EditSpec) -> DevelopParams {
         DevelopParams::from_edit(spec, self.plan.scale())
@@ -124,6 +147,20 @@ impl OpenPhoto {
         pipeline: &DevelopPipeline,
         spec: &EditSpec,
     ) -> Result<(), String> {
+        self.render_cancellable(ctx, pipeline, spec, &|| false)
+    }
+
+    /// 최신 요청으로 바뀌면 하위 타일 경계에서 중단하고 미완성 결과를 공개하지 않는다.
+    pub fn render_cancellable(
+        &mut self,
+        ctx: &GpuContext,
+        pipeline: &DevelopPipeline,
+        spec: &EditSpec,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        if cancelled() {
+            return Err("미리보기 요청 취소됨".into());
+        }
         self.rendered_spec = None;
         let start = std::time::Instant::now();
         let params = DevelopParams::from_edit(
@@ -180,7 +217,13 @@ impl OpenPhoto {
             }
         }
         pipeline
-            .render_frame(ctx, &self.frame.metadata, self.params(spec), &self.targets)
+            .render_frame_cancellable(
+                ctx,
+                &self.frame.metadata,
+                self.params(spec),
+                &self.targets,
+                cancelled,
+            )
             .map_err(|e| format!("현상: {e}"))?;
         self.last_render_ms = start.elapsed().as_secs_f64() * 1000.0;
         self.rendered_spec = Some(*spec);

@@ -74,6 +74,7 @@ impl AdapterClass {
 }
 
 /// 헤드리스 GPU 컨텍스트.
+#[derive(Clone)]
 pub struct GpuContext {
     /// 인스턴스를 들고 있어야 하는 이유는 **서피스가 인스턴스에서 만들어지기**
     /// 때문이다. 헤드리스 경로에서는 필요 없었으나, 창에 그리려면 같은 인스턴스로

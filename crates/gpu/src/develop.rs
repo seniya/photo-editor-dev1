@@ -468,6 +468,7 @@ pub struct DevelopTargets {
     /// 사진 타깃 수명에 묶인 제한 디테일 캐시.
     detail_cache: std::sync::Mutex<detail::Cache>,
     metadata: RawMetadata,
+    display_only: bool,
 }
 
 impl DevelopTargets {
@@ -1136,6 +1137,62 @@ impl DevelopPipeline {
     /// 왜 그래야 하는지는 [`DevelopTargets`]의 설명에 있다.
     ///
     /// `tiles`와 `uploads`는 같은 길이여야 하며 순서가 대응해야 한다. `tiles[i]`의
+    /// 완성 출력을 별도 텍스처로 복사해 작업 스레드의 다음 렌더와 표시 읽기를 분리한다.
+    pub fn snapshot_targets(
+        &self,
+        ctx: &GpuContext,
+        source: &DevelopTargets,
+    ) -> Result<DevelopTargets, GpuError> {
+        let tiles: Vec<_> = source.tiles.iter().map(|t| t.tile).collect();
+        // 표시 전용 타깃은 큰 센서 업로드의 수명을 연장하지 않는다. 렌더 재사용은 명시적으로 거부한다.
+        let dummy = ctx.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("display-only sensor placeholder"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R16Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let uploads: Vec<_> = source
+            .tiles
+            .iter()
+            .map(|_| SensorUpload {
+                texture: dummy.clone(),
+                origin: (0, 0),
+                size: (1, 1),
+                channels: 1,
+            })
+            .collect();
+        let mut targets = self.create_targets(ctx, &source.metadata, &tiles, &uploads)?;
+        targets.display_only = true;
+        let mut encoder = ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("preview publication"),
+            });
+        for (src, dst) in source.tiles.iter().zip(&targets.tiles) {
+            encoder.copy_texture_to_texture(
+                src.output.as_image_copy(),
+                dst.output.as_image_copy(),
+                src.output.size(),
+            );
+        }
+        let submission = ctx.queue().submit([encoder.finish()]);
+        ctx.device()
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: None,
+            })
+            .map_err(|e| GpuError::DeviceUnavailable(e.to_string()))?;
+        Ok(targets)
+    }
+
     /// `x`/`y`는 센서 좌표, `width`/`height`는 출력 픽셀 수다.
     pub fn create_targets(
         &self,
@@ -1197,6 +1254,7 @@ impl DevelopPipeline {
                 // 읽는다 ([`crate::surface::BlitPipeline`]).
                 usage: wgpu::TextureUsages::STORAGE_BINDING
                     | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
@@ -1262,6 +1320,7 @@ impl DevelopPipeline {
             _black: black_buffer,
             detail_cache: std::sync::Mutex::new(detail::Cache::default()),
             metadata: meta.clone(),
+            display_only: false,
         })
     }
 
@@ -1292,6 +1351,11 @@ impl DevelopPipeline {
         targets: &DevelopTargets,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), GpuError> {
+        if targets.display_only {
+            return Err(GpuError::DeviceUnavailable(
+                "표시 전용 출력에는 현상할 수 없습니다.".into(),
+            ));
+        }
         if !same_source_metadata(meta, &targets.metadata) {
             return Err(GpuError::DeviceUnavailable(
                 "원본 메타데이터가 바뀌어 타깃을 다시 준비해야 합니다.".into(),

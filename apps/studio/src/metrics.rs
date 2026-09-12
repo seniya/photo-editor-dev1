@@ -15,6 +15,10 @@ pub struct Metrics {
     start: Instant,
     rows: u32,
     frames: VecDeque<f64>,
+    preview: [VecDeque<f64>; 4],
+    preview_input: VecDeque<f64>,
+    preview_requests: u64,
+    preview_replaced: u64,
     queries: VecDeque<f64>,
     thumbnail_hits: u64,
     thumbnail_misses: u64,
@@ -45,6 +49,10 @@ impl Metrics {
             start: Instant::now(),
             rows: 0,
             frames: VecDeque::new(),
+            preview: Default::default(),
+            preview_input: VecDeque::new(),
+            preview_requests: 0,
+            preview_replaced: 0,
             queries: VecDeque::new(),
             thumbnail_hits: 0,
             thumbnail_misses: 0,
@@ -161,6 +169,29 @@ impl Metrics {
         self.wal_pending_peak = self.wal_pending_peak.max(wal_pending_frames);
     }
 
+    /// 요청 병합 횟수를 경로 없이 누적한다.
+    pub fn record_preview_request(&mut self, replaced: bool) {
+        self.preview_requests += 1;
+        self.preview_replaced += u64::from(replaced);
+    }
+
+    /// 완료 결과의 큐/작업/출력 복사/표시 호출 반환 구간을 별도로 보존한다.
+    pub fn record_preview(
+        &mut self,
+        queue: f64,
+        work: f64,
+        copy: f64,
+        present: f64,
+        input: Option<f64>,
+    ) {
+        if let Some(input) = input {
+            push_sample(&mut self.preview_input, input);
+        }
+        for (samples, value) in self.preview.iter_mut().zip([queue, work, copy, present]) {
+            push_sample(samples, value);
+        }
+    }
+
     /// 경로·사진 내용 없이 최근 질의/프레임·캐시·논리 텍스처 범위를 요약한다.
     pub fn report(&self) -> String {
         let (frame_p50, frame_p95, frame_max) = percentiles(&self.frames);
@@ -174,8 +205,18 @@ impl Metrics {
         } else {
             "WARN"
         };
+        let preview = format!(
+            "미리보기: 요청={} 교체={} 완료={} · 큐/작업/출력복사/요청→present p95={:.3}/{:.3}/{:.3}/{:.3}ms\n",
+            self.preview_requests,
+            self.preview_replaced,
+            self.preview[0].len(),
+            percentiles(&self.preview[0]).1,
+            percentiles(&self.preview[1]).1,
+            percentiles(&self.preview[2]).1,
+            percentiles(&self.preview[3]).1
+        );
         format!(
-            "탐색 응답성 (최근 최대 {SAMPLE_LIMIT}표본; 세션 메모리; 자동 전송 없음)\n\
+            "{preview}입력→미리보기 present: n={} p95={:.3}ms (광자 지연 아님)\n탐색 응답성 (최근 최대 {SAMPLE_LIMIT}표본; 세션 메모리; 자동 전송 없음)\n\
              프레임: n={} p50={frame_p50:.3}ms p95={frame_p95:.3}ms max={frame_max:.3}ms\n\
              페이지 질의: n={} p50={query_p50:.3}ms p95={query_p95:.3}ms max={query_max:.3}ms\n\
              페이지 큐: 요청={} 거부={}\n\
@@ -183,6 +224,8 @@ impl Metrics {
              가져오기: 시도={} 확인={} 실패={} 경과={:.3}ms 취소={} · WAL busy={} pending_peak={} pages\n\
              제한 판정: frame_p95<16ms={frame_status} · query_p95<200ms={query_status} · WAL_pending<=16384pages={wal_status}\n\
              범위: CPU draw/present 호출 반환과 worker SQLite 질의. 광자 지연·전체 VRAM·Windows D3D12는 별도.",
+            self.preview_input.len(),
+            percentiles(&self.preview_input).1,
             self.frames.len(),
             self.queries.len(),
             self.page_requests,
@@ -245,6 +288,10 @@ mod tests {
             start: Instant::now(),
             rows: 0,
             frames: VecDeque::new(),
+            preview: Default::default(),
+            preview_input: VecDeque::new(),
+            preview_requests: 0,
+            preview_replaced: 0,
             queries: VecDeque::new(),
             thumbnail_hits: 0,
             thumbnail_misses: 0,

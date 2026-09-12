@@ -61,6 +61,7 @@ mod preset_browser;
 mod preset_gpu_tests;
 mod preset_transfer;
 mod presets;
+mod preview_worker;
 mod render;
 mod replay;
 mod resume;
@@ -275,6 +276,19 @@ struct App {
     selection: photo_catalog::Selection,
     /// 다음 프레임에 현상을 다시 해야 하는가.
     dirty: bool,
+    preview_worker: Option<preview_worker::Worker>,
+    preview_source: Option<(PathBuf, Arc<photo_core::raw_frame::RawFrame>)>,
+    preview_generation: u64,
+    preview_pending: bool,
+    preview_requested_view: Option<view::ViewState>,
+    preview_published_view: Option<view::ViewState>,
+    preview_present: Option<(
+        std::time::Instant,
+        f64,
+        f64,
+        f64,
+        Option<std::time::Instant>,
+    )>,
 
     /// 사용자가 입력하는 경로.
     path_input: String,
@@ -347,6 +361,13 @@ impl App {
             spec: EditSpec::neutral(),
             selection: photo_catalog::Selection::default(),
             dirty: false,
+            preview_worker: None,
+            preview_source: None,
+            preview_generation: 0,
+            preview_pending: false,
+            preview_requested_view: None,
+            preview_published_view: None,
+            preview_present: None,
             path_input: initial
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned())
@@ -1020,6 +1041,12 @@ impl App {
                 self.busy = false;
                 self.current = None;
                 self.photo = None;
+                self.preview_source = None;
+                self.preview_generation = self.preview_generation.wrapping_add(1);
+                self.preview_pending = false;
+                if let Some(worker) = &self.preview_worker {
+                    worker.invalidate(self.preview_generation);
+                }
                 self.spec = EditSpec::neutral();
                 self.selection = Default::default();
                 self.grid = Default::default();
@@ -1233,36 +1260,26 @@ impl App {
                 }
             }
             library::Event::Opened { photo, frame } => {
-                let width = self.image_target_width();
-                let result = match (&self.ctx, &self.pipeline) {
-                    (Some(ctx), Some(pipeline)) => {
-                        OpenPhoto::build(ctx, pipeline, photo.path.clone(), frame, width)
-                    }
-                    _ => Err("GPU가 준비되지 않았습니다.".into()),
-                };
-                self.busy = false;
-                self.after_save = AfterSave::None;
-                match result {
-                    Ok(opened) => {
-                        self.spec = photo.spec;
-                        self.selection = photo.selection.clone();
-                        self.path_input = photo.path.to_string_lossy().into_owned();
-                        let warning = photo.sync_state == "conflict";
-                        self.current = Some(photo);
-                        self.photo = Some(opened);
-                        self.grid.shown = false;
-                        if let Some(state) = self.resume_state.take() {
-                            self.grid.shown = state.library;
-                            self.view = state.view();
+                self.preview_generation = self.preview_generation.wrapping_add(1);
+                self.preview_source = Some((photo.path.clone(), frame.clone()));
+                if let Some(worker) = &self.preview_worker {
+                    worker.invalidate(self.preview_generation);
+                    self.preview_pending = true;
+                    self.accept_opened(photo, None);
+                } else {
+                    let width = self.image_target_width();
+                    let result = match (&self.ctx, &self.pipeline) {
+                        (Some(ctx), Some(pipeline)) => {
+                            OpenPhoto::build(ctx, pipeline, photo.path.clone(), frame, width)
                         }
-                        self.dirty = true;
-                        if warning {
-                            self.fail("XMP를 완전히 읽지 못했습니다. 원문을 보존하고 카탈로그 편집을 열었습니다.".into());
-                        } else {
-                            self.info("카탈로그 편집을 불러왔습니다.".into());
-                        }
+                        _ => Err("GPU가 준비되지 않았습니다.".into()),
+                    };
+                    self.busy = false;
+                    self.after_save = AfterSave::None;
+                    match result {
+                        Ok(opened) => self.accept_opened(photo, Some(opened)),
+                        Err(error) => self.fail(error),
                     }
-                    Err(e) => self.fail(e),
                 }
             }
             library::Event::Preview { request, result } => {
@@ -1503,7 +1520,16 @@ impl ApplicationHandler for App {
             _ => {}
         }
         if self.close_ready {
-            el.exit();
+            if let Some(worker) = &self.preview_worker {
+                worker.stop();
+            }
+            if self
+                .preview_worker
+                .as_ref()
+                .is_none_or(|worker| worker.stopped())
+            {
+                el.exit();
+            }
         }
     }
 }
@@ -1602,6 +1628,11 @@ impl App {
             catalog_path,
             Arc::new(move || repaint_window.request_redraw()),
         ));
+        let preview_window = window.clone();
+        self.preview_worker = Some(preview_worker::Worker::start(
+            ctx.clone(),
+            Arc::new(move || preview_window.request_redraw()),
+        ));
         self.ctx = Some(ctx);
         self.pipeline = Some(pipeline);
 
@@ -1646,6 +1677,10 @@ impl App {
     fn draw(&mut self) {
         let start = std::time::Instant::now();
         self.poll_worker();
+        self.poll_preview();
+        if !self.preview_pending {
+            self.preview_published_view = Some(self.view.clone());
+        }
         if let Some(photo) = &self.current {
             self.history.observe(&photo.id, self.spec, true);
         }
@@ -1670,7 +1705,16 @@ impl App {
         self.rebuild_if_window_changed();
         self.render_if_dirty();
         self.request_histogram();
-        self.present(output);
+        let shown = self.present(output);
+        if shown && let Some((queued, wait, work, copy, input)) = self.preview_present.take() {
+            self.metrics.record_preview(
+                wait,
+                work,
+                copy,
+                queued.elapsed().as_secs_f64() * 1000.0,
+                input.map(|i| i.elapsed().as_secs_f64() * 1000.0),
+            );
+        }
         let phase = if self.exporting {
             "export"
         } else if self.grid.importing {
@@ -1736,6 +1780,7 @@ impl App {
             grid,
             worker,
             busy,
+            preview_pending,
             ..
         } = self;
         let live = live.as_mut()?;
@@ -1746,7 +1791,7 @@ impl App {
             let dialog_open = batch_review.modal() || batch_relink.modal() || batch_xmp.modal() || xmp_rebuild.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing, *busy,
-                photo.as_ref().is_some_and(|p| p.rendered_spec != Some(*spec)));
+                *preview_pending || photo.as_ref().is_some_and(|p| p.rendered_spec != Some(*spec)));
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("workspace-activity"), progress.to_owned()));
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             action = ui(
@@ -2804,12 +2849,105 @@ impl App {
         }
     }
 
+    /// RAW 판독 결과의 저장 명세를 먼저 확정하고 GPU 준비는 별도 요청으로 이어간다.
+    fn accept_opened(&mut self, photo: photo_catalog::Photo, opened: Option<OpenPhoto>) {
+        self.busy = false;
+        self.after_save = AfterSave::None;
+        self.spec = photo.spec;
+        self.selection = photo.selection.clone();
+        self.path_input = photo.path.to_string_lossy().into_owned();
+        let warning = photo.sync_state == "conflict";
+        self.current = Some(photo);
+        self.photo = opened;
+        self.grid.shown = false;
+        if let Some(state) = self.resume_state.take() {
+            self.grid.shown = state.library;
+            self.view = state.view();
+        }
+        self.dirty = true;
+        if warning {
+            self.fail(
+                "XMP를 완전히 읽지 못했습니다. 원문을 보존하고 카탈로그 편집을 열었습니다.".into(),
+            );
+        } else {
+            self.info("카탈로그 편집을 불러왔습니다.".into());
+        }
+    }
+
+    /// 최신 세대와 현재 명세가 일치한 완성 출력만 UI에 설치한다.
+    fn poll_preview(&mut self) {
+        let Some(reply) = self
+            .preview_worker
+            .as_ref()
+            .and_then(|worker| worker.poll())
+        else {
+            return;
+        };
+        if reply.generation != self.preview_generation {
+            return;
+        }
+        self.preview_pending = false;
+        match reply.result {
+            Ok(mut photo) => {
+                if photo.rendered_spec != Some(self.display_spec()) {
+                    self.dirty = true;
+                    return;
+                }
+                if let Some(previous) = &self.photo {
+                    photo.histogram = previous.histogram.clone();
+                }
+                self.photo = Some(photo);
+                self.preview_published_view = self.preview_requested_view.take();
+                self.preview_present = Some((
+                    reply.queued,
+                    reply.queue_ms,
+                    reply.work_ms,
+                    reply.copy_ms,
+                    reply.input,
+                ));
+            }
+            Err(error) => {
+                self.dirty = self.presets.draft.take().is_some() | self.suspend_precision_preview();
+                self.fail(error);
+            }
+        }
+    }
+
     /// 필요하면 현상한다.
     fn render_if_dirty(&mut self) {
         if !self.dirty {
             return;
         }
         let visible = self.display_spec();
+        if let Some(worker) = &self.preview_worker {
+            let source = self.preview_source.clone().or_else(|| {
+                self.photo
+                    .as_ref()
+                    .map(|p| (p.path.clone(), p.frame.clone()))
+            });
+            if let Some((path, frame)) = source {
+                self.preview_generation = self.preview_generation.wrapping_add(1);
+                self.metrics.record_preview_request(self.preview_pending);
+                self.preview_requested_view = Some(self.view.clone());
+                worker.submit(preview_worker::Request {
+                    generation: self.preview_generation,
+                    path,
+                    frame,
+                    spec: visible,
+                    width: self.image_target_width(),
+                    viewport: self.photo.as_ref().and_then(|p| p.requested_viewport),
+                    retained_bytes: self
+                        .photo
+                        .as_ref()
+                        .map_or(0, |p| p.targets.resident_byte_size()),
+                    queued: std::time::Instant::now(),
+                    input: self.pending_input,
+                });
+                self.preview_pending = true;
+                self.dirty = false;
+            }
+            return;
+        }
         let (Some(ctx), Some(pipeline)) = (&self.ctx, &self.pipeline) else {
             return;
         };
@@ -2833,6 +2971,9 @@ impl App {
             return;
         };
         let visible = self.display_spec();
+        if photo.rendered_spec != Some(visible) {
+            return;
+        }
         let key = (photo.path.clone(), visible);
         if self.histogram_requested.as_ref() == Some(&key) {
             return;
@@ -2854,12 +2995,14 @@ impl App {
     }
 
     /// 이미지와 UI를 화면에 올린다.
-    fn present(&mut self, output: egui::FullOutput) {
+    fn present(&mut self, output: egui::FullOutput) -> bool {
         let Self {
             ctx,
             live,
             photo,
             view: image_view,
+            preview_pending,
+            preview_published_view,
             status,
             status_is_error,
             diagnostics,
@@ -2867,7 +3010,7 @@ impl App {
             ..
         } = self;
         let (Some(ctx), Some(live)) = (ctx.as_ref(), live.as_mut()) else {
-            return;
+            return false;
         };
 
         let paint_jobs = live
@@ -2879,13 +3022,13 @@ impl App {
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
                 live.surface.configure(ctx.device(), &live.config);
                 live.window.request_redraw();
-                return;
+                return false;
             }
             Err(e) => {
                 *status = format!("서피스 획득 실패: {e:?}");
                 *status_is_error = true;
                 diagnostics.record("표시 오류", status);
-                return;
+                return false;
             }
         };
         let view = frame
@@ -2895,6 +3038,7 @@ impl App {
         // 이미지를 먼저 그린다. 패널 오른쪽 영역에 비율을 유지해 맞춘다.
         let ppp = live.egui_ctx.pixels_per_point();
         let canvas = view::canvas(&live.egui_ctx).unwrap_or(egui::Rect::NOTHING);
+        let mut displayed = false;
         if let Some((photo, spec)) = photo
             .as_ref()
             .filter(|_| !grid.shown && canvas.is_positive())
@@ -2906,7 +3050,12 @@ impl App {
             );
             let dimensions = photo_core::geometry::Geometry::new(ow, oh, spec).output_size();
             let area = egui::Rect::from_min_max(canvas.min * ppp, canvas.max * ppp);
-            let r = image_view.rect(area, dimensions, ppp);
+            let shown_view = if *preview_pending {
+                preview_published_view.as_ref().unwrap_or(image_view)
+            } else {
+                image_view
+            };
+            let r = shown_view.rect(area, dimensions, ppp);
             let rect = (r.left(), r.top(), r.width(), r.height());
             let result = live.blit.draw_edited(
                 ctx,
@@ -2925,6 +3074,7 @@ impl App {
                         .min(live.config.height.saturating_sub(area.top() as u32)),
                 ),
             );
+            displayed = result.is_ok();
             if let Err(error) = result {
                 *status = format!("표시 실패: {error}");
                 *status_is_error = true;
@@ -2992,6 +3142,7 @@ impl App {
         {
             live.window.request_redraw();
         }
+        displayed
     }
 }
 
@@ -3324,6 +3475,7 @@ fn ui(
                     ui.set_width(ui.available_width());
                     ui.heading("현상");
                     let histogram = photo
+                        .filter(|p| p.rendered_spec == Some(*spec))
                         .and_then(|p| p.histogram.as_ref())
                         .filter(|(s, _)| s == spec)
                         .map(|(_, histogram)| histogram);

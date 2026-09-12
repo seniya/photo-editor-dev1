@@ -3,7 +3,7 @@ use crate::*;
 use photo_core::raw_frame::*;
 
 /// 100% 가시 영역과 CPU 좌표를 검증할 수 있는 단일 채널 합성 사진을 만든다.
-fn frame(width: u32, height: u32) -> Arc<RawFrame> {
+pub(super) fn frame(width: u32, height: u32) -> Arc<RawFrame> {
     Arc::new(
         RawFrame::new(
             RawMetadata {

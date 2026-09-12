@@ -1,6 +1,7 @@
 //! 출력과 분리된 확대·팬 및 구도 조작.
 use photo_core::{edit::EditSpec, geometry::Geometry};
 
+#[derive(Clone)]
 pub struct ViewState {
     pub zoom: f32,
     pub pan: egui::Vec2,
