@@ -391,12 +391,18 @@ mod tests {
 /// 명령 대기/처리는 종류별 최근128개만 보관하며 파일 식별자는 저장하지 않는다.
 #[derive(Clone, Default)]
 pub struct Commands {
+    image: Option<String>,
     samples: [VecDeque<(f64, f64)>; 2],
     counts: [u64; 2],
     failures: [u64; 2],
 }
 
 impl Commands {
+    /// 이미지 작업 관측은 고정 슬롯에만 저장하여 명령 표본과 오류 이력을 밀어내지 않는다.
+    pub fn image(&mut self, report: String) {
+        self.image = Some(report.chars().take(2048).collect());
+    }
+
     /// writer의 짧은 계측 잠금 안에서 유한 표본만 추가한다.
     pub fn record(&mut self, kind: usize, queue_ms: f64, handler_ms: f64, success: bool) {
         if kind > 1
@@ -436,6 +442,9 @@ impl Commands {
                 work.get(index).copied().unwrap_or(0.)
             ));
         }
+        if let Some(image) = &self.image {
+            report.push_str(image);
+        }
         report
     }
 }
@@ -464,5 +473,16 @@ mod command_tests {
             "save processed=1 failed=1 recent=1 queue_p95_ms=5.000 handler_p95_ms=7.000"
         ));
         assert!(!report.contains("9999"));
+    }
+    /// 반복 이미지 진단은 고정 슬롯만 교체하고 기존 페이지/저장 표본을 보존한다.
+    #[test]
+    fn image_diagnostics_are_bounded_without_erasing_commands() {
+        let mut metrics = Commands::default();
+        metrics.record(1, 2., 3., true);
+        for _ in 0..100 {
+            metrics.image("한".repeat(10000));
+        }
+        assert_eq!(metrics.image.as_ref().unwrap().chars().count(), 2048);
+        assert!(metrics.report().contains("save processed=1"));
     }
 }

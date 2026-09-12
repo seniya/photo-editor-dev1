@@ -1,4 +1,4 @@
-//! 단일 DB writer. 원본 준비와 출력은 독립 작업자에 넘기고 썸네일/폴더 처리를 조정한다.
+//! 단일 DB writer. 원본·파생 이미지·출력은 독립 작업자에 넘기고 폴더 입력과 정본 연결을 조정한다.
 use photo_catalog::cache::{Cache, DISK_BUDGET, Image as CachedImage, Key as CacheKey};
 use photo_catalog::{
     Catalog, Filter, ImportCheckpoint, InitialState, Photo, PhotoId, PhotoMetadata,
@@ -19,6 +19,8 @@ use std::{
 #[cfg(any(feature = "libraw", test))]
 use photo_core::orientation::Orientation;
 
+#[cfg(test)]
+mod image_integration_tests;
 mod image_tasks;
 
 pub const PAGE_SIZE: u32 = 100;
@@ -720,37 +722,61 @@ fn run(
             output.send(Event::SourceProgress(progress));
             source_report = std::time::Instant::now();
         }
-        pending_images.receive(&thumbs, epochs);
+        if pending_images.receive(&thumbs, epochs) {
+            (output.wake)();
+        }
+        if cancel.load(Ordering::Relaxed)
+            && let Some(job) = preparation.take()
+        {
+            if images.background_id() == Some(job.id) {
+                images.cancel();
+            }
+            output.send(job.progress(true));
+        }
         if images.background_id().is_some_and(|id| {
             cancel.load(Ordering::Relaxed) || preparation.as_ref().is_none_or(|job| job.id != id)
         }) {
             images.cancel();
         }
         if let Some(mut reply) = images.poll() {
-            if reply.job.current(epochs) {
+            let relevant = reply.job.current(epochs)
+                && match reply.job.kind {
+                    image_tasks::Kind::Background(id) => {
+                        preparation.as_ref().is_some_and(|job| job.id == id)
+                            && !cancel.load(Ordering::Relaxed)
+                    }
+                    _ => true,
+                };
+            if relevant {
                 if let Err(error) = image_tasks::validate(&mut catalog, &reply.job.request.photo) {
+                    images.discard();
                     reply.result = Err(error);
                 }
                 match reply.job.kind {
                     image_tasks::Kind::Background(id) => {
                         if let Some(job) = preparation.as_mut()
-                            && job.id == id
                             && !cancel.load(Ordering::Relaxed)
+                            && job.accept(id, &reply.job.request.photo, reply.result.map(|_| ()))
+                            && job.completed.is_multiple_of(8)
                         {
-                            job.waiting = false;
-                            job.complete(&reply.job.request.photo, reply.result.map(|_| ()));
-                            if job.completed.is_multiple_of(8) {
-                                output.send(job.progress(false));
-                            }
+                            output.send(job.progress(false));
                         }
                     }
                     _ => {
-                        publish_image(reply, output);
+                        if reply.job.current(epochs) {
+                            publish_image(reply, output);
+                        } else {
+                            images.discard();
+                        }
                     }
                 }
+            } else {
+                images.discard();
             }
             (output.wake)();
         }
+        let image_report = images.report(&pending_images, sources.live_bytes(), exports.is_some());
+        command_metrics.lock().unwrap().image(image_report);
         let command = if command_streak == 8 {
             None
         } else {
@@ -790,9 +816,12 @@ fn run(
             };
             let result = match command {
                 Command::IntegrityInspect { scope, full } => {
-                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                    // 파생 캐시 점검의 여러 읽기 사이에 이미지 작업이 쓰지 않도록 한다.
+                    if scan.is_some() || preparation.is_some() || exports.is_some() || images.busy()
+                    {
                         output.send(Event::IntegrityInspected(Err(
-                            "진행 중인 가져오기/준비/출력을 마친 뒤 무결성을 점검하세요.".into(),
+                            "진행 중인 가져오기/준비/출력/이미지를 마친 뒤 무결성을 점검하세요."
+                                .into(),
                         )));
                         continue;
                     }
@@ -1556,7 +1585,7 @@ fn run(
                 }),
                 Command::Preview(request) => {
                     if request.generation == epochs.preview.load(Ordering::Relaxed) {
-                        pending_images.preview = Some(request);
+                        pending_images.preview(request);
                     }
                     Ok(())
                 }
@@ -1696,7 +1725,9 @@ fn run(
             std::thread::park_timeout(std::time::Duration::from_millis(2));
             continue;
         }
-        if let Some(job) = pending_images.next() {
+        if !pending_images.background_turn(&preparation)
+            && let Some(job) = pending_images.next()
+        {
             if let Err(error) = image_tasks::validate(&mut catalog, &job.request.photo) {
                 publish_image(
                     image_tasks::Reply {
@@ -1814,10 +1845,15 @@ fn run(
             }
         } else if let Some(job) = preparation.as_mut() {
             if cancel.load(Ordering::Relaxed) || (!job.verifying && !images.cache_available()) {
+                if !cancel.load(Ordering::Relaxed) {
+                    job.last_error =
+                        Some("디스크 캐시를 사용할 수 없어 전체 준비를 중지했습니다.".into());
+                }
                 output.send(job.progress(true));
                 preparation = None;
                 continue;
             }
+            pending_images.background_started();
             match job.next(&catalog) {
                 Ok(Some(photo)) => {
                     let result = if job.verifying {
@@ -1883,7 +1919,7 @@ fn run(
                 }
             }
         } else {
-            // 짧은 유휴 대기. 입력 지연 상한은 10ms이며 RAW 호출 시간과 별개다.
+            // 유휴 재확인 주기는 10ms다. OS 스케줄링·파일 작업·이벤트 소비를 포함한 입력 지연 상한은 아니다.
             std::thread::park_timeout(std::time::Duration::from_millis(10));
         }
     }
@@ -2530,6 +2566,15 @@ impl Preparation {
             last_error: None,
         }
     }
+    /// 이전 실행의 늦은 결과는 현재 진행 수와 대기 상태를 바꾸지 않는다.
+    fn accept(&mut self, id: u64, photo: &Photo, result: Result<(), String>) -> bool {
+        if self.id != id {
+            return false;
+        }
+        self.waiting = false;
+        self.complete(photo, result);
+        true
+    }
     /// 실제 한 장 완료 뒤에만 성공/실패 수를 갱신한다.
     fn complete(&mut self, photo: &Photo, result: Result<(), String>) {
         if let Err(error) = result {
@@ -3054,6 +3099,11 @@ mod tests {
                 save.unwrap(),
                 image.unwrap()
             );
+            let observed = worker.page(0, Filter::default()).unwrap();
+            while !matches!(worker.events.recv_timeout(Duration::from_secs(30)).unwrap(), Event::Page { generation, .. } if generation == observed)
+            {
+            }
+            println!("image_detail mode={mode} {}", worker.command_report());
             worker.request(Command::Shutdown(None)).unwrap();
             while !matches!(
                 worker.events.recv_timeout(Duration::from_secs(30)).unwrap(),

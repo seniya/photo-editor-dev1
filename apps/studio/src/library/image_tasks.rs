@@ -3,6 +3,7 @@ use super::*;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     thread::JoinHandle,
+    time::Instant,
 };
 
 /// 배경 준비는 실행 식별자로 늦은 집계를 격리한다.
@@ -29,8 +30,23 @@ impl Job {
     }
 }
 
+/// 실제 센서 페이로드와 완료 단계 시간을 기록한다. RAW 내부 scratch는 포함하지 않는다.
+#[derive(Default)]
+struct Trace {
+    phase: &'static str,
+    sensor_bytes: u64,
+    peak_sensor_bytes: u64,
+    result_bytes: usize,
+    task_ms: f64,
+    read_ms: f64,
+    render_ms: f64,
+    write_ms: f64,
+}
+
 /// 한 작업만 보유하는 SQLite 연결과 세션 GPU. 활성 작업에 이동했다가 돌아온다.
 struct Resources {
+    #[cfg(test)]
+    after_read: Option<Box<dyn FnOnce() + Send>>,
     cache: Option<Cache>,
     previews: Option<Cache>,
     renderer: super::super::render::ThumbnailRenderer,
@@ -40,6 +56,8 @@ impl Resources {
     fn new(path: &Path) -> Self {
         let (cache, previews) = open_caches(path);
         Self {
+            #[cfg(test)]
+            after_read: None,
             cache,
             previews,
             renderer: Default::default(),
@@ -51,7 +69,10 @@ impl Resources {
         &mut self,
         job: &Job,
         cancelled: &dyn Fn() -> bool,
+        trace: &std::sync::Mutex<Trace>,
     ) -> Result<(CachedImage, bool), String> {
+        let read_start = Instant::now();
+        trace.lock().unwrap().phase = "cache/RAW read";
         let photo = &job.request.photo;
         let before = super::super::source_worker::stamp(&photo.path)?;
         let edge = if job.kind == Kind::Preview {
@@ -97,11 +118,33 @@ impl Resources {
         if cancelled() {
             return Err("이미지 준비 취소".into());
         }
+        {
+            let mut trace = trace.lock().unwrap();
+            trace.read_ms = read_start.elapsed().as_secs_f64() * 1000.;
+            trace.sensor_bytes = match &thumb {
+                Thumb::Sensor { frame, .. } => std::mem::size_of_val(frame.data()) as u64,
+                _ => 0,
+            };
+            trace.peak_sensor_bytes = trace.sensor_bytes;
+            trace.phase = "render";
+        }
+        #[cfg(test)]
+        if let Some(after_read) = self.after_read.take() {
+            after_read();
+        }
+        let render_start = Instant::now();
         let image = if edge == THUMB_EDGE {
             self.renderer.finish(thumb)?
         } else {
             self.renderer.finish_sized(thumb, edge)?
         };
+        {
+            let mut trace = trace.lock().unwrap();
+            trace.sensor_bytes = 0;
+            trace.render_ms = render_start.elapsed().as_secs_f64() * 1000.;
+            trace.phase = "source check/cache write";
+        }
+        let write_start = Instant::now();
         if cancelled() {
             return Err("이미지 준비 취소".into());
         }
@@ -115,6 +158,7 @@ impl Resources {
             eprintln!("파생 캐시 쓰기 실패 · 실행 중 비활성: {error}");
             *cache = None;
         }
+        trace.lock().unwrap().write_ms = write_start.elapsed().as_secs_f64() * 1000.;
         Ok((image, cache_hit))
     }
 }
@@ -134,6 +178,12 @@ struct Active {
 
 /// 활성 작업 한 개와 회수 가능한 자원만 가진다. 대기 요청은 writer가 제한한다.
 pub(super) struct Worker {
+    trace: Arc<std::sync::Mutex<Trace>>,
+    submitted: u64,
+    completed: u64,
+    failed: u64,
+    cancelled: u64,
+    discarded: u64,
     #[cfg(test)]
     before: Option<Box<dyn FnOnce() + Send>>,
     resources: Option<Resources>,
@@ -145,6 +195,12 @@ impl Worker {
     /// 카탈로그별 파생 파일을 열고 활성 작업 없이 시작한다.
     pub fn new(path: &Path, stop: Arc<AtomicBool>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self {
+            trace: Default::default(),
+            submitted: 0,
+            completed: 0,
+            failed: 0,
+            cancelled: 0,
+            discarded: 0,
             #[cfg(test)]
             before: None,
             resources: Some(Resources::new(path)),
@@ -164,6 +220,9 @@ impl Worker {
     /// 한 번에 한 이미지만 처리하며 캐시와 GPU를 소유권 이동으로 직렬화한다.
     pub fn start(&mut self, job: Job, epoch: Arc<AtomicU64>) {
         assert!(!self.busy());
+        self.submitted = self.submitted.saturating_add(1);
+        *self.trace.lock().unwrap() = Trace::default();
+        let trace = self.trace.clone();
         let kind = job.kind;
         let mut resources = self.resources.take().unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -173,6 +232,7 @@ impl Worker {
         #[cfg(test)]
         let before = self.before.take();
         let handle = std::thread::spawn(move || {
+            let start = Instant::now();
             let generation = job.request.generation;
             let cancelled = || {
                 flag.load(Ordering::Relaxed)
@@ -185,13 +245,23 @@ impl Worker {
                 if let Some(before) = before {
                     before();
                 }
-                resources.prepare(&job, &cancelled)
+                resources.prepare(&job, &cancelled, &trace)
             }))
             .unwrap_or_else(|_| {
                 // 패닉 이후 GPU 내부 상태를 다음 요청에서 재사용하지 않는다.
                 resources.renderer = Default::default();
                 Err("이미지 작업자가 비정상 종료했습니다. 다시 요청하세요.".into())
             });
+            {
+                let mut trace = trace.lock().unwrap();
+                trace.sensor_bytes = 0;
+                trace.result_bytes = result
+                    .as_ref()
+                    .map(|(image, _)| image.rgba.len())
+                    .unwrap_or(0);
+                trace.task_ms = start.elapsed().as_secs_f64() * 1000.;
+                trace.phase = "ready";
+            }
             wake();
             (resources, Reply { job, result })
         });
@@ -216,6 +286,14 @@ impl Worker {
             .join()
             .expect("이미지 작업 패닉은 작업 내부에서 회수");
         self.resources = Some(resources);
+        self.trace.lock().unwrap().result_bytes = 0;
+        match &reply.result {
+            Ok(_) => self.completed = self.completed.saturating_add(1),
+            Err(error) if error.contains("취소") => {
+                self.cancelled = self.cancelled.saturating_add(1)
+            }
+            Err(_) => self.failed = self.failed.saturating_add(1),
+        }
         Some(reply)
     }
     /// 활성 배경 준비를 이전 실행과 구별한다.
@@ -224,6 +302,50 @@ impl Worker {
             Kind::Background(id) => Some(id),
             _ => None,
         })
+    }
+    /// 완료됐지만 현재 세대/정본에 연결하지 못한 결과를 별도 집계한다.
+    pub fn discard(&mut self) {
+        self.discarded = self.discarded.saturating_add(1);
+    }
+
+    /// 경로 없이 작업 슬롯·단계 시간·논리 자원을 공개한다. 전체 RSS/VRAM 합계를 만들지 않는다.
+    pub fn report(&self, pending: &Pending, source_bytes: u64, export_active: bool) -> String {
+        let trace = self.trace.lock().unwrap();
+        let kind = self
+            .active
+            .as_ref()
+            .map(|task| match task.kind {
+                Kind::Thumbnail => "thumbnail",
+                Kind::Preview => "large_preview",
+                Kind::Background(_) => "background",
+            })
+            .unwrap_or("idle");
+        format!(
+            "image_workload active={} kind={kind} phase={} pending_thumb={}/8 pending_preview={}/1 submitted={} prepared={} failed={} cancelled={} discarded={} stale_pending={} task_ms={:.3} read_ms={:.3} render_ms={:.3} write_ms={:.3}\nimage_sensor_bytes={} last_peak_sensor_bytes={} image_result_bytes={} image_gpu_plan_ceiling_bytes=536870912 source_live_or_reserved_bytes={} export_active={} ; RAW read sensor payload unknown until decode returns; excludes decoder scratch/driver/RSS; display textures and source/export are separate\nimage_gpu={}",
+            u8::from(self.busy()),
+            trace.phase,
+            pending.thumbnails.len(),
+            u8::from(pending.preview.is_some()),
+            self.submitted,
+            self.completed,
+            self.failed,
+            self.cancelled,
+            self.discarded,
+            pending.discarded,
+            trace.task_ms,
+            trace.read_ms,
+            trace.render_ms,
+            trace.write_ms,
+            trace.sensor_bytes,
+            trace.peak_sensor_bytes,
+            trace.result_bytes,
+            source_bytes,
+            u8::from(export_active),
+            self.resources
+                .as_ref()
+                .map(|r| r.renderer.environment())
+                .unwrap_or_else(|| "active task owns session GPU".into()),
+        )
     }
     /// 취소는 단계 사이에 반영하며 단일 LibRaw/GPU 호출을 강제 종료하지 않는다.
     pub fn cancel(&self) {
@@ -240,6 +362,8 @@ impl Worker {
                 .join()
                 .expect("이미지 작업 패닉은 작업 내부에서 회수");
             self.resources = Some(resources);
+            self.discard();
+            self.trace.lock().unwrap().result_bytes = 0;
         }
     }
 }
@@ -267,20 +391,29 @@ pub(super) fn validate(catalog: &mut Catalog, photo: &Photo) -> Result<(), Strin
 /// 가시 썸네일 최대 8개와 큰 프리뷰 최신 1개만 writer에 보관한다.
 #[derive(Default)]
 pub(super) struct Pending {
+    discarded: u64,
+    foreground_streak: u8,
     pub thumbnails: VecDeque<ImageRequest>,
     pub preview: Option<ImageRequest>,
 }
 impl Pending {
     /// 현재 세대만 남기고 가시 요청을 워밍보다 앞에 둔다.
-    pub fn receive(&mut self, thumbs: &Receiver<ImageRequest>, epochs: &ImageEpochs) {
+    pub fn receive(&mut self, thumbs: &Receiver<ImageRequest>, epochs: &ImageEpochs) -> bool {
+        let previous_discarded = self.discarded;
+        let mut received = false;
+        let before = self.thumbnails.len();
         self.thumbnails
             .retain(|r| r.generation == epochs.thumbnails.load(Ordering::Relaxed));
+        self.discarded = self
+            .discarded
+            .saturating_add((before - self.thumbnails.len()) as u64);
         if self
             .preview
             .as_ref()
             .is_some_and(|r| r.generation != epochs.preview.load(Ordering::Relaxed))
         {
             self.preview = None;
+            self.discarded = self.discarded.saturating_add(1);
         }
         // 수신 큐도 8개이므로 stale 입력 연속 도착으로 writer를 독점하지 않는다.
         for _ in 0..8 {
@@ -290,7 +423,9 @@ impl Pending {
             let Ok(request) = thumbs.try_recv() else {
                 break;
             };
+            received = true;
             if request.generation != epochs.thumbnails.load(Ordering::Relaxed) {
+                self.discarded = self.discarded.saturating_add(1);
                 continue;
             }
             if request.deliver {
@@ -304,10 +439,19 @@ impl Pending {
                 self.thumbnails.push_back(request);
             }
         }
+        received || self.discarded != previous_discarded
     }
+    /// 최신 큰 프리뷰 하나로 교체하고 폐기 수를 기록한다.
+    pub fn preview(&mut self, request: ImageRequest) {
+        if self.preview.replace(request).is_some() {
+            self.discarded = self.discarded.saturating_add(1);
+        }
+    }
+
     /// 프리뷰를 우선하고 그 다음 가시 썸네일·워밍 순서로 선택한다.
     pub fn next(&mut self) -> Option<Job> {
-        self.preview
+        let job = self
+            .preview
             .take()
             .map(|request| Job {
                 request,
@@ -318,7 +462,24 @@ impl Pending {
                     request,
                     kind: Kind::Thumbnail,
                 })
-            })
+            });
+        if job.is_some() {
+            self.foreground_streak = self.foreground_streak.saturating_add(1).min(4);
+        }
+        job
+    }
+
+    /// 가시 작업 네 개 뒤에는 한 장의 배경 준비에 차례를 준다. 시간 상한은 아니다.
+    pub fn background_turn(&self, preparation: &Option<Preparation>) -> bool {
+        self.foreground_streak >= 4
+            && preparation
+                .as_ref()
+                .is_some_and(|job| !job.verifying && !job.waiting)
+    }
+
+    /// 배경 한 장을 시도한 뒤 새 가시 요청의 우선권을 회복한다.
+    pub fn background_started(&mut self) {
+        self.foreground_streak = 0;
     }
 }
 
@@ -502,5 +663,133 @@ mod tests {
         epochs.thumbnails.store(1, Ordering::Relaxed);
         pending.receive(&rx, &epochs);
         assert!(pending.next().is_none());
+    }
+    /// 원본을 읽은 뒤 파일이 교체되면 작은 캐시 픽셀도 공개하지 않는다.
+    #[test]
+    fn source_changed_after_cache_read_cannot_publish() {
+        let (_dir, _db, photo, mut worker) = fixture();
+        let path = photo.path.clone();
+        worker.resources.as_mut().unwrap().after_read = Some(Box::new(move || {
+            fs::write(path, b"changed original content").unwrap();
+        }));
+        worker.start(job(&photo, 0, Kind::Thumbnail), Arc::new(AtomicU64::new(0)));
+        assert!(
+            complete(&mut worker)
+                .result
+                .unwrap_err()
+                .contains("원본이 변경")
+        );
+    }
+
+    /// 재연결은 같은 ID/편집이어도 이전 위치에서 만든 픽셀을 받지 않는다.
+    #[test]
+    fn relink_during_image_work_rejects_old_path() {
+        let (dir, db, photo, mut worker) = fixture();
+        let mut catalog = Catalog::open(&db).unwrap();
+        catalog.verify_source(&photo.id, || false).unwrap();
+        let (entered, release) = block(&mut worker);
+        worker.start(job(&photo, 0, Kind::Thumbnail), Arc::new(AtomicU64::new(0)));
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let candidate = dir.path().join("relinked.ARW");
+        fs::copy(&photo.path, &candidate).unwrap();
+        let relinked = catalog
+            .relink(&photo.id, &photo.path, &candidate, || false)
+            .unwrap();
+        release.send(()).unwrap();
+        assert!(complete(&mut worker).result.is_ok());
+        assert!(validate(&mut catalog, &photo).is_err());
+        assert_eq!(catalog.load(&photo.id).unwrap().path, relinked.path);
+    }
+
+    /// 이전 준비가 활성인 동안 새 준비를 시작해도 늦은 완료를 새 집계에 더하지 않는다.
+    #[test]
+    fn background_restart_isolates_late_completion() {
+        let (_dir, _db, photo, mut worker) = fixture();
+        let old = Preparation::new(1);
+        let (entered, release) = block(&mut worker);
+        worker.start(
+            job(&photo, 0, Kind::Background(old.id)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut current = Preparation::new(1);
+        worker.cancel();
+        release.send(()).unwrap();
+        let reply = complete(&mut worker);
+        assert!(reply.result.is_err());
+        assert!(!current.accept(old.id, &photo, reply.result.map(|_| ())));
+        assert_eq!(
+            (current.completed, current.failed, current.waiting),
+            (0, 0, false)
+        );
+        worker.start(
+            job(&photo, 0, Kind::Background(current.id)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        let reply = complete(&mut worker);
+        assert!(current.accept(current.id, &photo, reply.result.map(|_| ())));
+        assert_eq!((current.completed, current.failed), (1, 0));
+    }
+
+    /// 연속 가시 작업 네 개 뒤 배경 차례가 생기고 한 장 시도 뒤 우선권이 돌아온다.
+    #[test]
+    fn foreground_burst_gives_background_a_turn() {
+        let (_dir, _db, photo, _worker) = fixture();
+        let preparation = Some(Preparation::new(10));
+        let mut pending = Pending::default();
+        for _ in 0..4 {
+            assert!(!pending.background_turn(&preparation));
+            pending.preview(job(&photo, 0, Kind::Preview).request);
+            assert!(pending.next().is_some());
+        }
+        assert!(pending.background_turn(&preparation));
+        pending.background_started();
+        assert!(!pending.background_turn(&preparation));
+    }
+
+    /// 진단은 완료 픽셀 회수 후 상주 0과 재사용 장치 상태를 구분하고 경로를 포함하지 않는다.
+    #[test]
+    fn diagnostics_separate_payloads_and_bound_replacement_counts() {
+        let (_dir, _db, photo, mut worker) = fixture();
+        let mut pending = Pending::default();
+        for generation in 0..100 {
+            pending.preview(job(&photo, generation, Kind::Preview).request);
+        }
+        assert_eq!(pending.preview.as_ref().unwrap().generation, 99);
+        worker.start(job(&photo, 0, Kind::Thumbnail), Arc::new(AtomicU64::new(0)));
+        complete(&mut worker).result.unwrap();
+        let report = worker.report(&pending, 1234, true);
+        assert!(report.contains("active=0"));
+        assert!(report.contains("image_sensor_bytes=0"));
+        assert!(report.contains("image_result_bytes=0"));
+        assert!(report.contains("source_live_or_reserved_bytes=1234 export_active=1"));
+        assert!(report.contains("stale_pending=99"));
+        assert!(!report.contains(photo.path.to_str().unwrap()));
+    }
+
+    /// 형식을 알 수 없는 파생 파일은 덮어쓰지 않고 정본 DB와 다음 제어를 보존한다.
+    #[test]
+    fn invalid_cache_does_not_modify_canonical_catalog() {
+        let (dir, db, photo, worker) = fixture();
+        drop(worker);
+        let path = PathBuf::from(format!("{}.thumb-cache.sqlite", db.display()));
+        fs::write(&path, b"unrecognized cache bytes").unwrap();
+        let worker = Worker::new(&db, Arc::new(AtomicBool::new(false)), Arc::new(|| {}));
+        assert!(!worker.cache_available());
+        let mut catalog = Catalog::open(&db).unwrap();
+        let mut spec = photo.spec;
+        spec.set_exposure_ev(1.0);
+        save_edit(
+            &mut catalog,
+            Save {
+                photo: photo.clone(),
+                spec,
+                selection: photo.selection.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(catalog.load(&photo.id).unwrap().spec, spec);
+        assert_eq!(fs::read(path).unwrap(), b"unrecognized cache bytes");
+        assert!(dir.path().exists());
     }
 }

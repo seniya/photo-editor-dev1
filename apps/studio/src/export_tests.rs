@@ -473,6 +473,8 @@ fn mixed_edit_export_cancel_restart_probe() {
     let mut cancellations = 0;
     let mut successes = 0;
     let mut source_cache = String::new();
+    let mut image_successes = 0;
+    let mut image_stale = 0;
     while rounds < 6 || started.elapsed() < Duration::from_secs(60) {
         worker
             .request(Command::Open {
@@ -489,6 +491,12 @@ fn mixed_edit_export_cancel_restart_probe() {
                 _ => {}
             }
         };
+        // 이미지 시작 기회를 준 뒤 원본/출력/제어를 겹친다. 결과 소비 시각은 렌더 시간과 별개다.
+        assert!(worker.thumbnail(photo.clone()));
+        let preview_generation = worker.preview(photo.clone()).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        let mut thumbnail_done = false;
+        let mut preview_done = false;
         let options = export::Options {
             format: [
                 export::Format::Png,
@@ -504,6 +512,16 @@ fn mixed_edit_export_cancel_restart_probe() {
         worker.request(Command::Export(items.clone())).unwrap();
         loop {
             match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+                Event::Thumbnail { result, .. } => {
+                    result.unwrap();
+                    thumbnail_done = true;
+                    image_successes += 1;
+                }
+                Event::Preview { request, result } if request.generation == preview_generation => {
+                    result.unwrap();
+                    preview_done = true;
+                    image_successes += 1;
+                }
                 Event::ExportResults(rows)
                     if rows
                         .iter()
@@ -548,13 +566,36 @@ fn mixed_edit_export_cancel_restart_probe() {
         }
         // 중복 요청은 기존 큐의 취소를 해제하지 않는다.
         assert!(worker.request(Command::Export(items)).is_err());
+        let page_generation = worker.page(0, photo_catalog::Filter::default()).unwrap();
+        let mut paged = false;
         let mut saved = false;
         let mut opened = false;
         let mut finished = false;
         let mut canceled_count = 0;
         let mut workload = String::new();
-        while !saved || !opened || !finished {
+        while !saved || !opened || !finished || !thumbnail_done || !preview_done || !paged {
             match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+                Event::Page { generation, .. } if generation == page_generation => paged = true,
+                Event::Thumbnail { result, .. } => {
+                    match result {
+                        Ok(_) => image_successes += 1,
+                        Err(error) => {
+                            assert!(error.contains("편집 또는 원본 연결"), "{error}");
+                            image_stale += 1;
+                        }
+                    }
+                    thumbnail_done = true;
+                }
+                Event::Preview { request, result } if request.generation == preview_generation => {
+                    match result {
+                        Ok(_) => image_successes += 1,
+                        Err(error) => {
+                            assert!(error.contains("편집 또는 원본 연결"), "{error}");
+                            image_stale += 1;
+                        }
+                    }
+                    preview_done = true;
+                }
                 Event::Saved(photo) => {
                     assert_eq!(photo.spec, spec);
                     saved_versions.insert(photo.id.as_str().to_owned(), photo.clone());
@@ -631,6 +672,8 @@ fn mixed_edit_export_cancel_restart_probe() {
         Event::Stopped
     ) {}
     println!("mixed_commands {}", worker.command_report());
+    println!("mixed_images succeeded={image_successes} stale={image_stale}");
+    assert_eq!(image_successes + image_stale, rounds * 2);
     let catalog = Catalog::open(&db).unwrap();
     for photo in saved_versions.values() {
         let reopened = catalog.load(&photo.id).unwrap();
