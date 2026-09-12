@@ -19,7 +19,10 @@
 
 2026-09-12 Windows 오너가 XMP 클릭 뒤 멈춤과 종료 후 `studio.exe` 재실행 실패를 보고했다.
 XMP 직접 열기를 UI/worker에서 저장·RAW 디코딩 전에 거부하는 안내를 추가했다.
-Windows 멈춤·재실행 실패의 원인은 미확정이며 [오너 #40](OWNER-ACTIONS.md#40-windows-xmp-클릭-후-멈춤재실행-실패)의 로그 확인이 남았다.
+오너가 소스/Windows 실행본 `396ac37` 일치와 `--version` 정상 응답을 확인했다.
+RTX 5080/Dx12에서는 GPU 정보 출력 뒤 진행되지 않았지만, 같은 실행본에
+`WGPU_BACKEND=vulkan`을 지정하면 창이 열린다고 확인했다. 당장은 Vulkan으로 실행한다.
+Dx12 정지의 세부 원인과 XMP 클릭 장애는 미확정이며 [오너 #40](OWNER-ACTIONS.md#40-windows-xmp-클릭-후-멈춤재실행-실패)에서 추적한다.
 GPU 파이프라인 준비 전후 콘솔 표시로 창 생성 전 정지 위치를 구분한다.
 
 [로드맵 31](roadmaps/roadmap_31.md)의 수동 선명화 A~L 개발·Linux 검증을 완료했다.

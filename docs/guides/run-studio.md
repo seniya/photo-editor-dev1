@@ -5,6 +5,19 @@
 
 ## 1. Windows에서 실행하기
 
+**2026-09-12 오너 RTX 5080 임시 실행 안내:** 수정본 `396ac37`에서 Dx12는 GPU 정보
+출력 뒤 진행되지 않고, Vulkan에서는 창이 열리는 것을 오너가 확인했다.
+이 환경에서는 아래 명령을 사용한다. 새 PowerShell 창마다 환경 변수를 다시 지정한다.
+Dx12 원인 조사와 XMP 클릭 장애는 [오너 #40](../OWNER-ACTIONS.md#40-windows-xmp-클릭-후-멈춤재실행-실패)에서 추적한다.
+
+```powershell
+$env:WGPU_BACKEND = "vulkan"
+.\target\release\studio.exe
+```
+
+재빌드하며 실행할 때도 위 환경 변수를 지정하고 아래 Cargo 명령을 사용한다.
+아래 기존 Dx12 절차는 이 오너 환경의 임시 실행 방법과 구분한다.
+
 현재는 소스 빌드로 실행한다. 배포용 ZIP·설치 프로그램은 아직 제공하지 않는다.
 Rust 툴체인은 저장소의 `rust-toolchain.toml`에 고정된 **1.98.0**을 사용한다.
 Windows에는 Rust MSVC 도구 체인이 요구하는 Visual Studio C++ Build Tools와 Windows SDK가 필요하다.

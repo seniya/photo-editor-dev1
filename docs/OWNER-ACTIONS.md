@@ -997,13 +997,26 @@ Linux 합성/실제 Vulkan 결과와 Windows 품질·지연 판정을 구분한�
 재실행해도 창이 열리지 않았다. 클릭한 화면·오류 로그·프로세스 잔존 여부는 미확인이다.
 XMP 직접 열기 사전 거부는 추가했지만 보고된 Windows 장애 해결 판정은 아직 하지 않는다.
 
+후속 오너 확인: HEAD `396ac37`, 실행본 `396ac37d7a1a; windows-x86_64; libraw=true`가
+일치하며 `--version`은 정상 응답했다. RTX 5080/Dx12에서는 GPU 정보 뒤 정지했고,
+같은 실행본을 `WGPU_BACKEND=vulkan`으로 직접 실행하면 창이 열린다. 새 빌드 없이 사용할
+수 있는 임시 실행 경로다. Dx12 정지 해결이나 XMP/ARW 편집·저장·출력 통과를 뜻하지 않는다.
+
+```powershell
+$env:WGPU_BACKEND = "vulkan"
+.\target\release\studio.exe
+```
+
+환경 변수는 해당 PowerShell 세션에 적용되므로 새 창에서는 다시 지정한다.
+
 - [ ] 파일 열기 창/탐색기/앱 목록 중 클릭 위치와 확정 여부를 확인한다.
 - [ ] 작업 관리자에서 남은 studio 프로세스와 PowerShell 종료 코드/마지막 로그를 확인한다.
 - [ ] 수정본에서 XMP 안내 후 ARW 열기·정상 종료·실행 파일 재실행을 확인한다.
 
 프로젝트 폴더 PowerShell에서 기존 앱을 종료한 뒤 `git pull --ff-only`,
 `cargo build --release -p studio --features libraw`로 갱신한다. 실패 시 다음 단계로 넘어가지 않는다.
-이후 아래처럼 실행한다. 기존 DB/XMP/잠금 파일을 임의 삭제하지 않는다.
+아래는 추가 Dx12 진단이 필요할 때만 사용하는 명령이다. 일상 실행은 위 Vulkan 경로를 쓴다.
+기존 DB/XMP/잠금 파일을 임의 삭제하지 않는다.
 
 ```powershell
 $env:WGPU_BACKEND = "dx12"
