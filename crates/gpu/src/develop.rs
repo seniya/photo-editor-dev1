@@ -12,6 +12,8 @@
 //! 그래서 이 계층은 **타일 하나를 처리하는 것**을 기본 단위로 삼고, 전체 이미지는
 //! 호출 측이 타일을 순회해 조립한다.
 
+mod detail;
+
 use photo_core::raw_frame::{CfaColor, CfaPattern, RawFrame, RawMetadata};
 
 use crate::context::{GpuContext, GpuError};
@@ -430,6 +432,8 @@ struct TileTarget {
     source_size: (u32, u32),
     /// 입력 화소당 값의 개수.
     channels: u32,
+    /// 단계 분리 패스도 동일한 센서 텍스처를 참조한다.
+    sensor: wgpu::Texture,
 }
 
 /// 한 프레임을 반복 렌더링하기 위한 상주 GPU 자원.
@@ -459,6 +463,8 @@ pub struct DevelopTargets {
     // 이름에 밑줄을 붙여 의도를 드러낸다.
     _cfa: wgpu::Buffer,
     _black: wgpu::Buffer,
+    /// 사진 타깃 수명에 묶인 제한 디테일 캐시.
+    detail_cache: std::sync::Mutex<detail::Cache>,
 }
 
 impl DevelopTargets {
@@ -477,7 +483,12 @@ impl DevelopTargets {
                             16
                         }
             })
-            .sum()
+            .sum::<u64>()
+            + self
+                .detail_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .bytes()
     }
     /// 담고 있는 타일 수.
     pub fn tile_count(&self) -> usize {
@@ -722,9 +733,21 @@ pub struct DevelopPipeline {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     output_format: wgpu::TextureFormat,
+    detail: std::sync::OnceLock<detail::Pipeline>,
 }
 
 impl DevelopPipeline {
+    /// 호출자의 교체/출력 메모리 예산에 포함할 제한 중간 캐시 상한.
+    pub fn detail_cache_budget() -> u64 {
+        detail::CACHE_BYTES
+    }
+
+    /// 창이나 원본 없이 모든 디테일 셰이더 컴파일을 명시적으로 점검한다.
+    pub fn prepare_detail(&self, ctx: &GpuContext) {
+        self.detail
+            .get_or_init(|| detail::Pipeline::new(ctx, self.output_format));
+    }
+
     /// 할당 전에 렌즈/CFA halo 포함 업로드 바이트를 계산한다.
     pub fn upload_byte_estimate(
         frame: &RawFrame,
@@ -775,12 +798,26 @@ impl DevelopPipeline {
 
     /// 공통 셰이더에 출력 저장 형식과 마지막 전달 함수만 선택한다.
     fn with_output(ctx: &GpuContext, linear: bool) -> Self {
+        Self::with_source(ctx, linear, detail::neutral_source())
+    }
+
+    /// 호환 테스트는 동결한 이전 셰이더를 같은 바인딩으로 실행한다.
+    #[cfg(test)]
+    fn legacy(ctx: &GpuContext, linear: bool) -> Self {
+        Self::with_source(
+            ctx,
+            linear,
+            include_str!("../shaders/develop_legacy.wgsl").to_owned(),
+        )
+    }
+
+    /// 출력 형식별 공통 레이아웃과 명시적 소스의 파이프라인을 만든다.
+    fn with_source(ctx: &GpuContext, linear: bool, source: String) -> Self {
         let output_format = if linear {
             wgpu::TextureFormat::Rgba32Float
         } else {
             OUTPUT_FORMAT
         };
-        let source = include_str!("../shaders/develop.wgsl");
         let source = if linear {
             source
                 .replace("rgba8unorm", "rgba32float")
@@ -877,6 +914,7 @@ impl DevelopPipeline {
             pipeline,
             layout,
             output_format,
+            detail: std::sync::OnceLock::new(),
         }
     }
 
@@ -1169,6 +1207,7 @@ impl DevelopPipeline {
                 source_origin: upload.origin,
                 source_size: upload.size,
                 channels: upload.channels,
+                sensor: upload.texture.clone(),
             });
         }
 
@@ -1178,6 +1217,7 @@ impl DevelopPipeline {
             black_size,
             _cfa: cfa_buffer,
             _black: black_buffer,
+            detail_cache: std::sync::Mutex::new(detail::Cache::default()),
         })
     }
 
@@ -1190,6 +1230,38 @@ impl DevelopPipeline {
     /// 결과는 GPU 텍스처에 남는다. CPU가 픽셀을 봐야 할 때만 [`Self::read_frame`]을
     /// 부른다. 실제 에디터는 결과를 화면 서피스에 그리므로 리드백이 없다.
     pub fn render_frame(
+        &self,
+        ctx: &GpuContext,
+        meta: &RawMetadata,
+        params: DevelopParams,
+        targets: &DevelopTargets,
+    ) -> Result<(), GpuError> {
+        self.render_frame_cancellable(ctx, meta, params, targets, &|| false)
+    }
+
+    /// 타일 경계마다 취소를 확인한다. 실패한 중간 캐시는 공개하지 않는다.
+    pub fn render_frame_cancellable(
+        &self,
+        ctx: &GpuContext,
+        meta: &RawMetadata,
+        params: DevelopParams,
+        targets: &DevelopTargets,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), GpuError> {
+        if cancelled() {
+            return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
+        }
+        if !params.denoise.is_identity() || !params.sharpen.is_identity() {
+            let pipeline = self
+                .detail
+                .get_or_init(|| detail::Pipeline::new(ctx, self.output_format));
+            return pipeline.render(ctx, meta, params, targets, cancelled);
+        }
+        self.render_direct(ctx, meta, params, targets)
+    }
+
+    /// 중립/이전 기준 셰이더는 중간 디테일 자원 없이 직접 실행한다.
+    fn render_direct(
         &self,
         ctx: &GpuContext,
         meta: &RawMetadata,
@@ -1400,6 +1472,27 @@ impl DevelopPipeline {
     ) -> Result<Vec<u8>, GpuError> {
         let upload = self.upload_for_params(ctx, frame, tile, params)?;
         self.render(ctx, &upload, &frame.metadata, params, tile)
+    }
+
+    /// 출력 작업은 디테일 하위 타일 사이에도 취소를 전달하고 성공한 바이트만 반환한다.
+    pub fn render_tile_cancellable(
+        &self,
+        ctx: &GpuContext,
+        frame: &RawFrame,
+        params: DevelopParams,
+        tile: Tile,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, GpuError> {
+        if cancelled() {
+            return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
+        }
+        let upload = self.upload_for_params(ctx, frame, tile, params)?;
+        let targets = self.create_targets(ctx, &frame.metadata, &[tile], &[upload])?;
+        self.render_frame_cancellable(ctx, &frame.metadata, params, &targets, cancelled)?;
+        if cancelled() {
+            return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
+        }
+        Ok(self.read_frame(ctx, &targets)?.remove(0))
     }
 
     /// 주어진 축소 배율에서 안전한 최대 출력 타일 한 변 길이.

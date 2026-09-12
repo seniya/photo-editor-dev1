@@ -122,7 +122,6 @@ impl OpenPhoto {
         self.rendered_spec = None;
         let start = std::time::Instant::now();
         if self.prepared_sharpen.is_identity() != spec.sharpen().is_identity()
-            || self.prepared_sharpen.values()[1] != spec.sharpen().values()[1]
             || self.prepared_denoise_active == spec.denoise().is_identity()
             || self.prepared_lens.is_identity() != spec.lens().is_identity()
             || self.prepared_lens.values()[..3] != spec.lens().values()[..3]
@@ -196,27 +195,25 @@ pub fn export_png(
 /// 출력 작업의 논리 메모리 상한. 디코더 내부·UI·드라이버의 전체 RSS 상한은 아니다.
 const EXPORT_BUDGET: u64 = 768 * 1024 * 1024;
 /// 1024² 타일의 센서 업로드/패딩·GPU 출력/readback과 행 인코딩에 여유를 둔다.
-const EXPORT_SCRATCH: u64 = 64 * 1024 * 1024;
+const EXPORT_SCRATCH: u64 = 192 * 1024 * 1024;
 
 /// 렌즈의 네 표본과 비균일 CFA 분기 비용을 맞춤 프리뷰 예산에 반영한다. 100%는 유지한다.
 fn lens_display_scale(frame: &RawFrame, target_width: u32, spec: &EditSpec) -> u32 {
     let area = frame.metadata.active_area;
+    if target_width >= area.width {
+        return 1;
+    }
+    let active = !spec.denoise().is_identity() || !spec.sharpen().is_identity();
     scale_for_display(
         area.width,
         area.height,
         target_width,
         RenderCost::of(&frame.metadata),
         PREVIEW_BUDGET_MS
-            / if spec.sharpen().is_identity() {
-                1.0
+            / if !active && !spec.lens().is_identity() {
+                24.0
             } else {
-                6.0 * ((2.0 * spec.sharpen().values()[1] + 1.0).powi(2) + 1.0)
-            }
-            / if spec.lens().is_identity() { 1.0 } else { 24.0 }
-            / if spec.denoise().is_identity() {
                 1.0
-            } else {
-                10.0
             },
     )
 }
@@ -228,7 +225,12 @@ fn preview_budget(
     params: DevelopParams,
     previous: u64,
 ) -> Result<(), String> {
-    let mut bytes = previous;
+    let mut bytes = previous
+        + if !params.denoise.is_identity() || !params.sharpen.is_identity() {
+            DevelopPipeline::detail_cache_budget()
+        } else {
+            0
+        };
     for tile in tiles {
         bytes += DevelopPipeline::upload_byte_estimate(frame, *tile, params)
             .map_err(|e| e.to_string())?
@@ -308,12 +310,17 @@ fn render_export(
             if DevelopPipeline::upload_byte_estimate(frame, tile, params)
                 .map_err(|e| e.to_string())?
                 + tile.pixel_count() * 12
+                + if !params.denoise.is_identity() || !params.sharpen.is_identity() {
+                    DevelopPipeline::detail_cache_budget()
+                } else {
+                    0
+                }
                 > EXPORT_SCRATCH
             {
-                return Err("렌즈 타일의 임시 메모리 예산(64MiB)을 넘습니다.".into());
+                return Err("렌즈 타일의 임시 메모리 예산(192MiB)을 넘습니다.".into());
             }
             let data = pipeline
-                .render_tile(
+                .render_tile_cancellable(
                     ctx,
                     frame,
                     params,
@@ -323,6 +330,7 @@ fn render_export(
                         width: tw,
                         height: th,
                     },
+                    &|| cancel.load(Ordering::Relaxed),
                 )
                 .map_err(|e| e.to_string())?;
             photo_gpu::tiling::blit(&mut rgba, w, h, x, y, tw, th, &data);

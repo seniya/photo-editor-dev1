@@ -8,7 +8,7 @@ use std::{
 };
 
 const BUDGET: u64 = 1024 * 1024 * 1024;
-const SCRATCH: u64 = 64 * 1024 * 1024;
+const SCRATCH: u64 = 192 * 1024 * 1024;
 pub(crate) const ICC: &[u8] = include_bytes!("../assets/srgb.icc");
 
 pub struct LinearPixels {
@@ -65,12 +65,19 @@ pub fn render(
             let scratch = DevelopPipeline::upload_byte_estimate(frame, tile, params)
                 .map_err(|e| e.to_string())?
                 * 3
-                + tile.pixel_count() * 64;
+                + tile.pixel_count() * 64
+                + if !params.denoise.is_identity() || !params.sharpen.is_identity() {
+                    DevelopPipeline::detail_cache_budget()
+                } else {
+                    0
+                };
             if scratch > SCRATCH {
-                return Err("TIFF 렌즈 타일 임시 예산(64MiB)을 넘습니다.".into());
+                return Err("TIFF 렌즈 타일 임시 예산(192MiB)을 넘습니다.".into());
             }
             let bytes = pipeline
-                .render_tile(ctx, frame, params, tile)
+                .render_tile_cancellable(ctx, frame, params, tile, &|| {
+                    cancel.load(Ordering::Relaxed)
+                })
                 .map_err(|e| e.to_string())?;
             if bytes.len() != tile.pixel_count() as usize * 16 {
                 return Err("TIFF float 현상 형식 오류".into());

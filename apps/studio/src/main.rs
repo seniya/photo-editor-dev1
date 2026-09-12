@@ -119,6 +119,10 @@ fn main() -> ExitCode {
         println!("{}", diagnostics::version());
         return ExitCode::SUCCESS;
     }
+    if std::env::args().skip(1).eq(["--gpu-check"]) {
+        return gpu_startup_check();
+    }
+    println!("시작: {}", diagnostics::version());
     let (initial, catalog) = match startup_arguments(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(error) => {
@@ -150,6 +154,32 @@ fn main() -> ExitCode {
         eprintln!("오류: {msg}");
         return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
+}
+
+/// Windows 오너가 창/카탈로그와 분리해 Dx12 단계별 준비 완료를 확인한다.
+fn gpu_startup_check() -> ExitCode {
+    println!("GPU 점검: {}", diagnostics::version());
+    let ctx = match GpuContext::new() {
+        Ok(ctx) => ctx,
+        Err(error) => {
+            eprintln!("GPU 초기화 실패: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("GPU        : {}", ctx.summary());
+    let started = std::time::Instant::now();
+    println!("GPU 단계 준비: 중립 현상");
+    let pipeline = DevelopPipeline::new(&ctx);
+    println!(
+        "GPU 단계 완료: 중립 현상 ({:.3}s)",
+        started.elapsed().as_secs_f64()
+    );
+    pipeline.prepare_detail(&ctx);
+    let linear = DevelopPipeline::new_linear(&ctx);
+    linear.prepare_detail(&ctx);
+    ctx.warm_up();
+    println!("GPU 점검 완료 ({:.3}s)", started.elapsed().as_secs_f64());
     ExitCode::SUCCESS
 }
 
@@ -1483,9 +1513,9 @@ impl App {
         if ctx.class() == AdapterClass::Software {
             println!("             ⚠ 소프트웨어 렌더러입니다. 결과는 정확하지만 느립니다.");
         }
-        eprintln!("시작: GPU 현상 파이프라인 준비 중…");
+        println!("시작: GPU 현상 파이프라인 준비 중…");
         let pipeline = DevelopPipeline::new(&ctx);
-        eprintln!("시작: GPU 현상 파이프라인 준비 완료");
+        println!("시작: GPU 현상 파이프라인 준비 완료");
         // 큐를 미리 깨운다. 첫 업로드는 크기와 무관하게 약 34ms를 더 쓰는데, 그것을
         // 사용자가 첫 사진을 열 때 기다리게 하지 않는다 — 근거는 `GpuContext::warm_up`.
         ctx.warm_up();
