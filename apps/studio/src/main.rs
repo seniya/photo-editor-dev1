@@ -3294,14 +3294,11 @@ fn ui(
                 .show(ui, |ui| {
                     ui.set_width(theme::PANEL_WIDTH - 24.0);
                     ui.heading("현상");
-                    if let Some((_, histogram)) = photo
+                    let histogram = photo
                         .and_then(|p| p.histogram.as_ref())
                         .filter(|(s, _)| s == spec)
-                    {
-                        histogram_ui(ui, histogram);
-                    } else {
-                        ui.weak("히스토그램 갱신 중…");
-                    }
+                        .map(|(_, histogram)| histogram);
+                    histogram_ui(ui, histogram);
                     ui.separator();
                     ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
                         let mut changed = false;
@@ -3592,11 +3589,18 @@ fn capture_text(capture: Option<&photo_core::capture::CaptureMetadata>) -> Strin
     text
 }
 
-/// 현재 sRGB 표본의 RGB·휘도 분포를 같은 높이 기준으로 표시한다.
-fn histogram_ui(ui: &mut egui::Ui, histogram: &photo_core::histogram::Histogram) {
-    ui.label(format!("히스토그램 · sRGB 표본 {}픽셀", histogram.samples));
+/// 비동기 갱신 중에도 제목·그래프 높이를 유지해 아래 보정 컨트롤이 움직이지 않게 한다.
+fn histogram_ui(ui: &mut egui::Ui, histogram: Option<&photo_core::histogram::Histogram>) {
+    let title = histogram.map_or_else(
+        || "히스토그램 갱신 중…".to_owned(),
+        |histogram| format!("히스토그램 · sRGB 표본 {}픽셀", histogram.samples),
+    );
+    ui.add(egui::Label::new(title).truncate());
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 70.0), egui::Sense::hover());
+    let Some(histogram) = histogram else {
+        return;
+    };
     let max = histogram
         .bins
         .iter()
@@ -3629,6 +3633,55 @@ fn histogram_ui(ui: &mut egui::Ui, histogram: &photo_core::histogram::Histogram)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 갱신/완료가 교대하는 실제 egui 프레임에서 슬라이더와 이미지 영역 위치를 유지한다.
+    #[test]
+    fn histogram_refresh_keeps_slider_and_canvas_rects_stable() {
+        for ppp in [1.0, 1.5, 2.0] {
+            for width in [800.0, 1600.0] {
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(ppp);
+                theme::install(&ctx);
+                let histogram = photo_core::histogram::Histogram {
+                    bins: [[1; 256]; 4],
+                    samples: usize::MAX,
+                };
+                let mut baseline = None;
+                let mut value = 0.0;
+                for frame in 0..12 {
+                    let mut rects = None;
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 600.0),
+                        )),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(input, |ctx| {
+                        let mut slider = egui::Rect::NOTHING;
+                        egui::SidePanel::right("develop-panel")
+                            .exact_width(theme::PANEL_WIDTH)
+                            .resizable(false)
+                            .show(ctx, |ui| {
+                                egui::ScrollArea::vertical().show(ui, |ui| {
+                                    histogram_ui(ui, (frame % 2 == 0).then_some(&histogram));
+                                    slider = ui.add(egui::Slider::new(&mut value, -5.0..=5.0)).rect;
+                                    ui.allocate_space(egui::vec2(100.0, 800.0));
+                                });
+                            });
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            rects = Some((slider, ui.max_rect()));
+                        });
+                    });
+                    if frame == 4 {
+                        baseline = rects;
+                    } else if frame > 4 {
+                        assert_eq!(rects, baseline, "frame={frame}, ppp={ppp}, width={width}");
+                    }
+                }
+            }
+        }
+    }
 
     /// XMP 선택은 worker 없이 즉시 설명하고 현재 보정·보기 상태를 보존한다.
     #[test]
