@@ -160,9 +160,19 @@ pub fn results_ui(ui: &mut egui::Ui, rows: &[Row]) {
                         .unwrap_or_default()
                         .to_string_lossy()
                 ));
+                let format = match row.item.options.format {
+                    crate::export::Format::Jpeg => "JPEG",
+                    crate::export::Format::Png => "PNG",
+                    crate::export::Format::Tiff16 => "TIFF 16비트",
+                };
+                let size = if row.item.options.long_edge == 0 {
+                    "원본 크기".into()
+                } else {
+                    format!("긴 변 {}px", row.item.options.long_edge)
+                };
                 ui.label(format!(
-                    "{:?} · 긴 변 {} (0=원본) · 요청 보정 버전 {}",
-                    row.item.options.format, row.item.options.long_edge, row.item.photo.revision
+                    "{format} · {size} · 요청 보정 버전 {}",
+                    row.item.photo.revision
                 ));
                 if let Status::Failed(error) = &row.status {
                     ui.label(error);
@@ -225,6 +235,36 @@ mod tests {
             options: Default::default(),
         };
         (dir, catalog, item)
+    }
+
+    /// 파일명/오류 원문은 혼합 진단에 포함하지 않고 완료 시 예약 슬롯을0으로 표시한다.
+    #[test]
+    fn workload_omits_paths_and_returns_reservation() {
+        let (_dir, _catalog, item) = fixture();
+        let rows = vec![Row {
+            item,
+            status: Status::Failed("secret-path.raw".into()),
+        }];
+        let active = workload(&rows, 3., 1024, true, "phase=Render");
+        assert!(active.contains("export_sensor_reserved_bytes=402653184"));
+        let done = workload(&rows, 4., 0, false, "phase=None");
+        assert!(done.contains("export_sensor_reserved_bytes=0"));
+        assert!(done.contains("failed=1"));
+        assert!(!done.contains("secret-path"));
+        assert!(!done.contains("edited.png"));
+        assert!(!done.contains("사진.raw"));
+    }
+
+    /// 실패 시간도 계측하고 종료 후 현재 단계 경과를0으로 고정한다.
+    #[test]
+    fn telemetry_tracks_failure_and_finishes_current_phase() {
+        let state = std::sync::Mutex::new(Telemetry::default());
+        let result: Result<(), String> = measure(&state, Phase::Write, || Err("failure".into()));
+        assert!(result.is_err());
+        assert!(state.lock().unwrap().report().contains("phase=Some(Write)"));
+        state.lock().unwrap().finish("test GPU".into());
+        let report = state.lock().unwrap().report();
+        assert!(report.contains("phase=None phase_elapsed_ms=0.000"));
     }
 
     /// 같은 목적지의 여러 요청도 각각 세며 성공 파일은 재시도에 포함하지 않는다.
@@ -389,6 +429,154 @@ mod tests {
                 );
             }
             assert!(execute);
+            // 포인터 클릭이 키보드 포커스를 준다고 가정하지 않고 Tab으로 이동한다.
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_max_width(420.);
+                        review_ui(ui, &mut rows);
+                    });
+                },
+            );
+            execute = false;
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::Enter,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: Default::default(),
+                        }],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            ui.set_max_width(420.);
+                            execute |= review_ui(ui, &mut rows);
+                        });
+                    },
+                );
+            }
+            assert!(execute, "포커스된 실행 버튼의 Enter 동작");
         }
     }
+}
+
+/// 출력 단계는 CPU 경과 시간이며 GPU 타임스탬프나 전체 창 지연이 아니다.
+#[derive(Clone, Copy, Debug)]
+pub enum Phase {
+    Verify,
+    Decode,
+    Render,
+    Write,
+}
+impl Phase {
+    /// 고정 길이 계측 배열의 인덱스를 반환한다.
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// 출력 작업자만 시간을 기록하고 라이브러리는 짧은 잠금으로 마지막 관측을 읽는다.
+pub struct Telemetry {
+    phase: Option<Phase>,
+    phase_started: std::time::Instant,
+    elapsed_ms: [f64; 4],
+    environment: String,
+}
+impl Default for Telemetry {
+    /// 새 파일의 경과와 단계별 누적 시간을 초기화한다.
+    fn default() -> Self {
+        Self {
+            phase: None,
+            phase_started: std::time::Instant::now(),
+            elapsed_ms: [0.; 4],
+            environment: "GPU 미준비".into(),
+        }
+    }
+}
+impl Telemetry {
+    /// 완료 뒤 현재 단계 대기 시간이 계속 늘지 않게 명시적으로 닫는다.
+    pub fn finish(&mut self, environment: String) {
+        self.phase = None;
+        self.environment = environment;
+    }
+
+    /// 경로 없이 단계·현재 대기·완료 구간 시간을 공개한다.
+    pub fn report(&self) -> String {
+        format!(
+            "phase={:?} phase_elapsed_ms={:.3} verify_ms={:.3} decode_ms={:.3} render_ms={:.3} write_ms={:.3}; output_gpu={}; CPU elapsed includes GPU/IO waits",
+            self.phase,
+            if self.phase.is_some() {
+                self.phase_started.elapsed().as_secs_f64() * 1000.
+            } else {
+                0.
+            },
+            self.elapsed_ms[0],
+            self.elapsed_ms[1],
+            self.elapsed_ms[2],
+            self.elapsed_ms[3],
+            self.environment
+        )
+    }
+}
+
+/// 성공/오류 모두 실제 단계 시간을 기록한다. 작업 실행 중 계측 mutex는 잡지 않는다.
+pub fn measure<T>(
+    telemetry: &std::sync::Mutex<Telemetry>,
+    phase: Phase,
+    action: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let started = std::time::Instant::now();
+    {
+        let mut state = telemetry.lock().unwrap();
+        state.phase = Some(phase);
+        state.phase_started = started;
+    }
+    let result = action();
+    telemetry.lock().unwrap().elapsed_ms[phase.index()] += started.elapsed().as_secs_f64() * 1000.;
+    result
+}
+
+/// 같은 합계표와 단일 출력 슬롯으로 경로 없는 논리 자원 보고서를 만든다.
+pub fn workload(
+    rows: &[Row],
+    elapsed_ms: f64,
+    source_bytes: u64,
+    active: bool,
+    detail: &str,
+) -> String {
+    let counts = summary(rows);
+    format!(
+        "export_queue total={} succeeded={} failed={} canceled={} pending={} running={} elapsed_ms={:.3} source_live_sensor_bytes={} export_sensor_reserved_bytes={} export_gpu_ceiling_bytes={} concurrent_sensor_ceiling_bytes=805306368; {} ; logical payload/slot ceilings, excludes decoder scratch/encoder/driver/RSS/thumbnail; no forced GPU or decoder recovery",
+        rows.len(),
+        counts.succeeded,
+        counts.failed,
+        counts.canceled,
+        counts.pending,
+        counts.running,
+        elapsed_ms,
+        source_bytes,
+        if active {
+            crate::source_cache::LIVE_BUDGET
+        } else {
+            0
+        },
+        if active { 805306368u64 } else { 0 },
+        detail
+    )
 }

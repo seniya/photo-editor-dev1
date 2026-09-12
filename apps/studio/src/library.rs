@@ -95,6 +95,7 @@ pub enum Command {
         options: super::export::Options,
     },
     Resume(String),
+    CancelOpen,
     ShutdownWorkspace {
         save: Option<Save>,
         state: Box<super::workspace::State>,
@@ -153,6 +154,8 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    OpenCancelled(u64),
+    Workload(String),
     ExportResults(Vec<super::export_queue::Row>),
     ExportRetryReview(Result<Vec<super::export_queue::RetryRow>, String>),
     IntegrityInspected(Result<super::integrity::Report, String>),
@@ -432,6 +435,7 @@ impl Worker {
         let replaces_source = matches!(
             command,
             Command::Open { .. }
+                | Command::CancelOpen
                 | Command::Resume(_)
                 | Command::Shutdown(_)
                 | Command::ShutdownWorkspace { .. }
@@ -652,6 +656,7 @@ fn run(
     let mut page_generation = 0;
     let mut resume_sync = true;
     let mut exports: Option<ExportJob> = None;
+    let mut export_renderer: Option<super::render::ThumbnailRenderer> = None;
     if !restored_workspace {
         publish_page(
             &catalog,
@@ -1076,6 +1081,10 @@ fn run(
                     output.send(Event::SourceCache(sources.report()));
                     Ok(())
                 }
+                Command::CancelOpen => {
+                    output.send(Event::OpenCancelled(source_generation));
+                    Ok(())
+                }
                 Command::Resume(id) => resume_photo(
                     &mut catalog,
                     &id,
@@ -1115,9 +1124,12 @@ fn run(
                         pending,
                         rows,
                         active: None,
-                        renderer: None,
+                        renderer: export_renderer.take(),
+                        started: std::time::Instant::now(),
+                        last_report: std::time::Instant::now(),
+                        last_detail: String::new(),
                     };
-                    job.publish(output, false);
+                    job.publish(output, false, sources.live_bytes());
                     exports = Some(job);
                     Ok(())
                 }
@@ -1472,9 +1484,12 @@ fn run(
                 }
             };
             match result {
-                Err(error) if error == super::source_cache::CANCELLED => {}
+                Err(error) if error == super::source_cache::CANCELLED => {
+                    output.send(Event::SourceCache(sources.report()));
+                }
                 Err(error) => {
                     sources.clear();
+                    output.send(Event::SourceCache(sources.report()));
                     output.send(Event::Error {
                         message: error,
                         operation,
@@ -1490,6 +1505,7 @@ fn run(
                         output.send(Event::Workspace(Err(error)));
                     }
                     drop(exports);
+                    drop(export_renderer);
                     drop(scan);
                     drop(catalog);
                     drop(cache);
@@ -1511,6 +1527,7 @@ fn run(
             {
                 let mut task = job.active.take().unwrap();
                 let index = task.index;
+                job.last_detail = task.telemetry.lock().unwrap().report();
                 let result = task.handle.take().unwrap().join();
                 job.rows[index].status = match result {
                     Ok((result, renderer)) => {
@@ -1529,7 +1546,7 @@ fn run(
                     }
                     Err(_) => Status::Failed("출력 작업자가 비정상 종료했습니다.".into()),
                 };
-                job.publish(output, false);
+                job.publish(output, false, sources.live_bytes());
             }
             if job.active.is_none() {
                 if export_cancel.load(Ordering::Relaxed) || job.pending.is_empty() {
@@ -1537,7 +1554,8 @@ fn run(
                         job.rows[index].status = Status::Canceled;
                     }
                     export_busy.store(false, Ordering::Release);
-                    job.publish(output, true);
+                    export_renderer = job.renderer.take();
+                    job.publish(output, true, sources.live_bytes());
                     exports = None;
                 } else if let Some((index, item)) = job.pending.pop_front() {
                     sources.clear();
@@ -1557,8 +1575,14 @@ fn run(
                         }
                         Err(error) => job.rows[index].status = Status::Failed(error),
                     }
-                    job.publish(output, false);
+                    job.publish(output, false, sources.live_bytes());
                 }
+            }
+            if let Some(job) = exports.as_mut()
+                && job.last_report.elapsed() >= std::time::Duration::from_millis(250)
+            {
+                output.send(Event::Workload(job.workload(sources.live_bytes())));
+                job.last_report = std::time::Instant::now();
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
             continue;
@@ -2540,10 +2564,13 @@ struct ExportJob {
     rows: Vec<super::export_queue::Row>,
     active: Option<ExportTask>,
     renderer: Option<super::render::ThumbnailRenderer>,
+    started: std::time::Instant,
+    last_report: std::time::Instant,
+    last_detail: String,
 }
 impl ExportJob {
     /// 같은 상태표에서 진행 합계와 재시도 후보를 만들어 중복/누락 집계를 방지한다.
-    fn publish(&self, output: &Output, finished: bool) {
+    fn publish(&self, output: &Output, finished: bool, source_bytes: u64) {
         let summary = super::export_queue::summary(&self.rows);
         let failed = self
             .rows
@@ -2556,6 +2583,7 @@ impl ExportJob {
                 }
             })
             .collect();
+        output.send(Event::Workload(self.workload(source_bytes)));
         output.send(Event::ExportResults(self.rows.clone()));
         output.send(Event::Export {
             completed: summary.succeeded + summary.failed,
@@ -2565,6 +2593,21 @@ impl ExportJob {
             canceled: summary.canceled,
         });
     }
+    /// 완료 파일 시간은 보존하고 활성 단계는 비차단 계측 스냅숏으로 읽는다.
+    fn workload(&self, source_bytes: u64) -> String {
+        let detail = self
+            .active
+            .as_ref()
+            .map(|task| task.telemetry.lock().unwrap().report())
+            .unwrap_or_else(|| self.last_detail.clone());
+        super::export_queue::workload(
+            &self.rows,
+            self.started.elapsed().as_secs_f64() * 1000.,
+            source_bytes,
+            self.active.is_some(),
+            &detail,
+        )
+    }
 }
 
 type ExportStamp = (u64, std::time::SystemTime);
@@ -2572,6 +2615,7 @@ type ExportStamp = (u64, std::time::SystemTime);
 /// 한 큐는 한 파일만 실행한다. 출력 센서384MiB/현상768MiB의 예약 수명은 이 핸들과 같다.
 struct ExportTask {
     index: usize,
+    telemetry: Arc<std::sync::Mutex<super::export_queue::Telemetry>>,
     cancel: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<(Result<(), String>, super::render::ThumbnailRenderer)>>,
 }
@@ -2585,15 +2629,30 @@ impl ExportTask {
         cancel: Arc<AtomicBool>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
+        let telemetry = Arc::new(std::sync::Mutex::new(
+            super::export_queue::Telemetry::default(),
+        ));
+        let task_telemetry = telemetry.clone();
         let task_item = item.clone();
         let task_cancel = cancel.clone();
         let handle = std::thread::spawn(move || {
-            let result = export_snapshot(&mut renderer, &task_item, stamp, &task_cancel);
+            let result = export_snapshot(
+                &mut renderer,
+                &task_item,
+                stamp,
+                &task_cancel,
+                &task_telemetry,
+            );
+            task_telemetry
+                .lock()
+                .unwrap()
+                .finish(renderer.environment());
             wake();
             (result, renderer)
         });
         Self {
             index,
+            telemetry,
             cancel,
             handle: Some(handle),
         }
@@ -2640,7 +2699,9 @@ fn export_snapshot(
     item: &super::export::Item,
     stamp: ExportStamp,
     cancel: &AtomicBool,
+    telemetry: &std::sync::Mutex<super::export_queue::Telemetry>,
 ) -> Result<(), String> {
+    use super::export_queue::{Phase, measure};
     let cancelled = || cancel.load(Ordering::Relaxed);
     if cancelled() {
         return Err("출력 취소됨".into());
@@ -2648,43 +2709,55 @@ fn export_snapshot(
     if export_stamp(&item.photo.path)? != stamp {
         return Err("출력 준비 중 원본이 바뀌었습니다.".into());
     }
-    let key = super::source_cache::Key::read(&item.photo.path, item.photo.id.as_str(), &cancelled)?;
-    let verify = || -> Result<(), String> {
-        if export_stamp(&item.photo.path)? != stamp
-            || key
-                != super::source_cache::Key::read(
-                    &item.photo.path,
-                    item.photo.id.as_str(),
-                    &cancelled,
-                )?
-        {
-            return Err("출력 중 원본 내용이 바뀌었습니다.".into());
-        }
-        Ok(())
+    let key = measure(telemetry, Phase::Verify, || {
+        super::source_cache::Key::read(&item.photo.path, item.photo.id.as_str(), &cancelled)
+    })?;
+    let verify = || {
+        measure(telemetry, Phase::Verify, || -> Result<(), String> {
+            if export_stamp(&item.photo.path)? != stamp
+                || key
+                    != super::source_cache::Key::read(
+                        &item.photo.path,
+                        item.photo.id.as_str(),
+                        &cancelled,
+                    )?
+            {
+                return Err("출력 중 원본 내용이 바뀌었습니다.".into());
+            }
+            Ok(())
+        })
     };
-    let frame = crate::decode(&item.photo.path)?;
+    let frame = measure(telemetry, Phase::Decode, || crate::decode(&item.photo.path))?;
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
     }
     if item.options.format == super::export::Format::Tiff16 {
-        let pixels = renderer.export_linear(&frame, &item.photo.spec, cancel)?;
+        let pixels = measure(telemetry, Phase::Render, || {
+            renderer.export_linear(&frame, &item.photo.spec, cancel)
+        })?;
         let orientation = frame.metadata.orientation;
         drop(frame);
         verify()?;
-        super::tiff_export::write(
-            &item.destination,
-            &pixels,
-            orientation,
-            &item.photo.spec,
-            item.options.long_edge,
-            cancel,
-        )?;
+        measure(telemetry, Phase::Write, || {
+            super::tiff_export::write(
+                &item.destination,
+                &pixels,
+                orientation,
+                &item.photo.spec,
+                item.options.long_edge,
+                cancel,
+            )
+        })?;
         return Ok(());
     }
-    let pixels = renderer.export(&frame, &item.photo.spec, item.options.long_edge, cancel)?;
+    let pixels = measure(telemetry, Phase::Render, || {
+        renderer.export(&frame, &item.photo.spec, item.options.long_edge, cancel)
+    })?;
     drop(frame); // 인코딩 전에 출력 디코더 센서 버퍼를 해제한다.
     verify()?;
-    super::export::write(&item.destination, pixels, &item.options, cancel)?;
+    measure(telemetry, Phase::Write, || {
+        super::export::write(&item.destination, pixels, &item.options, cancel)
+    })?;
     Ok(())
 }
 
@@ -2723,6 +2796,16 @@ pub(crate) fn batch_save(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// 자원 관측만 건너뛰며 저장/동기화/오류 이벤트의 상대 순서는 그대로 검사한다.
+    fn next_operation_event(worker: &Worker) -> Event {
+        loop {
+            match worker.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::SourceCache(_) | Event::Workload(_) => {}
+                event => return event,
+            }
+        }
+    }
 
     /// 꽉 찬 명령 큐의 거부는 이미 접수된 원본 준비 세대와 취소 판독을 바꾸지 않는다.
     #[test]
@@ -2944,7 +3027,7 @@ mod tests {
         let (_dir, db, photo) = fixture();
         let worker = Worker::start(db.clone(), Arc::new(|| {}));
         assert!(matches!(
-            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            next_operation_event(&worker),
             Event::Page { total: 1, .. }
         ));
         let mut spec = EditSpec::neutral();
@@ -2960,7 +3043,7 @@ mod tests {
             })
             .unwrap();
         assert!(matches!(
-            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            next_operation_event(&worker),
             Event::Error {
                 operation: Operation::Edit,
                 ..
@@ -2981,7 +3064,7 @@ mod tests {
             })
             .unwrap();
         assert!(matches!(
-            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            next_operation_event(&worker),
             Event::Saved(p) if p.spec == spec
         ));
     }
@@ -2992,7 +3075,7 @@ mod tests {
         let (_dir, db, photo) = fixture();
         let worker = Worker::start(db.clone(), Arc::new(|| {}));
         assert!(matches!(
-            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            next_operation_event(&worker),
             Event::Page { total: 1, .. }
         ));
         let mut spec = EditSpec::neutral();
@@ -3007,15 +3090,10 @@ mod tests {
                 }),
             })
             .unwrap();
-        assert!(
-            matches!(worker.events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Saved(p) if p.spec == spec)
-        );
+        assert!(matches!(next_operation_event(&worker), Event::Saved(p) if p.spec == spec));
+        assert!(matches!(next_operation_event(&worker), Event::Synced(_)));
         assert!(matches!(
-            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
-            Event::Synced(_)
-        ));
-        assert!(matches!(
-            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            next_operation_event(&worker),
             Event::Error {
                 operation: Operation::Edit,
                 ..

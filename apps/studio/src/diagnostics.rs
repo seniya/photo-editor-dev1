@@ -22,6 +22,7 @@ pub struct Diagnostics {
     entries: VecDeque<String>,
     omitted: usize,
     resources: [Option<String>; 2],
+    workload: Option<String>,
 }
 impl Default for Diagnostics {
     /// 세션 단조 시계와 빈 제한 큐를 준비한다.
@@ -31,6 +32,7 @@ impl Default for Diagnostics {
             entries: VecDeque::new(),
             omitted: 0,
             resources: [None, None],
+            workload: None,
         }
     }
 }
@@ -56,8 +58,14 @@ impl Diagnostics {
         self.resources[usize::from(!source)] = Some(message.chars().take(MESSAGE_LIMIT).collect());
     }
 
+    /// 혼합 작업 관측은 고정 슬롯 하나로 유지해 반복 진행이 오류 이력을 밀어내지 않게 한다.
+    pub fn workload(&mut self, value: String) {
+        self.workload = Some(value.chars().take(MESSAGE_LIMIT).collect());
+    }
+
     /// 사진 바이트 없이 실제 환경과 세션 결과를 사용자가 읽을 수 있는 텍스트로 만든다.
     pub fn report(&self, environment: &str) -> String {
+        let workload = self.workload.as_deref().unwrap_or("출력 작업 관측 없음");
         let entries = self.entries.iter().cloned().collect::<Vec<_>>().join("\n");
         let resources = self
             .resources
@@ -67,7 +75,7 @@ impl Diagnostics {
             .collect::<Vec<_>>()
             .join("\n");
         format!(
-            "{}\n{environment}\n\n개인정보: 경로·파일명·카메라 정보가 메시지에 포함될 수 있습니다.\n사진 픽셀·RAW·EXIF 전체·환경 변수 전체는 수집하지 않습니다. 자동 전송 없음.\n최근 {LIMIT}건, 이전 {}건 생략. 세션 종료 시 메모리 기록 소멸.\n\n{entries}\n\n마지막 완료/정리 자원 관측 (실시간 RSS/VRAM 아님):\n{resources}\n\n재현 메모: 실행 단계 / 기대 결과 / 실제 결과 / Windows·GPU 드라이버·DPI / 자료·캐시 조건\n",
+            "{}\n{environment}\n\n개인정보: 경로·파일명·카메라 정보가 메시지에 포함될 수 있습니다.\n사진 픽셀·RAW·EXIF 전체·환경 변수 전체는 수집하지 않습니다. 자동 전송 없음.\n최근 {LIMIT}건, 이전 {}건 생략. 세션 종료 시 메모리 기록 소멸.\n\n{entries}\n\n마지막 완료/정리 자원 관측 (실시간 RSS/VRAM 아님):\n{resources}\n\n마지막 혼합 작업 관측 (완료 단계 CPU 시간, 실시간 RSS/VRAM 아님):\n{workload}\n\n재현 메모: 실행 단계 / 기대 결과 / 실제 결과 / Windows·GPU 드라이버·DPI / 자료·캐시 조건\n",
             version(),
             self.omitted,
         )
@@ -92,6 +100,23 @@ pub fn save(path: &Path, report: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 반복 출력 계측은 제한 슬롯을 교체하고 중요한 오류 이력과 별도로 유지된다.
+    #[test]
+    fn workload_updates_are_bounded_and_keep_error_history() {
+        let mut state = Diagnostics::default();
+        state.record("오류", "keep-error");
+        for _ in 0..1000 {
+            state.workload("한".repeat(10000));
+        }
+        assert_eq!(
+            state.workload.as_ref().unwrap().chars().count(),
+            MESSAGE_LIMIT
+        );
+        assert!(state.report("test").contains("keep-error"));
+        assert_eq!(state.omitted, 0);
+    }
+
     /// 오류·취소·부분 성공 순서와 한글 경계·용량·누락 안내를 확인한다.
     #[test]
     fn results_are_bounded_and_preserved() {

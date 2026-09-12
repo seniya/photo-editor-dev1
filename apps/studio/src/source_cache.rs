@@ -149,8 +149,9 @@ impl Cache {
         cancelled: &impl Fn() -> bool,
     ) -> Result<Arc<RawFrame>, String> {
         let started = Instant::now();
-        let key = Key::read(path, id, cancelled)?;
+        let key = Key::read(path, id, cancelled);
         self.verify_ms = started.elapsed().as_secs_f64() * 1000.;
+        let key = key?;
         if let Some(index) = self
             .entries
             .iter()
@@ -168,12 +169,14 @@ impl Cache {
         self.misses += 1;
         let started = Instant::now();
         check_cancel(cancelled)?;
-        let frame = Arc::new(decode(&key.path)?);
-        check_cancel(cancelled)?;
+        let frame = decode(&key.path);
         self.decode_ms = started.elapsed().as_secs_f64() * 1000.;
+        check_cancel(cancelled)?;
+        let frame = Arc::new(frame?);
         let started = Instant::now();
-        let after = Key::read(path, id, cancelled)?;
+        let after = Key::read(path, id, cancelled);
         self.verify_ms += started.elapsed().as_secs_f64() * 1000.;
+        let after = after?;
         if key != after {
             return Err("디코딩 중 원본이 바뀌었습니다. 다시 연결해 주세요.".into());
         }

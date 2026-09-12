@@ -540,6 +540,14 @@ pub struct ThumbnailRenderer {
     linear: Option<DevelopPipeline>,
 }
 impl ThumbnailRenderer {
+    /// 출력 전용 디바이스의 실제 어댑터/백엔드와 드라이버를 사진 경로 없이 반환한다.
+    pub fn environment(&self) -> String {
+        self.gpu
+            .as_ref()
+            .map(|(ctx, _)| format!("{}; {}", ctx.summary(), ctx.startup_details()))
+            .unwrap_or_else(|| "GPU 미준비".into())
+    }
+
     /// 작업 스레드 디바이스를 재사용하되 선형 float 파이프라인은 TIFF 요청 때만 만든다.
     pub fn export_linear(
         &mut self,

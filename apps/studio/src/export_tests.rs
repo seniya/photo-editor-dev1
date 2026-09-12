@@ -444,3 +444,255 @@ fn large_raw_export_probe() {
         current_rss_mib()
     );
 }
+
+/// 실제 Sony/DJI에서 출력 중 저장·사진 왕복·취소·재시작을 60초 반복한다.
+#[test]
+#[ignore = "release 60초 혼합 작업·자원/원본 보존 측정"]
+fn mixed_edit_export_cancel_restart_probe() {
+    use sha2::{Digest, Sha256};
+    use std::time::Instant;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("mixed.sqlite");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw");
+    let names = ["Sony_A4_owner_sample.ARW", "DJI_FC6310.DNG"];
+    let mut paths = Vec::new();
+    let mut hashes = Vec::new();
+    for name in names {
+        let path = dir.path().join(name);
+        std::fs::copy(root.join(name), &path).unwrap();
+        hashes.push(Sha256::digest(std::fs::read(&path).unwrap()));
+        paths.push(path);
+    }
+    let worker = WorkerGuard(Worker::start(db.clone(), Arc::new(|| {})));
+    let started = Instant::now();
+    let mut rounds = 0;
+    let mut latencies = Vec::new();
+    let mut saved_versions = std::collections::HashMap::new();
+    let mut cancellations = 0;
+    let mut successes = 0;
+    let mut source_cache = String::new();
+    while rounds < 6 || started.elapsed() < Duration::from_secs(60) {
+        worker
+            .request(Command::Open {
+                path: paths[rounds % 2].clone(),
+                save: None,
+            })
+            .unwrap();
+        let photo = loop {
+            match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+                Event::Opened { photo, .. } => break photo,
+                Event::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        };
+        let options = export::Options {
+            format: [
+                export::Format::Png,
+                export::Format::Jpeg,
+                export::Format::Tiff16,
+            ][rounds % 3],
+            long_edge: if rounds == 0 { 0 } else { 640 },
+            suffix: format!("_round_{rounds}"),
+            ..Default::default()
+        };
+        let items = export::items(vec![photo.clone()], dir.path(), &options).unwrap();
+        let destination = items[0].destination.clone();
+        worker.request(Command::Export(items.clone())).unwrap();
+        loop {
+            match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+                Event::ExportResults(rows)
+                    if rows
+                        .iter()
+                        .any(|row| row.status == crate::export_queue::Status::Running) =>
+                {
+                    break;
+                }
+                Event::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        let mut spec = photo.spec;
+        spec.set_exposure_ev(if rounds % 2 == 0 { 0.7 } else { -0.3 });
+        let save_requested = Instant::now();
+        worker
+            .request(Command::Save(crate::library::Save {
+                photo: photo.clone(),
+                spec,
+                selection: photo.selection.clone(),
+            }))
+            .unwrap();
+        worker
+            .request(Command::Open {
+                path: paths[(rounds + 1) % 2].clone(),
+                save: None,
+            })
+            .unwrap();
+        let cancel = rounds % 3 == 2;
+        if cancel {
+            worker.cancel_export();
+        }
+        // 중복 요청은 기존 큐의 취소를 해제하지 않는다.
+        assert!(worker.request(Command::Export(items)).is_err());
+        let mut saved = false;
+        let mut opened = false;
+        let mut finished = false;
+        let mut canceled_count = 0;
+        let mut workload = String::new();
+        while !saved || !opened || !finished {
+            match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+                Event::Saved(photo) => {
+                    assert_eq!(photo.spec, spec);
+                    saved_versions.insert(photo.id.as_str().to_owned(), photo.clone());
+                    latencies.push(save_requested.elapsed().as_secs_f64() * 1000.);
+                    if rounds == 0 {
+                        assert!(
+                            !finished,
+                            "저장 응답은 원본 PNG 출력 완료를 기다리지 않아야 한다"
+                        );
+                    }
+                    saved = true;
+                }
+                Event::Opened { photo: other, .. } => {
+                    assert_ne!(other.id, photo.id);
+                    opened = true;
+                }
+                Event::Workload(report) => workload = report,
+                Event::SourceCache(report) => source_cache = report,
+                Event::Export {
+                    finished: done,
+                    failed,
+                    canceled,
+                    ..
+                } => {
+                    assert!(
+                        failed.is_empty(),
+                        "혼합 출력 오류: {}",
+                        failed
+                            .first()
+                            .map(|(_, error)| error.as_str())
+                            .unwrap_or("")
+                    );
+                    finished |= done;
+                    if done {
+                        canceled_count = canceled;
+                    }
+                }
+                Event::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        assert!(canceled_count <= 1);
+        assert_eq!(destination.is_file(), canceled_count == 0);
+        cancellations += canceled_count;
+        successes += usize::from(canceled_count == 0);
+        assert!(workload.contains("export_sensor_reserved_bytes=0"));
+        assert!(workload.contains("running=0"));
+        if canceled_count == 0 {
+            assert!(
+                workload.contains("Hardware"),
+                "실제 하드웨어 GPU에서만 혼합 측정을 인정: {workload}"
+            );
+        }
+        println!(
+            "mixed round={rounds} save_ms={:.3} {workload} {source_cache}",
+            latencies.last().unwrap()
+        );
+        #[cfg(target_os = "linux")]
+        println!(
+            "mixed_rss round={rounds} {}",
+            std::fs::read_to_string("/proc/self/status")
+                .unwrap()
+                .lines()
+                .find(|line| line.starts_with("VmRSS:"))
+                .unwrap()
+        );
+        rounds += 1;
+    }
+    worker.request(Command::Shutdown(None)).unwrap();
+    while !matches!(
+        worker.events.recv_timeout(Duration::from_secs(60)).unwrap(),
+        Event::Stopped
+    ) {}
+    let catalog = Catalog::open(&db).unwrap();
+    for photo in saved_versions.values() {
+        let reopened = catalog.load(&photo.id).unwrap();
+        assert_eq!(reopened.spec, photo.spec);
+        assert_eq!(reopened.revision, photo.revision);
+    }
+    for (path, hash) in paths.iter().zip(hashes) {
+        assert_eq!(Sha256::digest(std::fs::read(path).unwrap()), hash);
+    }
+    assert!(cancellations > 0 && successes > 0);
+    latencies.sort_by(f64::total_cmp);
+    println!(
+        "mixed_summary rounds={rounds} cancellations={cancellations} successes={successes} elapsed_s={:.3} save_p95_ms={:.3}; Linux worker CPU elapsed, not Windows input latency",
+        started.elapsed().as_secs_f64(),
+        latencies[(latencies.len() - 1) * 95 / 100]
+    );
+}
+
+/// 출력 중 정상 종료는 작업자가 반환한 뒤에만 완료되며 재실행 DB의 보정을 유지한다.
+#[test]
+fn shutdown_during_export_joins_and_preserves_saved_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw/DJI_FC6310.DNG");
+    let raw = dir.path().join("shutdown.DNG");
+    std::fs::copy(source, &raw).unwrap();
+    let db = dir.path().join("catalog.sqlite");
+    let worker = WorkerGuard(Worker::start(db.clone(), Arc::new(|| {})));
+    worker
+        .request(Command::Open {
+            path: raw,
+            save: None,
+        })
+        .unwrap();
+    let photo = loop {
+        match worker.events.recv_timeout(Duration::from_secs(30)).unwrap() {
+            Event::Opened { photo, .. } => break photo,
+            Event::Error { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    };
+    let items = export::items(
+        vec![photo.clone()],
+        dir.path(),
+        &export::Options {
+            format: export::Format::Png,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let destination = items[0].destination.clone();
+    worker.request(Command::Export(items)).unwrap();
+    loop {
+        if let Event::ExportResults(rows) =
+            worker.events.recv_timeout(Duration::from_secs(30)).unwrap()
+            && rows
+                .iter()
+                .any(|row| row.status == crate::export_queue::Status::Running)
+        {
+            break;
+        }
+    }
+    let mut spec = photo.spec;
+    spec.set_exposure_ev(0.6);
+    worker
+        .request(Command::Shutdown(Some(crate::library::Save {
+            photo: photo.clone(),
+            spec,
+            selection: photo.selection.clone(),
+        })))
+        .unwrap();
+    loop {
+        match worker.events.recv_timeout(Duration::from_secs(30)).unwrap() {
+            Event::Stopped => break,
+            Event::Error { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    assert!(!destination.exists());
+    assert_eq!(
+        Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
+        spec
+    );
+}

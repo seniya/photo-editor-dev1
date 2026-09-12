@@ -890,3 +890,37 @@ fn preview_progress_timer_stops_when_work_finishes() {
         winit::event_loop::ControlFlow::WaitUntil(now + Duration::from_millis(250))
     );
 }
+
+/// 취소 응답은 현재 세대만 수용하며 이전 미저장 보정과 사진을 버리지 않는다.
+#[test]
+fn cancelled_source_preserves_edit_and_ignores_stale_reply() {
+    let (_dir, _db, mut app) = fixture();
+    app.spec.set_exposure_ev(0.8);
+    let id = app.current.as_ref().unwrap().id.clone();
+    app.busy = true;
+    app.after_save = AfterSave::Opening;
+    let generation = app.worker.as_ref().unwrap().source_generation();
+    app.receive(library::Event::OpenCancelled(generation.wrapping_add(1)));
+    assert!(app.busy);
+    app.receive(library::Event::OpenCancelled(generation));
+    assert!(!app.busy);
+    assert_eq!(app.current.as_ref().unwrap().id, id);
+    assert_eq!(app.spec.exposure_ev(), 0.8);
+}
+
+/// 열기 준비 중 선행 저장이 확인됐을 때만 종료를 허용하고 미저장 값은 보존한다.
+#[test]
+fn close_during_source_prepare_requires_acknowledged_edit() {
+    let (_dir, _db, mut app) = fixture();
+    app.busy = true;
+    app.after_save = AfterSave::Opening;
+    app.spec.set_exposure_ev(0.9);
+    app.save(AfterSave::Close);
+    assert!(matches!(app.after_save, AfterSave::Opening));
+    assert!(!app.close_ready);
+    app.spec = app.current.as_ref().unwrap().spec;
+    app.save(AfterSave::Close);
+    assert!(matches!(app.after_save, AfterSave::Close));
+    wait_for_edit(&mut app);
+    assert!(app.close_ready);
+}

@@ -468,7 +468,11 @@ impl App {
 
     /// 저장 응답 후 이동·종료한다. 실패하면 현재 화면에 미저장 값을 남긴다.
     fn save(&mut self, after: AfterSave) {
-        if self.busy {
+        if self.busy
+            && !(after == AfterSave::Close
+                && self.after_save == AfterSave::Opening
+                && self.pending_edit().is_none())
+        {
             return;
         }
         self.cancel_preset();
@@ -911,6 +915,21 @@ impl App {
                         })
                         .collect(),
                 );
+            }
+            library::Event::OpenCancelled(generation) => {
+                if self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.source_generation() == generation)
+                    && self.after_save == AfterSave::Opening
+                {
+                    self.busy = false;
+                    self.after_save = AfterSave::None;
+                    self.info("원본 준비를 취소했습니다. 기존 사진과 보정은 유지합니다.".into());
+                }
+            }
+            library::Event::Workload(report) => {
+                self.diagnostics.workload(report);
             }
             library::Event::ExportResults(rows) => {
                 self.export_failed = rows
@@ -1797,6 +1816,14 @@ impl App {
 
     /// UI를 구성하고 사용자 요청과 그릴 것을 함께 반환한다.
     fn run_ui(&mut self) -> Option<(Action, egui::FullOutput)> {
+        if let Some(live) = &self.live {
+            live.egui_ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new("source-preparing"),
+                    self.busy && self.after_save == AfterSave::Opening,
+                )
+            });
+        }
         // 필드를 분해해 서로 다른 필드의 빌림이 겹치지 않게 한다.
         let Self {
             live,
@@ -3016,6 +3043,17 @@ impl App {
 
     /// 사용자가 요청한 경우에만 캐시를 버리고 최신 편집으로 미리보기를 다시 만든다.
     fn handle_preview_controls(&mut self) {
+        let cancel_source = self
+            .live
+            .as_ref()
+            .and_then(|live| {
+                live.egui_ctx
+                    .data_mut(|data| data.remove_temp::<bool>(egui::Id::new("source-cancel")))
+            })
+            .unwrap_or(false);
+        if cancel_source && self.busy && self.after_save == AfterSave::Opening {
+            self.request(library::Command::CancelOpen);
+        }
         let request = self.live.as_ref().and_then(|live| {
             live.egui_ctx
                 .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("preview-retry")))

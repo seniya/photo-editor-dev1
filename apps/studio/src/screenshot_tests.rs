@@ -202,6 +202,8 @@ fn capture_workspaces() {
             "denoise-precision",
             "export",
             "export-tiff",
+            "export-results",
+            "export-retry",
             "presets",
             "preset-recent",
             "preset-user",
@@ -927,6 +929,25 @@ fn capture_workspaces() {
                         xmp_state.ui(ctx);
                         rebuild_state.ui(ctx);
                         integrity_state.ui(ctx);
+                        if workspace == "export-results" || workspace == "export-retry" {
+                            let rows: Vec<_> = (0..100).map(|index| {
+                                crate::export_queue::Row {
+                                    item: export::Item { photo: photos[index % photos.len()].clone(), destination: dir.path().join(format!("IMG_{index:03}_edited.png")), options: export::Options { format: export::Format::Png, long_edge: 1600, ..Default::default() } },
+                                    status: match index % 3 { 0 => crate::export_queue::Status::Succeeded, 1 => crate::export_queue::Status::Failed("같은 이름의 파일이 있습니다. 새 출력에서 파일명/폴더를 바꾸세요.".into()), _ => crate::export_queue::Status::Canceled },
+                                }
+                            }).collect();
+                            egui::Window::new(if workspace == "export-results" { "출력 진행" } else { "출력 재시도 검토" }).default_pos(egui::pos2(20.,50.)).default_width(440.).max_width(520.).show(ctx, |ui| {
+                                if workspace == "export-results" {
+                                    ui.label("출력 67/100 · 실패33 · 취소33 · 종료");
+                                    let _ = ui.button("실패·취소 항목 재검토");
+                                    let _ = ui.button("기록 닫기");
+                                    crate::export_queue::results_ui(ui, &rows);
+                                } else {
+                                    let mut review: Vec<_> = rows.into_iter().filter(|row| row.status.retryable()).map(|row| crate::export_queue::RetryRow { ready: Some(row.item.clone()), original: row.item, selected: true, note: "현재 저장된 보정·원본·목적지 확인 완료".into() }).collect();
+                                    crate::export_queue::review_ui(ui, &mut review);
+                                }
+                            });
+                        }
                         if workspace == "export" || workspace == "export-tiff" {
                             theme::export_dialog(
                                 ctx,

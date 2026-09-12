@@ -155,6 +155,13 @@ pub fn status_bar(ctx: &Context, status: &str, error: bool) {
                 };
                 ui.colored_label(color, if error { "확인 필요" } else { &activity });
                 ui.separator();
+                if ctx.data(|data| {
+                    data.get_temp::<bool>(Id::new("source-preparing"))
+                        .unwrap_or(false)
+                }) && ui.small_button("열기 취소").clicked()
+                {
+                    ctx.data_mut(|data| data.insert_temp(Id::new("source-cancel"), true));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .small_button("상세")
