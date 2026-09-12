@@ -1,6 +1,6 @@
 # Roadmap 35 — 대형 RAW 반복 작업·미리보기 안정성
 
-> 작성: 2026-09-12 · 상태: 개발 중
+> 작성: 2026-09-12 · 상태: A~J 개발·Linux 검증 완료 · Windows 별도
 > 선행: [34](roadmap_34.md) · 후속: [36](roadmap_36.md) · 상위: [제품 목표](../product/project.md)
 
 기존 35 초안의 작업 공간 복원 H/I를 36으로 분리한다. 산술·해상도를 바꾸는
@@ -24,3 +24,13 @@
 GPU 영구 정지의 강제 종료는 범위 밖이며 버튼이 이를 복구한다고 표시하지 않는다.
 Windows/Dx12 기본 사용은 오너 확인 완료지만 입력 지연·형식별 출력은 별도다.
 자동 CI는 실행하지 않는다. 주요 개발 경계에서 기록·커밋·푸시하고 36을 이어간다.
+
+
+## 완료 결과
+
+A~J의 구현·Linux 검증을 완료했다. 전체 기본578/LibRaw645개, 후속 최종 Studio
+243/263개와 두 clippy·fmt·wasm, 실제 DJI/Sony·60MP 픽셀 대조·Sony60초·13종 RAW
+저장/재현·48개 출력·8화면을 확인했다. 세부 범위와 미측정 한계는
+[검증 근거](../validation/preview-workspace-repeat.md), Windows 실기는
+[안내](../guides/preview-workspace-repeat.md)와 오너 #46에서 구분한다.
+다음 개발은 [37 원본 준비 재사용·자원 진단](roadmap_37.md) 계획이다.

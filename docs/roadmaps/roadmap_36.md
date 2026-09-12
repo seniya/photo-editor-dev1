@@ -1,6 +1,6 @@
 # Roadmap 36 — 사진 작업 공간 저장·재시작 복원
 
-> 작성: 2026-09-12 · 상태: 계획
+> 작성: 2026-09-12 · 상태: A~J 개발·Linux 검증 완료 · Windows 별도
 > 선행: [35](roadmap_35.md) · 상위: [제품 목표](../product/project.md)
 
 33에서 세션 안에만 보존하던 보기 선택을 카탈로그별로 저장한다. 편집 DB와
@@ -21,3 +21,13 @@
 
 서버 동기화·전역 환경설정·강제 종료 중 UI 자동 저장은 추가하지 않는다.
 정상 종료 때 편집 커밋 뒤 원자 교체한다. 완료 후 37 계획과 state를 남긴다.
+
+
+## 완료 결과
+
+A~J의 구현·Linux 검증을 완료했다. 전체 기본578/LibRaw645개, 후속 최종 Studio
+243/263개와 두 clippy·fmt·wasm, 실제 DJI/Sony·60MP 픽셀 대조·Sony60초·13종 RAW
+저장/재현·48개 출력·8화면을 확인했다. 세부 범위와 미측정 한계는
+[검증 근거](../validation/preview-workspace-repeat.md), Windows 실기는
+[안내](../guides/preview-workspace-repeat.md)와 오너 #46에서 구분한다.
+다음 개발은 [37 원본 준비 재사용·자원 진단](roadmap_37.md) 계획이다.

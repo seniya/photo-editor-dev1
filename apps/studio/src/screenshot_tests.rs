@@ -896,7 +896,9 @@ fn capture_workspaces() {
                         if workspace.starts_with("library") {
                             grid.ui(ctx, None, false);
                         } else {
-                            grid.filmstrip(ctx, None, false, Some(&photos[0].id));
+                            if crate::workspace_ui::filmstrip_visible(ctx) {
+                                grid.filmstrip(ctx, None, false, Some(&photos[0].id));
+                            }
                             egui::CentralPanel::default().frame(egui::Frame::NONE).show(
                                 ctx,
                                 |ui| {
