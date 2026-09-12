@@ -109,6 +109,18 @@ fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
     text
 }
 
+/// DXC는 모듈 label을 입력 파일 인자로 사용하므로 메모리 WGSL에는 파일 이름을 전달하지 않는다.
+/// 사람이 읽는 한글 단계명은 로그와 파이프라인 label에만 유지한다.
+fn shader_descriptor(
+    stage: Stage,
+    format: wgpu::TextureFormat,
+) -> wgpu::ShaderModuleDescriptor<'static> {
+    wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(source(stage, format).into()),
+    }
+}
+
 struct Pass {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
@@ -186,10 +198,7 @@ impl Pass {
             bind_group_layouts: &[&layout, &prior_layout],
             push_constant_ranges: &[],
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(source(stage, format).into()),
-        });
+        let shader = device.create_shader_module(shader_descriptor(stage, format));
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(label),
             layout: Some(&pipeline_layout),
@@ -699,6 +708,27 @@ mod tests {
         raw_frame::{ActiveArea, BlackLevel, ColorCalibration},
         sharpen::Sharpen,
     };
+
+    /// 네 단계/두 출력 형식 모두 DXC 파일 인자가 없고 기존 WGSL이 그대로 전달되어야 한다.
+    #[test]
+    fn memory_shaders_do_not_pass_stage_names_as_dxc_input_files() {
+        for stage in [Stage::Linear, Stage::Denoise, Stage::Detail, Stage::Tone] {
+            for format in [
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureFormat::Rgba32Float,
+            ] {
+                let descriptor = shader_descriptor(stage, format);
+                assert!(
+                    descriptor.label.is_none(),
+                    "DXC 입력 파일로 해석할 단계명을 전달하면 안 된다"
+                );
+                let wgpu::ShaderSource::Wgsl(text) = descriptor.source else {
+                    panic!("WGSL 입력 유지")
+                };
+                assert_eq!(text, source(stage, format));
+            }
+        }
+    }
 
     /// 독립적으로 재현 가능한 센서·색 경계/잡음 합성 입력을 생성한다.
     fn fixture(width: u32, height: u32) -> RawFrame {
