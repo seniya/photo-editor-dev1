@@ -1781,6 +1781,7 @@ impl App {
             worker,
             busy,
             preview_pending,
+            preview_worker,
             ..
         } = self;
         let live = live.as_mut()?;
@@ -1791,7 +1792,7 @@ impl App {
             let dialog_open = batch_review.modal() || batch_relink.modal() || batch_xmp.modal() || xmp_rebuild.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing, *busy,
-                *preview_pending || photo.as_ref().is_some_and(|p| p.rendered_spec != Some(*spec)));
+                *preview_pending || (preview_worker.is_none() && photo.as_ref().is_some_and(|p| p.rendered_spec != Some(*spec))));
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("workspace-activity"), progress.to_owned()));
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             action = ui(
@@ -2905,6 +2906,9 @@ impl App {
                     reply.copy_ms,
                     reply.input,
                 ));
+                if self.grid.shown {
+                    self.preview_present = None;
+                }
             }
             Err(error) => {
                 self.dirty = self.presets.draft.take().is_some() | self.suspend_precision_preview();
@@ -2927,6 +2931,7 @@ impl App {
             });
             if let Some((path, frame)) = source {
                 self.preview_generation = self.preview_generation.wrapping_add(1);
+                self.preview_present = None;
                 self.metrics.record_preview_request(self.preview_pending);
                 self.preview_requested_view = Some(self.view.clone());
                 worker.submit(preview_worker::Request {

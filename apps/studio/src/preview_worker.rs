@@ -251,7 +251,7 @@ mod tests {
     }
 
     /// UI는 대기하지 않지만 검사는 제한 시간 안에 작업 완료를 기다린다.
-    fn receive(worker: &Worker) -> Reply {
+    pub(super) fn receive(worker: &Worker) -> Reply {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(reply) = worker.poll() {
@@ -337,6 +337,8 @@ fn async_preview_real_raw_probe() {
     let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
     let worker = Worker::start(ctx.clone(), Arc::new(|| {}));
     let reference_pipeline = DevelopPipeline::new(&ctx);
+    let ui_context = egui::Context::default();
+    crate::fonts::install_korean(&ui_context);
     let mut generation = 0u64;
     let mut previous: Option<OpenPhoto> = None;
     let mut revisit: Option<Arc<RawFrame>> = None;
@@ -362,7 +364,31 @@ fn async_preview_real_raw_probe() {
         let mut spec = EditSpec::neutral();
         spec.set_denoise(photo_core::denoise::Denoise::new([0.4, 0.3, 0.6]).unwrap());
         spec.set_sharpen(photo_core::sharpen::Sharpen::new([0.8, 3.0, 0.01]).unwrap());
+        generation += 1;
+        let cold = Instant::now();
+        worker.submit(Request {
+            generation,
+            path: path.clone(),
+            frame: frame.clone(),
+            spec,
+            width: 1000,
+            viewport: None,
+            retained_bytes: previous
+                .as_ref()
+                .map_or(0, |p| p.targets.resident_byte_size()),
+            queued: Instant::now(),
+            input: None,
+        });
+        let prepared = tests::receive(&worker);
+        println!(
+            "async_cold name={name} ready_ms={:.3} work_ms={:.3} copy_ms={:.3}",
+            cold.elapsed().as_secs_f64() * 1000.0,
+            prepared.work_ms,
+            prepared.copy_ms
+        );
+        previous = Some(prepared.result.unwrap());
         let mut submit_ms = Vec::new();
+        let mut ui_ms = Vec::new();
         for iteration in 0..24 {
             spec.set_exposure_ev(iteration as f32 * 0.01);
             spec.set_denoise(
@@ -385,6 +411,37 @@ fn async_preview_real_raw_probe() {
                 input: None,
             });
             submit_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+            let ui_started = Instant::now();
+            let mut ui_spec = spec;
+            let output = ui_context.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(600.0, 350.0))],
+                    ..Default::default()
+                },
+                |ctx| {
+                    crate::ui(
+                        ctx,
+                        &mut ui_spec,
+                        &mut String::new(),
+                        previous.as_ref(),
+                        "보정 반영 중",
+                        false,
+                        &mut 0,
+                        false,
+                        true,
+                        &mut Default::default(),
+                        None,
+                    );
+                },
+            );
+            let _ = ui_context.tessellate(output.shapes, output.pixels_per_point);
+            if iteration >= 2 {
+                ui_ms.push(ui_started.elapsed().as_secs_f64() * 1000.0);
+            }
             std::thread::sleep(Duration::from_millis(4));
         }
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -400,6 +457,12 @@ fn async_preview_real_raw_probe() {
         let photo = reply.result.unwrap();
         assert_eq!(photo.rendered_spec, Some(spec));
         submit_ms.sort_by(f64::total_cmp);
+        ui_ms.sort_by(f64::total_cmp);
+        println!(
+            "async_ui_probe name={name} headless_ui_p95_ms={:.3}",
+            ui_ms[20]
+        );
+        assert!(ui_ms[20] < 16.0);
         println!(
             "async_probe name={name} submit_p95_ms={:.3} settle_ms={elapsed:.3} queue_ms={:.3} work_ms={:.3} copy_ms={:.3} size={}x{} display_bytes={}",
             submit_ms[22],
@@ -422,6 +485,38 @@ fn async_preview_real_raw_probe() {
                 .unwrap()
         );
         drop(reference);
+        let mut work = Vec::new();
+        let mut copy = Vec::new();
+        for step in 0..17 {
+            generation += 1;
+            let mut hot = spec;
+            hot.set_denoise(
+                photo_core::denoise::Denoise::new([0.3 + step as f32 * 0.01, 0.3, 0.6]).unwrap(),
+            );
+            worker.submit(Request {
+                generation,
+                path: path.clone(),
+                frame: frame.clone(),
+                spec: hot,
+                width: 1000,
+                viewport: None,
+                retained_bytes: photo.targets.resident_byte_size(),
+                queued: Instant::now(),
+                input: None,
+            });
+            let completed = tests::receive(&worker);
+            assert_eq!(completed.result.as_ref().unwrap().rendered_spec, Some(hot));
+            if step > 0 {
+                work.push(completed.work_ms);
+                copy.push(completed.copy_ms);
+            }
+        }
+        work.sort_by(f64::total_cmp);
+        copy.sort_by(f64::total_cmp);
+        println!(
+            "async_denoise name={name} work_p95_ms={:.3} copy_p95_ms={:.3}",
+            work[15], copy[15]
+        );
         // 100% 가시 영역을 이동한 뒤에도 요청한 타일의 완성 결과만 공개한다.
         for x in [0, 512] {
             generation += 1;
@@ -461,4 +556,75 @@ fn async_preview_real_raw_probe() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// 실제 소니 RAW의 60초 연속 요청에서 슬롯·완료 세대·상주 메모리·정상 종료를 확인한다.
+#[cfg(all(test, feature = "libraw", target_os = "linux"))]
+#[test]
+#[ignore = "로드맵 34 Linux 실제 소니 RAW 60초 비동기 반복·RSS 검사"]
+fn async_preview_sixty_second_soak() {
+    use std::time::Duration;
+    let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/test-raw/Sony_A4_owner_sample.ARW");
+    let frame = Arc::new(crate::decode(&path).unwrap());
+    let worker = Worker::start(ctx, Arc::new(|| {}));
+    let started = Instant::now();
+    let mut generation = 0u64;
+    let mut completed = 0usize;
+    let mut rss = Vec::new();
+    let mut spec = EditSpec::neutral();
+    spec.set_sharpen(photo_core::sharpen::Sharpen::new([0.8, 3.0, 0.01]).unwrap());
+    while started.elapsed() < Duration::from_secs(60) {
+        if let Some(reply) = worker.poll() {
+            assert_eq!(reply.generation, generation);
+            assert!(reply.result.is_ok());
+            completed += 1;
+        }
+        generation += 1;
+        spec.set_denoise(
+            photo_core::denoise::Denoise::new([0.3 + (generation % 32) as f32 * 0.005, 0.3, 0.6])
+                .unwrap(),
+        );
+        worker.submit(Request {
+            generation,
+            path: path.clone(),
+            frame: frame.clone(),
+            spec,
+            width: 1000,
+            viewport: None,
+            retained_bytes: 0,
+            queued: Instant::now(),
+            input: None,
+        });
+        if generation.is_multiple_of(100) && started.elapsed() > Duration::from_secs(5) {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let kb: u64 = status
+                .lines()
+                .find(|line| line.starts_with("VmRSS:"))
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            rss.push(kb);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let final_reply = tests::receive(&worker);
+    assert_eq!(final_reply.generation, generation);
+    assert_eq!(final_reply.result.unwrap().rendered_spec, Some(spec));
+    assert!(rss.len() >= 10);
+    let first = *rss.iter().take(5).max().unwrap();
+    let last = *rss.iter().rev().take(5).max().unwrap();
+    assert!(
+        last <= first + 128 * 1024,
+        "RSS 증가: {first} -> {last} KiB"
+    );
+    println!(
+        "async_soak requests={generation} completed_during_input={completed} rss_first_kib={first} rss_last_kib={last} rss_peak_kib={}",
+        rss.iter().max().unwrap()
+    );
+    worker.stop();
 }

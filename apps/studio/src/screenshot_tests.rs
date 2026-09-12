@@ -154,6 +154,8 @@ fn capture_workspaces() {
         spec.set_denoise(photo_core::denoise::Denoise::new([0.65, 0.8, 0.4]).unwrap());
     }
     let pixels = render::preview(&gpu, &pipeline, &frame, &spec, 1600).unwrap();
+    // 캡처는 아래 CPU 표시 픽셀을 별도로 준비했으므로 그 성공 명세를 패널에도 전달한다.
+    photo.rendered_spec = Some(spec);
     photo.histogram = Some((
         spec,
         photo_core::histogram::Histogram::from_rgba(&pixels.rgba).unwrap(),
