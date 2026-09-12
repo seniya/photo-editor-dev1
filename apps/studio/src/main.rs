@@ -40,6 +40,8 @@ mod curve_editor;
 mod denoise_editor;
 #[cfg(test)]
 mod denoise_tests;
+#[cfg(test)]
+mod detail_tests;
 mod diagnostics;
 mod export;
 #[cfg(all(test, feature = "libraw"))]
@@ -2767,31 +2769,32 @@ impl App {
     /// 보여줘도 안 된다. 그래서 비율로 판단한다.
     fn rebuild_if_window_changed(&mut self) {
         let width = self.image_target_width();
-        let Some(photo) = &self.photo else { return };
+        let spec = self.display_spec();
+        let Some(photo) = &mut self.photo else { return };
+        let requested = if self.view.native || self.view.zoom > 1.5 {
+            self.live.as_ref().and_then(|live| {
+                view::canvas(&live.egui_ctx).map(|canvas| {
+                    render::visible_region(
+                        &photo.frame,
+                        &spec,
+                        &self.view,
+                        canvas,
+                        live.egui_ctx.pixels_per_point(),
+                    )
+                })
+            })
+        } else {
+            None
+        };
         let built = photo.built_for_width as f32;
         let now = width as f32;
-        if now / built <= REBUILD_RATIO && built / now <= REBUILD_RATIO {
-            return;
-        }
-        let histogram = photo.histogram.clone();
-        if let (Some(ctx), Some(pipeline)) = (&self.ctx, &self.pipeline) {
-            match OpenPhoto::build(
-                ctx,
-                pipeline,
-                photo.path.clone(),
-                photo.frame.clone(),
-                width,
-            ) {
-                Ok(mut photo) => {
-                    photo.histogram = histogram;
-                    self.photo = Some(photo);
-                    self.dirty = true;
-                }
-                Err(e) => {
-                    self.view = Default::default();
-                    self.fail(e);
-                }
-            }
+        if requested != photo.requested_viewport
+            || now / built > REBUILD_RATIO
+            || built / now > REBUILD_RATIO
+        {
+            photo.requested_viewport = requested;
+            photo.built_for_width = width;
+            self.dirty = true;
         }
     }
 

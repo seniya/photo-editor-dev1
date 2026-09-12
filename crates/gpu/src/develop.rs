@@ -13,6 +13,8 @@
 //! 호출 측이 타일을 순회해 조립한다.
 
 mod detail;
+#[cfg(all(test, feature = "reference-tests"))]
+mod detail_reference_tests;
 
 use photo_core::raw_frame::{CfaColor, CfaPattern, RawFrame, RawMetadata};
 
@@ -465,9 +467,23 @@ pub struct DevelopTargets {
     _black: wgpu::Buffer,
     /// 사진 타깃 수명에 묶인 제한 디테일 캐시.
     detail_cache: std::sync::Mutex<detail::Cache>,
+    metadata: RawMetadata,
 }
 
 impl DevelopTargets {
+    /// 화면 출력은 남겨 둔 채 교체 전에 재계산 가능한 중간 캐시만 비운다.
+    pub fn clear_detail_cache(&self) {
+        *self.detail_cache.lock().unwrap_or_else(|e| e.into_inner()) = detail::Cache::default();
+    }
+
+    /// 센서/출력과 별도로 보관 중인 디테일 캐시 바이트를 반환한다.
+    pub fn detail_cache_byte_size(&self) -> u64 {
+        self.detail_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bytes()
+    }
+
     /// 현재 타일의 센서와 RGBA 텍스처 논리 바이트 합계다. 드라이버 전체 메모리와 구분한다.
     pub fn resident_byte_size(&self) -> u64 {
         self.tiles
@@ -631,6 +647,24 @@ fn lens_region(meta: &RawMetadata, params: DevelopParams, tile: Tile) -> Result<
     })
 }
 
+/// 센서 타깃의 좌표/패턴/색 보정을 비교하되 동일 NaN 비트는 기존 WB 폴백으로 처리한다.
+fn same_source_metadata(a: &RawMetadata, b: &RawMetadata) -> bool {
+    a.sensor_width == b.sensor_width
+        && a.sensor_height == b.sensor_height
+        && a.active_area == b.active_area
+        && a.orientation == b.orientation
+        && a.cfa == b.cfa
+        && a.colors == b.colors
+        && a.black_level == b.black_level
+        && a.white_level == b.white_level
+        && a.color.white_balance_applied == b.color.white_balance_applied
+        && a.color.camera_multipliers.map(f32::to_bits)
+            == b.color.camera_multipliers.map(f32::to_bits)
+        && a.color.reference_multipliers.map(f32::to_bits)
+            == b.color.reference_multipliers.map(f32::to_bits)
+        && a.color.rgb_from_camera.map(f32::to_bits) == b.color.rgb_from_camera.map(f32::to_bits)
+}
+
 /// 타일 하나에 넘길 셰이더 유니폼을 채운다.
 fn build_shader_params(
     meta: &RawMetadata,
@@ -740,6 +774,15 @@ impl DevelopPipeline {
     /// 호출자의 교체/출력 메모리 예산에 포함할 제한 중간 캐시 상한.
     pub fn detail_cache_budget() -> u64 {
         detail::CACHE_BYTES
+    }
+
+    /// 타일 구성의 실제 중간 결과 합계와 캐시 상한을 함께 반영한다.
+    pub fn detail_memory_estimate(
+        meta: &RawMetadata,
+        tiles: &[Tile],
+        params: DevelopParams,
+    ) -> Result<u64, GpuError> {
+        detail::memory_estimate(meta, tiles, params)
     }
 
     /// 창이나 원본 없이 모든 디테일 셰이더 컴파일을 명시적으로 점검한다.
@@ -1218,6 +1261,7 @@ impl DevelopPipeline {
             _cfa: cfa_buffer,
             _black: black_buffer,
             detail_cache: std::sync::Mutex::new(detail::Cache::default()),
+            metadata: meta.clone(),
         })
     }
 
@@ -1248,6 +1292,11 @@ impl DevelopPipeline {
         targets: &DevelopTargets,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), GpuError> {
+        if !same_source_metadata(meta, &targets.metadata) {
+            return Err(GpuError::DeviceUnavailable(
+                "원본 메타데이터가 바뀌어 타깃을 다시 준비해야 합니다.".into(),
+            ));
+        }
         if cancelled() {
             return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
         }

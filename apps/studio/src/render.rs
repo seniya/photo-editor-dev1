@@ -21,6 +21,9 @@ pub struct OpenPhoto {
     /// 센서 영역을 준비할 때 사용한 렌즈. 기하/활성 상태가 바뀌면 재업로드한다.
     prepared_lens: photo_core::lens::Lens,
     prepared_denoise_active: bool,
+    prepared_viewport: Option<photo_gpu::Tile>,
+    /// 확대 시 다음 현상에서 준비할 전체 출력 좌표의 가시 영역.
+    pub requested_viewport: Option<photo_gpu::Tile>,
     prepared_sharpen: photo_core::sharpen::Sharpen,
     /// GPU 타깃과 구도 표시가 같은 성공 명세를 사용하도록 기억한다. 실패하면 표시하지 않는다.
     pub rendered_spec: Option<EditSpec>,
@@ -94,6 +97,8 @@ impl OpenPhoto {
         Ok(Self {
             prepared_lens: Default::default(),
             prepared_denoise_active: false,
+            prepared_viewport: None,
+            requested_viewport: None,
             prepared_sharpen: Default::default(),
             rendered_spec: None,
             histogram: None,
@@ -121,17 +126,21 @@ impl OpenPhoto {
     ) -> Result<(), String> {
         self.rendered_spec = None;
         let start = std::time::Instant::now();
-        if self.prepared_sharpen.is_identity() != spec.sharpen().is_identity()
-            || self.prepared_denoise_active == spec.denoise().is_identity()
+        let params = DevelopParams::from_edit(
+            spec,
+            lens_display_scale(&self.frame, self.built_for_width, spec),
+        );
+        if self.plan.scale() != params.scale
+            || self.prepared_viewport != self.requested_viewport
             || self.prepared_lens.is_identity() != spec.lens().is_identity()
             || self.prepared_lens.values()[..3] != spec.lens().values()[..3]
         {
-            let params = DevelopParams::from_edit(
-                spec,
-                lens_display_scale(&self.frame, self.built_for_width, spec),
-            );
-            let plan = TilePlan::build(ctx, &self.frame, params).map_err(|e| e.to_string())?;
+            let mut plan = TilePlan::build(ctx, &self.frame, params).map_err(|e| e.to_string())?;
+            if let Some(region) = self.requested_viewport {
+                plan.restrict_to_region(&self.frame, region);
+            }
             let tiles = plan.render_tiles();
+            self.targets.clear_detail_cache();
             preview_budget(
                 &self.frame,
                 &tiles,
@@ -149,8 +158,26 @@ impl OpenPhoto {
             self.targets = targets;
             self.plan = plan;
             self.prepared_lens = spec.lens();
+            self.prepared_viewport = self.requested_viewport;
             self.prepared_sharpen = spec.sharpen();
             self.prepared_denoise_active = !spec.denoise().is_identity();
+        }
+        if !spec.denoise().is_identity() || !spec.sharpen().is_identity() {
+            let current = self
+                .targets
+                .resident_byte_size()
+                .saturating_sub(self.targets.detail_cache_byte_size());
+            let needed = DevelopPipeline::detail_memory_estimate(
+                &self.frame.metadata,
+                &self.plan.render_tiles(),
+                self.params(spec),
+            )
+            .map_err(|e| e.to_string())?;
+            if current + needed > 512 * 1024 * 1024 {
+                return Err(
+                    "디테일 프리뷰의 자원 여유가 부족합니다. 화면 맞춤을 사용하세요.".into(),
+                );
+            }
         }
         pipeline
             .render_frame(ctx, &self.frame.metadata, self.params(spec), &self.targets)
@@ -158,6 +185,64 @@ impl OpenPhoto {
         self.last_render_ms = start.elapsed().as_secs_f64() * 1000.0;
         self.rendered_spec = Some(*spec);
         Ok(())
+    }
+}
+
+/// 화면의 네 모서리를 역변환하고 512px 격자로 여유를 잡아 작은 팬마다 재할당하지 않는다.
+pub(crate) fn visible_region(
+    frame: &RawFrame,
+    spec: &EditSpec,
+    view: &crate::view::ViewState,
+    canvas: egui::Rect,
+    ppp: f32,
+) -> photo_gpu::Tile {
+    let a = frame.metadata.active_area;
+    let orientation = frame.metadata.orientation;
+    let (w, h) = orientation.output_size(a.width, a.height);
+    let geometry = photo_core::geometry::Geometry::new(w, h, spec);
+    let area = egui::Rect::from_min_max(canvas.min * ppp, canvas.max * ppp);
+    let image = view.rect(area, geometry.output_size(), ppp);
+    let mut low = [1.0_f32; 2];
+    let mut high = [0.0_f32; 2];
+    for corner in [
+        area.left_top(),
+        area.right_top(),
+        area.left_bottom(),
+        area.right_bottom(),
+    ] {
+        let mut uv = geometry.inverse([
+            (corner.x - image.left()) / image.width(),
+            (corner.y - image.top()) / image.height(),
+        ]);
+        if orientation.swap_xy {
+            uv.swap(0, 1);
+        }
+        if orientation.flip_x {
+            uv[0] = 1.0 - uv[0];
+        }
+        if orientation.flip_y {
+            uv[1] = 1.0 - uv[1];
+        }
+        for i in 0..2 {
+            low[i] = low[i].min(uv[i].clamp(0.0, 1.0));
+            high[i] = high[i].max(uv[i].clamp(0.0, 1.0));
+        }
+    }
+    let x = ((low[0] * a.width as f32) as u32 / 512 * 512).min(a.width - 1);
+    let y = ((low[1] * a.height as f32) as u32 / 512 * 512).min(a.height - 1);
+    let right = ((high[0] * a.width as f32).ceil() as u32)
+        .div_ceil(512)
+        .saturating_mul(512)
+        .min(a.width);
+    let bottom = ((high[1] * a.height as f32).ceil() as u32)
+        .div_ceil(512)
+        .saturating_mul(512)
+        .min(a.height);
+    photo_gpu::Tile {
+        x,
+        y,
+        width: right.saturating_sub(x).max(1),
+        height: bottom.saturating_sub(y).max(1),
     }
 }
 
@@ -226,11 +311,8 @@ fn preview_budget(
     previous: u64,
 ) -> Result<(), String> {
     let mut bytes = previous
-        + if !params.denoise.is_identity() || !params.sharpen.is_identity() {
-            DevelopPipeline::detail_cache_budget()
-        } else {
-            0
-        };
+        + DevelopPipeline::detail_memory_estimate(&frame.metadata, tiles, params)
+            .map_err(|e| e.to_string())?;
     for tile in tiles {
         bytes += DevelopPipeline::upload_byte_estimate(frame, *tile, params)
             .map_err(|e| e.to_string())?
@@ -243,7 +325,18 @@ fn preview_budget(
 }
 
 /// 센서·단일 원본 RGBA·최종 버퍼와 제한된 타일/인코더 여유를 함께 검산한다.
+#[cfg(test)]
 fn export_budget(sensor_bytes: u64, source: (u32, u32), output: (u32, u32)) -> Result<u64, String> {
+    export_budget_with_scratch(sensor_bytes, source, output, 64 * 1024 * 1024)
+}
+
+/// 실제 타일 준비량을 포함한 합계가 전체 출력 예산 안인지 검사한다.
+fn export_budget_with_scratch(
+    sensor_bytes: u64,
+    source: (u32, u32),
+    output: (u32, u32),
+    scratch: u64,
+) -> Result<u64, String> {
     if output.0.max(output.1) > 65535 {
         return Err("출력 한 변은 65535px 이하여야 합니다. 긴 변을 줄여 다시 시도하세요.".into());
     }
@@ -253,7 +346,7 @@ fn export_budget(sensor_bytes: u64, source: (u32, u32), output: (u32, u32)) -> R
     let estimate = pixels
         .checked_mul(4)
         .and_then(|n| n.checked_add(sensor_bytes))
-        .and_then(|n| n.checked_add(EXPORT_SCRATCH))
+        .and_then(|n| n.checked_add(scratch))
         .ok_or("출력 크기 범위 오류")?;
     if estimate > EXPORT_BUDGET {
         return Err(format!(
@@ -262,6 +355,42 @@ fn export_budget(sensor_bytes: u64, source: (u32, u32), output: (u32, u32)) -> R
         ));
     }
     Ok(estimate)
+}
+
+/// 전체 CPU 출력 버퍼를 할당하기 전에 모든 타일의 실제 중간/리드백 피크를 검사한다.
+pub(crate) fn export_scratch_budget(
+    frame: &RawFrame,
+    params: DevelopParams,
+    edge: u32,
+    linear: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<u64, String> {
+    let area = frame.metadata.active_area;
+    let mut peak = 64 * 1024 * 1024;
+    for y in (0..area.height).step_by(edge as usize) {
+        for x in (0..area.width).step_by(edge as usize) {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("출력 취소됨".into());
+            }
+            let tile = photo_gpu::Tile {
+                x: area.left + x,
+                y: area.top + y,
+                width: edge.min(area.width - x),
+                height: edge.min(area.height - y),
+            };
+            let bytes = DevelopPipeline::upload_byte_estimate(frame, tile, params)
+                .map_err(|e| e.to_string())?
+                * if linear { 3 } else { 1 }
+                + tile.pixel_count() * if linear { 64 } else { 12 }
+                + DevelopPipeline::detail_memory_estimate(&frame.metadata, &[tile], params)
+                    .map_err(|e| e.to_string())?;
+            peak = peak.max(bytes);
+            if peak > EXPORT_SCRATCH {
+                return Err("타일 임시 메모리 예산(192MiB)을 넘습니다.".into());
+            }
+        }
+    }
+    Ok(peak)
 }
 
 /// 1024px 이하 타일과 단일 센서 방향 RGBA 뒤 구도·축소를 최종 버퍼로 바로 계산한다.
@@ -281,14 +410,16 @@ fn render_export(
     let (w, h) = (area.width, area.height);
     let (ow, oh) = frame.metadata.orientation.output_size(w, h);
     let (gw, gh) = photo_core::geometry::Geometry::new(ow, oh, spec).output_size();
-    export_budget(
-        frame.data().len() as u64 * 2,
-        (w, h),
-        super::export::output_size(gw, gh, edge),
-    )?;
     let params = DevelopParams::from_edit(spec, 1);
     let tile_edge = (if spec.lens().is_identity() { 1024 } else { 512 })
         .min(DevelopPipeline::max_output_tile(ctx, 1));
+    let scratch = export_scratch_budget(frame, params, tile_edge, false, cancel)?;
+    export_budget_with_scratch(
+        frame.data().len() as u64 * 2,
+        (w, h),
+        super::export::output_size(gw, gh, edge),
+        scratch,
+    )?;
     #[cfg(test)]
     let stage = std::time::Instant::now();
     let mut rgba = Vec::new();
@@ -307,31 +438,10 @@ fn render_export(
                 width: tw,
                 height: th,
             };
-            if DevelopPipeline::upload_byte_estimate(frame, tile, params)
-                .map_err(|e| e.to_string())?
-                + tile.pixel_count() * 12
-                + if !params.denoise.is_identity() || !params.sharpen.is_identity() {
-                    DevelopPipeline::detail_cache_budget()
-                } else {
-                    0
-                }
-                > EXPORT_SCRATCH
-            {
-                return Err("렌즈 타일의 임시 메모리 예산(192MiB)을 넘습니다.".into());
-            }
             let data = pipeline
-                .render_tile_cancellable(
-                    ctx,
-                    frame,
-                    params,
-                    photo_gpu::Tile {
-                        x: area.left + x,
-                        y: area.top + y,
-                        width: tw,
-                        height: th,
-                    },
-                    &|| cancel.load(Ordering::Relaxed),
-                )
+                .render_tile_cancellable(ctx, frame, params, tile, &|| {
+                    cancel.load(Ordering::Relaxed)
+                })
                 .map_err(|e| e.to_string())?;
             photo_gpu::tiling::blit(&mut rgba, w, h, x, y, tw, th, &data);
         }

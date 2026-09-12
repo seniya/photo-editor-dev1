@@ -8,7 +8,7 @@ use std::{
 };
 
 const BUDGET: u64 = 1024 * 1024 * 1024;
-const SCRATCH: u64 = 192 * 1024 * 1024;
+const SCRATCH: u64 = 64 * 1024 * 1024;
 pub(crate) const ICC: &[u8] = include_bytes!("../assets/srgb.icc");
 
 pub struct LinearPixels {
@@ -19,6 +19,11 @@ pub struct LinearPixels {
 
 /// 센서·RGB32 원본·타일 복사/리드백·행 인코더를 할당 전에 제한한다.
 fn budget(sensor: u64, w: u32, h: u32) -> Result<u64, String> {
+    budget_with_scratch(sensor, w, h, SCRATCH)
+}
+
+/// 실제 GPU 타일 피크를 포함해 TIFF의 전체 논리 작업 예산을 검산한다.
+fn budget_with_scratch(sensor: u64, w: u32, h: u32, scratch: u64) -> Result<u64, String> {
     if w == 0 || h == 0 || w.max(h) > 65535 {
         return Err("TIFF 원본 한 변은 1~65535px여야 합니다.".into());
     }
@@ -26,7 +31,7 @@ fn budget(sensor: u64, w: u32, h: u32) -> Result<u64, String> {
         .checked_mul(u64::from(h))
         .and_then(|v| v.checked_mul(12))
         .and_then(|v| v.checked_add(sensor))
-        .and_then(|v| v.checked_add(SCRATCH))
+        .and_then(|v| v.checked_add(scratch))
         .ok_or("TIFF 크기 범위 오류")?;
     if bytes > BUDGET {
         return Err("TIFF 작업 메모리 예산(1GiB)을 넘습니다. 원본 현상 버퍼가 필요하여 축소로 해결되지 않습니다.".into());
@@ -44,14 +49,15 @@ pub fn render(
 ) -> Result<LinearPixels, String> {
     let area = frame.metadata.active_area;
     let (w, h) = (area.width, area.height);
-    budget(frame.data().len() as u64 * 2, w, h)?;
+    let edge = 512.min(DevelopPipeline::max_output_tile(ctx, 1));
+    let params = DevelopParams::from_edit(spec, 1);
+    let scratch = super::render::export_scratch_budget(frame, params, edge, true, cancel)?;
+    budget_with_scratch(frame.data().len() as u64 * 2, w, h, scratch)?;
     check_cancel(cancel)?;
     let mut rgb = Vec::new();
     rgb.try_reserve_exact(w as usize * h as usize * 3)
         .map_err(|_| "TIFF 현상 메모리 할당 실패")?;
     rgb.resize(w as usize * h as usize * 3, 0.0);
-    let edge = 512.min(DevelopPipeline::max_output_tile(ctx, 1));
-    let params = DevelopParams::from_edit(spec, 1);
     for y in (0..h).step_by(edge as usize) {
         for x in (0..w).step_by(edge as usize) {
             check_cancel(cancel)?;
@@ -61,19 +67,6 @@ pub fn render(
                 width: edge.min(w - x),
                 height: edge.min(h - y),
             };
-            // 센서 upload의 CPU/GPU 중복과 float texture/staging/readback을 함께 센다.
-            let scratch = DevelopPipeline::upload_byte_estimate(frame, tile, params)
-                .map_err(|e| e.to_string())?
-                * 3
-                + tile.pixel_count() * 64
-                + if !params.denoise.is_identity() || !params.sharpen.is_identity() {
-                    DevelopPipeline::detail_cache_budget()
-                } else {
-                    0
-                };
-            if scratch > SCRATCH {
-                return Err("TIFF 렌즈 타일 임시 예산(192MiB)을 넘습니다.".into());
-            }
             let bytes = pipeline
                 .render_tile_cancellable(ctx, frame, params, tile, &|| {
                     cancel.load(Ordering::Relaxed)

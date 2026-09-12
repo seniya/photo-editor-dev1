@@ -91,6 +91,30 @@ impl TilePlan {
         })
     }
 
+    /// 전체 이미지 좌표를 유지하며 가시 출력 영역만 최대 512px 타일로 준비한다.
+    pub fn restrict_to_region(&mut self, frame: &RawFrame, region: Tile) {
+        let x = region.x.min(self.out_width.saturating_sub(1));
+        let y = region.y.min(self.out_height.saturating_sub(1));
+        let width = region.width.max(1).min(self.out_width - x);
+        let height = region.height.max(1).min(self.out_height - y);
+        self.max_tile = self.max_tile.min(512);
+        self.tiles = split(
+            Tile {
+                x,
+                y,
+                width,
+                height,
+            },
+            self.max_tile,
+        );
+        let area = frame.metadata.active_area;
+        self.sensor_origins = self
+            .tiles
+            .iter()
+            .map(|t| (area.left + t.x * self.scale, area.top + t.y * self.scale))
+            .collect();
+    }
+
     /// 출력 폭 상한에 맞는 축소 배율을 고른다.
     ///
     /// 프리뷰는 화면에 보이는 만큼만 처리하면 된다. 배율을 정수로 제한하는 이유는

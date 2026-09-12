@@ -197,7 +197,8 @@ RAW 파일 → LibRaw(추출기 역할만) → RawFrame(중립 데이터 모델)
 | [roadmap_29](../roadmaps/roadmap_29.md) | 고정밀 TIFF 출력·색 표현과 재현 | 29-A~L 개발·Linux 검증 완료. Windows 실기 대기 |
 | [roadmap_30](../roadmaps/roadmap_30.md) | 수동 노이즈 감소·정밀 재현 | 30-A~L 개발·Linux 검증 완료. Windows 실기 대기 |
 | [roadmap_31](../roadmaps/roadmap_31.md) | 수동 선명화·출력 디테일 제어 | A~L 개발·Linux 검증 완료, 맞춤 해상도/출력 비용 한계 공개 |
-| [roadmap_32](../roadmaps/roadmap_32.md) | 디테일 필터 단계 분리·원본 출력 가속 | A~L 계획 · 미착수 |
+| [roadmap_32](../roadmaps/roadmap_32.md) | 디테일 필터 단계 분리·원본 출력 가속 | A~L 개발·Linux 검증 완료 · Windows/Dx12 대기 |
+| [roadmap_33](../roadmaps/roadmap_33.md) | 연속 보정·콜드 준비 응답성 | A~L 계획 · 미착수 |
 
 초기 6+10+8+10+10주(약 44주)는 기획 추정이며 확정 납기가 아니다. 다음 단계만 상세화하고
 팀 규모·실측 작업량·Windows 오너 테스트 결과로 일정을 갱신한다. 5만 장 검증은 베타의

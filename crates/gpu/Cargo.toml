@@ -20,3 +20,13 @@ photo-core.workspace = true
 wgpu = { version = "27", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "dx12", "metal"] }
 # wgpu의 비동기 API를 동기 코드에서 쓰기 위한 최소 executor.
 pollster = "0.4"
+
+# 실제 RAW와 동결 셰이더의 호환 대조에만 쓰는 명시적 검사 기능이다.
+# 기본/제품 빌드는 LibRaw 의존성을 추가하지 않는다.
+[features]
+reference-tests = ["dep:photo-raw"]
+
+[dependencies.photo-raw]
+workspace = true
+optional = true
+features = ["libraw"]

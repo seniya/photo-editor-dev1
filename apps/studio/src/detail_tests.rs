@@ -1,0 +1,223 @@
+//! 로드맵 32 가시 영역·미리보기·출력 취소의 통합 회귀.
+use crate::*;
+use photo_core::raw_frame::*;
+
+/// 100% 가시 영역과 CPU 좌표를 검증할 수 있는 단일 채널 합성 사진을 만든다.
+fn frame(width: u32, height: u32) -> Arc<RawFrame> {
+    Arc::new(
+        RawFrame::new(
+            RawMetadata {
+                make: "Synthetic".into(),
+                model: "detail viewport".into(),
+                orientation: photo_core::orientation::Orientation::NORMAL,
+                sensor_width: width,
+                sensor_height: height,
+                active_area: ActiveArea {
+                    left: 0,
+                    top: 0,
+                    width,
+                    height,
+                },
+                cfa: CfaPattern::Monochrome,
+                colors: 1,
+                black_level: BlackLevel::uniform(0, [0; 4]),
+                white_level: 65535,
+                color: ColorCalibration {
+                    white_balance_applied: false,
+                    camera_multipliers: [1.; 4],
+                    reference_multipliers: [1.; 4],
+                    rgb_from_camera: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+                },
+                thumbnail: None,
+            },
+            (0..width * height)
+                .map(|i| (8000 + (i % width) * 7 % 40000) as u16)
+                .collect(),
+            width,
+        )
+        .unwrap(),
+    )
+}
+
+/// 작은 팬은 같은 영역을 유지하며 회전/방향/배율 변화에도 원본 범위를 벗어나지 않는다.
+#[test]
+fn viewport_bounds_follow_pan_orientation_and_crop() {
+    let mut frame = frame(3000, 1800);
+    let canvas = egui::Rect::from_min_size(egui::pos2(0., 60.), egui::vec2(800., 500.));
+    let mut view = view::ViewState {
+        native: true,
+        ..Default::default()
+    };
+    let spec = EditSpec::neutral();
+    let initial = render::visible_region(&frame, &spec, &view, canvas, 1.);
+    assert!(initial.width <= 1824 && initial.height <= 1524);
+    view.pan = egui::vec2(1., 1.);
+    assert_eq!(
+        initial,
+        render::visible_region(&frame, &spec, &view, canvas, 1.)
+    );
+    view.pan = egui::vec2(900., 0.);
+    assert_ne!(
+        initial,
+        render::visible_region(&frame, &spec, &view, canvas, 1.)
+    );
+    for flip in 0..8 {
+        Arc::get_mut(&mut frame).unwrap().metadata.orientation =
+            photo_core::orientation::Orientation::from_libraw_flip(flip);
+        let mut spec = EditSpec::neutral();
+        assert!(spec.set_adjustments([0., 0., 0.1, 0.15, 0.9, 0.85, 7.]));
+        for ppp in [1., 1.5, 2.] {
+            let r = render::visible_region(&frame, &spec, &view, canvas, ppp);
+            assert!(r.width > 0 && r.height > 0 && r.x + r.width <= 3000 && r.y + r.height <= 1800);
+        }
+    }
+}
+
+/// 100%는 가시 타일만 현상하고 팬·사진/맞춤 전환 후 출력 좌표와 픽셀을 유지한다.
+#[test]
+fn native_viewport_renders_only_visible_tiles_and_returns_to_fit() {
+    let Some(ctx) = photo_gpu::GpuContext::for_tests() else {
+        return;
+    };
+    let pipeline = photo_gpu::DevelopPipeline::new(&ctx);
+    let frame = frame(3000, 1800);
+    let mut photo = render::OpenPhoto::build(
+        &ctx,
+        &pipeline,
+        PathBuf::from("viewport.raw"),
+        frame.clone(),
+        800,
+    )
+    .unwrap();
+    let mut spec = EditSpec::neutral();
+    spec.set_denoise(photo_core::denoise::Denoise::new([0.4, 0.3, 0.6]).unwrap());
+    spec.set_sharpen(photo_core::sharpen::Sharpen::new([0.8, 3., 0.]).unwrap());
+    for x in [512, 1536, 512] {
+        photo.built_for_width = 3000;
+        photo.requested_viewport = Some(photo_gpu::Tile {
+            x,
+            y: 512,
+            width: 512,
+            height: 512,
+        });
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        assert_eq!(photo.plan.scale(), 1);
+        assert_eq!(
+            photo
+                .plan
+                .tiles()
+                .iter()
+                .map(|t| t.pixel_count())
+                .sum::<u64>(),
+            512 * 512
+        );
+        let pixels = pipeline.read_frame(&ctx, &photo.targets).unwrap();
+        for (tile, data) in photo.plan.render_tiles().into_iter().zip(pixels) {
+            let expected = pipeline
+                .render_tile(&ctx, &frame, photo.params(&spec), tile)
+                .unwrap();
+            assert_eq!(data, expected);
+        }
+        assert!(photo.targets.resident_byte_size() < 512 * 1024 * 1024);
+    }
+    photo.requested_viewport = None;
+    photo.built_for_width = 800;
+    photo.render(&ctx, &pipeline, &spec).unwrap();
+    assert!(photo.plan.scale() > 1);
+    assert_eq!(
+        photo
+            .plan
+            .tiles()
+            .iter()
+            .map(|t| t.pixel_count())
+            .sum::<u64>(),
+        u64::from(photo.plan.out_width()) * u64::from(photo.plan.out_height())
+    );
+}
+
+/// 활성 디테일 출력의 사전 취소는 CPU/GPU 결과를 공개하지 않는다.
+#[test]
+fn detail_export_cancel_preserves_followup_render() {
+    let Some(ctx) = photo_gpu::GpuContext::for_tests() else {
+        return;
+    };
+    let pipeline = photo_gpu::DevelopPipeline::new(&ctx);
+    let frame = frame(67, 53);
+    let tile = photo_gpu::Tile {
+        x: 0,
+        y: 0,
+        width: 67,
+        height: 53,
+    };
+    let p = photo_gpu::DevelopParams {
+        sharpen: photo_core::sharpen::Sharpen::new([1., 3., 0.]).unwrap(),
+        ..Default::default()
+    };
+    assert!(
+        pipeline
+            .render_tile_cancellable(&ctx, &frame, p, tile, &|| true)
+            .is_err()
+    );
+    let pixels = pipeline
+        .render_tile_cancellable(&ctx, &frame, p, tile, &|| false)
+        .unwrap();
+    assert_eq!(pixels.len(), 67 * 53 * 4);
+}
+
+/// 실제 RAW의 초기 준비·톤/선명화/노이즈 조작을 분리 측정하며 해상도와 자원을 함께 보고한다.
+#[cfg(feature = "libraw")]
+#[test]
+#[ignore = "release 실제 RAW 디테일 단계 응답성"]
+fn detail_preview_cost_probe() {
+    let ctx = photo_gpu::GpuContext::for_tests().expect("실제 GPU 필요");
+    let pipeline = photo_gpu::DevelopPipeline::new(&ctx);
+    pipeline.prepare_detail(&ctx);
+    for name in ["DJI_FC6310.DNG", "Sony_A4_owner_sample.ARW"] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/test-raw")
+            .join(name);
+        let frame = Arc::new(decode(&path).unwrap());
+        let mut photo = render::OpenPhoto::build(&ctx, &pipeline, path, frame, 1000).unwrap();
+        let mut spec = EditSpec::neutral();
+        spec.set_denoise(photo_core::denoise::Denoise::new([0.4, 0.3, 0.6]).unwrap());
+        spec.set_sharpen(photo_core::sharpen::Sharpen::new([0.8, 3., 0.]).unwrap());
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        println!(
+            "detail_probe file={name} cold_ms={:.3} size={}x{} scale={}",
+            photo.last_render_ms,
+            photo.plan.out_width(),
+            photo.plan.out_height(),
+            photo.plan.scale()
+        );
+        assert!(photo.plan.out_width() >= 800);
+        for mode in ["tone", "sharpen", "denoise"] {
+            let mut times = Vec::new();
+            for i in 0..16 {
+                match mode {
+                    "tone" => spec.set_exposure_ev(i as f32 * 0.02),
+                    "sharpen" => spec.set_sharpen(
+                        photo_core::sharpen::Sharpen::new([0.5 + i as f32 * 0.02, 3., 0.]).unwrap(),
+                    ),
+                    _ => spec.set_denoise(
+                        photo_core::denoise::Denoise::new([0.3 + i as f32 * 0.02, 0.4, 0.6])
+                            .unwrap(),
+                    ),
+                };
+                photo.render(&ctx, &pipeline, &spec).unwrap();
+                if i > 0 {
+                    times.push(photo.last_render_ms);
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "detail_probe file={name} mode={mode} p95_ms={:.3} resident={} cache={}",
+                times[14],
+                photo.targets.resident_byte_size(),
+                photo.targets.detail_cache_byte_size()
+            );
+            if mode == "tone" {
+                assert!(times[14] < 16.0);
+            }
+        }
+    }
+}

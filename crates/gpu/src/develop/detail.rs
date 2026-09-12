@@ -3,7 +3,7 @@ use super::*;
 use std::collections::VecDeque;
 
 /// 센서/출력 외의 중간 자원 상한. 프리뷰 교체 예산에도 같은 값을 예약한다.
-pub(crate) const CACHE_BYTES: u64 = 128 * 1024 * 1024;
+pub(crate) const CACHE_BYTES: u64 = 384 * 1024 * 1024;
 /// 한 원본 작업 영역의 한 변. 두 RGBA32Float 작업면은 합계 32MiB 이하이다.
 const EDGE: u32 = 1024;
 
@@ -82,12 +82,13 @@ fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
                 "{}    textureStore(output, vec2<i32>(gid.xy), vec4<f32>(srgb_linear, 1.0));\n}}",
                 &text[begin..end]
             );
+            let main = main.replace("vec4<f32>(0.0, 0.0, 0.0, 1.0)", "vec4<f32>(0.0)");
             text = replace_function(&text, "main", &main);
         }
         Stage::Tone => {
             let begin = text.find("fn main(").unwrap();
             let end = text.find("    // 선택한 외관 곡선은").unwrap();
-            text.replace_range(begin..end, "fn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n if any(gid.xy >= params.tile_size) { return; }\n var srgb_linear = textureLoad(prior, vec2<i32>(gid.xy),0).rgb;\n");
+            text.replace_range(begin..end, "fn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n if any(gid.xy >= params.tile_size) { return; }\n let prepared = textureLoad(prior, vec2<i32>(gid.xy),0);\n if prepared.a == 0.0 { textureStore(output, vec2<i32>(gid.xy + detail.offset), vec4<f32>(0.0,0.0,0.0,1.0)); return; }\n var srgb_linear = prepared.rgb;\n");
             text = text.replace(
                 "vec2<i32>(i32(gid.x), i32(gid.y)), out_color",
                 "vec2<i32>(gid.xy + detail.offset), out_color",
@@ -317,6 +318,9 @@ pub(super) struct Cache {
     entries: VecDeque<Entry>,
     pub(super) hits: u64,
     pub(super) misses: u64,
+    dispatches: [u64; 4],
+    prefer_linear: bool,
+    last_key: Option<DevelopParams>,
 }
 impl Cache {
     /// 현재 보관한 중간 결과의 논리 바이트 합계.
@@ -327,16 +331,21 @@ impl Cache {
     fn reserve(&mut self, needed: u64) -> Result<(), GpuError> {
         if needed > CACHE_BYTES {
             return Err(GpuError::DeviceUnavailable(
-                "디테일 작업 영역이 128MiB 예산을 넘습니다.".into(),
+                "디테일 작업 영역이 384MiB 예산을 넘습니다.".into(),
             ));
         }
-        for index in 0..self.entries.len() {
-            if self.bytes() + needed <= CACHE_BYTES {
-                break;
+        for preferred in [false, true] {
+            for index in 0..self.entries.len() {
+                if self.bytes() + needed <= CACHE_BYTES {
+                    break;
+                }
+                let entry = &mut self.entries[index];
+                if self.prefer_linear == preferred {
+                    entry.linear = None;
+                } else {
+                    entry.denoised = None;
+                }
             }
-            let entry = &mut self.entries[index];
-            entry.linear = None;
-            entry.denoised = None;
         }
         while self.bytes() + needed > CACHE_BYTES {
             self.entries.pop_front();
@@ -432,6 +441,24 @@ fn chunks(meta: &RawMetadata, p: DevelopParams, tile: Tile) -> Result<Vec<(Tile,
     Ok(out)
 }
 
+/// 전체 준비량과 캐시 상한 중 작은 값을 할당 전 예산에 사용한다.
+pub(super) fn memory_estimate(
+    meta: &RawMetadata,
+    tiles: &[Tile],
+    p: DevelopParams,
+) -> Result<u64, GpuError> {
+    if p.denoise.is_identity() && p.sharpen.is_identity() {
+        return Ok(0);
+    }
+    let mut bytes = 0u64;
+    for tile in tiles {
+        for (part, region) in chunks(meta, p, *tile)? {
+            bytes = bytes.saturating_add(part.pixel_count() * 16 + region.pixel_count() * 32);
+        }
+    }
+    Ok(bytes.min(CACHE_BYTES))
+}
+
 /// RGBA32Float 작업면. 포맷 변환·필터링 없이 값 그대로 다음 단계가 읽는다.
 fn texture(ctx: &GpuContext, width: u32, height: u32) -> wgpu::Texture {
     ctx.device().create_texture(&wgpu::TextureDescriptor {
@@ -498,6 +525,13 @@ impl Pipeline {
             .lock()
             .map_err(|_| GpuError::DeviceUnavailable("디테일 캐시 잠금 오류".into()))?;
         let key = detail_key(p);
+        if let Some(previous) = cache.last_key {
+            if previous.denoise != key.denoise {
+                cache.prefer_linear = true;
+            } else if previous.sharpen != key.sharpen {
+                cache.prefer_linear = false;
+            }
+        }
         for (index, target) in targets.tiles.iter().enumerate() {
             for (tile, region) in chunks(meta, p, target.tile)? {
                 if cancelled() {
@@ -551,7 +585,11 @@ impl Pipeline {
                     if !keep_denoise {
                         entry.denoised = None;
                     }
-                    cache.reserve(region.pixel_count() * 32 + tile.pixel_count() * 16)?;
+                    cache.reserve(if entry.denoised.is_some() {
+                        entry.bytes()
+                    } else {
+                        region.pixel_count() * 32 + tile.pixel_count() * 16
+                    })?;
                 } else {
                     cache.hits += 1;
                 }
@@ -570,7 +608,8 @@ impl Pipeline {
                             label: Some("detail tile"),
                         });
                 if !ready {
-                    if entry.linear.is_none() {
+                    if entry.linear.is_none() && entry.denoised.is_none() {
+                        cache.dispatches[0] += 1;
                         let output = texture(ctx, region.width, region.height);
                         self.linear.encode(
                             ctx,
@@ -587,6 +626,7 @@ impl Pipeline {
                         entry.linear = Some(output);
                     }
                     if entry.denoised.is_none() {
+                        cache.dispatches[1] += 1;
                         let output = texture(ctx, region.width, region.height);
                         self.denoise.encode(
                             ctx,
@@ -602,6 +642,7 @@ impl Pipeline {
                         );
                         entry.denoised = Some(output);
                     }
+                    cache.dispatches[2] += 1;
                     self.detail.encode(
                         ctx,
                         &mut encoder,
@@ -619,6 +660,7 @@ impl Pipeline {
                     (tile.x - target.tile.x) / p.scale.max(1),
                     (tile.y - target.tile.y) / p.scale.max(1),
                 ];
+                cache.dispatches[3] += 1;
                 self.tone.encode(
                     ctx,
                     &mut encoder,
@@ -644,6 +686,7 @@ impl Pipeline {
                 cache.entries.push_back(entry);
             }
         }
+        cache.last_key = Some(key);
         Ok(())
     }
 }
@@ -741,17 +784,24 @@ mod tests {
                         .unwrap();
                     new.render_frame(&ctx, &frame.metadata, params, &targets)
                         .unwrap();
+                    let expected = [
+                        [1, 1, 1, 1],
+                        [1, 1, 1, 2],
+                        [1, 1, 2, 3],
+                        [1, 2, 3, 4],
+                        [2, 3, 4, 5],
+                        [2, 3, 4, 5],
+                    ][step];
+                    assert_eq!(targets.detail_cache.lock().unwrap().dispatches, expected);
                     let a = old.read_frame(&ctx, &old_targets).unwrap().remove(0);
                     let b = new.read_frame(&ctx, &targets).unwrap().remove(0);
                     if linear {
                         let max = a
-                            .chunks_exact(4)
-                            .zip(b.chunks_exact(4))
-                            .map(|(a, b)| {
-                                (f32::from_le_bytes(a.try_into().unwrap())
-                                    - f32::from_le_bytes(b.try_into().unwrap()))
-                                .abs()
-                            })
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .zip(b.as_chunks::<4>().0.iter())
+                            .map(|(a, b)| (f32::from_le_bytes(*a) - f32::from_le_bytes(*b)).abs())
                             .fold(0.0_f32, f32::max);
                         assert!(max <= 2e-5, "linear scale={scale} step={step} max={max}");
                     } else {
@@ -796,5 +846,81 @@ mod tests {
             );
         }
         assert!(Cache::default().reserve(CACHE_BYTES + 1).is_err());
+    }
+    /// 하위 타일 사이 취소는 결과를 반환하지 않으며 다음 요청은 캐시를 안전하게 재사용한다.
+    #[test]
+    fn split_boundaries_cancel_and_resume_match_legacy() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let frame = fixture(2051, 21);
+        let old = DevelopPipeline::legacy(&ctx, false);
+        let new = DevelopPipeline::new(&ctx);
+        let p = DevelopParams {
+            denoise: Denoise::new([0.5, 0.4, 0.7]).unwrap(),
+            sharpen: Sharpen::new([1.5, 3., 0.]).unwrap(),
+            ..Default::default()
+        };
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: 2051,
+            height: 21,
+        };
+        let upload = new.upload(&ctx, &frame, tile, 1).unwrap();
+        let targets = new
+            .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+            .unwrap();
+        let mut changed = frame.metadata.clone();
+        changed.color.camera_multipliers[0] = 1.1;
+        assert!(
+            new.render_frame(&ctx, &changed, p, &targets)
+                .unwrap_err()
+                .to_string()
+                .contains("메타데이터")
+        );
+        let calls = std::cell::Cell::new(0);
+        let cancelled = || {
+            let n = calls.get();
+            calls.set(n + 1);
+            n >= 2
+        };
+        assert!(
+            new.render_frame_cancellable(&ctx, &frame.metadata, p, &targets, &cancelled)
+                .unwrap_err()
+                .to_string()
+                .contains("취소")
+        );
+        assert!(targets.detail_cache.lock().unwrap().entries.len() < 3);
+        new.render_frame(&ctx, &frame.metadata, p, &targets)
+            .unwrap();
+        let old_upload = old.upload(&ctx, &frame, tile, 1).unwrap();
+        let old_targets = old
+            .create_targets(&ctx, &frame.metadata, &[tile], &[old_upload])
+            .unwrap();
+        old.render_direct(&ctx, &frame.metadata, p, &old_targets)
+            .unwrap();
+        let reference = old.read_frame(&ctx, &old_targets).unwrap().remove(0);
+        let actual = new.read_frame(&ctx, &targets).unwrap().remove(0);
+        assert!(
+            reference
+                .iter()
+                .zip(actual)
+                .all(|(a, b)| a.abs_diff(b) <= 1)
+        );
+        assert!(targets.detail_cache_byte_size() <= CACHE_BYTES);
+        let mut cache = targets.detail_cache.lock().unwrap();
+        cache.reserve(CACHE_BYTES).unwrap();
+        assert_eq!(cache.bytes(), 0);
+        drop(cache);
+        new.render_frame(&ctx, &frame.metadata, p, &targets)
+            .unwrap();
+        let actual = new.read_frame(&ctx, &targets).unwrap().remove(0);
+        assert!(
+            reference
+                .iter()
+                .zip(actual)
+                .all(|(a, b)| a.abs_diff(b) <= 1)
+        );
     }
 }
