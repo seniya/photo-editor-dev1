@@ -22,6 +22,7 @@
 준비 전후/등록 직전 파일 stamp 대조·취소 폐기/회수·재개·기존 ID/편집 보존을 제공한다.
 전체 기본638개/LibRaw708개와 후속 관련·두 clippy/fmt/wasm을 확인했다.
 실제13종40입력과5만 작은 파일 등록/재시작,가져오기 중 저장·원본·이미지·출력을 확인했다.
+제품 release 앱 `5f6f0fec84a5`의 빌드·버전 표시도 확인했다.
 단일 혼합 실행의 저장 응답1회3.578ms·페이지44회 최대10.910ms이며 창 지연/전후 비교는 아니다.
 [검증·한계](validation/folder-input.md),[Windows 안내](guides/folder-input.md),
 [오너51](OWNER-ACTIONS.md#51-로드맵46-windows-폴더-입력-준비등록재개).

@@ -75,3 +75,6 @@ cargo test -p studio import_fifty_thousand_files_probe -- --ignored --nocapture
 [연구 기록](../research/research-agenda.md#폴더-입력-준비-분리-후속-2026-09-12-로드맵46)에 남겼다.
 최종 실파일 측정 뒤 변경은 사라진 파일 오류의 파일명 보강이며 정상 입력·측정 경로는 같다.
 Windows/Dx12·NTFS와 실제 오너 입력 반응은 [오너51](../OWNER-ACTIONS.md#51-로드맵46-windows-폴더-입력-준비등록재개) 대기다.
+
+최종 제품 release 앱은 `studio 0.0.0 (5f6f0fec84a5; linux-x86_64; libraw=true)`이며 빌드40.58s와 `--version` 응답을 확인했다.
+최종 인계·시간은 [state](../state/20260912_225800.md)에 기록했다.
