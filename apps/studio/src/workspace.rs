@@ -50,6 +50,7 @@ pub struct State {
     pub offset: u32,
     pub selected: Vec<String>,
     pub panel_open: bool,
+    pub layout: crate::workspace_ui::Preferences,
     pub hsl_band: usize,
     pub zoom: f32,
     pub pan: [f32; 2],
@@ -75,7 +76,7 @@ impl Default for State {
     /// UI 저장이 없는 카탈로그는 라이브러리·중립 보기로 시작한다.
     fn default() -> Self {
         Self {
-            version: 7,
+            version: 8,
             catalog: PathBuf::new(),
             current: None,
             library: true,
@@ -83,6 +84,7 @@ impl Default for State {
             offset: 0,
             selected: Vec::new(),
             panel_open: true,
+            layout: Default::default(),
             hsl_band: 0,
             zoom: 1.0,
             pan: [0.0; 2],
@@ -101,7 +103,9 @@ impl Default for State {
 impl State {
     /// JSON이 유효해도 예상 밖 범위·미래 버전은 적용하지 않는다.
     fn validate(&self) -> Result<(), String> {
-        if !(1..=7).contains(&self.version)
+        if !(1..=8).contains(&self.version)
+            || !self.layout.valid()
+            || (self.version < 8 && self.layout != Default::default())
             || (self.version < 7 && self.copy_sharpen)
             || (self.version < 6 && self.copy_denoise)
             || (self.version < 4 && self.copy_lens)
@@ -144,7 +148,7 @@ impl State {
 /// 현재 UI 상태를 지정한 카탈로그에 결합한 이동 묶음용 JSON으로 만든다.
 pub fn portable_bytes(state: &State, catalog: &Path) -> Result<Vec<u8>, String> {
     let mut state = state.clone();
-    state.version = 7;
+    state.version = 8;
     state.catalog = fs::canonicalize(catalog).unwrap_or_else(|_| catalog.to_path_buf());
     state.validate()?;
     let bytes = serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())?;
@@ -154,7 +158,7 @@ pub fn portable_bytes(state: &State, catalog: &Path) -> Result<Vec<u8>, String> 
     Ok(bytes)
 }
 
-/// 이동 묶음의 v1~v3 작업 공간을 검증하고 새 카탈로그 경로로 재결합한다.
+/// 이동 묶음의 v1~v8 작업 공간을 검증하고 새 카탈로그 경로로 재결합한다.
 pub fn restore_portable(bytes: &[u8], catalog: &Path) -> Result<Vec<u8>, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("작업 공간 설정이 64KiB를 넘습니다.".into());
@@ -228,7 +232,7 @@ impl Store {
         let mut state = state.clone();
         state.catalog = self.catalog.clone();
         state.validate()?;
-        state.version = 7;
+        state.version = 8;
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err("작업 공간 설정이 64KiB를 넘습니다.".into());
@@ -261,6 +265,77 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v1~v7의 누락 배치는 기본값이고 v8 이행·이동 묶음·재시작은 새 배치를 유지한다.
+    #[test]
+    fn layout_migration_portable_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let path = db.with_file_name("catalog.sqlite.workspace.json");
+        for version in 1..=7 {
+            let mut value = serde_json::to_value(State {
+                version,
+                catalog: db.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+            value.as_object_mut().unwrap().remove("layout");
+            fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+            let (mut store, loaded) = Store::open(&db);
+            let mut loaded = loaded.unwrap().unwrap();
+            assert_eq!(loaded.layout, Default::default());
+            store.save(&loaded).unwrap();
+            loaded.version = 8;
+            loaded.layout = crate::workspace_ui::Preferences {
+                panel_width: 401.0,
+                filmstrip: false,
+                category: 4,
+                batch_tools: true,
+            };
+            store.save(&loaded).unwrap();
+            assert_eq!(Store::open(&db).1.unwrap().unwrap().layout, loaded.layout);
+            let bytes = portable_bytes(&loaded, &db).unwrap();
+            let relocated = dir.path().join("moved.sqlite");
+            let bytes = restore_portable(&bytes, &relocated).unwrap();
+            let restored: State = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(restored.catalog, relocated);
+            assert_eq!(restored.layout, loaded.layout);
+            assert_eq!(restored.version, 8);
+        }
+    }
+
+    /// 잘못된 배치/구버전 위장·잠금·다른 writer 실패는 새 설정과 기존 파일 모두 보호한다.
+    #[test]
+    fn invalid_layout_and_conflict_preserve_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db");
+        let (mut store, _) = Store::open(&db);
+        let mut state = State::default();
+        state.layout.panel_width = 400.0;
+        state.layout.category = 4;
+        store.save(&state).unwrap();
+        let before = fs::read(&store.path).unwrap();
+        for width in [f32::NAN, f32::INFINITY, 0.0, 279.0, 421.0] {
+            let mut invalid = state.clone();
+            invalid.layout.panel_width = width;
+            assert!(store.save(&invalid).is_err());
+            assert_eq!(fs::read(&store.path).unwrap(), before);
+        }
+        let mut invalid = state.clone();
+        invalid.layout.category = 5;
+        assert!(store.save(&invalid).is_err());
+        invalid = state.clone();
+        invalid.version = 7;
+        assert!(store.save(&invalid).is_err());
+        let mut corrupt: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        corrupt["layout"]["category"] = 5.into();
+        let bytes = serde_json::to_vec(&corrupt).unwrap();
+        fs::write(&store.path, &bytes).unwrap();
+        let (mut blocked, loaded) = Store::open(&db);
+        assert!(loaded.is_err());
+        assert!(blocked.save(&state).is_err());
+        assert_eq!(fs::read(&store.path).unwrap(), bytes);
+    }
 
     /// 한글 경로·필터·보기·출력 설정 왕복과 다른 실행의 변경 보존을 확인한다.
     #[test]
@@ -309,7 +384,7 @@ mod tests {
             b"{".to_vec(),
             vec![b' '; MAX_BYTES as usize + 1],
         ];
-        for version in [0, 8] {
+        for version in [0, 9] {
             variants.push(
                 serde_json::to_vec(&State {
                     version,
@@ -393,7 +468,7 @@ mod preset_tests {
         assert_eq!(loaded.version, 1);
         assert_eq!(loaded.preset_browser, Preferences::default());
         first.save(&loaded).unwrap();
-        assert_eq!(Store::open(&db).1.unwrap().unwrap().version, 7);
+        assert_eq!(Store::open(&db).1.unwrap().unwrap().version, 8);
         let (mut other, _) = Store::open(&db);
         let mut state = State::default();
         state.preset_browser.toggle(3);
@@ -401,7 +476,7 @@ mod preset_tests {
         first.save(&state).unwrap();
         let (_, loaded) = Store::open(&db);
         let loaded = loaded.unwrap().unwrap();
-        assert_eq!(loaded.version, 7);
+        assert_eq!(loaded.version, 8);
         assert_eq!(loaded.preset_browser, state.preset_browser);
         let bytes = fs::read(&path).unwrap();
         assert!(other.save(&State::default()).is_err());
@@ -434,7 +509,7 @@ mod tiff_tests {
             state.version = version;
             assert!(state.validate().is_err());
         }
-        state.version = 7;
+        state.version = 8;
         let (mut store, _) = Store::open(&db);
         store.save(&state).unwrap();
         assert_eq!(

@@ -210,6 +210,7 @@ struct Live {
 
 struct App {
     resume_state: Option<workspace::State>,
+    layout_preferences: workspace_ui::Preferences,
     workspace_enabled: bool,
     workspace_restore_allowed: bool,
     recent_directory: Option<PathBuf>,
@@ -297,6 +298,7 @@ impl App {
     fn new(initial: Option<PathBuf>) -> Self {
         Self {
             resume_state: None,
+            layout_preferences: Default::default(),
             workspace_enabled: false,
             workspace_restore_allowed: true,
             recent_directory: None,
@@ -3407,6 +3409,12 @@ fn ui(
     capture: Option<&photo_core::capture::CaptureMetadata>,
 ) -> Action {
     theme::install(ctx);
+    if ctx
+        .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("layout-reset-request")))
+        .unwrap_or(false)
+    {
+        workspace_ui::reset_layout(ctx);
+    }
     let mut action = Action::None;
     let panel_id = egui::Id::new("develop-panel-visible");
     let mut panel_open = ctx.data(|d| d.get_temp::<bool>(panel_id).unwrap_or(true));
@@ -3532,7 +3540,7 @@ fn ui(
     }
     egui::SidePanel::right("develop-panel")
         .default_width(theme::PANEL_WIDTH)
-        .width_range(280.0..=420.0)
+        .width_range(280.0..=workspace_ui::panel_max_width(ctx))
         .resizable(true)
         .frame(
             egui::Frame::new()

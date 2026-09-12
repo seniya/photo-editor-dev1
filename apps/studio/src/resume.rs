@@ -28,6 +28,11 @@ impl App {
                 .map(|id| id.as_str().to_owned())
                 .collect(),
             panel_open,
+            layout: self
+                .live
+                .as_ref()
+                .map(|live| crate::workspace_ui::Preferences::capture(&live.egui_ctx))
+                .unwrap_or_else(|| self.layout_preferences.clone()),
             hsl_band: self.hsl_band,
             zoom: self.view.zoom,
             pan: [self.view.pan.x, self.view.pan.y],
@@ -52,6 +57,12 @@ impl App {
         &mut self,
         result: Result<Option<Box<workspace::State>>, String>,
     ) {
+        if self.workspace_restore_allowed {
+            self.layout_preferences = Default::default();
+            if let Some(live) = &self.live {
+                crate::workspace_ui::reset_layout(&live.egui_ctx);
+            }
+        }
         let state = match result {
             Ok(Some(state)) => *state,
             Ok(None) => return,
@@ -64,6 +75,7 @@ impl App {
             self.request_page(self.grid.offset, self.grid.filter.clone());
             return;
         }
+        self.layout_preferences = state.layout.clone();
         self.presets.preferences = state.preset_browser.clone();
         self.presets.users.preferences = state.user_preset_browser.clone();
         self.export_options = state.export.clone();
@@ -86,6 +98,7 @@ impl App {
             .collect();
         self.hsl_band = state.hsl_band;
         if let Some(live) = &self.live {
+            state.layout.apply(&live.egui_ctx);
             live.egui_ctx.data_mut(|d| {
                 d.insert_temp(egui::Id::new("develop-panel-visible"), state.panel_open)
             });
@@ -162,6 +175,12 @@ mod tests {
         first.grid.selected.insert(photo.id.clone());
         first.grid.offset = 900;
         first.export_options.long_edge = 1600;
+        first.layout_preferences = crate::workspace_ui::Preferences {
+            panel_width: 390.0,
+            filmstrip: false,
+            category: 3,
+            batch_tools: true,
+        };
         first.copy_groups.crop = true;
         first.copy_groups.lens = true;
         first.copy_groups.denoise = true;
@@ -178,6 +197,8 @@ mod tests {
         assert_eq!(next.grid.offset, 0);
         assert!(next.grid.selected.contains(&photo.id));
         assert_eq!(next.export_options.long_edge, 1600);
+        assert_eq!(next.layout_preferences, first.layout_preferences);
+        assert_eq!(next.workspace_snapshot().layout, first.layout_preferences);
         assert!(next.copy_groups.crop);
         assert!(next.copy_groups.lens);
         assert!(next.copy_groups.denoise);

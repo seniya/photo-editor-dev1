@@ -565,6 +565,31 @@ fn async_preview_real_raw_probe() {
                 .read_frame(&ctx, &reference.targets)
                 .unwrap()
         );
+        let mut repeated = Vec::new();
+        let mut forced = Vec::new();
+        for _ in 0..16 {
+            let started = Instant::now();
+            reference.render(&ctx, &reference_pipeline, &spec).unwrap();
+            repeated.push(started.elapsed().as_secs_f64() * 1000.0);
+            reference.rendered_spec = None;
+            let started = Instant::now();
+            reference.render(&ctx, &reference_pipeline, &spec).unwrap();
+            forced.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        repeated.sort_by(f64::total_cmp);
+        forced.sort_by(f64::total_cmp);
+        println!(
+            "repeat_probe name={name} skipped_p95_ms={:.6} forced_same_spec_p95_ms={:.3} resident_bytes={}",
+            repeated[15],
+            forced[15],
+            reference.targets.resident_byte_size()
+        );
+        assert_eq!(
+            reference_pipeline
+                .read_frame(&ctx, &reference.targets)
+                .unwrap(),
+            reference_pipeline.read_frame(&ctx, &photo.targets).unwrap()
+        );
         drop(reference);
         let mut work = Vec::new();
         let mut copy = Vec::new();

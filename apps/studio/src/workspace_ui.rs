@@ -1,5 +1,81 @@
-//! 사진 작업 공간의 보기 선택과 실제 처리 상태. 편집 정본과 독립적인 세션 UI다.
+//! 사진 작업 공간의 보기 선택과 실제 처리 상태. 편집 정본과 독립적으로 저장한다.
 use egui::{Context, Id};
+
+/// 카탈로그별 배치만 저장한다. 편집값·사진 선택·작업 중인 초안은 포함하지 않는다.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub panel_width: f32,
+    pub filmstrip: bool,
+    pub category: usize,
+    pub batch_tools: bool,
+}
+impl Default for Preferences {
+    /// 첫 실행은 사진 목록·기본 분류·320폭, 접힌 일괄 도구로 시작한다.
+    fn default() -> Self {
+        Self {
+            panel_width: crate::theme::PANEL_WIDTH,
+            filmstrip: true,
+            category: 0,
+            batch_tools: false,
+        }
+    }
+}
+impl Preferences {
+    /// 손상 설정은 조용히 보정하지 않고 저장소가 원문을 보존하도록 거부한다.
+    pub fn valid(&self) -> bool {
+        self.panel_width.is_finite()
+            && (280.0..=420.0).contains(&self.panel_width)
+            && self.category < 5
+    }
+
+    /// 실제 조작한 egui 배치를 복사하며 닫힌 패널도 마지막 폭을 유지한다.
+    pub fn capture(ctx: &Context) -> Self {
+        Self {
+            panel_width: egui::containers::panel::PanelState::load(ctx, Id::new("develop-panel"))
+                .map(|p| p.rect.width().clamp(280.0, 420.0))
+                .unwrap_or(crate::theme::PANEL_WIDTH),
+            filmstrip: filmstrip_visible(ctx),
+            category: ctx.data(|d| {
+                d.get_temp::<usize>(Id::new("adjustment-category"))
+                    .unwrap_or(0)
+            }),
+            batch_tools: ctx.data(|d| {
+                d.get_temp::<bool>(Id::new("batch-tools-expanded"))
+                    .unwrap_or(false)
+            }),
+        }
+    }
+
+    /// 새 카탈로그의 설정을 덮어 적용해 이전 카탈로그의 세션 배치가 섞이지 않게 한다.
+    pub fn apply(&self, ctx: &Context) {
+        ctx.data_mut(|d| {
+            d.insert_temp(Id::new("filmstrip-visible"), self.filmstrip);
+            d.insert_temp(Id::new("adjustment-category"), self.category);
+            d.insert_temp(Id::new("batch-tools-expanded"), self.batch_tools);
+            d.insert_persisted(
+                Id::new("develop-panel"),
+                egui::containers::panel::PanelState {
+                    rect: egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(self.panel_width, 100.0),
+                    ),
+                },
+            );
+        });
+    }
+}
+
+/// 작은 창에서도 사진 폭을 남기고 저장된 폭은 지원 범위 안에서 표시한다.
+pub fn panel_max_width(ctx: &Context) -> f32 {
+    (ctx.content_rect().width() - 320.0).clamp(280.0, 420.0)
+}
+
+/// 배치만 기본값으로 돌리고 사진 편집과 선택·배율은 유지한다.
+pub fn reset_layout(ctx: &Context) {
+    Preferences::default().apply(ctx);
+    ctx.data_mut(|d| d.insert_temp(Id::new("develop-panel-visible"), true));
+}
 
 /// 사진 목록을 숨겨도 선택과 현재 사진은 그대로 유지한다.
 pub fn filmstrip_visible(ctx: &Context) -> bool {
@@ -117,6 +193,13 @@ pub fn status_bar(ctx: &Context, status: &str, error: bool) {
                     }
                 });
                 ui.weak("진행 중인 GPU 작업이 끝난 뒤 다시 시도할 수 있습니다.");
+                if ui
+                    .button("보기 배치 초기화")
+                    .on_hover_text("패널 폭·보정 분류·사진 목록·일괄 도구만 기본값으로 되돌립니다.")
+                    .clicked()
+                {
+                    ctx.data_mut(|d| d.insert_temp(Id::new("layout-reset-request"), true));
+                }
                 ui.separator();
                 ui.add(egui::Label::new(status).wrap().selectable(true));
             });
@@ -127,6 +210,63 @@ pub fn status_bar(ctx: &Context, status: &str, error: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 저장한 배치를 새 컨텍스트와 작은 창에서 복원하고 편집값을 보존한다.
+    #[test]
+    fn layout_roundtrip_small_window_and_reset_preserve_edits() {
+        let preferences = Preferences {
+            panel_width: 420.0,
+            filmstrip: false,
+            category: 2,
+            batch_tools: true,
+        };
+        for width in [640.0, 800.0, 1440.0] {
+            let ctx = Context::default();
+            preferences.apply(&ctx);
+            assert_eq!(Preferences::capture(&ctx), preferences);
+            let mut spec = photo_core::edit::EditSpec::neutral();
+            spec.set_exposure_ev(1.25);
+            let before = spec;
+            for _ in 0..3 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        crate::ui(
+                            ctx,
+                            &mut spec,
+                            &mut String::new(),
+                            None,
+                            "저장됨",
+                            false,
+                            &mut 0,
+                            false,
+                            true,
+                            &mut Default::default(),
+                            None,
+                        );
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            assert!(ui.available_width() >= 270.0);
+                        });
+                    },
+                );
+            }
+            let captured = Preferences::capture(&ctx);
+            assert!(captured.valid());
+            assert_eq!(captured.category, 2);
+            assert!(!captured.filmstrip);
+            assert!(captured.batch_tools);
+            assert_eq!(spec, before);
+            reset_layout(&ctx);
+            assert_eq!(Preferences::capture(&ctx), Preferences::default());
+            assert_eq!(spec, before);
+        }
+    }
 
     /// 모달 표시 여부가 아닌 실제 작업 플래그로 상태 우선순위를 결정한다.
     #[test]

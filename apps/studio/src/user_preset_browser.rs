@@ -257,7 +257,7 @@ mod tests {
             let (mut stale, _) = Store::open(&db);
             store.save(&state).unwrap();
             let loaded = Store::open(&db).1.unwrap().unwrap();
-            assert_eq!(loaded.version, 7);
+            assert_eq!(loaded.version, 8);
             assert_eq!(loaded.user_preset_browser, state.user_preset_browser);
             let before = std::fs::read(&path).unwrap();
             assert!(stale.save(&State::default()).is_err());

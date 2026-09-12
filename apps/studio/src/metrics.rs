@@ -302,7 +302,7 @@ fn limit_status(samples: usize, value: f64, limit: f64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// 대기/안정 분포가 섞이지 않으며 잘못된 표본과 과거 표본은 누적되지 않는다.
+    /// 대기/안정 분포가 섞이지 않으며 표본 수가 상한을 넘지 않는다.
     #[test]
     fn surface_phases_are_bounded_and_separate() {
         let mut metrics = Metrics::from_environment();
