@@ -568,36 +568,31 @@ fn async_preview_sixty_second_soak() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../assets/test-raw/Sony_A4_owner_sample.ARW");
     let frame = Arc::new(crate::decode(&path).unwrap());
-    let worker = Worker::start(ctx, Arc::new(|| {}));
+    let mut app = crate::App::new(None);
+    app.preview_worker = Some(Worker::start(ctx, Arc::new(|| {})));
+    app.preview_source = Some((path, frame));
     let started = Instant::now();
-    let mut generation = 0u64;
+    let mut inputs = 0u64;
     let mut completed = 0usize;
+    let mut last = None;
     let mut rss = Vec::new();
-    let mut spec = EditSpec::neutral();
-    spec.set_sharpen(photo_core::sharpen::Sharpen::new([0.8, 3.0, 0.01]).unwrap());
+    app.spec
+        .set_sharpen(photo_core::sharpen::Sharpen::new([0.8, 3.0, 0.01]).unwrap());
     while started.elapsed() < Duration::from_secs(60) {
-        if let Some(reply) = worker.poll() {
-            assert_eq!(reply.generation, generation);
-            assert!(reply.result.is_ok());
+        app.poll_preview();
+        let published = app.photo.as_ref().and_then(|p| p.rendered_spec);
+        if published != last {
             completed += 1;
+            last = published;
         }
-        generation += 1;
-        spec.set_denoise(
-            photo_core::denoise::Denoise::new([0.3 + (generation % 32) as f32 * 0.005, 0.3, 0.6])
+        inputs += 1;
+        app.spec.set_denoise(
+            photo_core::denoise::Denoise::new([0.3 + (inputs % 32) as f32 * 0.005, 0.3, 0.6])
                 .unwrap(),
         );
-        worker.submit(Request {
-            generation,
-            path: path.clone(),
-            frame: frame.clone(),
-            spec,
-            width: 1000,
-            viewport: None,
-            retained_bytes: 0,
-            queued: Instant::now(),
-            input: None,
-        });
-        if generation.is_multiple_of(100) && started.elapsed() > Duration::from_secs(5) {
+        app.dirty = true;
+        app.render_if_dirty();
+        if inputs.is_multiple_of(100) && started.elapsed() > Duration::from_secs(5) {
             let status = std::fs::read_to_string("/proc/self/status").unwrap();
             let kb: u64 = status
                 .lines()
@@ -612,9 +607,15 @@ fn async_preview_sixty_second_soak() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let final_reply = tests::receive(&worker);
-    assert_eq!(final_reply.generation, generation);
-    assert_eq!(final_reply.result.unwrap().rendered_spec, Some(spec));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.preview_pending || app.dirty {
+        app.poll_preview();
+        app.render_if_dirty();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(app.photo.as_ref().unwrap().rendered_spec, Some(app.spec));
+    assert!(completed > 10, "연속 입력 중 완성 결과가 공개되지 않았다");
     assert!(rss.len() >= 10);
     let first = *rss.iter().take(5).max().unwrap();
     let last = *rss.iter().rev().take(5).max().unwrap();
@@ -623,8 +624,9 @@ fn async_preview_sixty_second_soak() {
         "RSS 증가: {first} -> {last} KiB"
     );
     println!(
-        "async_soak requests={generation} completed_during_input={completed} rss_first_kib={first} rss_last_kib={last} rss_peak_kib={}",
+        "async_soak inputs={inputs} submitted={} completed_during_input={completed} rss_first_kib={first} rss_last_kib={last} rss_peak_kib={}",
+        app.preview_generation,
         rss.iter().max().unwrap()
     );
-    worker.stop();
+    app.preview_worker.as_ref().unwrap().stop();
 }

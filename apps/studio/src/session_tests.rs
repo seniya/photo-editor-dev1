@@ -824,8 +824,19 @@ fn async_preview_save_switch_and_restore_keep_latest_state() {
         1.25
     );
     let deadline = Instant::now() + Duration::from_secs(20);
+    // 입력이 계속 바뀌어도 진행 중 결과를 취소하지 않아 첫 사진이 실제로 공개되어야 한다.
     while app.preview_pending {
+        app.dirty = true;
+        app.render_if_dirty();
         app.poll_preview();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(app.photo.as_ref().unwrap().rendered_spec, Some(first.spec));
+    assert!(app.dirty, "중간 결과 공개 뒤에도 최신 입력을 잃지 않는다");
+    while app.preview_pending || app.dirty {
+        app.poll_preview();
+        app.render_if_dirty();
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -844,8 +855,9 @@ fn async_preview_save_switch_and_restore_keep_latest_state() {
         frame: crate::detail_tests::frame(128, 96),
     });
     app.render_if_dirty();
-    while app.preview_pending {
+    while app.preview_pending || app.dirty {
         app.poll_preview();
+        app.render_if_dirty();
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(2));
     }

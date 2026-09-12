@@ -175,6 +175,11 @@ impl Metrics {
         self.preview_replaced += u64::from(replaced);
     }
 
+    /// 진행 중 계산을 보존하고 최신 편집값만 남긴 UI 프레임 수를 센다.
+    pub fn record_preview_deferred(&mut self) {
+        self.preview_replaced += 1;
+    }
+
     /// 완료 결과의 큐/작업/출력 복사/표시 호출 반환 구간을 별도로 보존한다.
     pub fn record_preview(
         &mut self,
@@ -206,7 +211,7 @@ impl Metrics {
             "WARN"
         };
         let preview = format!(
-            "미리보기: 요청={} 교체={} 완료={} · 큐/작업/출력복사/요청→present p95={:.3}/{:.3}/{:.3}/{:.3}ms\n",
+            "미리보기: 제출={} 대기 병합 프레임={} 완료={} · 큐/작업/출력복사/요청→present p95={:.3}/{:.3}/{:.3}/{:.3}ms\n",
             self.preview_requests,
             self.preview_replaced,
             self.preview[0].len(),
