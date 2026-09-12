@@ -17,7 +17,7 @@
 
 ## 0. 한 문단 요약
 
-로드맵 [41](roadmaps/roadmap_41.md)·[42](roadmaps/roadmap_42.md)·[43](roadmaps/roadmap_43.md)을 계획하고 개발을 시작했다. 원본 준비 분리 → 준비 중 탐색/복귀 → 혼합 자원/응답 진단 순서다. 아직 아래 완료 결과를 대체하는 검증은 없다.
+로드맵 [41](roadmaps/roadmap_41.md)·[42](roadmaps/roadmap_42.md)·[43](roadmaps/roadmap_43.md)을 계획하고 개발을 시작했다. 원본 준비 분리 → 준비 중 탐색/복귀 → 혼합 자원/응답 진단 순서다. 41 원본 작업자 구현과 관련 Linux 검사를 마쳤고, 42 UI·43 통합 검증을 계속한다. 기본 Studio271개와 LibRaw 관련27개가 통과했다.
 
 로드맵 [38](roadmaps/roadmap_38.md)·[39](roadmaps/roadmap_39.md)·[40](roadmaps/roadmap_40.md)의
 A~J 개발·Linux 검증을 완료했다. 원본 청크 취소/세대 차단·촬영 정보 재사용·RAW 사전 예산,
@@ -28,8 +28,8 @@ Sony 원본 PNG 출력 중 페이지 응답5431.241→3.605ms,60초 혼합106회
 수치는 Linux 작업자 경과이며 전체 창 지연·전체 RSS/VRAM 예약이 아니다.
 [검증](validation/responsive-export.md), [Windows 안내](guides/responsive-export.md),
 [오너48](OWNER-ACTIONS.md#48-로드맵-3840-windows-혼합-편집출력).
-다음은 [41](roadmaps/roadmap_41.md) 원본 준비 전용 작업자다. 원본 준비의 단일 OS read/
-LibRaw 호출은 강제 중단하지 않으며 현재는 라이브러리 worker의 명령 처리를 점유할 수 있다.
+현재 [41](roadmaps/roadmap_41.md) 구현에서 원본 헤더/해시/디코딩은 전용 작업자가 소유한다.
+단일 OS read/LibRaw 호출은 강제 중단하지 않으며 종료/복원 회수는 반환을 기다릴 수 있다.
 
 [로드맵 37](roadmaps/roadmap_37.md)의 A~J 개발·Linux 검증을 완료했다.
 내용 확인 원본 캐시(2장/192MiB), 공개 센서384MiB 검사, 출력/교체/오류/수동 정리와

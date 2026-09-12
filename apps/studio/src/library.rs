@@ -35,7 +35,7 @@ struct ImageEpochs {
     thumbnails: AtomicU64,
     preview: AtomicU64,
     pages: AtomicU64,
-    sources: std::sync::Mutex<u64>,
+    sources: Arc<std::sync::Mutex<u64>>,
 }
 
 /// 편집 당시 버전과 값을 함께 보낸다. UI 값을 작업 중 다시 읽지 않는다.
@@ -155,6 +155,11 @@ pub enum Command {
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
     OpenCancelled(u64),
+    SourceProgress(super::source_worker::Progress),
+    OpenFailed {
+        generation: u64,
+        message: String,
+    },
     Workload(String),
     ExportResults(Vec<super::export_queue::Row>),
     ExportRetryReview(Result<Vec<super::export_queue::RetryRow>, String>),
@@ -608,7 +613,7 @@ fn run(
     cancel: &AtomicBool,
     export_cancel: &Arc<AtomicBool>,
     export_busy: &AtomicBool,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     epochs: &ImageEpochs,
     output: &Output,
 ) -> Result<(), String> {
@@ -647,7 +652,11 @@ fn run(
     let mut workspace_pending = None;
     let (mut cache, mut previews) = open_caches(&path);
     let mut renderer = super::render::ThumbnailRenderer::default();
-    let mut sources = super::source_cache::Cache::default();
+    let mut sources = super::source_worker::Worker::new(
+        epochs.sources.clone(),
+        stop.clone(),
+        output.wake.clone(),
+    );
     let mut scan: Option<Scan> = None;
     let mut preparation: Option<Preparation> = None;
     let mut offset = 0;
@@ -667,6 +676,7 @@ fn run(
             output,
         )?;
     }
+    let mut source_report = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let command = match commands.try_recv() {
             Ok(command) => Some(command),
@@ -674,9 +684,6 @@ fn run(
             Err(TryRecvError::Empty) => None,
         };
         if let Some((source_generation, command)) = command {
-            let source_cancelled = || {
-                stop.load(Ordering::Relaxed) || *epochs.sources.lock().unwrap() != source_generation
-            };
             let command = match command {
                 Command::ShutdownWorkspace { save, state } => {
                     workspace_pending = Some(state);
@@ -926,7 +933,7 @@ fn run(
                                     restored,
                                     diagnostics,
                                 } = report;
-                                sources.clear();
+                                sources.reset();
                                 catalog = restored_catalog;
                                 active_path = catalog_path.clone();
                                 let (store, user_state) =
@@ -1085,14 +1092,9 @@ fn run(
                     output.send(Event::OpenCancelled(source_generation));
                     Ok(())
                 }
-                Command::Resume(id) => resume_photo(
-                    &mut catalog,
-                    &id,
-                    output,
-                    &mut sources,
-                    source_generation,
-                    &source_cancelled,
-                ),
+                Command::Resume(id) => resume_photo(&mut catalog, &id).map(|photo| {
+                    sources.submit(source_generation, super::source_worker::Job::Decode(photo));
+                }),
                 Command::ReviewExportRetry(items) => {
                     output.send(Event::ExportRetryReview(super::export_queue::review(
                         &mut catalog,
@@ -1262,7 +1264,7 @@ fn run(
                         Catalog::restore_backup(&source, &destination)
                             .map_err(|e| e.to_string())
                             .and_then(|restored| {
-                                sources.clear();
+                                sources.reset();
                                 catalog = restored;
                                 active_path = destination.clone();
                                 let (store, result) =
@@ -1464,15 +1466,10 @@ fn run(
                     }
                     Ok(())
                 }
-                Command::Open { path, save } => open(
-                    &mut catalog,
-                    &path,
-                    save,
-                    output,
-                    &mut sources,
-                    source_generation,
-                    &source_cancelled,
-                ),
+                Command::Open { path, save } => prepare_open(&mut catalog, &path, save, output)
+                    .map(|()| {
+                        sources.submit(source_generation, super::source_worker::Job::Header(path));
+                    }),
                 Command::MatchCamera { photo, frame } => {
                     let result = match_camera(&mut catalog, &mut renderer, &photo, frame);
                     output.send(Event::CameraMatched {
@@ -1504,6 +1501,7 @@ fn run(
                         eprintln!("작업 공간 저장 실패 (편집 DB 저장 완료): {error}");
                         output.send(Event::Workspace(Err(error)));
                     }
+                    sources.reset();
                     drop(exports);
                     drop(export_renderer);
                     drop(scan);
@@ -1517,6 +1515,25 @@ fn run(
                 Ok(()) => {}
             }
             continue;
+        }
+        if let Some(reply) = sources.poll() {
+            output.send(Event::SourceCache(sources.report()));
+            if reply.generation == *epochs.sources.lock().unwrap() {
+                let generation = reply.generation;
+                let result = finish_source(&mut catalog, reply, &mut sources, output);
+                if let Err(message) = result {
+                    output.send(Event::OpenFailed {
+                        generation,
+                        message,
+                    });
+                }
+            }
+        }
+        if let Some(progress) = sources.progress()
+            && source_report.elapsed() >= std::time::Duration::from_millis(100)
+        {
+            output.send(Event::SourceProgress(progress));
+            source_report = std::time::Instant::now();
         }
         if let Some(job) = exports.as_mut() {
             use super::export_queue::Status;
@@ -1584,6 +1601,10 @@ fn run(
                 output.send(Event::Workload(job.workload(sources.live_bytes())));
                 job.last_report = std::time::Instant::now();
             }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            continue;
+        }
+        if sources.busy() {
             std::thread::sleep(std::time::Duration::from_millis(2));
             continue;
         }
@@ -1875,45 +1896,21 @@ fn save_edit(catalog: &mut Catalog, save: Save) -> Result<Photo, String> {
 }
 
 /// UI 상태의 ID를 정본에서 찾는다. 오래된 경로로 새 사진을 등록하지 않는다.
-fn resume_photo(
-    catalog: &mut Catalog,
-    id: &str,
-    output: &Output,
-    sources: &mut super::source_cache::Cache,
-    generation: u64,
-    cancelled: &impl Fn() -> bool,
-) -> Result<(), String> {
+fn resume_photo(catalog: &mut Catalog, id: &str) -> Result<Photo, String> {
     let id = PhotoId::parse(id).ok_or("저장된 사진 ID가 유효하지 않습니다.")?;
     let photo = catalog
         .load(&id)
         .map_err(|e| format!("작업 재개를 건너뜁니다: {e}"))?;
     validate_source(catalog, &photo)?;
-    let frame =
-        sources.load_cancelable(&photo.path, photo.id.as_str(), super::decode, cancelled)?;
-    output.send(Event::SourceCache(sources.report()));
-    validate_source(catalog, &photo)?;
-    if cancelled() {
-        return Err(super::source_cache::CANCELLED.into());
-    }
-    sources.remember_metadata(&photo.path, &photo.metadata);
-    output.send(Event::Opened {
-        photo,
-        frame,
-        generation,
-    });
-    Ok(())
+    Ok(photo)
 }
 
-/// 이전 편집 커밋 후 새 사진을 디코딩한다. 실패 시 UI의 기존 사진을 교체하지 않는다.
-#[allow(clippy::too_many_arguments)]
-fn open(
+/// 선행 정본 저장은 writer에서 끝낸 뒤에만 원본 작업을 접수한다.
+fn prepare_open(
     catalog: &mut Catalog,
     path: &Path,
     save: Option<Save>,
     output: &Output,
-    sources: &mut super::source_cache::Cache,
-    generation: u64,
-    cancelled: &impl Fn() -> bool,
 ) -> Result<(), String> {
     super::validate_raw_input(path)?;
     if let Some(save) = save {
@@ -1921,30 +1918,54 @@ fn open(
         output.send(Event::Saved(saved.clone()));
         report_sync(catalog, &saved, output);
     }
-    if cancelled() {
-        return Err(super::source_cache::CANCELLED.into());
+    Ok(())
+}
+
+/// I/O 결과를 최신 카탈로그에 연결하며 최신 편집 revision을 센서와 결합한다.
+fn finish_source(
+    catalog: &mut Catalog,
+    reply: super::source_worker::Reply,
+    sources: &mut super::source_worker::Worker,
+    output: &Output,
+) -> Result<(), String> {
+    use super::source_worker::{Job, Prepared, stamp};
+    match reply.result? {
+        Prepared::Header(request, before) => {
+            if stamp(&request.path)? != before {
+                return Err("등록 전 원본이 바뀌었습니다.".into());
+            }
+            let photo = catalog
+                .register(&request.path, &request.metadata)
+                .map_err(|e| e.to_string())?;
+            let photo = if photo.revision == 0 {
+                let seed = request.initial.unwrap();
+                catalog
+                    .initialize_state(
+                        &photo.id,
+                        &seed.spec,
+                        &seed.selection,
+                        seed.baseline.as_deref(),
+                        seed.warning.as_deref(),
+                    )
+                    .map_err(|e| e.to_string())?
+            } else {
+                photo
+            };
+            sources.submit(reply.generation, Job::Decode(photo));
+        }
+        Prepared::Frame(previous, frame, before) => {
+            let photo = catalog.load(&previous.id).map_err(|e| e.to_string())?;
+            if photo.path != previous.path || stamp(&photo.path)? != before {
+                return Err("원본 준비 중 사진 연결이 바뀌었습니다.".into());
+            }
+            validate_source(catalog, &photo)?;
+            output.send(Event::Opened {
+                generation: reply.generation,
+                photo,
+                frame,
+            });
+        }
     }
-    let photo = if let Some(metadata) = sources.metadata(path) {
-        catalog
-            .register(path, &metadata)
-            .map_err(|e| e.to_string())?
-    } else {
-        register(catalog, path)?
-    };
-    let frame =
-        sources.load_cancelable(&photo.path, photo.id.as_str(), super::decode, cancelled)?;
-    output.send(Event::SourceCache(sources.report()));
-    // 디코딩 도중 원본이 교체된 경우에도 기존 ID에 결과를 연결하지 않는다.
-    validate_source(catalog, &photo)?;
-    if cancelled() {
-        return Err(super::source_cache::CANCELLED.into());
-    }
-    sources.remember_metadata(&photo.path, &photo.metadata);
-    output.send(Event::Opened {
-        photo,
-        frame,
-        generation,
-    });
     Ok(())
 }
 
@@ -2182,7 +2203,18 @@ fn register(catalog: &mut Catalog, path: &Path) -> Result<Photo, String> {
 
 /// RAW 메타데이터와 XMP 최초 상태를 writer 잠금 밖에서 한 batch 입력으로 준비한다.
 fn import_request(path: &Path) -> Result<Registration, String> {
-    let metadata = metadata(path)?;
+    source_registration(path, None)
+}
+
+/// 원본 작업자는 메타데이터와 최초 XMP 입력만 준비하고 DB에 접근하지 않는다.
+pub(crate) fn source_registration(
+    path: &Path,
+    cached: Option<PhotoMetadata>,
+) -> Result<Registration, String> {
+    let metadata = match cached {
+        Some(metadata) => metadata,
+        None => metadata(path)?,
+    };
     let seed = read_sidecar(path);
     Ok(Registration {
         path: path.to_path_buf(),
@@ -2801,7 +2833,7 @@ mod tests {
     fn next_operation_event(worker: &Worker) -> Event {
         loop {
             match worker.events.recv_timeout(Duration::from_secs(5)).unwrap() {
-                Event::SourceCache(_) | Event::Workload(_) => {}
+                Event::SourceCache(_) | Event::Workload(_) | Event::SourceProgress(_) => {}
                 event => return event,
             }
         }
@@ -3094,15 +3126,89 @@ mod tests {
         assert!(matches!(next_operation_event(&worker), Event::Synced(_)));
         assert!(matches!(
             next_operation_event(&worker),
-            Event::Error {
-                operation: Operation::Edit,
-                ..
-            }
+            Event::OpenFailed { generation, .. } if generation == worker.source_generation()
         ));
         assert_eq!(
             Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
             spec
         );
+    }
+
+    /// 센서 준비 중 저장된 최신 편집이 완료 공개에 사용되고 이전 스냅숏은 복원되지 않는다.
+    #[test]
+    fn source_completion_uses_latest_committed_edit() {
+        let (_dir, db, previous) = fixture();
+        let mut catalog = Catalog::open(&db).unwrap();
+        let before = super::super::source_worker::stamp(&previous.path).unwrap();
+        let mut spec = previous.spec;
+        spec.set_exposure_ev(1.5);
+        catalog
+            .save(&previous.id, previous.revision, &spec, &previous.selection)
+            .unwrap();
+        let (tx, rx) = mpsc::sync_channel(2);
+        let output = Output {
+            tx,
+            wake: Arc::new(|| {}),
+        };
+        let mut sources = super::super::source_worker::Worker::new(
+            Arc::new(std::sync::Mutex::new(1)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|| {}),
+        );
+        finish_source(
+            &mut catalog,
+            super::super::source_worker::Reply {
+                generation: 1,
+                result: Ok(super::super::source_worker::Prepared::Frame(
+                    previous.clone(),
+                    crate::gpu_check::sample_frame(16, 12),
+                    before,
+                )),
+            },
+            &mut sources,
+            &output,
+        )
+        .unwrap();
+        assert!(
+            matches!(rx.recv().unwrap(), Event::Opened { photo, .. } if photo.spec == spec && photo.revision == previous.revision + 1)
+        );
+    }
+
+    /// 디코딩 뒤 파일 교체는 프레임 공개를 막고 기존 정본 편집은 유지한다.
+    #[test]
+    fn changed_source_at_completion_never_publishes() {
+        let (_dir, db, photo) = fixture();
+        let mut catalog = Catalog::open(&db).unwrap();
+        let before = super::super::source_worker::stamp(&photo.path).unwrap();
+        fs::write(&photo.path, b"different source length").unwrap();
+        let (tx, rx) = mpsc::sync_channel(2);
+        let output = Output {
+            tx,
+            wake: Arc::new(|| {}),
+        };
+        let mut sources = super::super::source_worker::Worker::new(
+            Arc::new(std::sync::Mutex::new(1)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|| {}),
+        );
+        assert!(
+            finish_source(
+                &mut catalog,
+                super::super::source_worker::Reply {
+                    generation: 1,
+                    result: Ok(super::super::source_worker::Prepared::Frame(
+                        photo.clone(),
+                        crate::gpu_check::sample_frame(16, 12),
+                        before
+                    )),
+                },
+                &mut sources,
+                &output
+            )
+            .is_err()
+        );
+        assert!(rx.try_recv().is_err());
+        assert_eq!(catalog.load(&photo.id).unwrap().revision, photo.revision);
     }
 
     /// 작업 스레드의 인벤토리→미리보기→병렬 확인→원자 적용 이벤트가 DB와 일치한다.

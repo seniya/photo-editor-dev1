@@ -78,6 +78,7 @@ mod sharpen_editor;
 mod sharpen_tests;
 mod shortcuts;
 mod source_cache;
+mod source_worker;
 mod theme;
 mod tiff_export;
 #[cfg(test)]
@@ -915,6 +916,39 @@ impl App {
                         })
                         .collect(),
                 );
+            }
+            library::Event::SourceProgress(progress) => {
+                if self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.source_generation() == progress.generation)
+                    && self.after_save == AfterSave::Opening
+                {
+                    self.info(format!(
+                        "{} · {:.1}초{}",
+                        progress.phase,
+                        progress.started.elapsed().as_secs_f64(),
+                        if progress.pending {
+                            " · 최신 선택 대기"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+            }
+            library::Event::OpenFailed {
+                generation,
+                message,
+            } => {
+                if self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.source_generation() == generation)
+                {
+                    self.busy = false;
+                    self.after_save = AfterSave::None;
+                    self.fail(message);
+                }
             }
             library::Event::OpenCancelled(generation) => {
                 if self

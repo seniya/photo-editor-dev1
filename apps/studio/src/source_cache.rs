@@ -109,9 +109,21 @@ impl Cache {
         decode: impl FnOnce(&Path) -> Result<RawFrame, String>,
         cancelled: &impl Fn() -> bool,
     ) -> Result<Arc<RawFrame>, String> {
+        self.load_progress(path, id, decode, cancelled, &|_| {})
+    }
+
+    /// 원본 확인·디코딩 단계를 잠금 없는 호출 경계에서 알린다.
+    pub fn load_progress(
+        &mut self,
+        path: &Path,
+        id: &str,
+        decode: impl FnOnce(&Path) -> Result<RawFrame, String>,
+        cancelled: &impl Fn() -> bool,
+        phase: &impl Fn(&'static str),
+    ) -> Result<Arc<RawFrame>, String> {
         self.verify_ms = 0.;
         self.decode_ms = 0.;
-        let result = self.load_checked(path, id, decode, cancelled);
+        let result = self.load_checked(path, id, decode, cancelled, phase);
         match &result {
             Err(error) if error == CANCELLED => self.cancellations += 1,
             Err(_) => {
@@ -147,7 +159,9 @@ impl Cache {
         id: &str,
         decode: impl FnOnce(&Path) -> Result<RawFrame, String>,
         cancelled: &impl Fn() -> bool,
+        phase: &impl Fn(&'static str),
     ) -> Result<Arc<RawFrame>, String> {
+        phase("원본 내용 확인");
         let started = Instant::now();
         let key = Key::read(path, id, cancelled);
         self.verify_ms = started.elapsed().as_secs_f64() * 1000.;
@@ -169,11 +183,13 @@ impl Cache {
         self.misses += 1;
         let started = Instant::now();
         check_cancel(cancelled)?;
+        phase("RAW 디코딩");
         let frame = decode(&key.path);
         self.decode_ms = started.elapsed().as_secs_f64() * 1000.;
         check_cancel(cancelled)?;
         let frame = Arc::new(frame?);
         let started = Instant::now();
+        phase("디코딩 후 재확인");
         let after = Key::read(path, id, cancelled);
         self.verify_ms += started.elapsed().as_secs_f64() * 1000.;
         let after = after?;
