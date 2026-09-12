@@ -205,17 +205,18 @@ fn catalog_restore_reopens_image_resources() {
     assert_eq!(Catalog::open(&restored).unwrap().count().unwrap(), 16);
 }
 
-/// 실제 13종의 새 작업자 경로와 재방문 캐시, 보정 센서 폴백 및 큰 프리뷰를 확인한다.
+/// 지원13종과 Nikon HE 실패 복귀의 새 작업자 경로·재방문 캐시·센서 폴백·큰 프리뷰를 확인한다.
 #[cfg(feature = "libraw")]
 #[test]
 #[ignore = "release 실제 RAW 이미지 작업자 코퍼스"]
 fn image_worker_corpus_probe() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw");
-    let names: Vec<_> = include_str!("../../../../assets/test-raw/manifest.toml")
+    let mut names: Vec<_> = include_str!("../../../../assets/test-raw/manifest.toml")
         .lines()
         .filter_map(|line| line.strip_prefix("file = \"")?.strip_suffix('"'))
         .collect();
     assert_eq!(names.len(), 13);
+    names.push("Sony_A4_owner_sample.ARW");
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("catalog.sqlite");
     let mut catalog = Catalog::open(&db).unwrap();
@@ -236,6 +237,7 @@ fn image_worker_corpus_probe() {
     let worker = Worker::start(db, Arc::new(|| {}));
     worker.events.recv_timeout(Duration::from_secs(5)).unwrap();
     for (index, photo) in photos.into_iter().enumerate() {
+        let unsupported = photo.path.file_name().unwrap() == "Nikon_Z8_high_efficiency.NEF";
         for revisit in [false, true] {
             assert!(worker.thumbnail(photo.clone()));
             loop {
@@ -247,7 +249,11 @@ fn image_worker_corpus_probe() {
                         ..
                     } => {
                         assert_eq!(id, photo.id);
-                        assert_eq!(cache_hit, revisit);
+                        assert_eq!(cache_hit, revisit && !unsupported);
+                        if unsupported {
+                            assert!(result.unwrap_err().contains("지원하지 않는"));
+                            break;
+                        }
                         let image = result.unwrap();
                         assert!(image.width <= THUMB_EDGE && image.height <= THUMB_EDGE);
                         assert_eq!(image.rgba.len(), (image.width * image.height * 4) as usize);
@@ -267,13 +273,17 @@ fn image_worker_corpus_probe() {
                 worker.events.recv_timeout(Duration::from_secs(60)).unwrap()
                 && request.generation == generation
             {
-                let image = result.unwrap();
-                assert!(image.width <= 1600 && image.height <= 1600);
+                if unsupported {
+                    assert!(result.unwrap_err().contains("지원하지 않는"));
+                } else {
+                    let image = result.unwrap();
+                    assert!(image.width <= 1600 && image.height <= 1600);
+                }
                 break;
             }
         }
         println!(
-            "image_corpus index={index} edited={} thumbnail_cache_revisit=true preview=true",
+            "image_corpus index={index} edited={} unsupported_expected={unsupported} routes_checked=true",
             !photo.spec.is_neutral()
         );
     }
