@@ -17,6 +17,8 @@
 
 ## 0. 한 문단 요약
 
+로드맵 [41](roadmaps/roadmap_41.md)·[42](roadmaps/roadmap_42.md)·[43](roadmaps/roadmap_43.md)을 계획하고 개발을 시작했다. 원본 준비 분리 → 준비 중 탐색/복귀 → 혼합 자원/응답 진단 순서다. 아직 아래 완료 결과를 대체하는 검증은 없다.
+
 로드맵 [38](roadmaps/roadmap_38.md)·[39](roadmaps/roadmap_39.md)·[40](roadmaps/roadmap_40.md)의
 A~J 개발·Linux 검증을 완료했다. 원본 청크 취소/세대 차단·촬영 정보 재사용·RAW 사전 예산,
 DB와 독립된 출력 작업자·100행 결과/실패·취소 재검토, 혼합 진단과 세션 출력 GPU 재사용을 제공한다.
