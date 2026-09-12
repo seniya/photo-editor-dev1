@@ -19,6 +19,8 @@ use std::{
 #[cfg(any(feature = "libraw", test))]
 use photo_core::orientation::Orientation;
 
+mod image_tasks;
+
 pub const PAGE_SIZE: u32 = 100;
 pub const THUMB_EDGE: u32 = 256;
 
@@ -32,8 +34,8 @@ pub struct ImageRequest {
 /// UI와 작업 스레드가 공유하는 폐기 세대. DB 저장 요청에는 적용하지 않는다.
 #[derive(Default)]
 struct ImageEpochs {
-    thumbnails: AtomicU64,
-    preview: AtomicU64,
+    thumbnails: Arc<AtomicU64>,
+    preview: Arc<AtomicU64>,
     pages: AtomicU64,
     sources: Arc<std::sync::Mutex<u64>>,
 }
@@ -669,7 +671,8 @@ fn run(
         });
     }
     let mut workspace_pending = None;
-    let (mut cache, mut previews) = open_caches(&path);
+    let mut images = image_tasks::Worker::new(&path, stop.clone(), output.wake.clone());
+    let mut pending_images = image_tasks::Pending::default();
     let mut renderer = super::render::ThumbnailRenderer::default();
     let mut sources = super::source_worker::Worker::new(
         epochs.sources.clone(),
@@ -696,13 +699,69 @@ fn run(
         )?;
     }
     let mut source_report = std::time::Instant::now();
+    let mut command_streak = 0_u8;
     while !stop.load(Ordering::Relaxed) {
-        let command = match commands.try_recv() {
-            Ok(command) => Some(command),
-            Err(TryRecvError::Disconnected) => break,
-            Err(TryRecvError::Empty) => None,
+        if let Some(reply) = sources.poll() {
+            output.send(Event::SourceCache(sources.report()));
+            if reply.generation == *epochs.sources.lock().unwrap() {
+                let generation = reply.generation;
+                let result = finish_source(&mut catalog, reply, &mut sources, output);
+                if let Err(message) = result {
+                    output.send(Event::OpenFailed {
+                        generation,
+                        message,
+                    });
+                }
+            }
+        }
+        if let Some(progress) = sources.progress()
+            && source_report.elapsed() >= std::time::Duration::from_millis(100)
+        {
+            output.send(Event::SourceProgress(progress));
+            source_report = std::time::Instant::now();
+        }
+        pending_images.receive(&thumbs, epochs);
+        if images.background_id().is_some_and(|id| {
+            cancel.load(Ordering::Relaxed) || preparation.as_ref().is_none_or(|job| job.id != id)
+        }) {
+            images.cancel();
+        }
+        if let Some(mut reply) = images.poll() {
+            if reply.job.current(epochs) {
+                if let Err(error) = image_tasks::validate(&mut catalog, &reply.job.request.photo) {
+                    reply.result = Err(error);
+                }
+                match reply.job.kind {
+                    image_tasks::Kind::Background(id) => {
+                        if let Some(job) = preparation.as_mut()
+                            && job.id == id
+                            && !cancel.load(Ordering::Relaxed)
+                        {
+                            job.waiting = false;
+                            job.complete(&reply.job.request.photo, reply.result.map(|_| ()));
+                            if job.completed.is_multiple_of(8) {
+                                output.send(job.progress(false));
+                            }
+                        }
+                    }
+                    _ => {
+                        publish_image(reply, output);
+                    }
+                }
+            }
+            (output.wake)();
+        }
+        let command = if command_streak == 8 {
+            None
+        } else {
+            match commands.try_recv() {
+                Ok(command) => Some(command),
+                Err(TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Empty) => None,
+            }
         };
         if let Some((source_generation, queued, command)) = command {
+            command_streak += 1;
             let handling = std::time::Instant::now();
             let queue_ms = queued.elapsed().as_secs_f64() * 1000.;
             let measured_kind = match &command {
@@ -960,6 +1019,7 @@ fn run(
                                     diagnostics,
                                 } = report;
                                 sources.reset();
+                                images.reset();
                                 catalog = restored_catalog;
                                 active_path = catalog_path.clone();
                                 let (store, user_state) =
@@ -981,7 +1041,12 @@ fn run(
                                 epochs.preview.fetch_add(1, Ordering::Relaxed);
                                 page_generation =
                                     epochs.pages.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                                (cache, previews) = open_caches(&catalog_path);
+                                images = image_tasks::Worker::new(
+                                    &catalog_path,
+                                    stop.clone(),
+                                    output.wake.clone(),
+                                );
+                                pending_images = Default::default();
                                 renderer = super::render::ThumbnailRenderer::default();
                                 offset = 0;
                                 filter = Filter::default();
@@ -1309,6 +1374,7 @@ fn run(
                             .map_err(|e| e.to_string())
                             .and_then(|restored| {
                                 sources.reset();
+                                images.reset();
                                 catalog = restored;
                                 active_path = destination.clone();
                                 let (store, result) =
@@ -1327,7 +1393,12 @@ fn run(
                                 epochs.preview.fetch_add(1, Ordering::Relaxed);
                                 page_generation =
                                     epochs.pages.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                                (cache, previews) = open_caches(&destination);
+                                images = image_tasks::Worker::new(
+                                    &destination,
+                                    stop.clone(),
+                                    output.wake.clone(),
+                                );
+                                pending_images = Default::default();
                                 renderer = super::render::ThumbnailRenderer::default();
                                 offset = 0;
                                 filter = Filter::default();
@@ -1438,7 +1509,7 @@ fn run(
                 Command::Prepare => {
                     if scan.is_some() {
                         Err("폴더 가져오기가 끝나면 썸네일을 준비합니다.".into())
-                    } else if cache.is_none() {
+                    } else if !images.cache_available() {
                         Err("디스크 캐시를 사용할 수 없어 전체 준비를 보류합니다.".into())
                     } else {
                         preparation = Some(Preparation::new(
@@ -1485,28 +1556,7 @@ fn run(
                 }),
                 Command::Preview(request) => {
                     if request.generation == epochs.preview.load(Ordering::Relaxed) {
-                        // 요청 스냅숏 대신 DB의 현재 편집을 확인한다. 오래된 편집 요청은 표시하지 않는다.
-                        let result = catalog
-                            .load(&request.photo.id)
-                            .map_err(|e| e.to_string())
-                            .and_then(|photo| {
-                                if photo.revision != request.photo.revision {
-                                    return Err(
-                                        "사진의 편집이 변경되었습니다. 미리보기를 다시 여세요."
-                                            .into(),
-                                    );
-                                }
-                                prepare_image(
-                                    &mut catalog,
-                                    &mut previews,
-                                    &mut renderer,
-                                    &photo,
-                                    photo_catalog::cache::PREVIEW_EDGE,
-                                )
-                            });
-                        if request.generation == epochs.preview.load(Ordering::Relaxed) {
-                            output.send(Event::Preview { request, result });
-                        }
+                        pending_images.preview = Some(request);
                     }
                     Ok(())
                 }
@@ -1554,12 +1604,12 @@ fn run(
                         output.send(Event::Workspace(Err(error)));
                     }
                     sources.reset();
+                    images.reset();
                     drop(exports);
                     drop(export_renderer);
                     drop(scan);
                     drop(catalog);
-                    drop(cache);
-                    drop(previews);
+                    drop(images);
                     drop(renderer);
                     output.send(Event::Stopped);
                     return Ok(());
@@ -1568,25 +1618,7 @@ fn run(
             }
             continue;
         }
-        if let Some(reply) = sources.poll() {
-            output.send(Event::SourceCache(sources.report()));
-            if reply.generation == *epochs.sources.lock().unwrap() {
-                let generation = reply.generation;
-                let result = finish_source(&mut catalog, reply, &mut sources, output);
-                if let Err(message) = result {
-                    output.send(Event::OpenFailed {
-                        generation,
-                        message,
-                    });
-                }
-            }
-        }
-        if let Some(progress) = sources.progress()
-            && source_report.elapsed() >= std::time::Duration::from_millis(100)
-        {
-            output.send(Event::SourceProgress(progress));
-            source_report = std::time::Instant::now();
-        }
+        command_streak = 0;
         if let Some(job) = exports.as_mut() {
             use super::export_queue::Status;
             if job
@@ -1660,32 +1692,26 @@ fn run(
             std::thread::sleep(std::time::Duration::from_millis(2));
             continue;
         }
-        if let Ok(request) = thumbs.try_recv() {
-            if request.generation != epochs.thumbnails.load(Ordering::Relaxed) {
-                // 오래된 요청으로 꽉 찼던 큐에 새 가시 요청을 다시 넣을 기회를 준다.
-                (output.wake)();
-                continue;
-            }
-            let photo = request.photo;
-            let result =
-                prepare_thumbnail_observed(&mut catalog, &mut cache, &mut renderer, &photo);
-            if request.generation != epochs.thumbnails.load(Ordering::Relaxed) {
-                // 오래된 요청으로 꽉 찼던 큐에 새 가시 요청을 다시 넣을 기회를 준다.
-                (output.wake)();
-                continue;
-            }
-            if !request.deliver {
-                (output.wake)();
-                continue;
-            }
-            if !output.send(Event::Thumbnail {
-                generation: request.generation,
-                id: photo.id,
-                revision: photo.revision,
-                cache_hit: result.as_ref().is_ok_and(|(_, hit)| *hit),
-                result: result.map(|(image, _)| image),
-            }) {
-                break;
+        if images.busy() {
+            std::thread::park_timeout(std::time::Duration::from_millis(2));
+            continue;
+        }
+        if let Some(job) = pending_images.next() {
+            if let Err(error) = image_tasks::validate(&mut catalog, &job.request.photo) {
+                publish_image(
+                    image_tasks::Reply {
+                        job,
+                        result: Err(error),
+                    },
+                    output,
+                );
+            } else {
+                let epoch = if job.kind == image_tasks::Kind::Preview {
+                    epochs.preview.clone()
+                } else {
+                    epochs.thumbnails.clone()
+                };
+                images.start(job, epoch);
             }
             continue;
         }
@@ -1732,7 +1758,7 @@ fn run(
                     refresh_import_wal(&catalog, job);
                     output.send(job.progress(true, canceled));
                     scan = None;
-                    if !canceled && cache.is_some() {
+                    if !canceled && images.cache_available() {
                         preparation = Some(Preparation::new(
                             catalog.count().map_err(|e| e.to_string())?,
                         ));
@@ -1787,7 +1813,7 @@ fn run(
                 }
             }
         } else if let Some(job) = preparation.as_mut() {
-            if cancel.load(Ordering::Relaxed) || (!job.verifying && cache.is_none()) {
+            if cancel.load(Ordering::Relaxed) || (!job.verifying && !images.cache_available()) {
                 output.send(job.progress(true));
                 preparation = None;
                 continue;
@@ -1808,18 +1834,26 @@ fn run(
                                 }
                             })
                     } else {
-                        prepare_thumbnail(&mut catalog, &mut cache, &mut renderer, &photo)
-                            .map(|_| ())
+                        match image_tasks::validate(&mut catalog, &photo) {
+                            Err(error) => Err(error),
+                            Ok(()) => {
+                                job.waiting = true;
+                                images.start(
+                                    image_tasks::Job {
+                                        request: ImageRequest {
+                                            photo,
+                                            generation: 0,
+                                            deliver: false,
+                                        },
+                                        kind: image_tasks::Kind::Background(job.id),
+                                    },
+                                    epochs.thumbnails.clone(),
+                                );
+                                continue;
+                            }
+                        }
                     };
-                    if let Err(error) = result {
-                        job.failed += 1;
-                        job.last_error = Some(format!("{}: {error}", photo.path.display()));
-                    } else if !job.verifying && cache.is_none() {
-                        job.failed += 1;
-                        job.last_error =
-                            Some("디스크 캐시를 사용할 수 없어 전체 준비를 중지했습니다.".into());
-                    }
-                    job.completed += 1;
+                    job.complete(&photo, result);
                     if job.completed.is_multiple_of(8) {
                         output.send(job.progress(false));
                     }
@@ -1854,6 +1888,25 @@ fn run(
         }
     }
     Ok(())
+}
+
+/// 결과를 요청 세대에 연결하며 오류도 요청 대기를 끝낼 수 있도록 전달한다.
+fn publish_image(reply: image_tasks::Reply, output: &Output) {
+    let image_tasks::Reply { job, result } = reply;
+    if job.kind == image_tasks::Kind::Preview {
+        output.send(Event::Preview {
+            request: job.request,
+            result: result.map(|(image, _)| image),
+        });
+    } else if job.request.deliver {
+        output.send(Event::Thumbnail {
+            generation: job.request.generation,
+            id: job.request.photo.id,
+            revision: job.request.photo.revision,
+            cache_hit: result.as_ref().is_ok_and(|(_, hit)| *hit),
+            result: result.map(|(image, _)| image),
+        });
+    }
 }
 
 /// 카탈로그별 파생 캐시를 분리하며 실패해도 정본 작업은 계속한다.
@@ -2104,27 +2157,8 @@ fn look_samples(
     Ok(result)
 }
 
-/// 센서 디코딩·GPU 현상·디스크 기록을 한 작업 스레드에서 끝내고 작은 픽셀만 반환한다.
-fn prepare_thumbnail(
-    catalog: &mut Catalog,
-    cache: &mut Option<Cache>,
-    renderer: &mut super::render::ThumbnailRenderer,
-    photo: &Photo,
-) -> Result<CachedImage, String> {
-    prepare_thumbnail_observed(catalog, cache, renderer, photo).map(|(image, _)| image)
-}
-
-/// 가시 요청 진단에만 캐시 hit 여부를 덧붙이고 이미지 준비 계약은 그대로 유지한다.
-fn prepare_thumbnail_observed(
-    catalog: &mut Catalog,
-    cache: &mut Option<Cache>,
-    renderer: &mut super::render::ThumbnailRenderer,
-    photo: &Photo,
-) -> Result<(CachedImage, bool), String> {
-    prepare_image_observed(catalog, cache, renderer, photo, THUMB_EDGE)
-}
-
 /// 썸네일과 큰 프리뷰는 같은 원본/편집 검증을 사용하되 캐시와 출력 크기를 분리한다.
+#[cfg(test)]
 fn prepare_image(
     catalog: &mut Catalog,
     cache: &mut Option<Cache>,
@@ -2136,6 +2170,7 @@ fn prepare_image(
 }
 
 /// 원본 검증·캐시·현상을 수행하고 제한 진단용 hit 여부를 함께 돌려준다.
+#[cfg(test)]
 fn prepare_image_observed(
     catalog: &mut Catalog,
     cache: &mut Option<Cache>,
@@ -2166,6 +2201,7 @@ fn prepare_image_observed(
 }
 
 /// 검증된 캐시 hit는 LibRaw를 건너뛴다. 오류는 디스크 캐시만 비활성화하고 원본 경로로 폴백한다.
+#[cfg(test)]
 fn cached_thumbnail(
     catalog: &mut Catalog,
     cache: &mut Option<Cache>,
@@ -2175,6 +2211,7 @@ fn cached_thumbnail(
 }
 
 /// 요청 크기를 키와 디코딩에 전달하며 캐시 hit에는 디코더/GPU가 필요 없다.
+#[cfg(test)]
 fn cached_image(
     catalog: &mut Catalog,
     cache: &mut Option<Cache>,
@@ -2467,6 +2504,8 @@ fn shrink_rgb_to(
 
 /// 전체 사진의 ID도 100개씩 읽는다. 캐시 준비 중 사진 목록·센서 프레임을 전량 상주시킬 수 없다.
 struct Preparation {
+    id: u64,
+    waiting: bool,
     verifying: bool,
     ids: VecDeque<PhotoId>,
     offset: u32,
@@ -2478,7 +2517,10 @@ struct Preparation {
 impl Preparation {
     /// 시작 시점의 수는 진행 표시용이며 처리 대상은 안정 경로 순서의 페이지다.
     fn new(total: u64) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            waiting: false,
             verifying: false,
             ids: VecDeque::new(),
             offset: 0,
@@ -2487,6 +2529,14 @@ impl Preparation {
             failed: 0,
             last_error: None,
         }
+    }
+    /// 실제 한 장 완료 뒤에만 성공/실패 수를 갱신한다.
+    fn complete(&mut self, photo: &Photo, result: Result<(), String>) {
+        if let Err(error) = result {
+            self.failed += 1;
+            self.last_error = Some(format!("{}: {error}", photo.path.display()));
+        }
+        self.completed += 1;
     }
     /// 작업 직전에 최신 편집을 다시 읽는다. 페이지 준비 뒤 저장한 보정도 반영한다.
     fn next(&mut self, catalog: &Catalog) -> Result<Option<Photo>, String> {
@@ -2928,6 +2978,92 @@ mod tests {
         fs::write(&photo.path, b"changed").unwrap();
         assert!(prepare_export(&mut catalog, &item).is_err());
         assert!(!item.destination.exists());
+    }
+
+    /// 실제 Sony의 JPEG/센서/큰 프리뷰 처리 중 접수한 목록·저장 응답을 분리한다.
+    #[cfg(feature = "libraw")]
+    #[test]
+    #[ignore = "로드맵44 이미지 명령 release 비교"]
+    fn image_command_latency_probe() {
+        use std::time::Instant;
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/test-raw/Sony_A4_owner_sample.ARW");
+        for mode in ["jpeg", "sensor", "preview"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("Sony.ARW");
+            fs::copy(&source, &path).unwrap();
+            let db = dir.path().join("catalog.sqlite");
+            let mut catalog = Catalog::open(&db).unwrap();
+            let mut photo = catalog.register(&path, &metadata(&path).unwrap()).unwrap();
+            if mode != "jpeg" {
+                photo.spec.set_exposure_ev(0.25);
+            }
+            photo = catalog
+                .initialize_state(&photo.id, &photo.spec, &photo.selection, None, None)
+                .unwrap();
+            drop(catalog);
+            let worker = Worker::start(db.clone(), Arc::new(|| {}));
+            while !matches!(
+                worker.events.recv_timeout(Duration::from_secs(30)).unwrap(),
+                Event::Page { .. }
+            ) {}
+            let image_start = Instant::now();
+            if mode == "preview" {
+                worker.preview(photo.clone()).unwrap();
+            } else {
+                assert!(worker.thumbnail(photo.clone()));
+            }
+            // 입력 도착 간격만 고정한다. 실제 겹침 여부와 OS 캐시 상태는 환경 의존이다.
+            std::thread::sleep(Duration::from_millis(20));
+            let start = Instant::now();
+            let generation = worker.page(0, Filter::default()).unwrap();
+            let mut spec = photo.spec;
+            spec.set_exposure_ev(0.5);
+            worker
+                .request(Command::Save(Save {
+                    photo: photo.clone(),
+                    spec,
+                    selection: photo.selection.clone(),
+                }))
+                .unwrap();
+            let (mut page, mut save, mut image) = (None, None, None);
+            while page.is_none() || save.is_none() || image.is_none() {
+                match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+                    Event::Page {
+                        generation: current,
+                        ..
+                    } if current == generation => {
+                        page = Some(start.elapsed().as_secs_f64() * 1000.)
+                    }
+                    Event::Saved(_) => save = Some(start.elapsed().as_secs_f64() * 1000.),
+                    Event::Thumbnail { result, .. } | Event::Preview { result, .. } => {
+                        println!(
+                            "image_result mode={mode} ok={} detail={:?}",
+                            result.is_ok(),
+                            result.as_ref().err()
+                        );
+                        image = Some(image_start.elapsed().as_secs_f64() * 1000.);
+                    }
+                    Event::Error { message, .. } => panic!("{message}"),
+                    _ => {}
+                }
+            }
+            println!(
+                "image_command mode={mode} page_ms={:.3} save_ms={:.3} image_ms={:.3}",
+                page.unwrap(),
+                save.unwrap(),
+                image.unwrap()
+            );
+            worker.request(Command::Shutdown(None)).unwrap();
+            while !matches!(
+                worker.events.recv_timeout(Duration::from_secs(30)).unwrap(),
+                Event::Stopped
+            ) {}
+            assert_eq!(
+                Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
+                spec
+            );
+        }
     }
 
     /// Sony 첫 열기·재방문·오프라인에서 원본 뒤에 접수한 목록/저장 응답과 준비 완료를 분리한다.
