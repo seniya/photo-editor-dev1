@@ -161,6 +161,14 @@ impl OpenPhoto {
         if cancelled() {
             return Err("미리보기 요청 취소됨".into());
         }
+        let scale = lens_display_scale(&self.frame, self.built_for_width, spec);
+        if self.rendered_spec == Some(*spec)
+            && self.plan.scale() == scale
+            && self.prepared_viewport == self.requested_viewport
+        {
+            self.last_render_ms = 0.0;
+            return Ok(());
+        }
         self.rendered_spec = None;
         let start = std::time::Instant::now();
         let params = DevelopParams::from_edit(
@@ -177,22 +185,28 @@ impl OpenPhoto {
                 plan.restrict_to_region(&self.frame, region);
             }
             let tiles = plan.render_tiles();
-            self.targets.clear_detail_cache();
-            preview_budget(
-                &self.frame,
-                &tiles,
-                params,
-                self.targets.resident_byte_size(),
-            )?;
-            let uploads = tiles
-                .iter()
-                .map(|tile| pipeline.upload_for_params(ctx, &self.frame, *tile, params))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            let targets = pipeline
-                .create_targets(ctx, &self.frame.metadata, &tiles, &uploads)
-                .map_err(|e| e.to_string())?;
-            self.targets = targets;
+            let reuse = self.plan.scale() == plan.scale()
+                && self.plan.render_tiles() == tiles
+                && self.prepared_lens.is_identity() == spec.lens().is_identity()
+                && self.prepared_lens.values()[..3] == spec.lens().values()[..3];
+            if !reuse {
+                self.targets.clear_detail_cache();
+                preview_budget(
+                    &self.frame,
+                    &tiles,
+                    params,
+                    self.targets.resident_byte_size(),
+                )?;
+                let uploads = tiles
+                    .iter()
+                    .map(|tile| pipeline.upload_for_params(ctx, &self.frame, *tile, params))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                let targets = pipeline
+                    .create_targets(ctx, &self.frame.metadata, &tiles, &uploads)
+                    .map_err(|e| e.to_string())?;
+                self.targets = targets;
+            }
             self.plan = plan;
             self.prepared_lens = spec.lens();
             self.prepared_viewport = self.requested_viewport;

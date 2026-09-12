@@ -40,6 +40,7 @@ struct Slots {
     pending: Option<Request>,
     completed: Option<Reply>,
     purge: bool,
+    progress: Option<(u64, &'static str, Instant)>,
 }
 struct Shared {
     slots: Mutex<Slots>,
@@ -47,6 +48,18 @@ struct Shared {
     generation: AtomicU64,
     stop: AtomicBool,
     finished: AtomicBool,
+}
+
+impl Shared {
+    /// 현재 세대만 단계를 갱신하며 최초 제출 시각을 유지한다.
+    fn phase(&self, generation: u64, phase: &'static str) {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((current, label, _)) = &mut slots.progress
+            && *current == generation
+        {
+            *label = phase;
+        }
+    }
 }
 
 /// UI는 요청을 교체하고 결과만 받는다. 정상 창 종료는 stopped 알림 뒤 스레드를 회수한다.
@@ -102,6 +115,10 @@ impl Worker {
                     if cancelled() {
                         return Err("미리보기 요청 취소됨".into());
                     }
+                    if request.retained_bytes > 192 * 1024 * 1024 {
+                        return Err("표시 중인 미리보기 자원 예산을 넘었습니다.".into());
+                    }
+                    state.phase(request.generation, "GPU 준비 중");
                     let pipeline = pipeline.get_or_insert_with(|| DevelopPipeline::new(&ctx));
                     if photo.as_ref().is_none_or(|p| {
                         !Arc::ptr_eq(&p.frame, &request.frame) || p.path != request.path
@@ -115,12 +132,13 @@ impl Worker {
                             request.width.min(1600),
                         )?);
                     }
+                    if cancelled() {
+                        return Err("미리보기 요청 취소됨".into());
+                    }
                     let p = photo.as_mut().unwrap();
                     p.built_for_width = request.width;
                     p.requested_viewport = request.viewport;
-                    if request.retained_bytes > 192 * 1024 * 1024 {
-                        return Err("표시 중인 미리보기 자원 예산을 넘었습니다.".into());
-                    }
+                    state.phase(request.generation, "보정 계산 중");
                     p.render_cancellable(&ctx, pipeline, &request.spec, &cancelled)?;
                     if cancelled() {
                         return Err("미리보기 요청 취소됨".into());
@@ -132,6 +150,7 @@ impl Worker {
                     {
                         return Err("미리보기 공개 자원 예산(768MiB)을 넘었습니다.".into());
                     }
+                    state.phase(request.generation, "미리보기 공개 중");
                     let copy = Instant::now();
                     let output = p.snapshot(&ctx, pipeline)?;
                     copy_ms = copy.elapsed().as_secs_f64() * 1000.0;
@@ -146,6 +165,7 @@ impl Worker {
                 }
                 let mut slots = state.slots.lock().unwrap_or_else(|e| e.into_inner());
                 if !cancelled() {
+                    slots.progress = None;
                     slots.completed = Some(Reply {
                         generation: request.generation,
                         result,
@@ -178,6 +198,7 @@ impl Worker {
             .generation
             .store(request.generation, Ordering::Release);
         slots.completed = None;
+        slots.progress = Some((request.generation, "미리보기 대기 중", request.queued));
         slots.pending = Some(request);
         self.shared.ready.notify_one();
     }
@@ -188,6 +209,7 @@ impl Worker {
         self.shared.generation.store(generation, Ordering::Release);
         slots.pending = None;
         slots.completed = None;
+        slots.progress = None;
         slots.purge = true;
         self.shared.ready.notify_one();
     }
@@ -197,8 +219,19 @@ impl Worker {
         let mut slots = self.shared.slots.lock().unwrap_or_else(|e| e.into_inner());
         slots.pending = None;
         slots.completed = None;
+        slots.progress = None;
         self.shared.stop.store(true, Ordering::Release);
         self.shared.ready.notify_one();
+    }
+
+    /// 경로 없는 작업 단계와 대기 포함 경과를 UI가 블로킹 없이 읽는다.
+    pub fn progress(&self) -> Option<(&'static str, std::time::Duration)> {
+        self.shared
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .progress
+            .map(|(_, phase, started)| (phase, started.elapsed()))
     }
 
     /// 작업자 소유의 GPU 자원이 모두 정리됐는지 확인한다.
@@ -260,6 +293,54 @@ mod tests {
             assert!(Instant::now() < deadline, "GPU worker 시간 제한");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// 세대 폐기/사전 예산 실패·수동 재준비에서 화면과 저장 명세를 유지한다.
+    #[test]
+    fn progress_budget_and_manual_recovery_preserve_edits() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let frame = crate::detail_tests::frame(96, 64);
+        let worker = Worker::start(ctx.clone(), Arc::new(|| {}));
+        let mut over = request(&frame, 1, 0.0);
+        over.retained_bytes = 193 * 1024 * 1024;
+        worker.submit(over);
+        assert!(receive(&worker).result.is_err());
+        assert!(worker.progress().is_none());
+        worker.submit(request(&frame, 2, 0.0));
+        let first = receive(&worker).result.unwrap();
+        let pipeline = DevelopPipeline::new(&ctx);
+        let pixels = pipeline.read_frame(&ctx, &first.targets).unwrap();
+        let mut app = crate::App::new(None);
+        app.preview_generation = 2;
+        app.preview_source = Some((first.path.clone(), frame));
+        app.spec = first.rendered_spec.unwrap();
+        let spec = app.spec;
+        app.photo = Some(first);
+        app.preview_worker = Some(worker);
+        app.retry_preview(true);
+        assert_eq!(app.spec, spec);
+        assert!(app.dirty);
+        assert!(app.photo.is_some());
+        app.render_if_dirty();
+        assert!(app.preview_pending);
+        let generation = app.preview_generation;
+        app.retry_preview(true);
+        assert_eq!(app.preview_generation, generation);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.preview_pending {
+            app.poll_preview();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(app.spec, spec);
+        assert_eq!(
+            pipeline
+                .read_frame(&ctx, &app.photo.as_ref().unwrap().targets)
+                .unwrap(),
+            pixels
+        );
     }
 
     /// 연속 입력·불변 출력·최신 세대·실패 후 복구·카탈로그 무효화를 실제 GPU로 확인한다.

@@ -189,3 +189,43 @@ fn detail_preview_cost_probe() {
         }
     }
 }
+
+/// 같은 명세는 계산하지 않지만 취소·새 값·영역 변경은 정확히 처리한다.
+#[test]
+fn repeated_preview_preserves_pixels_and_cancellation() {
+    let Some(ctx) = photo_gpu::GpuContext::for_tests() else {
+        return;
+    };
+    let pipeline = photo_gpu::DevelopPipeline::new(&ctx);
+    let frame = frame(96, 64);
+    let mut photo =
+        render::OpenPhoto::build(&ctx, &pipeline, "repeat.raw".into(), frame, 96).unwrap();
+    let mut spec = EditSpec::neutral();
+    spec.set_denoise(photo_core::denoise::Denoise::new([0.4, 0.3, 0.6]).unwrap());
+    photo.render(&ctx, &pipeline, &spec).unwrap();
+    let before = pipeline.read_frame(&ctx, &photo.targets).unwrap();
+    let bytes = photo.targets.resident_byte_size();
+    photo.render(&ctx, &pipeline, &spec).unwrap();
+    assert_eq!(photo.last_render_ms, 0.0);
+    assert_eq!(photo.targets.resident_byte_size(), bytes);
+    assert_eq!(pipeline.read_frame(&ctx, &photo.targets).unwrap(), before);
+    assert!(
+        photo
+            .render_cancellable(&ctx, &pipeline, &spec, &|| true)
+            .is_err()
+    );
+    spec.set_exposure_ev(1.0);
+    photo.render(&ctx, &pipeline, &spec).unwrap();
+    assert!(photo.last_render_ms > 0.0);
+    assert_ne!(pipeline.read_frame(&ctx, &photo.targets).unwrap(), before);
+    photo.requested_viewport = Some(photo_gpu::Tile {
+        x: 0,
+        y: 0,
+        width: 96,
+        height: 64,
+    });
+    photo.render(&ctx, &pipeline, &spec).unwrap();
+    assert!(photo.last_render_ms > 0.0);
+    photo.render(&ctx, &pipeline, &spec).unwrap();
+    assert_eq!(photo.last_render_ms, 0.0);
+}

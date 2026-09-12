@@ -17,6 +17,7 @@ pub struct Metrics {
     frames: VecDeque<f64>,
     preview: [VecDeque<f64>; 4],
     preview_input: VecDeque<f64>,
+    surface: [[VecDeque<f64>; 3]; 2],
     preview_requests: u64,
     preview_replaced: u64,
     queries: VecDeque<f64>,
@@ -51,6 +52,7 @@ impl Metrics {
             frames: VecDeque::new(),
             preview: Default::default(),
             preview_input: VecDeque::new(),
+            surface: Default::default(),
             preview_requests: 0,
             preview_replaced: 0,
             queries: VecDeque::new(),
@@ -197,6 +199,13 @@ impl Metrics {
         }
     }
 
+    /// CPU의 서피스 획득/제출/표시 호출 반환을 작업 대기 유무별 제한 표본으로 남긴다.
+    pub fn record_surface(&mut self, pending: bool, values: [f64; 3]) {
+        for (samples, value) in self.surface[usize::from(pending)].iter_mut().zip(values) {
+            push_sample(samples, value);
+        }
+    }
+
     /// 경로·사진 내용 없이 최근 질의/프레임·캐시·논리 텍스처 범위를 요약한다.
     pub fn report(&self) -> String {
         let (frame_p50, frame_p95, frame_max) = percentiles(&self.frames);
@@ -210,6 +219,16 @@ impl Metrics {
         } else {
             "WARN"
         };
+        let mut surface = String::new();
+        for (label, samples) in ["안정", "보정 대기"].into_iter().zip(&self.surface) {
+            surface.push_str(&format!(
+                "표시 {label}: n={} 획득/submit/present p95={:.3}/{:.3}/{:.3}ms (CPU 호출)\n",
+                samples[0].len(),
+                percentiles(&samples[0]).1,
+                percentiles(&samples[1]).1,
+                percentiles(&samples[2]).1
+            ));
+        }
         let preview = format!(
             "미리보기: 제출={} 대기 병합 프레임={} 완료={} · 큐/작업/출력복사/요청→present p95={:.3}/{:.3}/{:.3}/{:.3}ms\n",
             self.preview_requests,
@@ -221,7 +240,7 @@ impl Metrics {
             percentiles(&self.preview[3]).1
         );
         format!(
-            "{preview}입력→미리보기 present: n={} p95={:.3}ms (광자 지연 아님)\n탐색 응답성 (최근 최대 {SAMPLE_LIMIT}표본; 세션 메모리; 자동 전송 없음)\n\
+            "{surface}{preview}입력→미리보기 present: n={} p95={:.3}ms (광자 지연 아님)\n탐색 응답성 (최근 최대 {SAMPLE_LIMIT}표본; 세션 메모리; 자동 전송 없음)\n\
              프레임: n={} p50={frame_p50:.3}ms p95={frame_p95:.3}ms max={frame_max:.3}ms\n\
              페이지 질의: n={} p50={query_p50:.3}ms p95={query_p95:.3}ms max={query_max:.3}ms\n\
              페이지 큐: 요청={} 거부={}\n\
@@ -283,6 +302,21 @@ fn limit_status(samples: usize, value: f64, limit: f64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 대기/안정 분포가 섞이지 않으며 잘못된 표본과 과거 표본은 누적되지 않는다.
+    #[test]
+    fn surface_phases_are_bounded_and_separate() {
+        let mut metrics = Metrics::from_environment();
+        for _ in 0..SAMPLE_LIMIT + 8 {
+            metrics.record_surface(true, [2.0, 3.0, 4.0]);
+        }
+        metrics.record_surface(false, [5.0, 6.0, 7.0]);
+        let report = metrics.report();
+        assert!(
+            report.contains("표시 보정 대기: n=4096 획득/submit/present p95=2.000/3.000/4.000ms")
+        );
+        assert!(report.contains("표시 안정: n=1 획득/submit/present p95=5.000/6.000/7.000ms"));
+    }
+
     /// 파일 생성은 기존 자료를 보존하고 입력이 없는 표본을 0ms로 꾸미지 않는다.
     #[test]
     fn csv_preserves_existing_files_and_missing_input() {
@@ -295,6 +329,7 @@ mod tests {
             frames: VecDeque::new(),
             preview: Default::default(),
             preview_input: VecDeque::new(),
+            surface: Default::default(),
             preview_requests: 0,
             preview_replaced: 0,
             queries: VecDeque::new(),

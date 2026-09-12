@@ -1692,6 +1692,7 @@ impl App {
         let Some((action, output)) = self.run_ui() else {
             return;
         };
+        self.handle_preview_controls();
         self.handle(action);
         if let Some(photo) = &self.current {
             let dragging = self
@@ -1793,7 +1794,12 @@ impl App {
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
                 *preview_pending || *dirty || (preview_worker.is_none() && photo.as_ref().is_some_and(|p| p.rendered_spec != Some(*spec))));
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("workspace-activity"), progress.to_owned()));
+            if *preview_pending { ui_ctx.request_repaint_after(std::time::Duration::from_millis(250)); }
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
+            ui_ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new("preview-recovery-enabled"), !*busy && !*preview_pending && (photo.is_some() || current.is_some()));
+                d.insert_temp(egui::Id::new("preview-progress"), preview_worker.as_ref().and_then(|w| w.progress()).map(|(phase, elapsed)| format!("{phase} · {:.1}초{}", elapsed.as_secs_f64(), if elapsed.as_secs() >= 10 { " · 오래 걸리고 있습니다" } else { "" })));
+            });
             action = ui(
                 ui_ctx,
                 spec,
@@ -2915,6 +2921,38 @@ impl App {
         }
     }
 
+    /// 사용자가 요청한 경우에만 캐시를 버리고 최신 편집으로 미리보기를 다시 만든다.
+    fn handle_preview_controls(&mut self) {
+        let request = self.live.as_ref().and_then(|live| {
+            live.egui_ctx
+                .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("preview-retry")))
+        });
+        if let Some(purge) = request {
+            self.retry_preview(purge);
+        }
+    }
+
+    /// 진행 중 작업을 중복 제출하지 않으며 표시 중인 완성 사진과 저장 명세는 보존한다.
+    fn retry_preview(&mut self, purge: bool) {
+        if self.busy
+            || self.preview_pending
+            || (self.preview_source.is_none() && self.photo.is_none())
+        {
+            return;
+        }
+        if purge {
+            self.preview_generation = self.preview_generation.wrapping_add(1);
+            if let Some(worker) = &self.preview_worker {
+                worker.invalidate(self.preview_generation);
+            } else if let Some(photo) = &mut self.photo {
+                photo.targets.clear_detail_cache();
+                photo.rendered_spec = None;
+            }
+        }
+        self.dirty = true;
+        self.info("최신 보정으로 미리보기를 다시 준비합니다.".into());
+    }
+
     /// 필요하면 현상한다.
     fn render_if_dirty(&mut self) {
         if !self.dirty {
@@ -3012,6 +3050,8 @@ impl App {
             status,
             status_is_error,
             diagnostics,
+            metrics,
+            dirty,
             grid,
             ..
         } = self;
@@ -3023,6 +3063,7 @@ impl App {
             .egui_ctx
             .tessellate(output.shapes, output.pixels_per_point);
 
+        let acquire_started = std::time::Instant::now();
         let acquired = if live.first_present {
             photo_gpu::context::startup_step("첫 프레임 획득", || {
                 live.surface.get_current_texture()
@@ -3030,6 +3071,7 @@ impl App {
         } else {
             live.surface.get_current_texture()
         };
+        let acquire_ms = acquire_started.elapsed().as_secs_f64() * 1000.0;
         let frame = match acquired {
             Ok(f) => f,
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
@@ -3139,14 +3181,26 @@ impl App {
                 .forget_lifetime();
             live.egui_renderer.render(&mut pass, &paint_jobs, &screen);
         }
+        let submit_started = std::time::Instant::now();
         ctx.queue()
             .submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
+        let submit_ms = submit_started.elapsed().as_secs_f64() * 1000.0;
+        let present_started = std::time::Instant::now();
         if live.first_present {
             photo_gpu::context::startup_step("첫 프레임 present", || frame.present());
             live.first_present = false;
         } else {
             frame.present();
         }
+
+        metrics.record_surface(
+            *preview_pending || *dirty,
+            [
+                acquire_ms,
+                submit_ms,
+                present_started.elapsed().as_secs_f64() * 1000.0,
+            ],
+        );
 
         for id in &output.textures_delta.free {
             live.egui_renderer.free_texture(id);

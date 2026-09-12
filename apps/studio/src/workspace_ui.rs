@@ -99,6 +99,24 @@ pub fn status_bar(ctx: &Context, status: &str, error: bool) {
             .vscroll(true)
             .show(ctx, |ui| {
                 ui.label(&activity);
+                if let Some(Some(progress)) =
+                    ctx.data(|d| d.get_temp::<Option<String>>(Id::new("preview-progress")))
+                {
+                    ui.label(progress);
+                }
+                let enabled = ctx.data(|d| {
+                    d.get_temp::<bool>(Id::new("preview-recovery-enabled"))
+                        .unwrap_or(false)
+                });
+                ui.add_enabled_ui(enabled, |ui| {
+                    if ui.button("미리보기 다시 시도").clicked() {
+                        ctx.data_mut(|d| d.insert_temp(Id::new("preview-retry"), false));
+                    }
+                    if ui.button("미리보기 자원 비우고 재준비").clicked() {
+                        ctx.data_mut(|d| d.insert_temp(Id::new("preview-retry"), true));
+                    }
+                });
+                ui.weak("진행 중인 GPU 작업이 끝난 뒤 다시 시도할 수 있습니다.");
                 ui.separator();
                 ui.add(egui::Label::new(status).wrap().selectable(true));
             });
