@@ -1061,7 +1061,9 @@ $env:WGPU_BACKEND = "vulkan"
 
 ## 42. 로드맵 32 Windows 디테일 가속·확대·출력
 
-Linux 개발·검증 완료. Windows/Dx12 실기 결과 대기. [Windows 안내](guides/detail-pipeline.md).
+최종 코드 `4a3c81a`의 Linux 개발·검증 완료. Windows/Dx12 실기 결과 대기.
+첫 점검 요청 `aaabc6e` 이후 캐시·확대·출력 개선까지 포함하므로 최신 dev를 빌드한다.
+[Windows 안내](guides/detail-pipeline.md).
 
 - [ ] Dx12 `--gpu-check` 단계별 완료와 실제 창 시작. #40의 동일 장애 판정에 연결한다.
 - [ ] 소니 α7 IV ARW의 맞춤 보기·톤/선명화/노이즈/WB/렌즈 연속 변경과 실제 입력 지연.
