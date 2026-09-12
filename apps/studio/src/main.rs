@@ -1253,7 +1253,7 @@ impl App {
                     self.grid.resume_import.take()
                 };
                 self.grid.progress = format!(
-                    "{} · {}차 시도 · 확인 {processed}장 · 등록/재확인 {imported}장 · 실패 {failed}장{}{}",
+                    "{} · {}차 시도 · 입력 확인 {processed}장 · 등록/재확인 {imported}장 · 실패 {failed}장{}{}",
                     if done {
                         if canceled {
                             "가져오기 중단"
@@ -1261,14 +1261,19 @@ impl App {
                             "가져오기 종료"
                         }
                     } else {
-                        "가져오는 중"
+                        if discovered.is_none() {
+                            "파일 발견 중"
+                        } else {
+                            "입력 준비·등록 중"
+                        }
                     },
                     attempt,
                     discovered
                         .map(|total| {
                             format!(
-                                " · 전체 {total}장 · 남음 {}장",
-                                total.saturating_sub(processed)
+                                " · 발견 {total}장 · 등록 대기 {}장 · 남음 {}장",
+                                processed.saturating_sub(imported.saturating_add(failed)),
+                                total.saturating_sub(imported.saturating_add(failed))
                             )
                         })
                         .unwrap_or_else(|| " · 전체 확인 중".into()),

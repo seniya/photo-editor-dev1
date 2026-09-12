@@ -22,6 +22,7 @@ use photo_core::orientation::Orientation;
 #[cfg(test)]
 mod image_integration_tests;
 mod image_tasks;
+mod import_tasks;
 
 pub const PAGE_SIZE: u32 = 100;
 pub const THUMB_EDGE: u32 = 256;
@@ -1557,7 +1558,8 @@ fn run(
                             .map_err(|error| error.to_string())
                             .and_then(Scan::new)
                         {
-                            Ok(job) => {
+                            Ok(mut job) => {
+                                job.start_input();
                                 if let Some(previous) = preparation.take() {
                                     output.send(previous.progress(true));
                                 }
@@ -1648,6 +1650,112 @@ fn run(
             continue;
         }
         command_streak = 0;
+        if let Some(job) = scan.as_mut() {
+            let mut canceled = cancel.load(Ordering::Relaxed);
+            let input = job.input.as_mut().unwrap();
+            let next = if canceled {
+                input.cancel();
+                job.pending.clear();
+                job.processed = job.imported.saturating_add(job.failed);
+                if input.finished() { Some(None) } else { None }
+            } else {
+                match input.poll() {
+                    Ok(import_tasks::Reply::Discovered(total)) => {
+                        job.discovered = total;
+                        job.discovering = false;
+                        output.send(job.progress(false, false));
+                        None
+                    }
+                    Ok(import_tasks::Reply::Input(result)) => Some(Some(result)),
+                    Err(TryRecvError::Empty) => None,
+                    Ok(import_tasks::Reply::Finished) => Some(None),
+                    Err(TryRecvError::Disconnected) => {
+                        canceled = true;
+                        job.last_error = Some(
+                            "입력 작업자가 비정상 종료했습니다. 가져오기를 재개하세요.".into(),
+                        );
+                        job.pending.clear();
+                        job.processed = job.imported.saturating_add(job.failed);
+                        Some(None)
+                    }
+                }
+            };
+            if let Some(next) = next {
+                match next {
+                    Some(Ok(request)) => {
+                        job.processed = job.processed.saturating_add(1);
+                        job.pending.push(request);
+                        if job.pending.len() == REGISTER_CHUNK_LIMIT {
+                            flush_import(&mut catalog, job)?;
+                        }
+                    }
+                    Some(Err(e)) => {
+                        job.processed = job.processed.saturating_add(1);
+                        job.failed = job.failed.saturating_add(1);
+                        job.last_error = Some(e);
+                    }
+                    None => {
+                        flush_import(&mut catalog, job)?;
+                        catalog
+                            .update_import(
+                                &job.root,
+                                u64::from(job.processed),
+                                u64::from(job.imported),
+                                u64::from(job.failed),
+                                (!job.discovering).then_some(u64::from(job.discovered)),
+                                job.last_error.as_deref(),
+                            )
+                            .map_err(|error| error.to_string())?;
+                        if !canceled {
+                            catalog
+                                .finish_import(&job.root)
+                                .map_err(|error| error.to_string())?;
+                        }
+                        refresh_import_wal(&catalog, job);
+                        output.send(job.progress(true, canceled));
+                        scan = None;
+                        if !canceled && images.cache_available() {
+                            preparation = Some(Preparation::new(
+                                catalog.count().map_err(|e| e.to_string())?,
+                            ));
+                            output.send(preparation.as_ref().unwrap().progress(false));
+                        }
+                        publish_page(
+                            &catalog,
+                            offset,
+                            &filter,
+                            page_generation,
+                            &epochs.pages,
+                            output,
+                        )?;
+                        continue;
+                    }
+                }
+                if job.processed.is_multiple_of(8) {
+                    catalog
+                        .update_import(
+                            &job.root,
+                            u64::from(job.processed),
+                            u64::from(job.imported),
+                            u64::from(job.failed),
+                            (!job.discovering).then_some(u64::from(job.discovered)),
+                            job.last_error.as_deref(),
+                        )
+                        .map_err(|error| error.to_string())?;
+                    if !output.send(job.progress(false, false)) {
+                        break;
+                    }
+                    publish_page(
+                        &catalog,
+                        offset,
+                        &filter,
+                        page_generation,
+                        &epochs.pages,
+                        output,
+                    )?;
+                }
+            }
+        }
         if let Some(job) = exports.as_mut() {
             use super::export_queue::Status;
             if job
@@ -1746,89 +1854,8 @@ fn run(
             }
             continue;
         }
-        if let Some(job) = scan.as_mut() {
-            let canceled = cancel.load(Ordering::Relaxed);
-            let next = if canceled { None } else { job.next() };
-            match next {
-                Some(Ok(Some(path))) => {
-                    job.processed = job.processed.saturating_add(1);
-                    match import_request(&path) {
-                        Ok(request) => job.pending.push(request),
-                        Err(e) => {
-                            job.failed = job.failed.saturating_add(1);
-                            job.last_error = Some(format!("{}: {e}", path.display()));
-                        }
-                    }
-                    if job.pending.len() == REGISTER_CHUNK_LIMIT {
-                        flush_import(&mut catalog, job)?;
-                    }
-                }
-                Some(Ok(None)) => continue,
-                Some(Err(e)) => {
-                    job.processed = job.processed.saturating_add(1);
-                    job.failed = job.failed.saturating_add(1);
-                    job.last_error = Some(e);
-                }
-                None => {
-                    flush_import(&mut catalog, job)?;
-                    catalog
-                        .update_import(
-                            &job.root,
-                            u64::from(job.processed),
-                            u64::from(job.imported),
-                            u64::from(job.failed),
-                            (!job.discovering).then_some(u64::from(job.discovered)),
-                            job.last_error.as_deref(),
-                        )
-                        .map_err(|error| error.to_string())?;
-                    if !canceled {
-                        catalog
-                            .finish_import(&job.root)
-                            .map_err(|error| error.to_string())?;
-                    }
-                    refresh_import_wal(&catalog, job);
-                    output.send(job.progress(true, canceled));
-                    scan = None;
-                    if !canceled && images.cache_available() {
-                        preparation = Some(Preparation::new(
-                            catalog.count().map_err(|e| e.to_string())?,
-                        ));
-                        output.send(preparation.as_ref().unwrap().progress(false));
-                    }
-                    publish_page(
-                        &catalog,
-                        offset,
-                        &filter,
-                        page_generation,
-                        &epochs.pages,
-                        output,
-                    )?;
-                    continue;
-                }
-            }
-            if job.processed.is_multiple_of(8) {
-                catalog
-                    .update_import(
-                        &job.root,
-                        u64::from(job.processed),
-                        u64::from(job.imported),
-                        u64::from(job.failed),
-                        (!job.discovering).then_some(u64::from(job.discovered)),
-                        job.last_error.as_deref(),
-                    )
-                    .map_err(|error| error.to_string())?;
-                if !output.send(job.progress(false, false)) {
-                    break;
-                }
-                publish_page(
-                    &catalog,
-                    offset,
-                    &filter,
-                    page_generation,
-                    &epochs.pages,
-                    output,
-                )?;
-            }
+        if scan.is_some() {
+            std::thread::park_timeout(std::time::Duration::from_millis(2));
         } else if resume_sync {
             match catalog.pending_xmp(1) {
                 Ok(photos) if !photos.is_empty() => {
@@ -2340,7 +2367,16 @@ fn flush_import(catalog: &mut Catalog, scan: &mut Scan) -> Result<(), String> {
     if scan.pending.is_empty() {
         return Ok(());
     }
-    let pending = std::mem::take(&mut scan.pending);
+    let mut pending = Vec::with_capacity(REGISTER_CHUNK_LIMIT);
+    for value in std::mem::take(&mut scan.pending) {
+        match value.accept() {
+            Ok(request) => pending.push(request),
+            Err(error) => {
+                scan.failed = scan.failed.saturating_add(1);
+                scan.last_error = Some(error);
+            }
+        }
+    }
     let count = pending.len() as u32;
     match catalog.register_many(pending) {
         Ok(batch) => {
@@ -2620,7 +2656,8 @@ struct Scan {
     stack: Vec<ReadDir>,
     discovering: bool,
     discovered: u32,
-    pending: Vec<Registration>,
+    pending: Vec<import_tasks::Prepared>,
+    input: Option<import_tasks::Task>,
     started: std::time::Instant,
     processed: u32,
     imported: u32,
@@ -2639,6 +2676,7 @@ impl Scan {
             root: checkpoint.root,
             attempt: checkpoint.attempt,
             pending: Vec::with_capacity(REGISTER_CHUNK_LIMIT),
+            input: None,
             started: std::time::Instant::now(),
             processed: 0,
             imported: 0,
@@ -2647,6 +2685,27 @@ impl Scan {
             wal_busy: 0,
             wal_pending_frames: 0,
         })
+    }
+
+    /// 기존 순회 핸들을 작업자로 이동하며 writer는 집계와 정본 chunk만 소유한다.
+    fn start_input(&mut self) {
+        let walker = Self {
+            root: self.root.clone(),
+            attempt: self.attempt,
+            stack: std::mem::take(&mut self.stack),
+            discovering: true,
+            discovered: 0,
+            pending: Vec::new(),
+            input: None,
+            started: self.started,
+            processed: 0,
+            imported: 0,
+            failed: 0,
+            last_error: None,
+            wal_busy: 0,
+            wal_pending_frames: 0,
+        };
+        self.input = Some(import_tasks::Task::start(walker));
     }
 
     /// 확장자는 대소문자를 구분하지 않으며 읽을 수 없는 항목은 오류로 계수한다.
@@ -3228,7 +3287,7 @@ mod tests {
     }
 
     /// worker 없이 Scan 단위 검사를 위한 첫 시도 체크포인트를 만든다.
-    fn scan_for(root: &Path) -> Scan {
+    pub(super) fn scan_for(root: &Path) -> Scan {
         Scan::new(ImportCheckpoint {
             root: fs::canonicalize(root).unwrap(),
             attempt: 1,
@@ -3321,11 +3380,7 @@ mod tests {
             }
         };
         scan.processed = 1;
-        scan.pending.push(Registration {
-            path,
-            metadata: PhotoMetadata::default(),
-            initial: None,
-        });
+        scan.pending.push(import_tasks::Prepared::fixture(&path));
         flush_import(&mut catalog, &mut scan).unwrap();
         let pending = catalog.pending_import().unwrap().unwrap();
         assert_eq!(pending.discovered, Some(2));
