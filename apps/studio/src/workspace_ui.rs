@@ -171,6 +171,79 @@ mod tests {
         }
     }
 
+    /// 실제 작업 공간을 구성하고 사진 영역을 측정한다.
+    fn layout_frame(ctx: &Context, app: &mut crate::App, events: Vec<egui::Event>) -> egui::Rect {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                crate::ui(
+                    ctx,
+                    &mut app.spec,
+                    &mut app.path_input,
+                    None,
+                    "저장됨",
+                    false,
+                    &mut app.hsl_band,
+                    false,
+                    true,
+                    &mut app.selection,
+                    None,
+                );
+                if filmstrip_visible(ctx) {
+                    app.grid.filmstrip(ctx, None, false, None);
+                }
+                app.view.ui(ctx, true);
+            },
+        );
+        crate::view::canvas(ctx).unwrap()
+    }
+
+    /// 패널 경계 드래그와 사진 목록 숨김이 실제 사진 영역을 바꾸며 편집값은 유지한다.
+    #[test]
+    fn panel_drag_and_filmstrip_visibility_change_actual_canvas() {
+        let ctx = Context::default();
+        let mut app = crate::App::new(None);
+        let before = app.spec;
+        for _ in 0..3 {
+            layout_frame(&ctx, &mut app, vec![]);
+        }
+        let initial = crate::view::canvas(&ctx).unwrap();
+        let edge = initial.right();
+        for (x, pressed) in [(edge, true), (edge - 70.0, true), (edge - 70.0, false)] {
+            let pos = egui::pos2(x, 300.0);
+            layout_frame(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let resized = layout_frame(&ctx, &mut app, vec![]);
+        assert!(
+            resized.width() < initial.width() - 30.0,
+            "{initial:?} -> {resized:?}"
+        );
+        assert!(resized.width() >= 375.0);
+        ctx.data_mut(|d| d.insert_temp(Id::new("filmstrip-visible"), false));
+        let hidden = layout_frame(&ctx, &mut app, vec![]);
+        assert!(hidden.height() > resized.height() + 100.0);
+        assert_eq!(app.spec, before);
+    }
+
     /// egui 텍스트 중심을 찾아 실제 사용자 입력을 보낸다.
     fn position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
         output

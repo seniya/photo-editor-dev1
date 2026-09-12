@@ -17,8 +17,12 @@
 
 ## 0. 한 문단 요약
 
-로드맵 33 UI 업그레이드 개발 중이다. 오너 요청 순서대로 사진 공간·보정 탐색·처리 상태·
-시각 통일을 구현한다. 기존 엔진 응답성 계획은 [34](roadmaps/roadmap_34.md)에 보존했다.
+[로드맵 33](roadmaps/roadmap_33.md)의 사진 중심 UI A~L 개발·Linux 검증을 완료했다.
+일괄 도구 접기·패널 폭 조절·사진 목록 숨김, 보정 분류와 숫자 입력, 처리/저장 상태와 상세 창,
+공통 간격/선택 강조를 제공한다. 전체 기본 566/LibRaw 638개와 후속 실제 배치 1개,
+정적·wasm·8화면을 확인했다. [검증](validation/workspace-ui.md), [Windows 안내](guides/workspace-ui.md).
+새 보기 선택은 세션 내 유지하며 GPU 동기 준비 지연은 남아 있다. 기존 엔진 응답성 계획은
+다음 [34](roadmaps/roadmap_34.md)에서 이어간다. Windows UI와 Dx12 실기는 오너 결과 대기다.
 
 [로드맵 32](roadmaps/roadmap_32.md)의 A~L 개발·Linux 검증을 완료했다.
 원본 선형/노이즈/선명화·렌즈/톤·출력을 분리하고 최대 384MiB 캐시·512MiB 프리뷰 예산,
@@ -27,7 +31,7 @@
 실제 코퍼스 저장·재현·48개 출력 하네스는 50.01초(이전 3415.70초)다.
 DJI 맞춤 1368×912에서 톤 p95 5.250ms, Sony α7 IV 1156×770에서 5.002ms다.
 노이즈 연속 변경 29~33ms·콜드 준비 53~209ms는 남아
-[로드맵 33](roadmaps/roadmap_33.md)에서 이어간다. [검증](validation/detail-pipeline.md).
+[로드맵 34](roadmaps/roadmap_34.md)에서 이어간다. [검증](validation/detail-pipeline.md).
 중립/활성 셰이더 컴파일 분리와 `--gpu-check`를 제공하나 **Windows RTX 5080/Dx12 해결은
 오너 실행 결과 대기**다. [Windows 절차](guides/detail-pipeline.md), [오너 #42](OWNER-ACTIONS.md#42-로드맵-32-windows-디테일-가속확대출력).
 
@@ -63,7 +67,7 @@ DJI 네 경로 재현·이전 PNG 36개 동일·60MP를 확인했다. 활성 코
 이전 PNG 36개 동일, 60MP·12개 화면을 확인했다. DJI 맞춤 현상 p95 15.646ms는 창 지연이 아니다.
 강한 필터의 질감/등휘도 색 경계 손실과 고ISO 통제 코퍼스 부족을 공개하며 Windows #38은 대기다.
 [검증](validation/manual-denoise.md), [결정](adr/ADR-0058-수동-노이즈-감소와-원본-공간-재현.md),
-[Windows 절차](guides/manual-denoise.md). 후속 수동 선명화도 개발·Linux 검증을 완료했으며 32 디테일 가속도 완료했으며 다음은 [로드맵 33](roadmaps/roadmap_33.md)다.
+[Windows 절차](guides/manual-denoise.md). 후속 수동 선명화도 개발·Linux 검증을 완료했으며 32 디테일 가속도 완료했으며 UI 개편 33도 완료했으며 다음은 [로드맵 34](roadmaps/roadmap_34.md)다.
 
 **로드맵 03은 개발 완료**다. 2026-09-06 오너 요청으로 남은 F1~F10 실기 판정을
 [오너 검증 #10](OWNER-ACTIONS.md#로드맵-03에서-이관한-검증)으로 이관했다.
@@ -291,7 +295,7 @@ workspace v5/재현 v3와 기존 직렬 출력 큐·원자 새 파일 공개를 
 22.98초·최대 RSS 1,201,432KiB다. TIFF의 논리 1GiB 예산과 프로세스 RSS는 구분한다.
 [29 검증](validation/tiff-export.md), [Windows O29](guides/tiff-export.md),
 [결정](adr/ADR-0057-선형-float-현상과-16-bit-sRGB-TIFF.md). 오너 #37은 대기다.
-로드맵 30도 개발·Linux 검증 완료이며 후속 수동 선명화도 개발·Linux 검증을 완료했으며 32 디테일 가속도 완료했으며 다음은 [로드맵 33](roadmaps/roadmap_33.md)다.
+로드맵 30도 개발·Linux 검증 완료이며 후속 수동 선명화도 개발·Linux 검증을 완료했으며 32 디테일 가속도 완료했으며 UI 개편 33도 완료했으며 다음은 [로드맵 34](roadmaps/roadmap_34.md)다.
 이후 로드맵도 기본 10개 이상의 독립 개발
 항목을 한 수직 결과로 묶는다 ([ADR-0046](adr/ADR-0046-로드맵-개발-주기와-완주-단위-확대.md)).
 Sony 밝은 원본/색/출시 판정은 별도다.
@@ -643,6 +647,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0058](adr/ADR-0058-수동-노이즈-감소와-원본-공간-재현.md) | 수동 노이즈 감소·원본 공간 재현 | 선형 sRGB 3×3·중립 보존·세 값/PED5/XMP·v4 기록·명시 복사 |
 | [0059](adr/ADR-0059-수동-선명화와-제한된-원본-반경.md) | 수동 선명화·원본 반경 | 휘도 tent unsharp·문턱/변화량 제한·PED6/v5·공통 표본 루프와 비용 한계 |
 | [0060](adr/ADR-0060-디테일-필터-단계-분리와-제한-캐시.md) | 디테일 단계 분리·제한 캐시 | RGBA32Float 네 단계·의존성별 384MiB·원본 출력 가속·Dx12 실기 분리 |
+| [0061](adr/ADR-0061-사진-중심-UI와-작업-상태-분리.md) | 사진 중심 UI·처리 상태 | 세션 보기·분류·공통 입력·고정 상태/상세·엔진 응답성 후속 분리 |
 
 ADR-0008은 결번이다.
 

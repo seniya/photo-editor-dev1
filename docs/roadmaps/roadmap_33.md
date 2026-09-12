@@ -1,6 +1,6 @@
 # Roadmap 33 — 사진 중심 UI 업그레이드
 
-> 2026-09-12 · 개발 중 · [제품 목표](../product/project.md)
+> 2026-09-12 · A~L 개발·Linux 검증 완료 · Windows 대기 · [제품 목표](../product/project.md)
 
 오너가 승인한 순서: 사진 영역 확보 → 보정 도구 정리 → 처리 상태 표시 → 시각적 통일.
 기존 엔진 응답성 계획은 [34](roadmap_34.md)에 보존한다. UI 변경으로 GPU 지연이 해결됐다고
@@ -21,4 +21,5 @@
 | K | 입력/잠금/작은 창 | 실제 egui 포인터·키보드·DPI 회귀 |
 | L | 통합·운영 | Linux 두 구성·화면·Windows 절차·다음 계획 |
 
-Windows/Dx12는 오너 #40/#42와 별도 추적한다. 최종 판정은 구현과 테스트 뒤 갱신한다.
+Windows/Dx12는 오너 #40/#42와 별도 추적한다. [검증·화면](../validation/workspace-ui.md), [Windows 안내](../guides/workspace-ui.md).
+다음은 [34](roadmap_34.md)의 연속 보정·콜드 준비 응답성이다.
