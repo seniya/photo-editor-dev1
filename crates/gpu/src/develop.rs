@@ -46,7 +46,7 @@ pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 ///
 /// CFA 여유 4에 노이즈 필터의 원본 반경 1을 더한다. 강도 전환에도 기존 타깃을
 /// 재사용할 수 있도록 기본 경로도 선명화 최대 반경 3을 포함한 halo 8를 확보한다.
-// 노이즈 필터의 원본 반경 1 + 기존 CFA 여유 4.
+// 노이즈 반경 1 + 선명화 최대 반경 3 + 기존 CFA 여유 4.
 const HALO: u32 = 8;
 
 /// 사용자가 조정하는 현상 파라미터.

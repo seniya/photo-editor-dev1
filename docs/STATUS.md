@@ -15,11 +15,15 @@
 
 ## 0. 한 문단 요약
 
-로드맵 31의 수동 선명화 모델·PED6/XMP·GPU·UI·44개 정밀 값/재현 v5·복사 옵션을 구현했다.
-CPU·GPU 53개/방향 5개, 기본 studio 219개/LibRaw studio 239개와 정적·wasm 검사를 통과했다.
-첫 두 맞춤 p95 실패 뒤 6배 예산 여유에서 10.996ms를 확인했으나 내부 해상도는 195×130이다.
-기존 PNG 36개 동일·8개 화면을 확인했고 활성 실제 RAW/60MP 검증은 진행 중이다.
-[결정](adr/ADR-0059-수동-선명화와-제한된-원본-반경.md).
+[로드맵 31](roadmaps/roadmap_31.md)의 수동 선명화 A~L 개발·Linux 검증을 완료했다.
+강도/정수 반경/문턱값·노이즈 뒤 원본 휘도 필터, PED6/XMP·44개 정밀 값/재현 v5·명시적 복사를 제공한다.
+기본 551개/LibRaw 618개 합산 검사 범위와 정적·wasm·8화면, 실제 13종의 세 형식 출력/원본 보존,
+DJI 네 경로 재현·이전 PNG 36개 동일·60MP를 확인했다. 활성 코퍼스 56:55.70·최대 RSS 1186.91MiB다.
+맞춤 p95 10.996ms는 **195×130 내부 해상도**의 현상 구간이며 전체 창 지연이 아니다. 강한 결합은
+원본 출력이 매우 느리다. Windows #39와 통제 고ISO 품질은 대기이며 다음은
+[로드맵 32](roadmaps/roadmap_32.md)의 디테일 필터 단계 분리·출력 가속이다.
+[검증](validation/manual-sharpen.md), [결정](adr/ADR-0059-수동-선명화와-제한된-원본-반경.md),
+[Windows 절차](guides/manual-sharpen.md).
 
 [로드맵 30](roadmaps/roadmap_30.md)의 수동 노이즈 감소 A~L 개발·Linux 검증을 완료했다.
 밝기/색/세부 보존·원본 3×3·PED5/XMP·41개 정밀 값/재현 v4·명시적 복사·workspace v6을 제공한다.
@@ -27,7 +31,7 @@ CPU·GPU 53개/방향 5개, 기본 studio 219개/LibRaw studio 239개와 정적�
 이전 PNG 36개 동일, 60MP·12개 화면을 확인했다. DJI 맞춤 현상 p95 15.646ms는 창 지연이 아니다.
 강한 필터의 질감/등휘도 색 경계 손실과 고ISO 통제 코퍼스 부족을 공개하며 Windows #38은 대기다.
 [검증](validation/manual-denoise.md), [결정](adr/ADR-0058-수동-노이즈-감소와-원본-공간-재현.md),
-[Windows 절차](guides/manual-denoise.md). 다음은 [로드맵 31](roadmaps/roadmap_31.md)의 수동 선명화다.
+[Windows 절차](guides/manual-denoise.md). 후속 수동 선명화도 개발·Linux 검증을 완료했으며 다음은 [로드맵 32](roadmaps/roadmap_32.md)다.
 
 **로드맵 03은 개발 완료**다. 2026-09-06 오너 요청으로 남은 F1~F10 실기 판정을
 [오너 검증 #10](OWNER-ACTIONS.md#로드맵-03에서-이관한-검증)으로 이관했다.
@@ -255,7 +259,7 @@ workspace v5/재현 v3와 기존 직렬 출력 큐·원자 새 파일 공개를 
 22.98초·최대 RSS 1,201,432KiB다. TIFF의 논리 1GiB 예산과 프로세스 RSS는 구분한다.
 [29 검증](validation/tiff-export.md), [Windows O29](guides/tiff-export.md),
 [결정](adr/ADR-0057-선형-float-현상과-16-bit-sRGB-TIFF.md). 오너 #37은 대기다.
-로드맵 30도 개발·Linux 검증 완료이며 다음은 [로드맵 31](roadmaps/roadmap_31.md)의 수동 선명화다.
+로드맵 30도 개발·Linux 검증 완료이며 후속 수동 선명화도 개발·Linux 검증을 완료했으며 다음은 [로드맵 32](roadmaps/roadmap_32.md)다.
 이후 로드맵도 기본 10개 이상의 독립 개발
 항목을 한 수직 결과로 묶는다 ([ADR-0046](adr/ADR-0046-로드맵-개발-주기와-완주-단위-확대.md)).
 Sony 밝은 원본/색/출시 판정은 별도다.
@@ -350,7 +354,8 @@ Linux 5개 잡만 생성된 것을 확인했다. Linux 잡은 기존 결제/한�
 | 선택적 카메라 색감 맞추기 | `studio`, `photo-core::camera_look` | JPEG 참조의 장면별 곡선을 RAW에 적용. DB/XMP·화면·PNG 공통. 오너: 많은 사진의 어두움 개선 확인. 촬영 원본부터 밝은 사진은 과도하게 밝아짐, 미해결 |
 | 레벨 (블랙/화이트 포인트) | 〃 | |
 | HSL 6밴드 | 〃 | 색상·채도·명도 |
-| 수동 노이즈 감소 | `photo-core::denoise`, `studio`, GPU | 세 유한 값·PED5/XMP·41개 정밀 값/재현 v4·명시적 복사·halo 5. 실제 13종/60MP·12화면 검증 완료. [근거](validation/manual-denoise.md) |
+| 수동 선명화 | `photo-core::sharpen`, `studio`, GPU | 세 제한 값·PED6/XMP·44개 정밀 값/재현 v5·명시 복사. 13종/60MP·8화면 검증. 낮은 맞춤 해상도·원본 출력 비용 한계 공개. [근거](validation/manual-sharpen.md) |
+| 수동 노이즈 감소 | `photo-core::denoise`, `studio`, GPU | 세 유한 값·PED5/XMP·41개 정밀 값/재현 v4·명시적 복사·공유 halo 8(선명화 포함). 실제 13종/60MP·12화면 검증 완료. [근거](validation/manual-denoise.md) |
 | 하이라이트 여유 | 〃 | 화이트 레벨을 넘는 밝기를 담는다 |
 | 이미지 방향 적용 | `photo-core::orientation` | 세로 촬영 |
 | XMP 명세 변환 왕복 | `photo-core::xmp` | 왕복 후 현상 결과가 바이트 일치 |
@@ -604,6 +609,7 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0055](adr/ADR-0055-수동-렌즈-보정의-전체-좌표와-표본-계약.md) | 수동 렌즈 전체 좌표·표본 계약 | CPU 기준·단조 방사형/비네팅·선형 보간/검정 경계, 0056에서 제품 연결 |
 | [0056](adr/ADR-0056-렌즈-편집-형식과-타일-현상-통합.md) | 렌즈 편집 형식·타일 현상 통합 | PED4/XMP·정밀/재현·명시 복사, 선형 표본/ROI·프리뷰 비용/메모리 예산 |
 | [0058](adr/ADR-0058-수동-노이즈-감소와-원본-공간-재현.md) | 수동 노이즈 감소·원본 공간 재현 | 선형 sRGB 3×3·중립 보존·세 값/PED5/XMP·v4 기록·명시 복사 |
+| [0059](adr/ADR-0059-수동-선명화와-제한된-원본-반경.md) | 수동 선명화·원본 반경 | 휘도 tent unsharp·문턱/변화량 제한·PED6/v5·공통 표본 루프와 비용 한계 |
 
 ADR-0008은 결번이다.
 
@@ -673,7 +679,7 @@ GPU 표시 픽셀은 헤드리스로 검증했다. Windows 빌드·실행·단�
 Windows 표시 색·전체 UI 지연과 03-B~E 종합 시나리오 판정은 미완료다.
 [정렬/복구/측정 도구](guides/library-owner-validation.md)를 준비했으며 오너의 전반적 정상 보고를 받았으며 세부 항목/수치 판정은 남았다.
 이 오너 판정은 개발 완료와 분리한다. 로드맵 04~28의 개발·Linux 검증을 마쳤다.
-로드맵 29의 고정밀 TIFF 출력·색 표현과 재현은 개발·Linux 검증 완료다. 로드맵 30의 수동 노이즈 감소도 개발·Linux 검증 완료이며 다음은 로드맵 31이다.
+로드맵 29의 고정밀 TIFF 출력·색 표현과 재현은 개발·Linux 검증 완료다. 로드맵 30의 수동 노이즈 감소도 개발·Linux 검증 완료이며 로드맵 31도 개발·Linux 검증 완료이며 다음은 로드맵 32다.
 E3는 기록된 Fujifilm 크롭의 오너 판정 범위로 유지한다.
 문서 역할과 현재 기준은 [문서 안내](README.md), 정합성 수정 내역은
 [점검 보고서](reviews/20260905-documentation-audit.md)를 참고한다.

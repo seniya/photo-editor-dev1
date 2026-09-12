@@ -65,7 +65,7 @@ fn sharpen_values_and_storage() {
         assert_eq!(preset.apply(&spec, 100).unwrap().sharpen(), spec.sharpen());
     }
 }
-/// 平坦/경계/미세 패턴·문턱의 노이즈 억제와 최대 overshoot를 독립 계산한다.
+/// 평탄/경계/미세 패턴·문턱의 노이즈 억제와 최대 overshoot를 독립 계산한다.
 #[test]
 fn sharpen_quality_edges_noise_and_cost() {
     let start = std::time::Instant::now();

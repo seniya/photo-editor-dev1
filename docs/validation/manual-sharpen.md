@@ -28,6 +28,9 @@ PED6의 구버전 중립/절단·재중첩·NaN/정규 표현 검사, 관계형 
 백업/복구·XMP 비소유 보존을 확인했다. 44개 정밀 값, 숫자/재현 v5와 v1~4 이행, workspace v7의
 명시적 복사 선택 복원, 단독 선명화 복사·일괄 부분 실패/후속 편집/undo 보호를 검사했다.
 선명화 단독 편집의 중립 판정 누락과 일괄 변경 그룹 표시 누락은 수정하고 회귀로 보존했다.
+숫자/재현의 구버전 검사는 현재 허용 실행본 표식 아래에서 형식 버전을 이행한 검사다. 기존
+Git revision·OS/arch·LibRaw 피처 일치 검사는 유지하며, 다른 실행본 기록의 교차 사용은 보장하지 않는다.
+DB/XMP의 구버전 기본값 해석과 이 실행본 검사는 구분한다.
 
 기본 구성의 합산 검사 범위는 **551개**, LibRaw 구성은 **618개**다. 전체 실행에서 실패한
 기대값/셰이더 문제를 수정한 뒤 영향받는 범위를 재검사한 합산이며, 한 번의 전체 성공 숫자가
@@ -51,8 +54,10 @@ DJI, 강도 0.12345679·반경 3·문턱 0.06, 노이즈 감소 해제의 타깃
 ## 실제 RAW와 화면
 
 기존 중립 사전 설정/곡선/재현 코퍼스 13종과 Nikon HE 거부를 확인했다. 이전
-`target/o17-corpus` PNG **36개가 바이트까지 동일**했다. 하네스 47.84초이며 선명화 활성
-코퍼스의 비용과는 구분한다. 활성 선명화/60MP 출력의 최종 수치는 측정 후 아래에 기록한다.
+`target/o17-corpus` PNG **36개가 바이트까지 동일**했다. 같은 로그의 중립 타깃 재사용 120회는 scale 10·547×364에서 현상 p95 1.006ms,
+재현 비교 p95 1.044ms였다. 중립 코퍼스 최대 RSS는 590.55MiB였다.
+하네스 47.84초이며 선명화 활성
+코퍼스의 비용과는 구분한다. 활성 선명화/60MP 결과는 아래와 같다.
 
 | 창/배율 | 일반 그룹 | 정밀 그룹 |
 |---|---|---|
@@ -81,3 +86,36 @@ PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --release -p studio --feature
 PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --release -p studio --features libraw sharpen_tests::sharpen_corpus_replay -- --exact --ignored --nocapture --test-threads=1
 PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --release -p studio --features libraw sharpen_tests::sharpen_60mp_probe -- --exact --ignored --nocapture --test-threads=1
 ```
+
+화면은 `PHOTO_UI_CAPTURE_WORKSPACE=sharpen` 또는 `sharpen-precision`으로
+`screenshot_tests::capture_workspaces`를 명시 실행한다. `PHOTO_UI_CAPTURE_DIR`는 절대 경로를
+사용한다. `cargo test`는 패키지 디렉터리에서 실행되므로 상대 경로를 쓰면 저장소 루트의
+`docs/images/`와 다른 위치에 생성될 수 있다. 일반 화면은 release, 정밀 화면은 표시 fixture
+수정 후 debug 하네스로 생성했으며 제품 UI 구성은 같다.
+
+## 활성 원본/60MP 결과
+
+노이즈 `[0.3,0.4,0.6]`·선명화 `[0.8,2,0.01]`·렌즈/구도 결합으로 실제 **13종**이 통과했고
+기존 Nikon HE 한 파일은 디코더 거부를 유지했다. 각 RAW의 직접/DB 재시작/XMP/별도 카탈로그
+재현 명세가 정확히 같음을 검사했다. 전 파일을 원본 해상도로 현상한 뒤 320px의 TIFF/PNG/JPEG를
+검증했다. DJI는 네 경로에서 세 파일의 바이트도 비교했다. 총 **48개 출력**이며 다른 12종은
+중복 현상을 피하도록 동일 명세를 먼저 확인하고 경로 하나에서 세 형식을 출력했다.
+원본 해시가 보존됐고 코퍼스 프로세스 경과는 **56:55.70**, 최대 RSS **1186.91MiB**였다.
+이 시간은 사용자 단일 사진 출력 시간이 아니라 디코딩/복사/해시/재현/반복 출력 전체 비용이다.
+
+합성 단색 60MP에서는 노이즈와 최대 선명화 반경 3을 켜고 렌즈/구도 유무·TIFF 원본/1600px
+네 출력을 검증했다. 실제 60MP 카메라의 질감 판정을 대신하지 않는다. 프로세스 경과
+**0:18.67**, 최대 RSS **1076.18MiB**였다.
+
+```text
+tiff60 lens=false render_seconds=2.377
+tiff60 lens=false edge=0 size=(6000, 10000) write_seconds=4.990 bytes=360080822
+tiff60 lens=false edge=1600 size=(960, 1600) write_seconds=1.336 bytes=9229622
+tiff60 lens=true render_seconds=5.781
+tiff60 lens=true edge=0 size=(4420, 7367) write_seconds=2.830 bytes=195432598
+tiff60 lens=true edge=1600 size=(960, 1600) write_seconds=0.922 bytes=9229622
+```
+
+최종 측정 실행 파일은 마지막 현상 수학·맞춤 예산·코퍼스 하네스로 빌드했다. 이후 변경한
+PED6 오류 문구와 주석·정밀 캡처 표시 fixture는 현상/출력 계산을 바꾸지 않아 같은 비용 큰
+검사를 다시 실행하지 않았다. Windows 품질·실제 창 지연과 장치/파일시스템 판정은 대기다.

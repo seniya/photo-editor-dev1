@@ -1,4 +1,4 @@
-//! 카탈로그 편집 명세. PED1/PED2와 WB·구도를 추가한 PED3를 엄격하게 읽는다.
+//! 카탈로그 편집 명세. PED1~6의 곡선·구도·렌즈·노이즈·선명화를 엄격하게 읽는다.
 use crate::{CatalogError, Result};
 use photo_core::edit::EditSpec;
 
