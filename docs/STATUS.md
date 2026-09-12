@@ -17,6 +17,9 @@
 
 ## 0. 한 문단 요약
 
+로드맵 [38](roadmaps/roadmap_38.md) 개발 착수. [39](roadmaps/roadmap_39.md) 출력 결과/재시도와
+[40](roadmaps/roadmap_40.md) 혼합 안정성까지 계획을 채택했다. 아직 구현 완료 판정은 아니다.
+
 [로드맵 37](roadmaps/roadmap_37.md)의 A~J 개발·Linux 검증을 완료했다.
 내용 확인 원본 캐시(2장/192MiB), 공개 센서384MiB 검사, 출력/교체/오류/수동 정리와
 CPU/GPU 자원 진단을 제공한다. 전체 기본586/LibRaw655개와 최종 관련 기본357개,
