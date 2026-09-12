@@ -112,7 +112,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
         });
         spec.set_sharpen(
             photo_core::sharpen::Sharpen::new(values)
-                .ok_or_else(|| CatalogError::InvalidData("잘못된 노이즈 감소 값".into()))?,
+                .ok_or_else(|| CatalogError::InvalidData("잘못된 선명화 값".into()))?,
         );
         if encode(&spec) != bytes {
             return Err(CatalogError::InvalidData("비정규 PED6".into()));

@@ -218,9 +218,18 @@ pub(crate) fn corpus_replay(
         .spec()
         .unwrap();
         let specs = [spec, photo.spec, xmp, restored];
+        // 모든 RAW의 네 저장 경로가 동일한 명세인지 먼저 검사한다. 선명화 원본 현상은
+        // 고비용이므로 반복 GPU/파일 대조는 DJI에 집중하고 나머지는 세 형식 출력을 검증한다.
+        assert!(specs.iter().all(|value| *value == spec));
+        let stages = if !sharpen.is_identity() && original.file_name().unwrap() != "DJI_FC6310.DNG"
+        {
+            1
+        } else {
+            4
+        };
         let mut expected = None;
         let mut encoded = std::collections::BTreeMap::new();
-        for (stage, spec) in specs.iter().enumerate() {
+        for (stage, spec) in specs.iter().take(stages).enumerate() {
             let pixels = renderer.export_linear(&frame, spec, &stop).unwrap();
             let path = dir.path().join(format!("{count}-{stage}.tif"));
             let size =
@@ -228,12 +237,12 @@ pub(crate) fn corpus_replay(
                     .unwrap();
             verify(&path, size, false);
             if !denoise.is_identity() || !sharpen.is_identity() {
+                let image = renderer.export(&frame, spec, 320, &stop).unwrap();
                 for format in [export::Format::Png, export::Format::Jpeg] {
-                    let image = renderer.export(&frame, spec, 320, &stop).unwrap();
                     let output = dir.path().join(format!("{count}-{stage}-{format:?}.out"));
                     export::write(
                         &output,
-                        image,
+                        image.clone(),
                         &export::Options {
                             format,
                             long_edge: 0,

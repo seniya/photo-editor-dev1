@@ -656,6 +656,7 @@ fn capture_workspaces() {
                 edit.changes_only = true;
                 if workspace == "sharpen-precision" {
                     edit.group = crate::precision::Group::Sharpen;
+                    edit.changes_only = false;
                 }
                 if workspace == "denoise-precision" {
                     edit.group = crate::precision::Group::Denoise;
