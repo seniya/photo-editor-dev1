@@ -45,9 +45,9 @@ pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// 크므로 그쪽이 아니라 이쪽이 하한을 정한다.
 ///
 /// CFA 여유 4에 노이즈 필터의 원본 반경 1을 더한다. 강도 전환에도 기존 타깃을
-/// 재사용할 수 있도록 기본 경로도 같은 halo 5를 확보한다.
+/// 재사용할 수 있도록 기본 경로도 선명화 최대 반경 3을 포함한 halo 8를 확보한다.
 // 노이즈 필터의 원본 반경 1 + 기존 CFA 여유 4.
-const HALO: u32 = 5;
+const HALO: u32 = 8;
 
 /// 사용자가 조정하는 현상 파라미터.
 ///
@@ -59,6 +59,8 @@ pub struct DevelopParams {
     pub lens: photo_core::lens::Lens,
     /// 원본 공간의 밝기/색 노이즈 감소.
     pub denoise: photo_core::denoise::Denoise,
+    /// 노이즈 감소 다음의 선명화.
+    pub sharpen: photo_core::sharpen::Sharpen,
     /// 유효 촬영 WB 뒤에 한 번 적용할 사용자 채널 승수.
     pub wb_adjust: [f32; 4],
     /// 선택적 카메라 프리뷰 근사 곡선. 사용자 노출·톤 앞에 적용한다.
@@ -129,6 +131,7 @@ impl Default for DevelopParams {
         Self {
             lens: Default::default(),
             denoise: Default::default(),
+            sharpen: Default::default(),
             camera_look: None,
             wb_adjust: [1.0; 4],
             exposure_ev: 0.0,
@@ -150,6 +153,7 @@ impl DevelopParams {
         Self {
             lens: spec.lens(),
             denoise: spec.denoise(),
+            sharpen: spec.sharpen(),
             wb_adjust: spec.wb_gains(),
             camera_look: spec.camera_look(),
             exposure_ev: spec.exposure_ev(),
@@ -269,6 +273,7 @@ impl Tile {
 struct ShaderParams {
     active_area: [u32; 4],
     denoise: [f32; 4],
+    sharpen: [f32; 4],
     lens_geometry: [f32; 4],
     lens_vignette: [f32; 4],
     sensor_size: [u32; 2],
@@ -643,6 +648,10 @@ fn build_shader_params(
             meta.active_area.width,
             meta.active_area.height,
         ],
+        sharpen: {
+            let [a, r, t] = params.sharpen.values();
+            [a, r, t, 0.0]
+        },
         denoise: {
             let [l, c, d] = params.denoise.values();
             [l, c, d, 0.0]

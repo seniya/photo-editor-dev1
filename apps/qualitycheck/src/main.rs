@@ -259,6 +259,7 @@ fn run() -> Result<(), String> {
     let params = DevelopParams {
         lens: Default::default(),
         denoise: Default::default(),
+        sharpen: Default::default(),
         wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,

@@ -19,7 +19,7 @@ fn denoise_values_storage_and_copy() {
     let mut spec = EditSpec::neutral();
     spec.set_denoise(Denoise::new([0.12345679, 0.75, 0.3]).unwrap());
     let values: Vec<_> = Field::all().map(|f| f.value(&spec).unwrap()).collect();
-    assert_eq!(values.len(), 41);
+    assert_eq!(values.len(), 44);
     assert_eq!(
         preset::from_values(&EditSpec::neutral(), &values).unwrap(),
         spec

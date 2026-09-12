@@ -198,6 +198,7 @@ fn blit_matches_pipeline_output() {
     let params = DevelopParams {
         lens: Default::default(),
         denoise: Default::default(),
+        sharpen: Default::default(),
         wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,
@@ -310,6 +311,7 @@ fn blit_works_for_rgba_target() {
     let params = DevelopParams {
         lens: Default::default(),
         denoise: Default::default(),
+        sharpen: Default::default(),
         wb_adjust: [1.0; 4],
         camera_look: None,
         exposure_ev: 0.0,

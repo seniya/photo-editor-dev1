@@ -4,6 +4,18 @@ use photo_core::edit::EditSpec;
 
 /// 확장 보정이 없으면 PED1/PED2를 유지하고 WB·구도가 있으면 PED3로 감싼다.
 pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
+    if spec.sharpen() != photo_core::sharpen::Sharpen::default() {
+        let mut base = *spec;
+        base.set_sharpen(Default::default());
+        let legacy = encode(&base);
+        let mut bytes = b"PED6".to_vec();
+        bytes.extend_from_slice(&(legacy.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&legacy);
+        for value in spec.sharpen().values() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        return bytes;
+    }
     if spec.denoise() != photo_core::denoise::Denoise::default() {
         let mut base = *spec;
         base.set_denoise(Default::default());
@@ -65,6 +77,48 @@ pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
 
 /// 길이·버전·유한 값·허용 범위를 확인하고 잘못된 DB 값을 조용히 클램프하지 않는다.
 pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
+    if bytes.starts_with(b"PED6") {
+        if ![
+            122, 156, 320, 354, 152, 186, 350, 384, 140, 174, 338, 372, 170, 204, 368, 402,
+        ]
+        .contains(&bytes.len())
+        {
+            return Err(CatalogError::InvalidData("잘린 PED6".into()));
+        }
+        let size = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        if ![
+            104, 138, 302, 336, 134, 168, 332, 366, 122, 156, 320, 354, 152, 186, 350, 384,
+        ]
+        .contains(&size)
+            || size + 18 != bytes.len()
+            || ![
+                b"PED1".as_slice(),
+                b"PED2".as_slice(),
+                b"PED3".as_slice(),
+                b"PED4".as_slice(),
+                b"PED5".as_slice(),
+            ]
+            .contains(&&bytes[6..10])
+        {
+            return Err(CatalogError::InvalidData("잘못된 PED6 기반 형식".into()));
+        }
+        let mut spec = decode(&bytes[6..6 + size])?;
+        let values = std::array::from_fn(|i| {
+            f32::from_le_bytes(
+                bytes[6 + size + i * 4..10 + size + i * 4]
+                    .try_into()
+                    .unwrap(),
+            )
+        });
+        spec.set_sharpen(
+            photo_core::sharpen::Sharpen::new(values)
+                .ok_or_else(|| CatalogError::InvalidData("잘못된 노이즈 감소 값".into()))?,
+        );
+        if encode(&spec) != bytes {
+            return Err(CatalogError::InvalidData("비정규 PED6".into()));
+        }
+        return Ok(spec);
+    }
     if bytes.starts_with(b"PED5") {
         if ![122, 156, 320, 354, 152, 186, 350, 384].contains(&bytes.len()) {
             return Err(CatalogError::InvalidData("잘린 PED5".into()));
@@ -197,6 +251,40 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// PED6에서 모든 하위 payload와 강도 0 설정도 보존하며 절단/중첩을 거부한다.
+    #[test]
+    fn sharpen_payload_roundtrip_and_corruption() {
+        for denoise in [
+            Default::default(),
+            photo_core::denoise::Denoise::new([0.3, 0.7, 0.4]).unwrap(),
+        ] {
+            for radius in [1.0, 2.0, 3.0] {
+                let mut spec = EditSpec::neutral();
+                spec.set_denoise(denoise);
+                let legacy = encode(&spec);
+                assert_eq!(decode(&legacy).unwrap().sharpen(), Default::default());
+                spec.set_sharpen(
+                    photo_core::sharpen::Sharpen::new([1.2345679, radius, 0.01]).unwrap(),
+                );
+                let bytes = encode(&spec);
+                assert_eq!(&bytes[..4], b"PED6");
+                assert_eq!(decode(&bytes).unwrap(), spec);
+                for n in 0..bytes.len() {
+                    assert!(decode(&bytes[..n]).is_err());
+                }
+                let mut bad = bytes.clone();
+                bad[6..10].copy_from_slice(b"PED6");
+                assert!(decode(&bad).is_err());
+                let n = bad.len();
+                bad = bytes;
+                bad[n - 4..].copy_from_slice(&f32::NAN.to_le_bytes());
+                assert!(decode(&bad).is_err());
+                spec.set_sharpen(Default::default());
+                assert_eq!(encode(&spec), legacy);
+            }
+        }
+    }
+
     /// PED1~3 기반별 렌즈 정확 왕복, 모든 절단/비정규 중첩/비유한/범위 오류를 거부한다.
     #[test]
     fn denoise_payload_preserves_legacy_and_rejects_corruption() {

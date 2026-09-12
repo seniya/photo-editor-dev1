@@ -49,6 +49,7 @@ pub mod geometry;
 
 pub mod denoise;
 pub mod lens;
+pub mod sharpen;
 
 pub mod copy_edits;
 

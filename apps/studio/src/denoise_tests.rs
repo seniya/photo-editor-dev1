@@ -125,13 +125,13 @@ fn denoise_precision_replay_legacy_history_and_presets() {
 #[test]
 #[ignore = "release 실제 RAW 노이즈 감소 코퍼스"]
 fn denoise_corpus_replay() {
-    crate::tiff_tests::corpus_replay(Denoise::new([0.65, 0.8, 0.4]).unwrap());
+    crate::tiff_tests::corpus_replay(Denoise::new([0.65, 0.8, 0.4]).unwrap(), Default::default());
 }
 /// 60MP 원본과 1600 출력의 노이즈/렌즈 결합 자원을 측정한다.
 #[test]
 #[ignore = "release 60MP 노이즈 감소 자원 측정"]
 fn denoise_60mp_probe() {
-    crate::tiff_tests::large_probe(Denoise::new([0.65, 0.8, 0.4]).unwrap());
+    crate::tiff_tests::large_probe(Denoise::new([0.65, 0.8, 0.4]).unwrap(), Default::default());
 }
 
 /// 실제 DJI의 노이즈 맞춤 프리뷰는 낮춘 해상도에서 반복 타깃을 재사용하며 p95 16ms를 검증한다.
@@ -181,6 +181,7 @@ fn denoise_only_batch_source_is_valid() {
         crop: false,
         lens: false,
         denoise: false,
+        sharpen: false,
     };
     assert!(!empty.any());
     for groups in [

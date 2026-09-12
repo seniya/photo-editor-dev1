@@ -42,6 +42,7 @@ impl App {
             ],
             copy_lens: self.copy_groups.lens,
             copy_denoise: self.copy_groups.denoise,
+            copy_sharpen: self.copy_groups.sharpen,
             ..Default::default()
         }
     }
@@ -75,6 +76,7 @@ impl App {
         ] = state.copy_groups;
         self.copy_groups.lens = state.copy_lens;
         self.copy_groups.denoise = state.copy_denoise;
+        self.copy_groups.sharpen = state.copy_sharpen;
         self.grid.restore_filter(state.filter.clone());
         self.grid.offset = state.offset;
         self.grid.selected = state

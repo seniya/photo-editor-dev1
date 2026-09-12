@@ -21,6 +21,7 @@ pub struct OpenPhoto {
     /// 센서 영역을 준비할 때 사용한 렌즈. 기하/활성 상태가 바뀌면 재업로드한다.
     prepared_lens: photo_core::lens::Lens,
     prepared_denoise_active: bool,
+    prepared_sharpen: photo_core::sharpen::Sharpen,
     /// GPU 타깃과 구도 표시가 같은 성공 명세를 사용하도록 기억한다. 실패하면 표시하지 않는다.
     pub rendered_spec: Option<EditSpec>,
     /// 현재 표시 명세에 대응하는 512px 이하 표본 히스토그램.
@@ -93,6 +94,7 @@ impl OpenPhoto {
         Ok(Self {
             prepared_lens: Default::default(),
             prepared_denoise_active: false,
+            prepared_sharpen: Default::default(),
             rendered_spec: None,
             histogram: None,
             path,
@@ -119,7 +121,8 @@ impl OpenPhoto {
     ) -> Result<(), String> {
         self.rendered_spec = None;
         let start = std::time::Instant::now();
-        if self.prepared_denoise_active == spec.denoise().is_identity()
+        if self.prepared_sharpen.values()[..2] != spec.sharpen().values()[..2]
+            || self.prepared_denoise_active == spec.denoise().is_identity()
             || self.prepared_lens.is_identity() != spec.lens().is_identity()
             || self.prepared_lens.values()[..3] != spec.lens().values()[..3]
         {
@@ -146,6 +149,7 @@ impl OpenPhoto {
             self.targets = targets;
             self.plan = plan;
             self.prepared_lens = spec.lens();
+            self.prepared_sharpen = spec.sharpen();
             self.prepared_denoise_active = !spec.denoise().is_identity();
         }
         pipeline
@@ -202,6 +206,11 @@ fn lens_display_scale(frame: &RawFrame, target_width: u32, spec: &EditSpec) -> u
         target_width,
         RenderCost::of(&frame.metadata),
         PREVIEW_BUDGET_MS
+            / if spec.sharpen().is_identity() {
+                1.0
+            } else {
+                (2.0 * spec.sharpen().values()[1] + 1.0).powi(2) + 1.0
+            }
             / if spec.lens().is_identity() { 1.0 } else { 24.0 }
             / if spec.denoise().is_identity() {
                 1.0

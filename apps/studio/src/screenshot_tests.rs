@@ -147,6 +147,9 @@ fn capture_workspaces() {
     if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name.starts_with("lens")) {
         spec.set_lens(photo_core::lens::Lens::new([0.2, 0.4, 0.6, 1.0, 1.0, 0.5]).unwrap());
     }
+    if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name.starts_with("sharpen")) {
+        spec.set_sharpen(photo_core::sharpen::Sharpen::new([0.8, 2.0, 0.01]).unwrap());
+    }
     if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name.starts_with("denoise")) {
         spec.set_denoise(photo_core::denoise::Denoise::new([0.65, 0.8, 0.4]).unwrap());
     }
@@ -192,6 +195,8 @@ fn capture_workspaces() {
             "lens",
             "lens-precision",
             "denoise",
+            "sharpen",
+            "sharpen-precision",
             "denoise-precision",
             "export",
             "export-tiff",
@@ -299,6 +304,7 @@ fn capture_workspaces() {
                         groups: [true, true, true, false],
                         lens: false,
                         denoise: false,
+                        sharpen: false,
                     },
                     items: vec![
                         crate::batch_history::Item {
@@ -640,6 +646,7 @@ fn capture_workspaces() {
                 || workspace.starts_with("replay")
                 || workspace == "lens-precision"
                 || workspace == "denoise-precision"
+                || workspace == "sharpen-precision"
             {
                 preset_state.precision(photos[0].id.clone(), spec);
                 let edit = preset_state.precision.as_mut().unwrap();
@@ -647,6 +654,9 @@ fn capture_workspaces() {
                     .map(|f| f.value(&candidate).unwrap().to_string())
                     .collect();
                 edit.changes_only = true;
+                if workspace == "sharpen-precision" {
+                    edit.group = crate::precision::Group::Sharpen;
+                }
                 if workspace == "denoise-precision" {
                     edit.group = crate::precision::Group::Denoise;
                     edit.changes_only = false;
@@ -782,7 +792,9 @@ fn capture_workspaces() {
             let lens_scroll = std::env::var("PHOTO_UI_CAPTURE_SCROLL")
                 .ok()
                 .and_then(|value| value.parse::<f32>().ok())
-                .unwrap_or(if workspace == "denoise" {
+                .unwrap_or(if workspace == "sharpen" {
+                    720.0
+                } else if workspace == "denoise" {
                     550.0
                 } else if workspace == "lens" {
                     650.0
@@ -794,7 +806,9 @@ fn capture_workspaces() {
                     egui::RawInput {
                         time: Some(pass as f64 * 0.25),
                         events: if pass == 2
-                            && (workspace.starts_with("lens") || workspace.starts_with("denoise"))
+                            && (workspace.starts_with("lens")
+                                || workspace.starts_with("denoise")
+                                || workspace.starts_with("sharpen"))
                             && lens_scroll > 0.0
                         {
                             vec![

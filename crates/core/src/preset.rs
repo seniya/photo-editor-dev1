@@ -38,6 +38,8 @@ pub enum Field {
     Lens(usize),
     /// 밝기/색 노이즈 강도·세부 보존.
     Denoise(usize),
+    /// 선명화 강도/정수 반경/문턱값.
+    Sharpen(usize),
 }
 
 impl Field {
@@ -63,6 +65,7 @@ impl Field {
         .chain((0..6).flat_map(|band| (0..3).map(move |channel| Self::Hsl(band, channel))))
         .chain((0..6).map(Self::Lens))
         .chain((0..3).map(Self::Denoise))
+        .chain((0..3).map(Self::Sharpen))
     }
 
     /// 공개 정밀 도구의 표시 이름과 단위다.
@@ -88,6 +91,10 @@ impl Field {
                 ["색상 회전", "채도", "휘도"][c]
             ),
             Self::Hsl(_, _) => "지원하지 않는 HSL 필드".into(),
+            Self::Sharpen(i) => ["선명화 강도", "선명화 반경 px", "선명화 문턱값"]
+                .get(i)
+                .unwrap_or(&"지원하지 않는 선명화 필드")
+                .to_string(),
             Self::Denoise(i) => ["밝기 노이즈 감소", "색 노이즈 감소", "세부 보존"]
                 .get(i)
                 .unwrap_or(&"지원하지 않는 노이즈 필드")
@@ -126,14 +133,15 @@ impl Field {
             Self::Hsl(b, c) => *spec.hsl().get(b)?.get(c)?,
             Self::Lens(i) => *spec.lens().values().get(i)?,
             Self::Denoise(i) => *spec.denoise().values().get(i)?,
+            Self::Sharpen(i) => *spec.sharpen().values().get(i)?,
         })
     }
 }
 
 /// 모든 정밀 입력을 검증한 후 반환한다. 클램프/부분 적용으로 사용자의 값을 바꾸지 않는다.
 pub fn from_values(base: &EditSpec, values: &[f32]) -> Result<EditSpec, &'static str> {
-    if ![32, 38, 41].contains(&values.len()) || values.iter().any(|v| !v.is_finite()) {
-        return Err("32/38개 또는 노이즈 포함 41개 유한 숫자가 필요합니다.");
+    if ![32, 38, 41, 44].contains(&values.len()) || values.iter().any(|v| !v.is_finite()) {
+        return Err("32/38/41개 또는 선명화 포함 44개 유한 숫자가 필요합니다.");
     }
     let mut result = *base;
     result.set_exposure_ev(values[0]);
@@ -156,9 +164,15 @@ pub fn from_values(base: &EditSpec, values: &[f32]) -> Result<EditSpec, &'static
                 .ok_or("렌즈 범위를 확인하세요.")?,
         );
     }
-    result.set_denoise(if values.len() == 41 {
+    result.set_denoise(if values.len() >= 41 {
         crate::denoise::Denoise::new(values[38..41].try_into().unwrap())
             .ok_or("노이즈 감소 범위를 확인하세요.")?
+    } else {
+        Default::default()
+    });
+    result.set_sharpen(if values.len() == 44 {
+        crate::sharpen::Sharpen::new(values[41..44].try_into().unwrap())
+            .ok_or("선명화 범위를 확인하세요.")?
     } else {
         Default::default()
     });

@@ -16,6 +16,8 @@ pub struct CopyGroups {
     pub lens: bool,
     /// 수동 노이즈 감소. 기본 제외.
     pub denoise: bool,
+    /// 선명화의 명시적 포함.
+    pub sharpen: bool,
 }
 
 impl Default for CopyGroups {
@@ -28,6 +30,7 @@ impl Default for CopyGroups {
             crop: false,
             lens: false,
             denoise: false,
+            sharpen: false,
         }
     }
 }
@@ -35,12 +38,15 @@ impl Default for CopyGroups {
 impl CopyGroups {
     /// 확장 그룹까지 포함해 명시한 보정이 하나라도 있는지 공통 판정한다.
     pub fn any(self) -> bool {
-        self.wb || self.tone || self.hsl || self.crop || self.lens || self.denoise
+        self.wb || self.tone || self.hsl || self.crop || self.lens || self.denoise || self.sharpen
     }
 
     /// 선택한 그룹만 대상 명세에 적용하고 그 밖의 값은 보존한다.
     pub fn apply(self, source: &EditSpec, target: &EditSpec) -> EditSpec {
         let mut result = *target;
+        if self.sharpen {
+            result.set_sharpen(source.sharpen());
+        }
         if self.denoise {
             result.set_denoise(source.denoise());
         }

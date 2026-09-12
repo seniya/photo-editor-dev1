@@ -103,6 +103,7 @@ fn groups_label(groups: CopyGroups) -> String {
         (groups.crop, "자르기·수평"),
         (groups.lens, "수동 렌즈"),
         (groups.denoise, "노이즈 감소"),
+        (groups.sharpen, "선명화"),
     ]
     .into_iter()
     .filter_map(|(selected, label)| selected.then_some(label))
@@ -839,6 +840,7 @@ mod tests {
             crop: true,
             lens: true,
             denoise: true,
+            sharpen: true,
         };
 
         app.handle(Action::PasteBatch);

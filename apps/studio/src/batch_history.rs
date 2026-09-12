@@ -41,6 +41,8 @@ pub enum Source {
         lens: bool,
         #[serde(default)]
         denoise: bool,
+        #[serde(default)]
+        sharpen: bool,
     },
     Undo,
 }
@@ -71,6 +73,7 @@ impl Source {
                 groups: [groups.wb, groups.tone, groups.hsl, groups.crop],
                 lens: groups.lens,
                 denoise: groups.denoise,
+                sharpen: groups.sharpen,
             },
             None => Self::Undo,
         }
@@ -86,12 +89,16 @@ impl Source {
                 groups,
                 lens,
                 denoise,
+                sharpen,
             } => {
                 let mut names: Vec<_> = groups
                     .iter()
                     .zip(["WB", "노출·톤", "HSL", "자르기·수평"])
                     .filter_map(|(enabled, name)| enabled.then_some(name))
                     .collect();
+                if *sharpen {
+                    names.push("선명화");
+                }
                 if *denoise {
                     names.push("노이즈 감소");
                 }
@@ -148,9 +155,11 @@ impl Source {
                 groups,
                 lens,
                 denoise,
+                sharpen,
             } if clipboard.is_some()
                 && copy_groups.lens == *lens
                 && copy_groups.denoise == *denoise
+                && copy_groups.sharpen == *sharpen
                 && clipboard_name == name
                 && [
                     copy_groups.wb,
@@ -203,8 +212,9 @@ impl Source {
                 groups,
                 lens,
                 denoise,
+                sharpen,
             } => {
-                if !*denoise && !*lens && !groups.iter().any(|value| *value) {
+                if !*sharpen && !*denoise && !*lens && !groups.iter().any(|value| *value) {
                     return Err("복사 출처 그룹이 비어 있습니다.".into());
                 }
                 (name, None)

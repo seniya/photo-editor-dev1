@@ -52,6 +52,7 @@ pub fn bar(
                     ui.checkbox(&mut groups.crop, "자르기·수평");
                     ui.checkbox(&mut groups.lens, "수동 렌즈");
                     ui.checkbox(&mut groups.denoise, "노이즈 감소");
+                    ui.checkbox(&mut groups.sharpen, "선명화");
                 });
                 if ui
                     .add_enabled(

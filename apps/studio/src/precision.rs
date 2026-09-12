@@ -20,9 +20,10 @@ pub enum Group {
     Curve,
     Lens,
     Denoise,
+    Sharpen,
 }
 impl Group {
-    /// 보기 그룹은 41개 값의 일부를 숨길 뿐 전체 원자 반영의 범위를 바꾸지 않는다.
+    /// 보기 그룹은 44개 값의 일부를 숨길 뿐 전체 원자 반영의 범위를 바꾸지 않는다.
     pub fn contains(self, index: usize) -> bool {
         match self {
             Self::All => true,
@@ -32,6 +33,7 @@ impl Group {
             Self::Crop => (9..14).contains(&index),
             Self::Hsl => (14..32).contains(&index),
             Self::Lens => (32..38).contains(&index),
+            Self::Sharpen => (41..44).contains(&index),
             Self::Denoise => (38..41).contains(&index),
         }
     }
@@ -125,7 +127,7 @@ impl Precision {
         let spec = self.result()?;
         serde_json::to_string_pretty(&Packet {
             format: "studio-precision".into(),
-            version: 4,
+            version: 5,
             engine: diagnostics::version(),
             photo_id: self.id.as_str().into(),
             camera_curve: spec.camera_look().map(|c| c.samples().to_vec()),
@@ -142,10 +144,12 @@ impl Precision {
         let mut packet: Packet = serde_json::from_str(&self.paste)
             .map_err(|_| "‘입력값 복사’로 만든 숫자 묶음을 붙여넣으세요.".to_string())?;
         if packet.format != "studio-precision"
-            || ![1, 2, 3, 4].contains(&packet.version)
+            || ![1, 2, 3, 4, 5].contains(&packet.version)
             || packet.engine != diagnostics::version()
             || packet.values.len()
-                != if packet.version == 4 {
+                != if packet.version == 5 {
+                    44
+                } else if packet.version == 4 {
                     41
                 } else if packet.version == 3 {
                     38
@@ -184,6 +188,9 @@ impl Precision {
         }
         if packet.version < 4 {
             packet.values.extend(photo_core::denoise::NEUTRAL);
+        }
+        if packet.version < 5 {
+            packet.values.extend(photo_core::sharpen::NEUTRAL);
         }
         preset::from_values(&self.base, &packet.values)?;
         self.curve = crate::curve_editor::CurveEditor::new(curve);
@@ -262,10 +269,10 @@ impl Precision {
                         if let Some(note) = &self.replay_note {ui.collapsing("원본 확인 완료 · 출력 조건 확인", |ui| {ui.label(note);});}
                         ui.label("보기와 관계없이 모든 입력값을 함께 반영합니다.");
                         ui.horizontal_wrapped(|ui| {
-                            for (group,label) in [(Group::All,"전체"),(Group::Tone,"노출·톤"),(Group::Wb,"WB"),(Group::Hsl,"HSL"),(Group::Crop,"구도"),(Group::Lens,"렌즈"),(Group::Denoise,"노이즈"),(Group::Curve,"카메라 곡선")] {ui.selectable_value(&mut self.group,group,label);}
+                            for (group,label) in [(Group::All,"전체"),(Group::Tone,"노출·톤"),(Group::Wb,"WB"),(Group::Hsl,"HSL"),(Group::Crop,"구도"),(Group::Lens,"렌즈"),(Group::Denoise,"노이즈"),(Group::Sharpen,"선명화"),(Group::Curve,"카메라 곡선")] {ui.selectable_value(&mut self.group,group,label);}
                         });
                         ui.checkbox(&mut self.changes_only,"변경 값만");
-                        let count=(0..41).filter(|i|self.changed(*i)).count();ui.label(format!("변경 {count}개 · 기준 → 입력값"));
+                        let count=(0..44).filter(|i|self.changed(*i)).count();ui.label(format!("변경 {count}개 · 기준 → 입력값"));
                         let curve_changed = self.curve.result().map(|c|c != self.base.camera_look()).unwrap_or(true);
                         if curve_changed { ui.colored_label(theme::ACCENT,"카메라 곡선 변경 포함 · ‘카메라 곡선’에서 점과 해제를 확인하세요."); }
                         ui.separator();
@@ -284,7 +291,7 @@ impl Precision {
                             }
                         });
                         }
-                        if self.group != Group::Curve && !(0..41).any(|i|self.group.contains(i) && (!self.changes_only || self.changed(i))) {ui.weak("이 보기에는 표시할 값이 없습니다. 그룹이나 ‘변경 값만’을 확인하세요.");}
+                        if self.group != Group::Curve && !(0..44).any(|i|self.group.contains(i) && (!self.changes_only || self.changed(i))) {ui.weak("이 보기에는 표시할 값이 없습니다. 그룹이나 ‘변경 값만’을 확인하세요.");}
                         if self.group == Group::All || self.group == Group::Curve {
                             self.curve.ui(ui, self.base.camera_look(), self.changes_only);
                         }
@@ -402,11 +409,11 @@ mod tests {
         assert!(target.changed(0));
     }
 
-    /// 그룹 합집합은 41개이며 숨겨진 잘못된 값도 반영/복사에서 거부한다.
+    /// 그룹 합집합은 44개이며 숨겨진 잘못된 값도 반영/복사에서 거부한다.
     #[test]
     fn groups_and_difference_filter_never_drop_hidden_values() {
         let (_dir, mut target) = fixture();
-        for i in 0..41 {
+        for i in 0..44 {
             assert_eq!(
                 [
                     Group::Tone,
@@ -414,6 +421,7 @@ mod tests {
                     Group::Hsl,
                     Group::Crop,
                     Group::Lens,
+                    Group::Sharpen,
                     Group::Denoise
                 ]
                 .iter()

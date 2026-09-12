@@ -85,6 +85,8 @@ pub struct EditSpec {
     lens: crate::lens::Lens,
     /// 원본 공간의 수동 노이즈 감소.
     denoise: crate::denoise::Denoise,
+    /// 노이즈 감소 뒤의 수동 선명화.
+    sharpen: crate::sharpen::Sharpen,
     /// 선택한 카메라 참조 곡선. 없음은 기존 중립 현상이다.
     camera_look: Option<crate::camera_look::CameraLook>,
     /// 따뜻함·색조·정규화 자르기 사각형·수평 각도.
@@ -133,6 +135,7 @@ impl EditSpec {
         Self {
             lens: crate::lens::Lens::default(),
             denoise: Default::default(),
+            sharpen: Default::default(),
             camera_look: None,
             adjustments: [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
             exposure_ev: 0.0,
@@ -144,6 +147,15 @@ impl EditSpec {
             white_point: 1.0,
             highlight_headroom: HEADROOM_NEUTRAL,
         }
+    }
+
+    /// 검증된 선명화 값을 반환한다.
+    pub fn sharpen(&self) -> crate::sharpen::Sharpen {
+        self.sharpen
+    }
+    /// 검증된 선명화 그룹을 원자 교체한다.
+    pub fn set_sharpen(&mut self, value: crate::sharpen::Sharpen) {
+        self.sharpen = value;
     }
 
     /// 검증된 노이즈 감소 값을 반환한다.

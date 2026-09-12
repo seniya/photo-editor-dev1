@@ -28,6 +28,7 @@ const SAMPLE_RADIUS: i32 = 2;
 struct Params {
     active_area: vec4<u32>,
     denoise: vec4<f32>,
+    sharpen: vec4<f32>,
     lens_geometry: vec4<f32>,
     lens_vignette: vec4<f32>,
     // 센서 전체 크기 (마진 포함). 표본 범위 판정의 기준이다.
@@ -1328,6 +1329,26 @@ fn denoise_sample(row: u32, col: u32) -> vec3<f32> {
     return center + vec3<f32>(params.denoise.x*(ay-y)) + params.denoise.y*((average-vec3<f32>(ay))-(center-vec3<f32>(y)));
 }
 
+/// 노이즈 감소 후 휘도의 tent unsharp. 차이 문턱과 ±0.1 상한으로 증폭을 제한한다.
+fn sharpen_sample(row: u32, col: u32) -> vec3<f32> {
+    let center = denoise_sample(row,col);
+    if params.sharpen.x == 0.0 { return center; }
+    let r = i32(params.sharpen.y);
+    var total = 0.0;
+    var weights = 0.0;
+    for (var dy = -r; dy <= r; dy++) {
+        for (var dx = -r; dx <= r; dx++) {
+            let pos = clamp(vec2<i32>(i32(col)+dx, i32(row)+dy), vec2<i32>(params.active_area.xy), vec2<i32>(params.active_area.xy+params.active_area.zw-vec2<u32>(1u)));
+            let w = f32((r+1-abs(dx))*(r+1-abs(dy)));
+            total += dot(denoise_sample(u32(pos.y),u32(pos.x)),LUMA_709)*w;
+            weights += w;
+        }
+    }
+    let detail = dot(center,LUMA_709)-total/weights;
+    let delta = clamp(params.sharpen.x*sign(detail)*max(abs(detail)-params.sharpen.z,0.0),-0.1,0.1);
+    return center+vec3<f32>(delta);
+}
+
 /// 전체 활성 영역과 센서 방향 중심으로 픽셀 등방성 반경을 계산한다.
 fn lens_radius_squared(uv: vec2<f32>) -> f32 {
     let dims = vec2<f32>(params.active_area.zw);
@@ -1352,7 +1373,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var srgb_linear: vec3<f32>;
     if params.lens_geometry.w == 0.0 {
-        srgb_linear = denoise_sample(sensor_row, sensor_col);
+        srgb_linear = sharpen_sample(sensor_row, sensor_col);
     } else {
         let dims = vec2<f32>(params.active_area.zw);
         let output_size = max(params.active_area.zw / params.scale, vec2<u32>(1u));
@@ -1372,10 +1393,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let high = min(low + vec2<u32>(1u), params.active_area.zw - vec2<u32>(1u));
         let f = fract(pixel);
         let origin = params.active_area.xy;
-        let a = denoise_sample(origin.y + low.y, origin.x + low.x);
-        let b = denoise_sample(origin.y + low.y, origin.x + high.x);
-        let c = denoise_sample(origin.y + high.y, origin.x + low.x);
-        let d = denoise_sample(origin.y + high.y, origin.x + high.x);
+        let a = sharpen_sample(origin.y + low.y, origin.x + low.x);
+        let b = sharpen_sample(origin.y + low.y, origin.x + high.x);
+        let c = sharpen_sample(origin.y + high.y, origin.x + low.x);
+        let d = sharpen_sample(origin.y + high.y, origin.x + high.x);
         srgb_linear = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
     }
 

@@ -127,6 +127,18 @@ pub fn to_xmp(spec: &EditSpec) -> String {
             "   <{NS_PREFIX}:DenoiseV1>{values}</{NS_PREFIX}:DenoiseV1>\n"
         ));
     }
+    if spec.sharpen() != crate::sharpen::Sharpen::default() {
+        let values = spec
+            .sharpen()
+            .values()
+            .iter()
+            .map(f32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        hsl.push_str(&format!(
+            "   <{NS_PREFIX}:SharpenV1>{values}</{NS_PREFIX}:SharpenV1>\n"
+        ));
+    }
     if spec.lens() != crate::lens::Lens::default() {
         let values = spec
             .lens()
@@ -340,6 +352,23 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
                 value: raw,
             })?;
         spec.set_denoise(denoise);
+        found = true;
+    }
+    let tag = format!("{NS_PREFIX}:SharpenV1");
+    if let Some(raw) = find_property(text, &tag) {
+        let values = raw
+            .split_whitespace()
+            .map(|v| parse_number(&tag, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let sharpen = values
+            .try_into()
+            .ok()
+            .and_then(crate::sharpen::Sharpen::new)
+            .ok_or(XmpError::InvalidValue {
+                property: tag,
+                value: raw,
+            })?;
+        spec.set_sharpen(sharpen);
         found = true;
     }
     let tag = format!("{NS_PREFIX}:LensV1");

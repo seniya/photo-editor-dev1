@@ -63,11 +63,14 @@ fn verify(path: &Path, size: (u32, u32), neutral: bool) {
 #[test]
 #[ignore = "release 60MP TIFF 자원 측정"]
 fn tiff_60mp_probe() {
-    large_probe(Default::default());
+    large_probe(Default::default(), Default::default());
 }
 
 /// 동일 60MP 하네스로 노이즈와 렌즈 결합의 전체 출력 비용을 측정한다.
-pub(crate) fn large_probe(denoise: photo_core::denoise::Denoise) {
+pub(crate) fn large_probe(
+    denoise: photo_core::denoise::Denoise,
+    sharpen: photo_core::sharpen::Sharpen,
+) {
     let frame = synthetic(10000, 6000);
     let cancel = AtomicBool::new(false);
     let dir = tempfile::tempdir().unwrap();
@@ -75,6 +78,7 @@ pub(crate) fn large_probe(denoise: photo_core::denoise::Denoise) {
     for lens in [false, true] {
         let mut spec = EditSpec::neutral();
         spec.set_denoise(denoise);
+        spec.set_sharpen(sharpen);
         if lens {
             spec.set_lens(photo_core::lens::Lens::new([0.3, 0.3, 0.7, 1., 1., 0.5]).unwrap());
             spec.set_adjustments([0., 0., 0.1, 0.1, 0.9, 0.9, 3.]);
@@ -112,12 +116,15 @@ pub(crate) fn large_probe(denoise: photo_core::denoise::Denoise) {
 #[test]
 #[ignore = "release 실제 RAW TIFF 재현 코퍼스"]
 fn tiff_corpus_replay() {
-    corpus_replay(Default::default());
+    corpus_replay(Default::default(), Default::default());
 }
 
 /// 원본 해시·DB/XMP/별도 카탈로그 재현과 세 출력 형식의 바이트를 대조한다.
 #[cfg(feature = "libraw")]
-pub(crate) fn corpus_replay(denoise: photo_core::denoise::Denoise) {
+pub(crate) fn corpus_replay(
+    denoise: photo_core::denoise::Denoise,
+    sharpen: photo_core::sharpen::Sharpen,
+) {
     use sha2::{Digest, Sha256};
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw");
     let dir = tempfile::tempdir().unwrap();
@@ -155,6 +162,7 @@ pub(crate) fn corpus_replay(denoise: photo_core::denoise::Denoise) {
         let photo = catalog.register(&raw, &Default::default()).unwrap();
         let mut spec = EditSpec::neutral();
         spec.set_denoise(denoise);
+        spec.set_sharpen(sharpen);
         spec.set_exposure_ev(-0.3);
         spec.set_hsl_band(1, 0.02, 0.1, -0.05);
         spec.set_lens(photo_core::lens::Lens::new([-0.15, 0.3, 0.7, 0.5, 1., 0.5]).unwrap());
@@ -219,7 +227,7 @@ pub(crate) fn corpus_replay(denoise: photo_core::denoise::Denoise) {
                 tiff_export::write(&path, &pixels, frame.metadata.orientation, spec, 320, &stop)
                     .unwrap();
             verify(&path, size, false);
-            if !denoise.is_identity() {
+            if !denoise.is_identity() || !sharpen.is_identity() {
                 for format in [export::Format::Png, export::Format::Jpeg] {
                     let image = renderer.export(&frame, spec, 320, &stop).unwrap();
                     let output = dir.path().join(format!("{count}-{stage}-{format:?}.out"));

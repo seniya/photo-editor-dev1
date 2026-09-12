@@ -280,6 +280,9 @@ fn differences(photo: &Photo, external: &photo_catalog::xmp::State) -> Vec<&'sta
     if photo.spec.denoise() != external.spec.denoise() {
         groups.push("노이즈 감소");
     }
+    if photo.spec.sharpen() != external.spec.sharpen() {
+        groups.push("선명화");
+    }
     if photo.spec.lens() != external.spec.lens() {
         groups.push("수동 렌즈");
     }

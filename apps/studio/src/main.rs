@@ -68,6 +68,9 @@ mod scale_tests;
 mod screenshot_tests;
 #[cfg(test)]
 mod session_tests;
+mod sharpen_editor;
+#[cfg(test)]
+mod sharpen_tests;
 mod shortcuts;
 mod theme;
 mod tiff_export;
@@ -3357,6 +3360,11 @@ fn ui(
                             .default_open(!spec.denoise().is_identity())
                             .show(ui, |ui| {
                                 changed |= denoise_editor::ui(ui, spec);
+                            });
+                        egui::CollapsingHeader::new("선명화")
+                            .default_open(!spec.sharpen().is_identity())
+                            .show(ui, |ui| {
+                                changed |= sharpen_editor::ui(ui, spec);
                             });
                         egui::CollapsingHeader::new("수동 렌즈 보정")
                             .default_open(spec.lens() != Default::default())
