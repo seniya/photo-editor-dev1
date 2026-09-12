@@ -6,6 +6,20 @@
 
 use std::fmt;
 
+/// 시작 중 막힌 구간을 리디렉션된 로그에도 즉시 남긴다. 완료 표시는 정상 반환 뒤에만 쓴다.
+pub fn startup_step<T>(label: &str, work: impl FnOnce() -> T) -> T {
+    use std::io::Write;
+    eprintln!("GPU 시작: {label} 준비");
+    let _ = std::io::stderr().flush();
+    let started = std::time::Instant::now();
+    let result = work();
+    eprintln!(
+        "GPU 시작: {label} 반환 ({:.3}s)",
+        started.elapsed().as_secs_f64()
+    );
+    result
+}
+
 /// 이 변수가 설정되면 GPU 어댑터 부재를 **건너뜀이 아니라 실패로** 처리한다.
 ///
 /// [`GpuContext::for_tests`]가 읽는다. 드라이버를 설치한 CI 잡에서 설정해,
@@ -85,6 +99,8 @@ pub struct GpuContext {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_name: String,
+    driver: String,
+    compiler: String,
     backend: wgpu::Backend,
     class: AdapterClass,
     limits: wgpu::Limits,
@@ -122,10 +138,21 @@ impl GpuContext {
         // from_env_or_default는 WGPU_BACKEND를 읽는다. default()는 읽지 않으므로
         // 환경 변수가 조용히 무시된다 — 측정자가 백엔드를 바꿨다고 착각하기 쉬운
         // 형태라 반드시 이쪽을 써야 한다.
-        let descriptor = wgpu::InstanceDescriptor::from_env_or_default();
+        let mut descriptor = wgpu::InstanceDescriptor::from_env_or_default();
+        crate::compiler::configure(
+            &mut descriptor,
+            cfg!(target_os = "windows"),
+            std::env::var("WGPU_DX12_COMPILER").ok().as_deref(),
+            &std::env::current_exe().map_err(|e| GpuError::DeviceUnavailable(e.to_string()))?,
+        )
+        .map_err(GpuError::DeviceUnavailable)?;
+        let compiler = format!("{:?}", descriptor.backend_options.dx12.shader_compiler);
+        if descriptor.backends.contains(wgpu::Backends::DX12) {
+            eprintln!("GPU 시작: Dx12 컴파일러 설정 = {compiler}");
+        }
         let backends = descriptor.backends;
-        let instance = wgpu::Instance::new(&descriptor);
-        let adapters = instance.enumerate_adapters(backends);
+        let instance = startup_step("인스턴스", || wgpu::Instance::new(&descriptor));
+        let adapters = startup_step("어댑터 열거", || instance.enumerate_adapters(backends));
         if adapters.is_empty() {
             return Err(GpuError::NoAdapter);
         }
@@ -147,6 +174,10 @@ impl GpuContext {
             .expect("비어 있지 않음을 위에서 확인했다");
 
         let info = adapter.get_info();
+        eprintln!(
+            "GPU 시작: 선택 어댑터 = {} / {:?} / driver={} {}",
+            info.name, info.backend, info.driver, info.driver_info
+        );
         let class = match info.device_type {
             wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu => {
                 AdapterClass::Hardware
@@ -156,10 +187,12 @@ impl GpuContext {
             _ => AdapterClass::Software,
         };
 
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("photo-gpu device"),
-            ..Default::default()
-        }))
+        let (device, queue) = startup_step("디바이스 요청", || {
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("photo-gpu device"),
+                ..Default::default()
+            }))
+        })
         .map_err(|e| GpuError::DeviceUnavailable(e.to_string()))?;
 
         let limits = device.limits();
@@ -170,6 +203,8 @@ impl GpuContext {
             device,
             queue,
             adapter_name: info.name,
+            driver: format!("{} {}", info.driver, info.driver_info),
+            compiler,
             backend: info.backend,
             class,
             limits,
@@ -298,6 +333,19 @@ impl GpuContext {
             self.class,
             self.max_texture_dimension(),
             self.max_buffer_size() / 1_048_576
+        )
+    }
+
+    /// 실제 백엔드와 함께 기록할 드라이버·Dx12 컴파일러 정보다.
+    pub fn startup_details(&self) -> String {
+        format!(
+            "driver={} / dx12_compiler={}",
+            self.driver,
+            if self.backend == wgpu::Backend::Dx12 {
+                &self.compiler
+            } else {
+                "해당 없음"
+            }
         )
     }
 

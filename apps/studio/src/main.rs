@@ -47,6 +47,7 @@ mod export;
 #[cfg(all(test, feature = "libraw"))]
 mod export_tests;
 mod fonts;
+mod gpu_check;
 mod grid;
 mod history;
 mod integrity;
@@ -161,30 +162,16 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Windows 오너가 창/카탈로그와 분리해 Dx12 단계별 준비 완료를 확인한다.
+/// 창·카탈로그 없이 컴파일과 작은 실제 GPU 실행/읽기를 분리해 진단한다.
 fn gpu_startup_check() -> ExitCode {
     println!("GPU 점검: {}", diagnostics::version());
-    let ctx = match GpuContext::new() {
-        Ok(ctx) => ctx,
+    match gpu_check::run() {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("GPU 초기화 실패: {error}");
-            return ExitCode::FAILURE;
+            eprintln!("GPU 점검 실패: {error}");
+            ExitCode::FAILURE
         }
-    };
-    println!("GPU        : {}", ctx.summary());
-    let started = std::time::Instant::now();
-    println!("GPU 단계 준비: 중립 현상");
-    let pipeline = DevelopPipeline::new(&ctx);
-    println!(
-        "GPU 단계 완료: 중립 현상 ({:.3}s)",
-        started.elapsed().as_secs_f64()
-    );
-    pipeline.prepare_detail(&ctx);
-    let linear = DevelopPipeline::new_linear(&ctx);
-    linear.prepare_detail(&ctx);
-    ctx.warm_up();
-    println!("GPU 점검 완료 ({:.3}s)", started.elapsed().as_secs_f64());
-    ExitCode::SUCCESS
+    }
 }
 
 /// 복원 사본을 명시적으로 다시 열 수 있도록 카탈로그 경로와 선택 RAW 인자를 분리한다.
@@ -214,6 +201,7 @@ struct Live {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    first_present: bool,
     blit: BlitPipeline,
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
@@ -1540,6 +1528,7 @@ impl App {
     fn start(&mut self, el: &ActiveEventLoop) -> Result<Live, String> {
         let ctx = GpuContext::new().map_err(|e| format!("GPU 초기화 실패: {e}"))?;
         println!("GPU        : {}", ctx.summary());
+        println!("GPU 상세   : {}", ctx.startup_details());
         if ctx.class() == AdapterClass::Software {
             println!("             ⚠ 소프트웨어 렌더러입니다. 결과는 정확하지만 느립니다.");
         }
@@ -1548,7 +1537,7 @@ impl App {
         println!("시작: GPU 현상 파이프라인 준비 완료");
         // 큐를 미리 깨운다. 첫 업로드는 크기와 무관하게 약 34ms를 더 쓰는데, 그것을
         // 사용자가 첫 사진을 열 때 기다리게 하지 않는다 — 근거는 `GpuContext::warm_up`.
-        ctx.warm_up();
+        photo_gpu::context::startup_step("큐 업로드·완료 대기", || ctx.warm_up());
 
         let attrs = Window::default_attributes()
             .with_title(diagnostics::version())
@@ -1558,14 +1547,14 @@ impl App {
                 INITIAL_SIZE.1 as f64,
             ));
         let window = Arc::new(
-            el.create_window(attrs)
+            photo_gpu::context::startup_step("창 생성", || el.create_window(attrs))
                 .map_err(|e| format!("창 생성 실패: {e}"))?,
         );
 
-        let surface = ctx
-            .instance()
-            .create_surface(window.clone())
-            .map_err(|e| format!("서피스 생성 실패: {e}"))?;
+        let surface = photo_gpu::context::startup_step("서피스 생성", || {
+            ctx.instance().create_surface(window.clone())
+        })
+        .map_err(|e| format!("서피스 생성 실패: {e}"))?;
         let caps = surface.get_capabilities(ctx.adapter());
         // 표시용이므로 화면 주사율에 맞춘다(vsync). 측정 도구가 아니다.
         let setup = choose_surface_setup(&caps, false).map_err(|e| format!("{e}"))?;
@@ -1581,9 +1570,13 @@ impl App {
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
         };
-        surface.configure(ctx.device(), &config);
+        photo_gpu::context::startup_step("서피스 설정", || {
+            surface.configure(ctx.device(), &config)
+        });
 
-        let blit = BlitPipeline::new(&ctx, setup.format);
+        let blit = photo_gpu::context::startup_step("사진 표시 파이프라인", || {
+            BlitPipeline::new(&ctx, setup.format)
+        });
 
         let egui_ctx = egui::Context::default();
         // 한글 폰트를 먼저 붙인다. 붙이지 않으면 모든 문구가 사각형으로 나온다 —
@@ -1600,11 +1593,13 @@ impl App {
             None,
             Some(ctx.max_texture_dimension() as usize),
         );
-        let egui_renderer = egui_wgpu::Renderer::new(
-            ctx.device(),
-            setup.format,
-            egui_wgpu::RendererOptions::default(),
-        );
+        let egui_renderer = photo_gpu::context::startup_step("UI 표시 파이프라인", || {
+            egui_wgpu::Renderer::new(
+                ctx.device(),
+                setup.format,
+                egui_wgpu::RendererOptions::default(),
+            )
+        });
 
         let catalog_path = self
             .catalog_override
@@ -1613,8 +1608,9 @@ impl App {
             .unwrap_or_else(library::catalog_path)?;
         println!("카탈로그   : {}", catalog_path.display());
         self.environment = format!(
-            "GPU: {}\n카탈로그: {}\n실행 파일: {}",
+            "GPU: {}\nGPU 상세: {}\n카탈로그: {}\n실행 파일: {}",
             ctx.summary(),
+            ctx.startup_details(),
             catalog_path.display(),
             std::env::current_exe()
                 .map(|p| p.display().to_string())
@@ -1638,6 +1634,7 @@ impl App {
         self.pipeline = Some(pipeline);
 
         Ok(Live {
+            first_present: true,
             window,
             surface,
             config,
@@ -3026,7 +3023,14 @@ impl App {
             .egui_ctx
             .tessellate(output.shapes, output.pixels_per_point);
 
-        let frame = match live.surface.get_current_texture() {
+        let acquired = if live.first_present {
+            photo_gpu::context::startup_step("첫 프레임 획득", || {
+                live.surface.get_current_texture()
+            })
+        } else {
+            live.surface.get_current_texture()
+        };
+        let frame = match acquired {
             Ok(f) => f,
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
                 live.surface.configure(ctx.device(), &live.config);
@@ -3137,7 +3141,12 @@ impl App {
         }
         ctx.queue()
             .submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
-        frame.present();
+        if live.first_present {
+            photo_gpu::context::startup_step("첫 프레임 present", || frame.present());
+            live.first_present = false;
+        } else {
+            frame.present();
+        }
 
         for id in &output.textures_delta.free {
             live.egui_renderer.free_texture(id);

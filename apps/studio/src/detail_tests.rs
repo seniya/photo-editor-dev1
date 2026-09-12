@@ -4,39 +4,7 @@ use photo_core::raw_frame::*;
 
 /// 100% 가시 영역과 CPU 좌표를 검증할 수 있는 단일 채널 합성 사진을 만든다.
 pub(super) fn frame(width: u32, height: u32) -> Arc<RawFrame> {
-    Arc::new(
-        RawFrame::new(
-            RawMetadata {
-                make: "Synthetic".into(),
-                model: "detail viewport".into(),
-                orientation: photo_core::orientation::Orientation::NORMAL,
-                sensor_width: width,
-                sensor_height: height,
-                active_area: ActiveArea {
-                    left: 0,
-                    top: 0,
-                    width,
-                    height,
-                },
-                cfa: CfaPattern::Monochrome,
-                colors: 1,
-                black_level: BlackLevel::uniform(0, [0; 4]),
-                white_level: 65535,
-                color: ColorCalibration {
-                    white_balance_applied: false,
-                    camera_multipliers: [1.; 4],
-                    reference_multipliers: [1.; 4],
-                    rgb_from_camera: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
-                },
-                thumbnail: None,
-            },
-            (0..width * height)
-                .map(|i| (8000 + (i % width) * 7 % 40000) as u16)
-                .collect(),
-            width,
-        )
-        .unwrap(),
-    )
+    crate::gpu_check::sample_frame(width, height)
 }
 
 /// 작은 팬은 같은 영역을 유지하며 회전/방향/배율 변화에도 원본 범위를 벗어나지 않는다.

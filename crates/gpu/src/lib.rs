@@ -24,6 +24,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 
+mod compiler;
 pub mod context;
 pub mod develop;
 pub mod surface;
