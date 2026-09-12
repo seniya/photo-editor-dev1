@@ -1251,7 +1251,7 @@ impl App {
                 }
             }
             library::Event::SourceCache(report) => {
-                self.diagnostics.record("원본 준비", &report);
+                self.diagnostics.resource(true, report);
             }
             library::Event::Opened { photo, frame } => {
                 self.preview_generation = self.preview_generation.wrapping_add(1);
@@ -2925,6 +2925,8 @@ impl App {
             return;
         }
         self.preview_pending = false;
+        let [upload, cache, working, previous, published] = reply.resources;
+        self.diagnostics.resource(false, format!("preview_gpu upload_bytes={upload} detail_cache_bytes={cache} working_output_bytes={working} previous_display_bytes={previous} published_display_bytes={published} total_logical_bytes={}; publication observation; excludes uniforms/driver/surface", upload + cache + working + previous + published));
         match reply.result {
             Ok(mut photo) => {
                 // 같은 사진의 완성 결과를 먼저 표시하고 그동안 들어온 최신 명세를 다음에 계산한다.

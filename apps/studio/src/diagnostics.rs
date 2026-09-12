@@ -21,6 +21,7 @@ pub struct Diagnostics {
     started: Instant,
     entries: VecDeque<String>,
     omitted: usize,
+    resources: [Option<String>; 2],
 }
 impl Default for Diagnostics {
     /// 세션 단조 시계와 빈 제한 큐를 준비한다.
@@ -29,6 +30,7 @@ impl Default for Diagnostics {
             started: Instant::now(),
             entries: VecDeque::new(),
             omitted: 0,
+            resources: [None, None],
         }
     }
 }
@@ -49,13 +51,25 @@ impl Diagnostics {
         ));
     }
 
+    /// 자원 관측 두 종류를 별도로 유지해 반복 로그가 원본 진단을 밀어내지 않게 한다.
+    pub fn resource(&mut self, source: bool, message: String) {
+        self.resources[usize::from(!source)] = Some(message.chars().take(MESSAGE_LIMIT).collect());
+    }
+
     /// 사진 바이트 없이 실제 환경과 세션 결과를 사용자가 읽을 수 있는 텍스트로 만든다.
     pub fn report(&self, environment: &str) -> String {
+        let entries = self.entries.iter().cloned().collect::<Vec<_>>().join("\n");
+        let resources = self
+            .resources
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
         format!(
-            "{}\n{environment}\n\n개인정보: 경로·파일명·카메라 정보가 메시지에 포함될 수 있습니다.\n사진 픽셀·RAW·EXIF 전체·환경 변수 전체는 수집하지 않습니다. 자동 전송 없음.\n최근 {LIMIT}건, 이전 {}건 생략. 세션 종료 시 메모리 기록 소멸.\n\n{}\n\n재현 메모: 실행 단계 / 기대 결과 / 실제 결과 / Windows·GPU 드라이버·DPI / 자료·캐시 조건\n",
+            "{}\n{environment}\n\n개인정보: 경로·파일명·카메라 정보가 메시지에 포함될 수 있습니다.\n사진 픽셀·RAW·EXIF 전체·환경 변수 전체는 수집하지 않습니다. 자동 전송 없음.\n최근 {LIMIT}건, 이전 {}건 생략. 세션 종료 시 메모리 기록 소멸.\n\n{entries}\n\n마지막 완료/정리 자원 관측 (실시간 RSS/VRAM 아님):\n{resources}\n\n재현 메모: 실행 단계 / 기대 결과 / 실제 결과 / Windows·GPU 드라이버·DPI / 자료·캐시 조건\n",
             version(),
             self.omitted,
-            self.entries.iter().cloned().collect::<Vec<_>>().join("\n")
         )
     }
 }
@@ -95,6 +109,22 @@ mod tests {
         assert!(report.contains("[메시지 잘림]"));
         assert!(!report.contains("가져오기 실패"));
     }
+    /// 긴 보정 로그 뒤에도 두 자원 관측이 남고 최신 관측만 교체된다.
+    #[test]
+    fn resource_snapshots_survive_log_rotation() {
+        let mut log = Diagnostics::default();
+        log.resource(true, "source-old".into());
+        log.resource(false, "gpu-current".into());
+        log.resource(true, "source-current".into());
+        for _ in 0..LIMIT + 1 {
+            log.record("정보", "반복");
+        }
+        let report = log.report("test");
+        assert!(report.contains("source-current"));
+        assert!(report.contains("gpu-current"));
+        assert!(!report.contains("source-old"));
+    }
+
     /// 저장 충돌·없는 폴더에서 원본을 보존하고 새 보고서만 UTF-8로 저장한다.
     #[test]
     fn report_save_never_overwrites() {

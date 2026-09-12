@@ -709,6 +709,139 @@ mod tests {
         sharpen::Sharpen,
     };
 
+    /// 시험용 노이즈 셰이더만 교체하며 제품 파이프라인과 같은 바인딩/출력 형식을 유지한다.
+    fn candidate_pipeline(ctx: &GpuContext, replacement: &str) -> DevelopPipeline {
+        let pipeline = DevelopPipeline::new_linear(ctx);
+        let mut stages = Pipeline::new(ctx, wgpu::TextureFormat::Rgba32Float);
+        let text = source(Stage::Denoise, wgpu::TextureFormat::Rgba32Float).replace(
+            "let sample = lens_linear_sample(u32(pos.y), u32(pos.x));",
+            replacement,
+        );
+        let shader = ctx
+            .device()
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(text.into()),
+            });
+        let layout = ctx
+            .device()
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("denoise candidate"),
+                bind_group_layouts: &[&stages.denoise.layout, &stages.denoise.prior_layout],
+                push_constant_ranges: &[],
+            });
+        stages.denoise.pipeline =
+            ctx.device()
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("denoise candidate"),
+                    layout: Some(&layout),
+                    module: &shader,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+        assert!(pipeline.detail.set(stages).is_ok());
+        pipeline
+    }
+
+    /// 동일 12MP/float 픽셀에서 중심 재사용 후보의 품질과 교대 실행 p95를 비교한다.
+    #[test]
+    #[ignore = "release 노이즈 후보 산술/패스 비교"]
+    fn denoise_center_reuse_candidate_probe() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let frame = fixture(4096, 3072);
+        let baseline = DevelopPipeline::new_linear(&ctx);
+        let candidate = candidate_pipeline(
+            &ctx,
+            "var sample = center; if dx != 0 || dy != 0 { sample = lens_linear_sample(u32(pos.y), u32(pos.x)); }",
+        );
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: 1024,
+            height: 768,
+        };
+        let mut targets = Vec::new();
+        for pipeline in [&baseline, &candidate] {
+            let upload = pipeline.upload(&ctx, &frame, tile, 4).unwrap();
+            targets.push(
+                pipeline
+                    .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+                    .unwrap(),
+            );
+        }
+        let mut timings = [Vec::new(), Vec::new()];
+        let mut max_diff = 0.0_f32;
+        for step in 0..24 {
+            let params = DevelopParams {
+                scale: 4,
+                denoise: Denoise::new([0.4 + (step % 2) as f32 * 0.01, 0.3, 0.6]).unwrap(),
+                ..Default::default()
+            };
+            for index in if step % 2 == 0 { [0, 1] } else { [1, 0] } {
+                let pipeline = [&baseline, &candidate][index];
+                let started = std::time::Instant::now();
+                pipeline
+                    .render_frame(&ctx, &frame.metadata, params, &targets[index])
+                    .unwrap();
+                if step >= 4 {
+                    timings[index].push(started.elapsed().as_secs_f64() * 1000.);
+                }
+            }
+            let a = baseline.read_frame(&ctx, &targets[0]).unwrap().concat();
+            let b = candidate.read_frame(&ctx, &targets[1]).unwrap().concat();
+            for (a, b) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+                max_diff = max_diff.max((f32::from_le_bytes(*a) - f32::from_le_bytes(*b)).abs());
+            }
+        }
+        for values in &mut timings {
+            values.sort_by(f64::total_cmp);
+        }
+        println!(
+            "denoise_candidate synthetic=4096x3072 output=1024x768 float_max_diff={max_diff} baseline_p50_ms={:.3} candidate_p50_ms={:.3} baseline_p95_ms={:.3} candidate_p95_ms={:.3}",
+            timings[0][10], timings[1][10], timings[0][18], timings[1][18]
+        );
+        assert_eq!(
+            max_diff, 0.0,
+            "같은 품질 후보는 float 원본 일치를 유지해야 함"
+        );
+    }
+
+    /// 두 표시 타일이 공유하는 1×1 placeholder를 한 번만 계상한다.
+    #[test]
+    fn display_snapshot_accounts_for_shared_placeholder_once() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let pipeline = DevelopPipeline::new(&ctx);
+        let frame = fixture(16, 8);
+        let tiles = [
+            Tile {
+                x: 0,
+                y: 0,
+                width: 8,
+                height: 8,
+            },
+            Tile {
+                x: 8,
+                y: 0,
+                width: 8,
+                height: 8,
+            },
+        ];
+        let uploads = tiles
+            .iter()
+            .map(|tile| pipeline.upload(&ctx, &frame, *tile, 1).unwrap())
+            .collect::<Vec<_>>();
+        let targets = pipeline
+            .create_targets(&ctx, &frame.metadata, &tiles, &uploads)
+            .unwrap();
+        let snapshot = pipeline.snapshot_targets(&ctx, &targets).unwrap();
+        assert_eq!(snapshot.tile_count(), 2);
+        assert_eq!(snapshot.output_byte_size(), 512);
+        assert_eq!(snapshot.resident_byte_size(), 514);
+    }
+
     /// 네 단계/두 출력 형식 모두 DXC 파일 인자가 없고 기존 WGSL이 그대로 전달되어야 한다.
     #[test]
     fn memory_shaders_do_not_pass_stage_names_as_dxc_input_files() {

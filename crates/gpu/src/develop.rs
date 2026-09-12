@@ -487,6 +487,10 @@ impl DevelopTargets {
 
     /// 현재 타일의 센서와 RGBA 텍스처 논리 바이트 합계다. 드라이버 전체 메모리와 구분한다.
     pub fn resident_byte_size(&self) -> u64 {
+        if self.display_only {
+            // 모든 표시 타일이 하나의 1×1 R16Uint placeholder를 공유한다.
+            return self.output_byte_size() + 2;
+        }
         self.tiles
             .iter()
             .map(|t| {

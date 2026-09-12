@@ -26,6 +26,7 @@ pub struct Request {
 
 /// 완료된 명세와 대기/계산/복사 시간을 함께 공개한다.
 pub struct Reply {
+    pub resources: [u64; 5],
     pub generation: u64,
     pub result: Result<OpenPhoto, String>,
     pub queue_ms: f64,
@@ -111,6 +112,7 @@ impl Worker {
                 let queue_ms = request.queued.elapsed().as_secs_f64() * 1000.0;
                 let started = Instant::now();
                 let mut copy_ms = 0.0;
+                let mut resources = [0; 5];
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if cancelled() {
                         return Err("미리보기 요청 취소됨".into());
@@ -146,6 +148,7 @@ impl Worker {
                     if p.targets.resident_byte_size()
                         + request.retained_bytes
                         + p.targets.output_byte_size()
+                        + 2
                         > 768 * 1024 * 1024
                     {
                         return Err("미리보기 공개 자원 예산(768MiB)을 넘었습니다.".into());
@@ -153,6 +156,17 @@ impl Worker {
                     state.phase(request.generation, "미리보기 공개 중");
                     let copy = Instant::now();
                     let output = p.snapshot(&ctx, pipeline)?;
+                    let cached = p.targets.detail_cache_byte_size();
+                    let working = p.targets.output_byte_size();
+                    resources = [
+                        p.targets
+                            .resident_byte_size()
+                            .saturating_sub(cached + working),
+                        cached,
+                        working,
+                        request.retained_bytes,
+                        output.targets.resident_byte_size(),
+                    ];
                     copy_ms = copy.elapsed().as_secs_f64() * 1000.0;
                     Ok(output)
                 }))
@@ -167,6 +181,7 @@ impl Worker {
                 if !cancelled() {
                     slots.progress = None;
                     slots.completed = Some(Reply {
+                        resources,
                         generation: request.generation,
                         result,
                         queue_ms,
@@ -309,7 +324,13 @@ mod tests {
         assert!(receive(&worker).result.is_err());
         assert!(worker.progress().is_none());
         worker.submit(request(&frame, 2, 0.0));
-        let first = receive(&worker).result.unwrap();
+        let reply = receive(&worker);
+        let resources = reply.resources;
+        let first = reply.result.unwrap();
+        assert_eq!(resources[4], first.targets.resident_byte_size());
+        assert_eq!(resources[3], 0);
+        assert!(resources[0] > 0 && resources[1] > 0 && resources[2] > 0);
+        assert!(resources.iter().sum::<u64>() <= 768 * 1024 * 1024);
         let pipeline = DevelopPipeline::new(&ctx);
         let pixels = pipeline.read_frame(&ctx, &first.targets).unwrap();
         let mut app = crate::App::new(None);

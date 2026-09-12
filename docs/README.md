@@ -13,7 +13,7 @@ docs/
 ├── product/              제품 목표·범위·성공 기준
 │   └── project.md
 ├── roadmaps/             단계별 개발 계획과 진행 이력
-│   └── roadmap_01.md ~ roadmap_37.md
+│   └── roadmap_01.md ~ roadmap_38.md
 ├── design/               설계 원리·형식·호환성 설명
 │   ├── working-color-space.md
 │   └── xmp-compatibility.md
@@ -39,7 +39,7 @@ docs/
 | 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
 | 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
 | 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_37](roadmaps/roadmap_37.md) | 대형 RAW 원본 준비 재사용·자원 진단. 35·36 결과는 STATUS와 검증 근거 참고 |
+| 다음 개발 순서 | [roadmap_38](roadmaps/roadmap_38.md) | 원본 준비 취소·출력 중 작업 응답성. 37 결과는 STATUS와 검증 근거 참고 |
 | 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md), [roadmap_03](roadmaps/roadmap_03.md), [roadmap_04](roadmaps/roadmap_04.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
 | Dx12 시작 정지 | [조사](research/dx12-startup.md), [Windows 비교](guides/dx12-startup.md) | FXC/DXC 진단·오너 결과 별도 |
 | 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
@@ -83,7 +83,7 @@ XMP 일괄 재구축·출력 후 재파싱 검증도 개발·Linux 검증을 마
 [27 안내](guides/catalog-operation.md), [검증](validation/catalog-operation.md).
 [로드맵 28](roadmaps/roadmap_28.md)의 수동 렌즈 보정은 A~L 개발·Linux 검증을 완료했다.
 [28 검증](validation/manual-lens.md), [Windows 안내](guides/manual-lens.md).
-[로드맵 29](roadmaps/roadmap_29.md)의 고정밀 TIFF 출력도 개발·Linux 검증 완료다. [29 검증](validation/tiff-export.md), [Windows 안내](guides/tiff-export.md). [로드맵 30](roadmaps/roadmap_30.md)의 수동 노이즈 감소도 개발·Linux 검증 완료다. [30 검증](validation/manual-denoise.md), [Windows 절차](guides/manual-denoise.md). [로드맵 31](roadmaps/roadmap_31.md)의 수동 선명화도 개발·Linux 검증 완료다. [31 검증](validation/manual-sharpen.md), [Windows 절차](guides/manual-sharpen.md). [로드맵 32](roadmaps/roadmap_32.md)의 디테일 가속도 개발·Linux 검증 완료다. [32 검증](validation/detail-pipeline.md), [Windows 안내](guides/detail-pipeline.md). [33 UI 개편](roadmaps/roadmap_33.md)도 개발·Linux 검증을 완료했다. [UI 안내](guides/workspace-ui.md), [검증·화면](validation/workspace-ui.md). [34 비동기 미리보기](roadmaps/roadmap_34.md)도 개발·Linux 검증을 완료했다. [검증](validation/async-preview.md), [Windows 안내](guides/async-preview.md). [35 반복 미리보기](roadmaps/roadmap_35.md)·[36 배치 복원](roadmaps/roadmap_36.md)의 [검증](validation/preview-workspace-repeat.md)과 [Windows 안내](guides/preview-workspace-repeat.md)를 제공한다. 다음은 [37](roadmaps/roadmap_37.md) 원본 준비 재사용이다. Dx12/DXC 시작·기본 사용은 오너 확인 완료이며 상세 입력/출력은 별도다.
+[로드맵 29](roadmaps/roadmap_29.md)의 고정밀 TIFF 출력도 개발·Linux 검증 완료다. [29 검증](validation/tiff-export.md), [Windows 안내](guides/tiff-export.md). [로드맵 30](roadmaps/roadmap_30.md)의 수동 노이즈 감소도 개발·Linux 검증 완료다. [30 검증](validation/manual-denoise.md), [Windows 절차](guides/manual-denoise.md). [로드맵 31](roadmaps/roadmap_31.md)의 수동 선명화도 개발·Linux 검증 완료다. [31 검증](validation/manual-sharpen.md), [Windows 절차](guides/manual-sharpen.md). [로드맵 32](roadmaps/roadmap_32.md)의 디테일 가속도 개발·Linux 검증 완료다. [32 검증](validation/detail-pipeline.md), [Windows 안내](guides/detail-pipeline.md). [33 UI 개편](roadmaps/roadmap_33.md)도 개발·Linux 검증을 완료했다. [UI 안내](guides/workspace-ui.md), [검증·화면](validation/workspace-ui.md). [34 비동기 미리보기](roadmaps/roadmap_34.md)도 개발·Linux 검증을 완료했다. [검증](validation/async-preview.md), [Windows 안내](guides/async-preview.md). [35 반복 미리보기](roadmaps/roadmap_35.md)·[36 배치 복원](roadmaps/roadmap_36.md)의 [검증](validation/preview-workspace-repeat.md)과 [Windows 안내](guides/preview-workspace-repeat.md)를 제공한다. [37](roadmaps/roadmap_37.md) 원본 재사용도 완료했다. [검증](validation/source-reuse.md), [Windows 안내](guides/source-reuse.md). 다음은 [38](roadmaps/roadmap_38.md)이다. Dx12/DXC 시작·기본 사용은 오너 확인 완료이며 상세 입력/출력은 별도다.
 [Windows 베타 안내](guides/beta-guide.md)와 [검증 근거](validation/beta-readiness.md)를 제공한다.
 C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책은 여전히 미완료다.
 

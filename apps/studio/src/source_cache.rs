@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(cache.retained_bytes(), 0);
     }
 
-    /// 할당 전 계산 경계와 외부 공유 소유권 때문에 퇴출로 회수할 수 없는 상주량을 확인한다.
+    /// 공개 전 계산 경계와 외부 공유 소유권 때문에 퇴출로 회수할 수 없는 상주량을 확인한다.
     #[test]
     fn live_admission_keeps_external_allocations_and_rejects_overflow() {
         let dir = tempfile::tempdir().unwrap();
@@ -314,6 +314,35 @@ mod tests {
         drop(active);
         assert!(cache.admit(LIVE_BUDGET).is_ok());
         assert!(cache.admit(LIVE_BUDGET + 1).is_err());
+    }
+
+    /// 실제 페이로드 크기로 두 60MP의 바이트 퇴출과 캐시 초과 원본의 비보관을 확인한다.
+    #[test]
+    fn sensor_byte_budget_evicts_and_oversize_is_not_retained() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = Cache::default();
+        for (index, width, height) in [(0, 10000, 6000), (1, 10000, 6000), (2, 11000, 10000)] {
+            let path = dir.path().join(index.to_string());
+            std::fs::write(&path, [index]).unwrap();
+            let decoded = cache
+                .load(&path, "1", |_| {
+                    let mut metadata = frame().metadata;
+                    metadata.sensor_width = width;
+                    metadata.sensor_height = height;
+                    metadata.active_area.width = width;
+                    metadata.active_area.height = height;
+                    RawFrame::new(metadata, vec![0; (width * height) as usize], width)
+                        .map_err(|e| format!("{e:?}"))
+                })
+                .unwrap();
+            assert_eq!(cache.entries.len(), 1);
+            assert_eq!(cache.retained_bytes(), 120_000_000);
+            assert!(cache.retained_bytes() <= BUDGET);
+            if index == 2 {
+                assert_eq!(sensor_bytes(&decoded), 220_000_000);
+            }
+        }
+        assert_eq!(cache.evictions, 1);
     }
 
     /// 세 번째 사진과 같은 경로의 새 ID는 LRU를 퇴출하고 디코드한다.
@@ -389,6 +418,15 @@ fn source_roundtrip_probe() {
             "source_roundtrip round={rounds} name={name} load_ms={load_ms:.3} prepare_ms={prepare_ms:.3} develop_ms={develop_ms:.3} gpu_bytes={} {}",
             photo.targets.resident_byte_size(),
             cache.report()
+        );
+        #[cfg(target_os = "linux")]
+        println!(
+            "source_rss round={rounds} {}",
+            std::fs::read_to_string("/proc/self/status")
+                .unwrap()
+                .lines()
+                .find(|line| line.starts_with("VmRSS:"))
+                .unwrap()
         );
         rounds += 1;
     }
