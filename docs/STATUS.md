@@ -3,6 +3,8 @@
 > 기준일: 2026-09-12 · 브랜치 `dev`
 > 상위: [project.md](product/project.md) · 결정 기록: [docs/adr/](adr) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
+오너 사용 카메라는 **Sony α7 IV(소니 알파7 M4, ILCE-7M4)**다. 2026-09-12 오너가 직접 확인했다.
+
 이 문서 하나만 읽으면 **지금 무엇이 서 있고 무엇이 열려 있는지** 알 수 있게 하는 것이
 목적이다. 세부 근거는 각 절에서 원 문서로 연결한다. 문서는 역할별 폴더로 정리했으며
 제품 목표는 `product/`, 다음 계획은 `roadmaps/`, 검증 근거는 `validation/`에 있다.
