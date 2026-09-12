@@ -35,6 +35,7 @@ struct ImageEpochs {
     thumbnails: AtomicU64,
     preview: AtomicU64,
     pages: AtomicU64,
+    sources: std::sync::Mutex<u64>,
 }
 
 /// 편집 당시 버전과 값을 함께 보낸다. UI 값을 작업 중 다시 읽지 않는다.
@@ -251,6 +252,7 @@ pub enum Event {
     },
     SourceCache(String),
     Opened {
+        generation: u64,
         photo: Photo,
         frame: Arc<RawFrame>,
     },
@@ -314,7 +316,7 @@ pub struct Pixels {
 /// UI가 소유하는 비차단 작업 창구. 취소는 큐를 기다리지 않는다.
 pub struct Worker {
     export_cancel: Arc<AtomicBool>,
-    commands: SyncSender<Command>,
+    commands: SyncSender<(u64, Command)>,
     thumbnails: SyncSender<ImageRequest>,
     epochs: Arc<ImageEpochs>,
     pub events: Receiver<Event>,
@@ -408,16 +410,44 @@ impl Worker {
         ) {
             self.cancel.store(false, Ordering::Relaxed);
         }
-        self.commands
-            .try_send(command)
-            .map_err(|e| format!("작업 요청 실패: {e}"))
+        let replaces_source = matches!(
+            command,
+            Command::Open { .. }
+                | Command::Resume(_)
+                | Command::Shutdown(_)
+                | Command::ShutdownWorkspace { .. }
+                | Command::BundleRestore { .. }
+                | Command::Restore { .. }
+        );
+        let mut source_epoch = self.epochs.sources.lock().unwrap();
+        let previous = *source_epoch;
+        let generation = if replaces_source {
+            *source_epoch = previous.wrapping_add(1);
+            *source_epoch
+        } else {
+            previous
+        };
+        match self.commands.try_send((generation, command)) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if replaces_source {
+                    *source_epoch = previous;
+                }
+                Err(format!("작업 요청 실패: {error}"))
+            }
+        }
+    }
+
+    /// 이미 큐에 들어간 원본 결과도 UI 공개 직전에 최신 선택과 대조한다.
+    pub fn source_generation(&self) -> u64 {
+        *self.epochs.sources.lock().unwrap()
     }
 
     /// 새 탐색 세대를 먼저 알리고 큐가 찼으면 이전 세대를 복구해 화면을 그대로 둔다.
     pub fn page(&self, offset: u32, filter: Filter) -> Result<u64, String> {
         let previous = self.epochs.pages.fetch_add(1, Ordering::Relaxed);
         let generation = previous.wrapping_add(1);
-        match self.commands.try_send(Command::Page {
+        match self.request(Command::Page {
             generation,
             offset,
             filter,
@@ -547,10 +577,10 @@ pub fn catalog_path() -> Result<PathBuf, String> {
 fn run(
     path: PathBuf,
     session: bool,
-    commands: Receiver<Command>,
+    commands: Receiver<(u64, Command)>,
     thumbs: Receiver<ImageRequest>,
     cancel: &AtomicBool,
-    export_cancel: &AtomicBool,
+    export_cancel: &Arc<AtomicBool>,
     stop: &AtomicBool,
     epochs: &ImageEpochs,
     output: &Output,
@@ -615,7 +645,10 @@ fn run(
             Err(TryRecvError::Disconnected) => break,
             Err(TryRecvError::Empty) => None,
         };
-        if let Some(command) = command {
+        if let Some((source_generation, command)) = command {
+            let source_cancelled = || {
+                stop.load(Ordering::Relaxed) || *epochs.sources.lock().unwrap() != source_generation
+            };
             let command = match command {
                 Command::ShutdownWorkspace { save, state } => {
                     workspace_pending = Some(state);
@@ -1020,7 +1053,14 @@ fn run(
                     output.send(Event::SourceCache(sources.report()));
                     Ok(())
                 }
-                Command::Resume(id) => resume_photo(&mut catalog, &id, output, &mut sources),
+                Command::Resume(id) => resume_photo(
+                    &mut catalog,
+                    &id,
+                    output,
+                    &mut sources,
+                    source_generation,
+                    &source_cancelled,
+                ),
                 Command::Export(items) => {
                     if exports.is_some() || items.is_empty() || items.len() > 100 {
                         output.send(Event::Export {
@@ -1058,6 +1098,8 @@ fn run(
                             total,
                             completed: failed.len(),
                             failed,
+                            active: None,
+                            renderer: None,
                         });
                     }
                     Ok(())
@@ -1393,9 +1435,15 @@ fn run(
                     }
                     Ok(())
                 }
-                Command::Open { path, save } => {
-                    open(&mut catalog, &path, save, output, &mut sources)
-                }
+                Command::Open { path, save } => open(
+                    &mut catalog,
+                    &path,
+                    save,
+                    output,
+                    &mut sources,
+                    source_generation,
+                    &source_cancelled,
+                ),
                 Command::MatchCamera { photo, frame } => {
                     let result = match_camera(&mut catalog, &mut renderer, &photo, frame);
                     output.send(Event::CameraMatched {
@@ -1407,6 +1455,7 @@ fn run(
                 }
             };
             match result {
+                Err(error) if error == super::source_cache::CANCELLED => {}
                 Err(error) => {
                     sources.clear();
                     output.send(Event::Error {
@@ -1423,6 +1472,7 @@ fn run(
                         eprintln!("작업 공간 저장 실패 (편집 DB 저장 완료): {error}");
                         output.send(Event::Workspace(Err(error)));
                     }
+                    drop(exports);
                     drop(scan);
                     drop(catalog);
                     drop(cache);
@@ -1436,22 +1486,25 @@ fn run(
             continue;
         }
         if let Some(job) = exports.as_mut() {
-            if export_cancel.load(Ordering::Relaxed) || job.pending.is_empty() {
-                output.send(Event::Export {
-                    completed: job.completed,
-                    total: job.total,
-                    failed: std::mem::take(&mut job.failed),
-                    finished: true,
-                    canceled: job.pending.len(),
-                });
-                exports = None;
-            } else if let Some(item) = job.pending.pop_front() {
-                sources.clear();
-                output.send(Event::SourceCache(sources.report()));
-                let result = export_one(&mut catalog, &mut renderer, &item, export_cancel);
+            if job
+                .active
+                .as_ref()
+                .is_some_and(|task| task.handle.as_ref().unwrap().is_finished())
+            {
+                let mut task = job.active.take().unwrap();
+                let item = task.item.clone();
+                let result = task.handle.take().unwrap().join();
                 job.completed += 1;
-                if let Err(error) = result {
-                    job.failed.push((item, error));
+                match result {
+                    Ok((result, renderer)) => {
+                        job.renderer = Some(renderer);
+                        if let Err(error) = result {
+                            job.failed.push((item, error));
+                        }
+                    }
+                    Err(_) => job
+                        .failed
+                        .push((item, "출력 작업자가 비정상 종료했습니다.".into())),
                 }
                 output.send(Event::Export {
                     completed: job.completed,
@@ -1461,6 +1514,41 @@ fn run(
                     canceled: 0,
                 });
             }
+            if job.active.is_none() {
+                if export_cancel.load(Ordering::Relaxed) || job.pending.is_empty() {
+                    output.send(Event::Export {
+                        completed: job.completed,
+                        total: job.total,
+                        failed: std::mem::take(&mut job.failed),
+                        finished: true,
+                        canceled: job.pending.len(),
+                    });
+                    exports = None;
+                } else if let Some(item) = job.pending.pop_front() {
+                    sources.clear();
+                    output.send(Event::SourceCache(sources.report()));
+                    // 단일 writer에서 연결 상태를 확인한 뒤 읽기 전용 출력 스냅숏만 넘긴다.
+                    let prepared = prepare_export(&mut catalog, &item);
+                    match prepared {
+                        Ok(stamp) => {
+                            let renderer = job.renderer.take().unwrap_or_default();
+                            job.active = Some(ExportTask::start(
+                                item,
+                                stamp,
+                                renderer,
+                                export_cancel.clone(),
+                                output.wake.clone(),
+                            ));
+                        }
+                        Err(error) => {
+                            job.completed += 1;
+                            job.failed.push((item, error));
+                        }
+                    }
+                }
+            }
+            // 파일 인코딩/GPU 대기 중에도 다음 반복에서 저장/목록/사진 명령을 우선한다.
+            std::thread::sleep(std::time::Duration::from_millis(2));
             continue;
         }
         if let Ok(request) = thumbs.try_recv() {
@@ -1756,26 +1844,40 @@ fn resume_photo(
     id: &str,
     output: &Output,
     sources: &mut super::source_cache::Cache,
+    generation: u64,
+    cancelled: &impl Fn() -> bool,
 ) -> Result<(), String> {
     let id = PhotoId::parse(id).ok_or("저장된 사진 ID가 유효하지 않습니다.")?;
     let photo = catalog
         .load(&id)
         .map_err(|e| format!("작업 재개를 건너뜁니다: {e}"))?;
     validate_source(catalog, &photo)?;
-    let frame = sources.load(&photo.path, photo.id.as_str(), super::decode)?;
+    let frame =
+        sources.load_cancelable(&photo.path, photo.id.as_str(), super::decode, cancelled)?;
     output.send(Event::SourceCache(sources.report()));
     validate_source(catalog, &photo)?;
-    output.send(Event::Opened { photo, frame });
+    if cancelled() {
+        return Err(super::source_cache::CANCELLED.into());
+    }
+    sources.remember_metadata(&photo.path, &photo.metadata);
+    output.send(Event::Opened {
+        photo,
+        frame,
+        generation,
+    });
     Ok(())
 }
 
 /// 이전 편집 커밋 후 새 사진을 디코딩한다. 실패 시 UI의 기존 사진을 교체하지 않는다.
+#[allow(clippy::too_many_arguments)]
 fn open(
     catalog: &mut Catalog,
     path: &Path,
     save: Option<Save>,
     output: &Output,
     sources: &mut super::source_cache::Cache,
+    generation: u64,
+    cancelled: &impl Fn() -> bool,
 ) -> Result<(), String> {
     super::validate_raw_input(path)?;
     if let Some(save) = save {
@@ -1783,12 +1885,30 @@ fn open(
         output.send(Event::Saved(saved.clone()));
         report_sync(catalog, &saved, output);
     }
-    let photo = register(catalog, path)?;
-    let frame = sources.load(&photo.path, photo.id.as_str(), super::decode)?;
+    if cancelled() {
+        return Err(super::source_cache::CANCELLED.into());
+    }
+    let photo = if let Some(metadata) = sources.metadata(path) {
+        catalog
+            .register(path, &metadata)
+            .map_err(|e| e.to_string())?
+    } else {
+        register(catalog, path)?
+    };
+    let frame =
+        sources.load_cancelable(&photo.path, photo.id.as_str(), super::decode, cancelled)?;
     output.send(Event::SourceCache(sources.report()));
     // 디코딩 도중 원본이 교체된 경우에도 기존 ID에 결과를 연결하지 않는다.
     validate_source(catalog, &photo)?;
-    output.send(Event::Opened { photo, frame });
+    if cancelled() {
+        return Err(super::source_cache::CANCELLED.into());
+    }
+    sources.remember_metadata(&photo.path, &photo.metadata);
+    output.send(Event::Opened {
+        photo,
+        frame,
+        generation,
+    });
     Ok(())
 }
 
@@ -2408,18 +2528,56 @@ struct ExportJob {
     total: usize,
     completed: usize,
     failed: Vec<(super::export::Item, String)>,
+    active: Option<ExportTask>,
+    renderer: Option<super::render::ThumbnailRenderer>,
+}
+
+type ExportStamp = (u64, std::time::SystemTime);
+
+/// 한 큐는 한 파일만 실행한다. 출력 센서384MiB/현상768MiB의 예약 수명은 이 핸들과 같다.
+struct ExportTask {
+    item: super::export::Item,
+    cancel: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<(Result<(), String>, super::render::ThumbnailRenderer)>>,
+}
+impl ExportTask {
+    /// DB 연결 없이 읽기 전용 스냅숏을 현상하고 완료 시 UI를 깨운다.
+    fn start(
+        item: super::export::Item,
+        stamp: ExportStamp,
+        mut renderer: super::render::ThumbnailRenderer,
+        cancel: Arc<AtomicBool>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let task_item = item.clone();
+        let task_cancel = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            let result = export_snapshot(&mut renderer, &task_item, stamp, &task_cancel);
+            wake();
+            (result, renderer)
+        });
+        Self {
+            item,
+            cancel,
+            handle: Some(handle),
+        }
+    }
+}
+impl Drop for ExportTask {
+    /// 종료 완료를 공개하기 전에 출력 취소와 자원 반환을 기다린다. 디코더 강제 종료는 하지 않는다.
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.cancel.store(true, Ordering::Relaxed);
+            let _ = handle.join();
+        }
+    }
 }
 
 /// 원본 식별 상태를 재확인하고 스냅숏 명세로 한 사진만 완성한다.
-fn export_one(
+fn prepare_export(
     catalog: &mut Catalog,
-    renderer: &mut super::render::ThumbnailRenderer,
     item: &super::export::Item,
-    cancel: &AtomicBool,
-) -> Result<(), String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err("출력 취소됨".into());
-    }
+) -> Result<ExportStamp, String> {
     if item.destination.exists() {
         return Err("같은 이름의 출력 파일이 이미 있습니다.".into());
     }
@@ -2428,6 +2586,46 @@ fn export_one(
         return Err("원본 연결 위치가 변경되었습니다.".into());
     }
     validate_source(catalog, &item.photo)?;
+    export_stamp(&item.photo.path)
+}
+
+/// 스냅숏의 파일 상태를 읽는다. DB 수정과 파일 내용 판독은 수행하지 않는다.
+fn export_stamp(path: &Path) -> Result<ExportStamp, String> {
+    let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
+    Ok((
+        metadata.len(),
+        metadata.modified().map_err(|e| e.to_string())?,
+    ))
+}
+
+/// 출력 작업자는 자체 GPU를 재사용하고 원본 내용을 현상 전후 확인한다. 정본 편집은 불변이다.
+fn export_snapshot(
+    renderer: &mut super::render::ThumbnailRenderer,
+    item: &super::export::Item,
+    stamp: ExportStamp,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    if cancelled() {
+        return Err("출력 취소됨".into());
+    }
+    if export_stamp(&item.photo.path)? != stamp {
+        return Err("출력 준비 중 원본이 바뀌었습니다.".into());
+    }
+    let key = super::source_cache::Key::read(&item.photo.path, item.photo.id.as_str(), &cancelled)?;
+    let verify = || -> Result<(), String> {
+        if export_stamp(&item.photo.path)? != stamp
+            || key
+                != super::source_cache::Key::read(
+                    &item.photo.path,
+                    item.photo.id.as_str(),
+                    &cancelled,
+                )?
+        {
+            return Err("출력 중 원본 내용이 바뀌었습니다.".into());
+        }
+        Ok(())
+    };
     let frame = crate::decode(&item.photo.path)?;
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
@@ -2436,7 +2634,7 @@ fn export_one(
         let pixels = renderer.export_linear(&frame, &item.photo.spec, cancel)?;
         let orientation = frame.metadata.orientation;
         drop(frame);
-        validate_source(catalog, &item.photo)?;
+        verify()?;
         super::tiff_export::write(
             &item.destination,
             &pixels,
@@ -2449,7 +2647,7 @@ fn export_one(
     }
     let pixels = renderer.export(&frame, &item.photo.spec, item.options.long_edge, cancel)?;
     drop(frame); // 인코딩 전에 출력 디코더 센서 버퍼를 해제한다.
-    validate_source(catalog, &item.photo)?;
+    verify()?;
     super::export::write(&item.destination, pixels, &item.options, cancel)?;
     Ok(())
 }
@@ -2489,6 +2687,61 @@ pub(crate) fn batch_save(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// 꽉 찬 명령 큐의 거부는 이미 접수된 원본 준비 세대와 취소 판독을 바꾸지 않는다.
+    #[test]
+    fn rejected_source_request_keeps_generation() {
+        let (commands, _rx) = mpsc::sync_channel(1);
+        let (thumbnails, _thumbs) = mpsc::sync_channel(1);
+        let (_tx, events) = mpsc::sync_channel(1);
+        let worker = Worker {
+            commands,
+            thumbnails,
+            events,
+            epochs: Arc::new(ImageEpochs::default()),
+            export_cancel: Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        worker
+            .request(Command::Open {
+                path: "a.raw".into(),
+                save: None,
+            })
+            .unwrap();
+        let generation = worker.source_generation();
+        assert!(
+            worker
+                .request(Command::Open {
+                    path: "b.raw".into(),
+                    save: None
+                })
+                .is_err()
+        );
+        assert_eq!(worker.source_generation(), generation);
+    }
+
+    /// 출력 스냅숏 준비는 writer에서 연결만 확인하며 후속 편집을 덮지 않는다.
+    #[test]
+    fn export_preparation_preserves_later_edit_and_checks_source() {
+        let (_dir, db, photo) = fixture();
+        let mut catalog = Catalog::open(&db).unwrap();
+        let mut spec = photo.spec;
+        spec.set_exposure_ev(0.5);
+        catalog
+            .save(&photo.id, photo.revision, &spec, &photo.selection)
+            .unwrap();
+        let item = super::super::export::Item {
+            destination: photo.path.with_extension("png"),
+            photo: photo.clone(),
+            options: Default::default(),
+        };
+        assert!(prepare_export(&mut catalog, &item).is_ok());
+        assert_eq!(catalog.load(&photo.id).unwrap().spec, spec);
+        fs::write(&photo.path, b"changed").unwrap();
+        assert!(prepare_export(&mut catalog, &item).is_err());
+        assert!(!item.destination.exists());
+    }
 
     /// 테스트 전용 DB는 원본처럼 생긴 임시 파일만 등록하며 실제 RAW 성공을 가장하지 않는다.
     fn fixture() -> (tempfile::TempDir, PathBuf, Photo) {

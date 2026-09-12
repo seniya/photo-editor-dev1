@@ -18,6 +18,35 @@ use photo_core::raw_frame::{
 use crate::ffi;
 use crate::{DecodeError, RawDecoder, RawLayout};
 
+/// 공개 센서 페이로드의 단일 디코딩 상한. LibRaw 임시 버퍼/RSS 상한과 구분한다.
+const SENSOR_BUDGET: u64 = 384 * 1024 * 1024;
+
+/// 헤더의 치수·채널·pitch로 보수적인 페이로드를 검사하고 불확실하거나 큰 입력을 거부한다.
+fn sensor_preflight(meta: &ffi::PrRawMetadata) -> Result<u64, DecodeError> {
+    if meta.raw_width == 0 || meta.raw_height == 0 || !(1..=4).contains(&meta.colors) {
+        return Err(DecodeError::Corrupted);
+    }
+    let channels = if meta.filters != 0 || meta.colors == 1 {
+        1u64
+    } else {
+        4
+    };
+    let row = u64::from(meta.raw_width)
+        .checked_mul(channels * 2)
+        .ok_or(DecodeError::OutOfMemory)?;
+    let pitch = row.max(u64::from(meta.raw_pitch));
+    if !pitch.is_multiple_of(2) {
+        return Err(DecodeError::Corrupted);
+    }
+    let bytes = pitch
+        .checked_mul(u64::from(meta.raw_height))
+        .ok_or(DecodeError::OutOfMemory)?;
+    if bytes > SENSOR_BUDGET {
+        return Err(DecodeError::OutOfMemory);
+    }
+    Ok(bytes)
+}
+
 /// 심의 오류 코드를 [`DecodeError`]로 변환한다.
 fn map_error(code: i32) -> DecodeError {
     match code {
@@ -667,13 +696,24 @@ impl LibRawFile {
         let stride = (len as usize / height) as u32;
 
         // 여기서도 센서 데이터를 한 번 복사한다. 무복사 경로는 D4 과제다.
+        if std::mem::size_of_val(pixels) as u64 > SENSOR_BUDGET {
+            return Err(DecodeError::OutOfMemory);
+        }
         RawFrame::new_interleaved(metadata, pixels.to_vec(), stride, channels)
             .map_err(|_| DecodeError::Corrupted)
     }
 }
 
 impl RawDecoder for LibRawFile {
+    /// 센서 예산을 unpack 전에 확인하고 캘리브레이션은 unpack 후 확정한다.
     fn unpack(&mut self) -> Result<RawFrame, DecodeError> {
+        // SAFETY: 유효한 핸들과 전체 크기의 쓰기 가능한 구조체를 전달한다.
+        let mut header: ffi::PrRawMetadata = unsafe { std::mem::zeroed() };
+        let rc = unsafe { ffi::pr_metadata(self.handle, &mut header) };
+        if rc != ffi::PR_OK {
+            return Err(map_error(rc));
+        }
+        sensor_preflight(&header)?;
         // SAFETY: handle은 유효한 핸들이다.
         let rc = unsafe { ffi::pr_unpack(self.handle) };
         if rc != ffi::PR_OK {
@@ -695,6 +735,9 @@ impl RawDecoder for LibRawFile {
         }
 
         // SAFETY: 심이 ptr과 len의 유효성을 보장한다.
+        if u64::from(len) * 2 > SENSOR_BUDGET {
+            return Err(DecodeError::OutOfMemory);
+        }
         let sensor = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
 
         // stride는 바이트 단위 pitch를 u16 개수로 환산한 값이다. 높이로 나누어
@@ -789,6 +832,39 @@ impl BuildInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 할당 없이 CFA/다채널/pitch와 정확 상한·잘못된 헤더 경계를 검증한다.
+    #[test]
+    fn sensor_preflight_bounds_and_unknown_headers() {
+        // SAFETY: FFI 메타데이터의 모든 필드는 0 비트 패턴이 유효하다.
+        let mut meta: ffi::PrRawMetadata = unsafe { std::mem::zeroed() };
+        assert!(sensor_preflight(&meta).is_err());
+        meta.raw_width = 10000;
+        meta.raw_height = 6000;
+        meta.colors = 3;
+        meta.filters = 1;
+        assert_eq!(sensor_preflight(&meta).unwrap(), 120_000_000);
+        meta.filters = 0;
+        assert!(sensor_preflight(&meta).is_err());
+        meta.filters = 1;
+        meta.raw_width = 1024;
+        meta.raw_height = 196608;
+        assert_eq!(sensor_preflight(&meta).unwrap(), SENSOR_BUDGET);
+        meta.raw_height += 1;
+        assert!(sensor_preflight(&meta).is_err());
+        meta.raw_height = 1;
+        meta.raw_pitch = 2049;
+        assert!(sensor_preflight(&meta).is_err());
+        meta.raw_pitch = 4096;
+        assert_eq!(sensor_preflight(&meta).unwrap(), 4096);
+        meta.colors = 5;
+        assert!(sensor_preflight(&meta).is_err());
+        meta.colors = 4;
+        meta.filters = 0;
+        meta.raw_width = u32::MAX;
+        meta.raw_height = u32::MAX;
+        assert!(sensor_preflight(&meta).is_err());
+    }
 
     /// 링크된 LibRaw가 응답하고 기대한 버전대인지 확인한다.
     #[test]

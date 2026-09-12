@@ -801,6 +801,7 @@ fn async_preview_save_switch_and_restore_keep_latest_state() {
     let first = app.current.as_ref().unwrap().clone();
     app.preview_worker = Some(crate::preview_worker::Worker::start(ctx, Arc::new(|| {})));
     app.receive(library::Event::Opened {
+        generation: 0,
         photo: first.clone(),
         frame: frame.clone(),
     });
@@ -851,6 +852,7 @@ fn async_preview_save_switch_and_restore_keep_latest_state() {
     app.dirty = true;
     app.render_if_dirty();
     app.receive(library::Event::Opened {
+        generation: 0,
         photo: second.clone(),
         frame: crate::detail_tests::frame(128, 96),
     });

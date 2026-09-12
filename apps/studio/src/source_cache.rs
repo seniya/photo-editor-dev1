@@ -10,11 +10,13 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+pub const CANCELLED: &str = "원본 준비 취소됨";
+
 pub const BUDGET: u64 = 192 * 1024 * 1024;
 pub const LIVE_BUDGET: u64 = 384 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq)]
-struct Key {
+pub(crate) struct Key {
     path: PathBuf,
     id: String,
     size: u64,
@@ -23,7 +25,12 @@ struct Key {
 }
 impl Key {
     /// 해시 앞뒤 파일 상태와 최종 경로를 대조한다. 시간만 복원한 내용 교체도 해시로 검출한다.
-    fn read(path: &Path, id: &str) -> Result<Self, String> {
+    pub(crate) fn read(
+        path: &Path,
+        id: &str,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Self, String> {
+        check_cancel(cancelled)?;
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         let mut file = File::open(&path).map_err(|e| e.to_string())?;
         let before = file.metadata().map_err(|e| e.to_string())?;
@@ -35,6 +42,7 @@ impl Key {
         let mut buffer = [0; 64 * 1024];
         let mut read = 0u64;
         loop {
+            check_cancel(cancelled)?;
             let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
             if count == 0 {
                 break;
@@ -45,6 +53,7 @@ impl Key {
                 return Err("원본 확인 중 파일 크기가 늘었습니다.".into());
             }
         }
+        check_cancel(cancelled)?;
         let after = std::fs::metadata(&path).map_err(|e| e.to_string())?;
         if read != before.len()
             || after.len() != before.len()
@@ -64,6 +73,7 @@ impl Key {
 struct Entry {
     key: Key,
     frame: Arc<RawFrame>,
+    metadata: Option<photo_catalog::PhotoMetadata>,
 }
 
 /// 캐시와 활성/대기/표시의 Arc를 한 센서 할당으로 세고, 해제된 Weak는 정리한다.
@@ -76,22 +86,58 @@ pub struct Cache {
     evictions: u64,
     verify_ms: f64,
     decode_ms: f64,
+    cancellations: u64,
+    failures: u64,
 }
 impl Cache {
     /// 재사용 전에도 내용을 읽으며, 실패한 요청의 캐시를 보존하지 않는다.
+    #[cfg(test)]
     pub fn load(
         &mut self,
         path: &Path,
         id: &str,
         decode: impl FnOnce(&Path) -> Result<RawFrame, String>,
     ) -> Result<Arc<RawFrame>, String> {
+        self.load_cancelable(path, id, decode, &|| false)
+    }
+
+    /// 해시 청크와 디코더 호출 전후에 취소를 확인하며 취소는 정상 캐시를 파괴하지 않는다.
+    pub fn load_cancelable(
+        &mut self,
+        path: &Path,
+        id: &str,
+        decode: impl FnOnce(&Path) -> Result<RawFrame, String>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Arc<RawFrame>, String> {
         self.verify_ms = 0.;
         self.decode_ms = 0.;
-        let result = self.load_checked(path, id, decode);
-        if result.is_err() {
-            self.clear();
+        let result = self.load_checked(path, id, decode, cancelled);
+        match &result {
+            Err(error) if error == CANCELLED => self.cancellations += 1,
+            Err(_) => {
+                self.failures += 1;
+                self.clear();
+            }
+            Ok(_) => {}
         }
         result
+    }
+
+    /// 캐시된 원본의 촬영 메타데이터만 빌린다. 내용 검증은 load_cancelable에서 반드시 한다.
+    pub fn metadata(&self, path: &Path) -> Option<photo_catalog::PhotoMetadata> {
+        let path = path.canonicalize().ok()?;
+        self.entries
+            .iter()
+            .find(|entry| entry.key.path == path)?
+            .metadata
+            .clone()
+    }
+
+    /// 내용 확인을 마친 캐시 항목에만 촬영 정보를 연결한다. 편집 revision은 보관하지 않는다.
+    pub fn remember_metadata(&mut self, path: &Path, metadata: &photo_catalog::PhotoMetadata) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key.path == path) {
+            entry.metadata = Some(metadata.clone());
+        }
     }
 
     /// 변경되지 않은 센서만 공개하며 LRU와 바이트 상한을 모두 적용한다.
@@ -100,9 +146,10 @@ impl Cache {
         path: &Path,
         id: &str,
         decode: impl FnOnce(&Path) -> Result<RawFrame, String>,
+        cancelled: &impl Fn() -> bool,
     ) -> Result<Arc<RawFrame>, String> {
         let started = Instant::now();
-        let key = Key::read(path, id)?;
+        let key = Key::read(path, id, cancelled)?;
         self.verify_ms = started.elapsed().as_secs_f64() * 1000.;
         if let Some(index) = self
             .entries
@@ -120,10 +167,12 @@ impl Cache {
         }
         self.misses += 1;
         let started = Instant::now();
+        check_cancel(cancelled)?;
         let frame = Arc::new(decode(&key.path)?);
+        check_cancel(cancelled)?;
         self.decode_ms = started.elapsed().as_secs_f64() * 1000.;
         let started = Instant::now();
-        let after = Key::read(path, id)?;
+        let after = Key::read(path, id, cancelled)?;
         self.verify_ms += started.elapsed().as_secs_f64() * 1000.;
         if key != after {
             return Err("디코딩 중 원본이 바뀌었습니다. 다시 연결해 주세요.".into());
@@ -140,6 +189,7 @@ impl Cache {
             self.entries.push_back(Entry {
                 key,
                 frame: frame.clone(),
+                metadata: None,
             });
         }
         Ok(frame)
@@ -190,11 +240,13 @@ impl Cache {
         let live = self.live_bytes();
         let cached = self.retained_bytes();
         format!(
-            "source_cache hits={} misses={} evictions={} entries={} cached_sensor_bytes={} live_unique_sensor_bytes={} external_only_sensor_bytes={} budget_bytes={} live_budget_bytes=402653184 preview_gpu_ceiling_bytes=805306368 export_ceiling_bytes=805306368 verify_ms={:.3} decode_ms={:.3}; CPU sensor payload only, Arc counted once; excludes decoder scratch/RSS/GPU/export",
+            "source_cache hits={} misses={} evictions={} entries={} cancellations={} failures={} cached_sensor_bytes={} live_unique_sensor_bytes={} external_only_sensor_bytes={} budget_bytes={} live_budget_bytes=402653184 preview_gpu_ceiling_bytes=805306368 export_ceiling_bytes=805306368 verify_ms={:.3} decode_ms={:.3}; CPU sensor payload only, Arc counted once; excludes decoder scratch/RSS/GPU/export",
             self.hits,
             self.misses,
             self.evictions,
             self.entries.len(),
+            self.cancellations,
+            self.failures,
             cached,
             live,
             live.saturating_sub(cached),
@@ -202,6 +254,15 @@ impl Cache {
             self.verify_ms,
             self.decode_ms
         )
+    }
+}
+
+/// 취소를 파일 오류와 다른 고정 결과로 전달한다. 블로킹 OS 읽기 자체는 강제 중단하지 않는다.
+fn check_cancel(cancelled: &impl Fn() -> bool) -> Result<(), String> {
+    if cancelled() {
+        Err(CANCELLED.into())
+    } else {
+        Ok(())
     }
 }
 
@@ -219,6 +280,68 @@ mod tests {
         Arc::try_unwrap(crate::gpu_check::sample_frame(16, 12))
             .ok()
             .unwrap()
+    }
+
+    /// 해시 중간 취소는 디코더에 도달하지 않고 기존 정상 캐시와 활성 센서를 보존한다.
+    #[test]
+    fn cancellation_at_hash_chunk_preserves_cache() {
+        use std::cell::Cell;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.raw");
+        std::fs::write(&path, vec![7; 256 * 1024]).unwrap();
+        let mut cache = Cache::default();
+        let first = cache.load(&path, "1", |_| Ok(frame())).unwrap();
+        let checks = Cell::new(0);
+        let result = cache.load_cancelable(&path, "1", |_| panic!("cancelled decode"), &|| {
+            checks.set(checks.get() + 1);
+            checks.get() == 4
+        });
+        assert_eq!(result.err().as_deref(), Some(CANCELLED));
+        assert_eq!(checks.get(), 4);
+        let again = cache.load(&path, "1", |_| panic!("warm decode")).unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(cache.cancellations, 1);
+        assert_eq!(cache.failures, 0);
+    }
+
+    /// 디코더가 반환하는 동안 취소되면 새 센서는 공개/캐시하지 않고 즉시 해제한다.
+    #[test]
+    fn cancellation_after_decode_discards_unpublished_frame() {
+        use std::cell::Cell;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.raw");
+        std::fs::write(&path, b"a").unwrap();
+        let cancel = Cell::new(false);
+        let mut cache = Cache::default();
+        let result = cache.load_cancelable(
+            &path,
+            "1",
+            |_| {
+                cancel.set(true);
+                Ok(frame())
+            },
+            &|| cancel.get(),
+        );
+        assert_eq!(result.err().as_deref(), Some(CANCELLED));
+        assert_eq!(cache.live_bytes(), 0);
+        assert_eq!(cache.entries.len(), 0);
+        assert_eq!(cache.cancellations, 1);
+        assert_eq!(cache.failures, 0);
+    }
+
+    /// 시작 전 취소는 오프라인 오류로 오인하지 않고 파일을 열기 전에 끝난다.
+    #[test]
+    fn cancellation_precedes_offline_io() {
+        let mut cache = Cache::default();
+        assert_eq!(
+            cache
+                .load_cancelable(Path::new("missing.raw"), "1", |_| panic!("decode"), &|| {
+                    true
+                })
+                .err()
+                .as_deref(),
+            Some(CANCELLED)
+        );
     }
 
     /// 왕복은 센서 Arc를 재사용하고 동일 센서를 여러 소유자로 중복 계상하지 않는다.
@@ -511,4 +634,73 @@ fn worker_revisit_and_manual_clear_use_session_cache() {
         }
     }
     assert_eq!(frames[0].data(), frames[2].data());
+}
+
+/// 실제 Sony 출력 시작 뒤 페이지 명령의 응답 시간을 측정한다. 완료 파일은 임시 폴더에만 쓴다.
+#[cfg(all(test, feature = "libraw"))]
+#[test]
+#[ignore = "실제 Sony 출력 중 명령 응답성 측정"]
+fn export_command_latency_probe() {
+    use crate::library::{Command, Event, Worker};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let worker = Worker::start(dir.path().join("catalog.sqlite"), Arc::new(|| {}));
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/test-raw/Sony_A4_owner_sample.ARW");
+    worker.request(Command::Open { path, save: None }).unwrap();
+    let photo = loop {
+        match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+            Event::Opened { photo, .. } => break photo,
+            Event::Error { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    };
+    let options = crate::export::Options {
+        format: crate::export::Format::Png,
+        ..Default::default()
+    };
+    let items = crate::export::items(vec![photo], dir.path(), &options).unwrap();
+    let destination = items[0].destination.clone();
+    let started = Instant::now();
+    worker.request(Command::Export(items)).unwrap();
+    loop {
+        if matches!(
+            worker.events.recv_timeout(Duration::from_secs(60)).unwrap(),
+            Event::SourceCache(_)
+        ) {
+            break;
+        }
+    }
+    let requested = Instant::now();
+    let generation = worker.page(0, photo_catalog::Filter::default()).unwrap();
+    let mut page_ms = None;
+    let mut finished = false;
+    while page_ms.is_none() || !finished {
+        match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+            Event::Page {
+                generation: seen, ..
+            } if seen == generation => page_ms = Some(requested.elapsed().as_secs_f64() * 1000.),
+            Event::Export {
+                finished: done,
+                failed,
+                ..
+            } => {
+                assert!(failed.is_empty());
+                finished |= done;
+            }
+            Event::Error { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    assert!(destination.is_file());
+    println!(
+        "export_command_latency page_ms={:.3} total_ms={:.3}; Sony full PNG; Linux worker response, not native window latency",
+        page_ms.unwrap(),
+        started.elapsed().as_secs_f64() * 1000.
+    );
+    worker.request(Command::Shutdown(None)).unwrap();
+    while !matches!(
+        worker.events.recv_timeout(Duration::from_secs(30)).unwrap(),
+        Event::Stopped
+    ) {}
 }

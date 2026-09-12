@@ -1253,7 +1253,18 @@ impl App {
             library::Event::SourceCache(report) => {
                 self.diagnostics.resource(true, report);
             }
-            library::Event::Opened { photo, frame } => {
+            library::Event::Opened {
+                photo,
+                frame,
+                generation,
+            } => {
+                if self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.source_generation() != generation)
+                {
+                    return;
+                }
                 self.preview_generation = self.preview_generation.wrapping_add(1);
                 self.preview_source = Some((photo.path.clone(), frame.clone()));
                 if let Some(worker) = &self.preview_worker {

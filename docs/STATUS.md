@@ -17,7 +17,10 @@
 
 ## 0. 한 문단 요약
 
-로드맵 [38](roadmaps/roadmap_38.md) 개발 착수. [39](roadmaps/roadmap_39.md) 출력 결과/재시도와
+로드맵 [38](roadmaps/roadmap_38.md)의 원본 청크 취소·세대 차단·헤더 재사용과
+RAW 사전 예산 검사·독립 출력 작업자를 구현하고 Linux 두 구성 회귀를 통과했다.
+실제 Sony PNG 출력 중 페이지 응답5431.241→3.605ms(작업자 측정).
+장시간 혼합·최종 정적 검증은 진행 중이다. [39](roadmaps/roadmap_39.md) 출력 결과/재시도와
 [40](roadmaps/roadmap_40.md) 혼합 안정성까지 계획을 채택했다. 아직 구현 완료 판정은 아니다.
 
 [로드맵 37](roadmaps/roadmap_37.md)의 A~J 개발·Linux 검증을 완료했다.

@@ -285,10 +285,12 @@ int32_t pr_metadata(const pr_processor *proc, pr_raw_metadata *out) {
     return PR_OK;
 }
 
+/** 센서 unpack의 LibRaw 자체 할당 검사를 512MiB로 제한한다. 모든 임시 할당/RSS 보장은 아니다. */
 int32_t pr_unpack(pr_processor *proc) {
     if (proc == nullptr) {
         return PR_ERR_INTERNAL;
     }
+    proc->raw.imgdata.rawparams.max_raw_memory_mb = 512;
     const int rc = proc->raw.unpack();
     if (rc != LIBRAW_SUCCESS) {
         return map_error(rc);
