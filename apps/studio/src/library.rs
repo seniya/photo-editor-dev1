@@ -47,6 +47,7 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    ClearSourceCache,
     IntegrityInspect {
         scope: super::integrity::Scope,
         full: bool,
@@ -248,6 +249,7 @@ pub enum Event {
         failed: u64,
         done: bool,
     },
+    SourceCache(String),
     Opened {
         photo: Photo,
         frame: Arc<RawFrame>,
@@ -588,6 +590,7 @@ fn run(
     let mut workspace_pending = None;
     let (mut cache, mut previews) = open_caches(&path);
     let mut renderer = super::render::ThumbnailRenderer::default();
+    let mut sources = super::source_cache::Cache::default();
     let mut scan: Option<Scan> = None;
     let mut preparation: Option<Preparation> = None;
     let mut offset = 0;
@@ -862,6 +865,7 @@ fn run(
                                     restored,
                                     diagnostics,
                                 } = report;
+                                sources.clear();
                                 catalog = restored_catalog;
                                 active_path = catalog_path.clone();
                                 let (store, user_state) =
@@ -1011,7 +1015,12 @@ fn run(
                     Ok(())
                 }
                 Command::ShutdownWorkspace { .. } => unreachable!("위에서 Shutdown으로 정규화"),
-                Command::Resume(id) => resume_photo(&mut catalog, &id, output),
+                Command::ClearSourceCache => {
+                    sources.clear();
+                    output.send(Event::SourceCache(sources.report()));
+                    Ok(())
+                }
+                Command::Resume(id) => resume_photo(&mut catalog, &id, output, &mut sources),
                 Command::Export(items) => {
                     if exports.is_some() || items.is_empty() || items.len() > 100 {
                         output.send(Event::Export {
@@ -1182,6 +1191,7 @@ fn run(
                         Catalog::restore_backup(&source, &destination)
                             .map_err(|e| e.to_string())
                             .and_then(|restored| {
+                                sources.clear();
                                 catalog = restored;
                                 active_path = destination.clone();
                                 let (store, result) =
@@ -1383,7 +1393,9 @@ fn run(
                     }
                     Ok(())
                 }
-                Command::Open { path, save } => open(&mut catalog, &path, save, output),
+                Command::Open { path, save } => {
+                    open(&mut catalog, &path, save, output, &mut sources)
+                }
                 Command::MatchCamera { photo, frame } => {
                     let result = match_camera(&mut catalog, &mut renderer, &photo, frame);
                     output.send(Event::CameraMatched {
@@ -1396,6 +1408,7 @@ fn run(
             };
             match result {
                 Err(error) => {
+                    sources.clear();
                     output.send(Event::Error {
                         message: error,
                         operation,
@@ -1433,6 +1446,8 @@ fn run(
                 });
                 exports = None;
             } else if let Some(item) = job.pending.pop_front() {
+                sources.clear();
+                output.send(Event::SourceCache(sources.report()));
                 let result = export_one(&mut catalog, &mut renderer, &item, export_cancel);
                 job.completed += 1;
                 if let Err(error) = result {
@@ -1736,13 +1751,19 @@ fn save_edit(catalog: &mut Catalog, save: Save) -> Result<Photo, String> {
 }
 
 /// UI 상태의 ID를 정본에서 찾는다. 오래된 경로로 새 사진을 등록하지 않는다.
-fn resume_photo(catalog: &mut Catalog, id: &str, output: &Output) -> Result<(), String> {
+fn resume_photo(
+    catalog: &mut Catalog,
+    id: &str,
+    output: &Output,
+    sources: &mut super::source_cache::Cache,
+) -> Result<(), String> {
     let id = PhotoId::parse(id).ok_or("저장된 사진 ID가 유효하지 않습니다.")?;
     let photo = catalog
         .load(&id)
         .map_err(|e| format!("작업 재개를 건너뜁니다: {e}"))?;
     validate_source(catalog, &photo)?;
-    let frame = Arc::new(super::decode(&photo.path)?);
+    let frame = sources.load(&photo.path, photo.id.as_str(), super::decode)?;
+    output.send(Event::SourceCache(sources.report()));
     validate_source(catalog, &photo)?;
     output.send(Event::Opened { photo, frame });
     Ok(())
@@ -1754,6 +1775,7 @@ fn open(
     path: &Path,
     save: Option<Save>,
     output: &Output,
+    sources: &mut super::source_cache::Cache,
 ) -> Result<(), String> {
     super::validate_raw_input(path)?;
     if let Some(save) = save {
@@ -1762,7 +1784,8 @@ fn open(
         report_sync(catalog, &saved, output);
     }
     let photo = register(catalog, path)?;
-    let frame = Arc::new(super::decode(&photo.path)?);
+    let frame = sources.load(&photo.path, photo.id.as_str(), super::decode)?;
+    output.send(Event::SourceCache(sources.report()));
     // 디코딩 도중 원본이 교체된 경우에도 기존 ID에 결과를 연결하지 않는다.
     validate_source(catalog, &photo)?;
     output.send(Event::Opened { photo, frame });

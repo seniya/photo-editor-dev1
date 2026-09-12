@@ -76,6 +76,7 @@ mod sharpen_editor;
 #[cfg(test)]
 mod sharpen_tests;
 mod shortcuts;
+mod source_cache;
 mod theme;
 mod tiff_export;
 #[cfg(test)]
@@ -1248,6 +1249,9 @@ impl App {
                         Err(error) => self.fail(error),
                     }
                 }
+            }
+            library::Event::SourceCache(report) => {
+                self.diagnostics.record("원본 준비", &report);
             }
             library::Event::Opened { photo, frame } => {
                 self.preview_generation = self.preview_generation.wrapping_add(1);
@@ -2969,6 +2973,12 @@ impl App {
             return;
         }
         if purge {
+            if let Some(worker) = &self.worker
+                && let Err(error) = worker.request(library::Command::ClearSourceCache)
+            {
+                self.fail(error);
+                return;
+            }
             self.preview_generation = self.preview_generation.wrapping_add(1);
             if let Some(worker) = &self.preview_worker {
                 worker.invalidate(self.preview_generation);
