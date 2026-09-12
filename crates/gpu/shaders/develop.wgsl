@@ -1371,10 +1371,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sensor_col = params.tile_origin.x + gid.x * params.scale;
     let sensor_row = params.tile_origin.y + gid.y * params.scale;
 
-    var srgb_linear: vec3<f32>;
-    if params.lens_geometry.w == 0.0 {
-        srgb_linear = sharpen_sample(sensor_row, sensor_col);
-    } else {
+    var positions: array<vec2<u32>,4>;
+    positions[0] = vec2<u32>(sensor_col,sensor_row);
+    var fraction = vec2<f32>(0.0);
+    if params.lens_geometry.w != 0.0 {
         let dims = vec2<f32>(params.active_area.zw);
         let output_size = max(params.active_area.zw / params.scale, vec2<u32>(1u));
         let index = (params.tile_origin - params.active_area.xy) / params.scale + gid.xy;
@@ -1393,11 +1393,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let high = min(low + vec2<u32>(1u), params.active_area.zw - vec2<u32>(1u));
         let f = fract(pixel);
         let origin = params.active_area.xy;
-        let a = sharpen_sample(origin.y + low.y, origin.x + low.x);
-        let b = sharpen_sample(origin.y + low.y, origin.x + high.x);
-        let c = sharpen_sample(origin.y + high.y, origin.x + low.x);
-        let d = sharpen_sample(origin.y + high.y, origin.x + high.x);
-        srgb_linear = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        positions[0] = origin + low;
+        positions[1] = origin + vec2<u32>(high.x,low.y);
+        positions[2] = origin + vec2<u32>(low.x,high.y);
+        positions[3] = origin + high;
+        fraction = f;
+    }
+    // 동적 표본 수를 사용해 거대한 CFA/필터 본문을 다섯 번 인라인하는 컴파일 비용을 막는다.
+    var samples: array<vec3<f32>,4>;
+    let count = select(1u,4u,params.lens_geometry.w != 0.0);
+    for (var i=0u; i<count; i++) {
+        samples[i] = sharpen_sample(positions[i].y,positions[i].x);
+    }
+    var srgb_linear = samples[0];
+    if params.lens_geometry.w != 0.0 {
+        srgb_linear = mix(mix(samples[0],samples[1],fraction.x),mix(samples[2],samples[3],fraction.x),fraction.y);
     }
 
     // 선택한 외관 곡선은 사용자 보정 앞에 적용한다. 끔이면 기존 산술을 그대로 유지한다.

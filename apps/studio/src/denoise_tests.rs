@@ -186,6 +186,10 @@ fn denoise_only_batch_source_is_valid() {
     assert!(!empty.any());
     for groups in [
         CopyGroups {
+            sharpen: true,
+            ..empty
+        },
+        CopyGroups {
             denoise: true,
             ..empty
         },
@@ -195,6 +199,7 @@ fn denoise_only_batch_source_is_valid() {
         },
     ] {
         let mut edits = spec();
+        edits.set_sharpen(photo_core::sharpen::Sharpen::new([1.2, 3.0, 0.01]).unwrap());
         edits.set_lens(photo_core::lens::Lens::new([0.2, 0.3, 0.7, 0.5, 1.0, 0.5]).unwrap());
         let source = batch_review::Source::Clipboard {
             spec: Box::new(edits),

@@ -333,7 +333,7 @@ fn photo_label(ui: &mut egui::Ui, photo: &Photo, status: &str) {
 
 /// 실제 값이 달라지는 그룹만 요약하고 0%/항등은 변경 없음으로 표시한다.
 fn changed_groups(save: &Save) -> String {
-    let mut groups = [false; 6];
+    let mut groups = [false; 7];
     for (index, field) in Field::all().enumerate() {
         if field.value(&save.photo.spec) != field.value(&save.spec) {
             match index {
@@ -343,6 +343,7 @@ fn changed_groups(save: &Save) -> String {
                 14..=31 => groups[3] = true,
                 32..=37 => groups[4] = true,
                 38..=40 => groups[5] = true,
+                41..=43 => groups[6] = true,
                 _ => {}
             }
         }
@@ -356,6 +357,7 @@ fn changed_groups(save: &Save) -> String {
             "HSL",
             "수동 렌즈",
             "노이즈 감소",
+            "선명화",
         ])
         .filter_map(|(on, label)| on.then_some(label))
         .collect();
@@ -824,6 +826,7 @@ mod tests {
         source.set_wb(0.6, -0.3);
         source.set_exposure_ev(1.25);
         source.set_hsl_band(0, -0.2, -0.4, 0.1);
+        source.set_sharpen(photo_core::sharpen::Sharpen::new([1.2, 3.0, 0.01]).unwrap());
         source.set_denoise(photo_core::denoise::Denoise::new([0.7, 0.8, 0.6]).unwrap());
         source.set_lens(photo_core::lens::Lens::new([0.2, 0.4, 0.6, 1.0, 1.0, 0.5]).unwrap());
         assert!(source.set_adjustments([0.6, -0.3, 0.1, 0.2, 0.8, 0.9, 4.5]));
@@ -850,7 +853,7 @@ mod tests {
         assert!(matches!(prepared.source, Source::Clipboard { .. }));
         assert_eq!(
             changed_groups(&prepared.saves[0]),
-            "변경: 노출·톤 · WB · 자르기·수평 · 수동 렌즈 · 노이즈 감소"
+            "변경: 노출·톤 · WB · 자르기·수평 · 수동 렌즈 · 노이즈 감소 · 선명화"
         );
         let expected = app.copy_groups.apply(&source, &base);
         assert_eq!(prepared.saves[0].spec, expected);

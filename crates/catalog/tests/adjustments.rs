@@ -33,6 +33,7 @@ fn v3_backup_adjustments_sync_and_restore() {
     );
     let mut spec = EditSpec::neutral();
     spec.set_adjustments([0.5, -0.5, 0.1, 0.2, 0.9, 0.8, -3.5]);
+    spec.set_sharpen(photo_core::sharpen::Sharpen::new([1.2345679, 3.0, 0.01]).unwrap());
     spec.set_denoise(photo_core::denoise::Denoise::new([0.12345679, 0.8, 0.6]).unwrap());
     spec.set_lens(photo_core::lens::Lens::new([0.234_567_9, 0.3, 0.7, 1.25, 0.75, 0.6]).unwrap());
     let saved = catalog
@@ -52,6 +53,14 @@ fn v3_backup_adjustments_sync_and_restore() {
     drop(catalog);
     let catalog = Catalog::open(&path).unwrap();
     assert_eq!(catalog.load(&photo.id).unwrap().spec, spec);
+    let new_backup = dir.path().join("with-sharpen.sqlite");
+    catalog.backup(&new_backup).unwrap();
+    let new_restore = Catalog::restore_backup(
+        &new_backup,
+        &dir.path().join("with-sharpen-restored.sqlite"),
+    )
+    .unwrap();
+    assert_eq!(new_restore.load(&photo.id).unwrap().spec, spec);
     let restored = Catalog::restore_backup(&backup, &dir.path().join("restored.sqlite")).unwrap();
     assert!(restored.load(&photo.id).unwrap().spec.is_neutral());
 }

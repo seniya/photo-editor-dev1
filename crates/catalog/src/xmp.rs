@@ -421,6 +421,7 @@ mod tests {
         let input = input.replace("</r:RDF>", &format!("{other}</r:RDF>"));
         let mut spec = EditSpec::neutral();
         spec.set_exposure_ev(1.75);
+        spec.set_sharpen(photo_core::sharpen::Sharpen::new([1.2, 3.0, 0.01]).unwrap());
         spec.set_denoise(photo_core::denoise::Denoise::new([0.3, 0.8, 0.6]).unwrap());
         let selection = Selection {
             rating: 4,

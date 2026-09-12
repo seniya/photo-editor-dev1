@@ -121,7 +121,8 @@ impl OpenPhoto {
     ) -> Result<(), String> {
         self.rendered_spec = None;
         let start = std::time::Instant::now();
-        if self.prepared_sharpen.values()[..2] != spec.sharpen().values()[..2]
+        if self.prepared_sharpen.is_identity() != spec.sharpen().is_identity()
+            || self.prepared_sharpen.values()[1] != spec.sharpen().values()[1]
             || self.prepared_denoise_active == spec.denoise().is_identity()
             || self.prepared_lens.is_identity() != spec.lens().is_identity()
             || self.prepared_lens.values()[..3] != spec.lens().values()[..3]
@@ -209,7 +210,7 @@ fn lens_display_scale(frame: &RawFrame, target_width: u32, spec: &EditSpec) -> u
             / if spec.sharpen().is_identity() {
                 1.0
             } else {
-                (2.0 * spec.sharpen().values()[1] + 1.0).powi(2) + 1.0
+                6.0 * ((2.0 * spec.sharpen().values()[1] + 1.0).powi(2) + 1.0)
             }
             / if spec.lens().is_identity() { 1.0 } else { 24.0 }
             / if spec.denoise().is_identity() {

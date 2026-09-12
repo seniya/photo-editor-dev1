@@ -113,3 +113,62 @@ fn sharpen_cpu_gpu_and_lens_tiles() {
         }
     }
 }
+
+/// Bayer/X-Trans의 이웃 데모자이킹까지 포함한 halo를 비균일 입력의 타일 경계에서 확인한다.
+#[test]
+fn sharpen_cfa_halo_is_seamless() {
+    let Some(ctx) = context() else {
+        return;
+    };
+    let pipeline = pipeline(ctx);
+    for cfa in [rggb(), xtrans_pattern()] {
+        let mut meta = test_metadata(47, 43, BlackLevel::uniform(0, [0; 4]), 65535);
+        meta.cfa = cfa;
+        let frame = RawFrame::new(
+            meta,
+            (0..47 * 43)
+                .map(|i| (12000 + i * 137 % 6001) as u16)
+                .collect(),
+            47,
+        )
+        .unwrap();
+        let params = DevelopParams {
+            sharpen: Sharpen::new([1.5, 3.0, 0.01]).unwrap(),
+            denoise: Denoise::new([0.7, 0.8, 0.4]).unwrap(),
+            ..Default::default()
+        };
+        let full = pipeline
+            .render_tile(
+                ctx,
+                &frame,
+                params,
+                Tile {
+                    x: 0,
+                    y: 0,
+                    width: 47,
+                    height: 43,
+                },
+            )
+            .unwrap();
+        for (x, y) in [(0, 0), (13, 11), (29, 27)] {
+            let part = pipeline
+                .render_tile(
+                    ctx,
+                    &frame,
+                    params,
+                    Tile {
+                        x,
+                        y,
+                        width: 17,
+                        height: 15,
+                    },
+                )
+                .unwrap();
+            for row in 0..15 {
+                let a = row * 17 * 4;
+                let b = ((row + y as usize) * 47 + x as usize) * 4;
+                assert_eq!(&part[a..a + 17 * 4], &full[b..b + 17 * 4]);
+            }
+        }
+    }
+}

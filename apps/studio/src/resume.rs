@@ -165,6 +165,7 @@ mod tests {
         first.copy_groups.crop = true;
         first.copy_groups.lens = true;
         first.copy_groups.denoise = true;
+        first.copy_groups.sharpen = true;
         first.presets.preferences.toggle(3);
         first.presets.preferences.applied(1, 37);
         let d = crate::user_presets::Definition::capture("반복".into(), [true; 3], &first.spec);
@@ -180,6 +181,7 @@ mod tests {
         assert!(next.copy_groups.crop);
         assert!(next.copy_groups.lens);
         assert!(next.copy_groups.denoise);
+        assert!(next.copy_groups.sharpen);
         assert_eq!(next.presets.preferences, first.presets.preferences);
         assert_eq!(
             next.presets.users.preferences,

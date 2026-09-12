@@ -361,7 +361,8 @@ impl EditSpec {
     /// 참이면 렌더링 계층이 보정 단계를 건너뛸 수 있어, 임포트 직후 그리드를 그릴 때
     /// 불필요한 연산을 피할 수 있다.
     pub fn is_neutral(&self) -> bool {
-        self.denoise == crate::denoise::Denoise::default()
+        self.sharpen == crate::sharpen::Sharpen::default()
+            && self.denoise == crate::denoise::Denoise::default()
             && self.lens == crate::lens::Lens::default()
             && self.adjustments == Self::neutral().adjustments
             && self.camera_look.is_none()
