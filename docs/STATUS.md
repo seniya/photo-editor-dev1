@@ -21,7 +21,8 @@
 **FXC는 컴파일·합성 GPU 실행/readback·표시 셰이더 진단을 끝까지 통과했다.**
 DXC는 중립 컴파일3.461초 후 `원본 선형` 모듈 이름의 파일 읽기 오류로 실패했다.
 wgpu-hal이 모듈 label을 DXC 입력 파일 인자로 전달하는 경로를 확인했고, 네 디테일 모듈의
-label을 생략하는 수정·Linux 검증을 진행한다. 실제 창 시작/ARW 편집은 아직 미확인이다.
+label을 생략했다(6f98452). Linux GPU107개·Studio 실제 합성 진단·정적 검사를 통과했다.
+수정 후 Windows DXC와 실제 창 시작/ARW 편집은 아직 미확인이다.
 [조사](research/dx12-startup.md), [Windows 실행](guides/dx12-startup.md).
 로드맵35 본 개발은 이 조사 뒤 진행한다.
 
