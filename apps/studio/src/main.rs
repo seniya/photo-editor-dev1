@@ -44,6 +44,7 @@ mod denoise_tests;
 mod detail_tests;
 mod diagnostics;
 mod export;
+mod export_queue;
 #[cfg(all(test, feature = "libraw"))]
 mod export_tests;
 mod fonts;
@@ -227,6 +228,8 @@ struct App {
     export_options: export::Options,
     exporting: bool,
     export_failed: Vec<export::Item>,
+    export_rows: Vec<export_queue::Row>,
+    export_retry: Option<Result<Vec<export_queue::RetryRow>, String>>,
     export_progress: String,
     history: history::History,
     clipboard: Option<EditSpec>,
@@ -316,6 +319,8 @@ impl App {
             export_options: Default::default(),
             exporting: false,
             export_failed: Vec::new(),
+            export_rows: Vec::new(),
+            export_retry: None,
             export_progress: String::new(),
             history: Default::default(),
             clipboard: None,
@@ -907,6 +912,17 @@ impl App {
                         .collect(),
                 );
             }
+            library::Event::ExportResults(rows) => {
+                self.export_failed = rows
+                    .iter()
+                    .filter(|row| row.status.retryable())
+                    .map(|row| row.item.clone())
+                    .collect();
+                self.export_rows = rows;
+            }
+            library::Event::ExportRetryReview(result) => {
+                self.export_retry = Some(result);
+            }
             library::Event::Export {
                 completed,
                 total,
@@ -929,7 +945,7 @@ impl App {
                         );
                     }
                 }
-                self.export_failed = failed.iter().map(|(item, _)| item.clone()).collect();
+
                 if let Some((item, error)) = failed.last() {
                     self.export_progress
                         .push_str(&format!("\n{}: {error}", item.destination.display()));
@@ -1805,6 +1821,8 @@ impl App {
             export_plan_pending,
             exporting,
             export_failed,
+            export_rows,
+            export_retry,
             export_progress,
             clipboard,
             clipboard_source,
@@ -1892,6 +1910,8 @@ impl App {
             }
             if !export_progress.is_empty() || *exporting {
                 egui::Window::new("출력 진행")
+                    .default_width(440.)
+                    .max_width(520.)
                     .resizable(true)
                     .show(ui_ctx, |ui| {
                         ui.label(export_progress.as_str());
@@ -1900,14 +1920,28 @@ impl App {
                         }
                         if !*exporting
                             && !export_failed.is_empty()
-                            && ui.button("실패 항목만 재시도").clicked()
+                            && ui.button("실패·취소 항목 재검토").clicked()
                         {
                             action = Action::ExportRetry;
                         }
                         if !*exporting && ui.button("기록 닫기").clicked() {
                             export_progress.clear();
+                            export_rows.clear();
+                            export_failed.clear();
                         }
+                        export_queue::results_ui(ui, export_rows);
                     });
+            }
+            if let Some(review) = export_retry.as_mut() {
+                let mut close = false;
+                egui::Window::new("출력 재시도 검토").default_width(440.).show(ui_ctx, |ui| {
+                    if ui.button("검토 닫기").clicked() { close = true; }
+                    match review {
+                        Ok(rows) => { if export_queue::review_ui(ui, rows) { action = Action::ExportRetryApply; } }
+                        Err(error) => { ui.label(error.as_str()); }
+                    }
+                });
+                if close { *export_retry = None; }
             }
             if let Some((photo, bytes)) = xmp_review.as_ref() {
                 egui::Window::new("XMP 충돌 검토")
@@ -2780,11 +2814,25 @@ impl App {
                 }
             }
             Action::ExportRetry => {
-                if !self.exporting
-                    && self.request(library::Command::Export(self.export_failed.clone()))
-                {
-                    self.exporting = true;
-                    self.export_progress = "실패 항목 재시도 중…".into();
+                if !self.exporting {
+                    self.request(library::Command::ReviewExportRetry(
+                        self.export_failed.clone(),
+                    ));
+                }
+            }
+            Action::ExportRetryApply => {
+                if !self.exporting {
+                    let items = self
+                        .export_retry
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .map(|rows| export_queue::selected(rows))
+                        .unwrap_or_default();
+                    if !items.is_empty() && self.request(library::Command::Export(items)) {
+                        self.exporting = true;
+                        self.export_retry = None;
+                        self.export_progress = "선택한 미완료 항목 재시도 중…".into();
+                    }
                 }
             }
         }
@@ -3404,6 +3452,7 @@ enum Action {
     ExportClose,
     ExportCancel,
     ExportRetry,
+    ExportRetryApply,
     Undo,
     Redo,
     Copy,

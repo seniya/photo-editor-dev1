@@ -100,6 +100,7 @@ pub enum Command {
         state: Box<super::workspace::State>,
     },
     Export(Vec<super::export::Item>),
+    ReviewExportRetry(Vec<super::export::Item>),
     Batch {
         saves: Vec<Save>,
         undoing: bool,
@@ -152,6 +153,8 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    ExportResults(Vec<super::export_queue::Row>),
+    ExportRetryReview(Result<Vec<super::export_queue::RetryRow>, String>),
     IntegrityInspected(Result<super::integrity::Report, String>),
     IntegrityVerified(Result<String, String>),
     XmpRebuildInventory(Result<super::xmp_rebuild::Review, String>),
@@ -315,6 +318,7 @@ pub struct Pixels {
 
 /// UI가 소유하는 비차단 작업 창구. 취소는 큐를 기다리지 않는다.
 pub struct Worker {
+    export_busy: Arc<AtomicBool>,
     export_cancel: Arc<AtomicBool>,
     commands: SyncSender<(u64, Command)>,
     thumbnails: SyncSender<ImageRequest>,
@@ -341,6 +345,8 @@ impl Worker {
         let (thumbnails, thumbs) = mpsc::sync_channel(8);
         let (tx, events) = mpsc::sync_channel(2);
         let cancel = Arc::new(AtomicBool::new(false));
+        let export_busy = Arc::new(AtomicBool::new(false));
+        let worker_export_busy = export_busy.clone();
         let export_cancel = Arc::new(AtomicBool::new(false));
         let worker_export_cancel = export_cancel.clone();
         let stop = Arc::new(AtomicBool::new(false));
@@ -357,6 +363,7 @@ impl Worker {
                 thumbs,
                 &worker_cancel,
                 &worker_export_cancel,
+                &worker_export_busy,
                 &worker_stop,
                 &worker_epochs,
                 &output,
@@ -368,6 +375,7 @@ impl Worker {
             }
         });
         Self {
+            export_busy,
             export_cancel,
             commands,
             thumbnails,
@@ -385,7 +393,18 @@ impl Worker {
 
     /// 대기열이 차면 호출자가 입력을 유지하고 재시도 안내를 표시한다.
     pub fn request(&self, command: Command) -> Result<(), String> {
-        if matches!(command, Command::Export(_)) {
+        let starts_export = matches!(command, Command::Export(_));
+        if let Command::Export(items) = &command {
+            if items.is_empty() || items.len() > 100 {
+                return Err("출력은1~100개만 요청할 수 있습니다.".into());
+            }
+            if self
+                .export_busy
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return Err("진행 중인 출력을 마친 뒤 다시 요청하세요.".into());
+            }
             self.export_cancel.store(false, Ordering::Relaxed);
         }
         if matches!(
@@ -430,6 +449,9 @@ impl Worker {
         match self.commands.try_send((generation, command)) {
             Ok(()) => Ok(()),
             Err(error) => {
+                if starts_export {
+                    self.export_busy.store(false, Ordering::Release);
+                }
                 if replaces_source {
                     *source_epoch = previous;
                 }
@@ -581,6 +603,7 @@ fn run(
     thumbs: Receiver<ImageRequest>,
     cancel: &AtomicBool,
     export_cancel: &Arc<AtomicBool>,
+    export_busy: &AtomicBool,
     stop: &AtomicBool,
     epochs: &ImageEpochs,
     output: &Output,
@@ -1061,47 +1084,41 @@ fn run(
                     source_generation,
                     &source_cancelled,
                 ),
+                Command::ReviewExportRetry(items) => {
+                    output.send(Event::ExportRetryReview(super::export_queue::review(
+                        &mut catalog,
+                        items,
+                    )));
+                    Ok(())
+                }
                 Command::Export(items) => {
-                    if exports.is_some() || items.is_empty() || items.len() > 100 {
-                        output.send(Event::Export {
-                            completed: 0,
-                            total: items.len(),
-                            failed: items
-                                .into_iter()
-                                .map(|item| {
-                                    (item, "진행 중인 출력 또는 큐 크기를 확인하세요.".into())
-                                })
-                                .collect(),
-                            finished: true,
-                            canceled: 0,
-                        });
-                    } else {
-                        let total = items.len();
-                        let mut pending = VecDeque::new();
-                        let mut failed = Vec::new();
-                        for item in items {
-                            match catalog.load(&item.photo.id) {
-                                Ok(photo)
-                                    if photo.revision == item.photo.revision
-                                        && photo.path == item.photo.path =>
-                                {
-                                    pending.push_back(item)
-                                }
-                                _ => failed.push((
-                                    item,
-                                    "출력 요청 전 편집이나 원본 위치가 바뀌었습니다.".into(),
-                                )),
+                    use super::export_queue::{Row, Status};
+                    let mut pending = VecDeque::new();
+                    let mut rows = Vec::new();
+                    for (index, item) in items.into_iter().enumerate() {
+                        let status = match catalog.load(&item.photo.id) {
+                            Ok(photo)
+                                if photo.revision == item.photo.revision
+                                    && photo.path == item.photo.path =>
+                            {
+                                pending.push_back((index, item.clone()));
+                                Status::Pending
                             }
-                        }
-                        exports = Some(ExportJob {
-                            pending,
-                            total,
-                            completed: failed.len(),
-                            failed,
-                            active: None,
-                            renderer: None,
-                        });
+                            _ => Status::Failed(
+                                "출력 요청 전 편집이나 원본 위치가 바뀌었습니다. 다시 검토하세요."
+                                    .into(),
+                            ),
+                        };
+                        rows.push(Row { item, status });
                     }
+                    let job = ExportJob {
+                        pending,
+                        rows,
+                        active: None,
+                        renderer: None,
+                    };
+                    job.publish(output, false);
+                    exports = Some(job);
                     Ok(())
                 }
                 Command::ReviewBatch(job) => {
@@ -1486,53 +1503,51 @@ fn run(
             continue;
         }
         if let Some(job) = exports.as_mut() {
+            use super::export_queue::Status;
             if job
                 .active
                 .as_ref()
                 .is_some_and(|task| task.handle.as_ref().unwrap().is_finished())
             {
                 let mut task = job.active.take().unwrap();
-                let item = task.item.clone();
+                let index = task.index;
                 let result = task.handle.take().unwrap().join();
-                job.completed += 1;
-                match result {
+                job.rows[index].status = match result {
                     Ok((result, renderer)) => {
                         job.renderer = Some(renderer);
-                        if let Err(error) = result {
-                            job.failed.push((item, error));
+                        match result {
+                            Ok(()) => Status::Succeeded,
+                            Err(error)
+                                if export_cancel.load(Ordering::Relaxed)
+                                    && (error.contains("취소")
+                                        || error == super::source_cache::CANCELLED) =>
+                            {
+                                Status::Canceled
+                            }
+                            Err(error) => Status::Failed(error),
                         }
                     }
-                    Err(_) => job
-                        .failed
-                        .push((item, "출력 작업자가 비정상 종료했습니다.".into())),
-                }
-                output.send(Event::Export {
-                    completed: job.completed,
-                    total: job.total,
-                    failed: job.failed.clone(),
-                    finished: false,
-                    canceled: 0,
-                });
+                    Err(_) => Status::Failed("출력 작업자가 비정상 종료했습니다.".into()),
+                };
+                job.publish(output, false);
             }
             if job.active.is_none() {
                 if export_cancel.load(Ordering::Relaxed) || job.pending.is_empty() {
-                    output.send(Event::Export {
-                        completed: job.completed,
-                        total: job.total,
-                        failed: std::mem::take(&mut job.failed),
-                        finished: true,
-                        canceled: job.pending.len(),
-                    });
+                    for (index, _) in job.pending.drain(..) {
+                        job.rows[index].status = Status::Canceled;
+                    }
+                    export_busy.store(false, Ordering::Release);
+                    job.publish(output, true);
                     exports = None;
-                } else if let Some(item) = job.pending.pop_front() {
+                } else if let Some((index, item)) = job.pending.pop_front() {
                     sources.clear();
                     output.send(Event::SourceCache(sources.report()));
-                    // 단일 writer에서 연결 상태를 확인한 뒤 읽기 전용 출력 스냅숏만 넘긴다.
-                    let prepared = prepare_export(&mut catalog, &item);
-                    match prepared {
+                    match prepare_export(&mut catalog, &item) {
                         Ok(stamp) => {
                             let renderer = job.renderer.take().unwrap_or_default();
+                            job.rows[index].status = Status::Running;
                             job.active = Some(ExportTask::start(
+                                index,
                                 item,
                                 stamp,
                                 renderer,
@@ -1540,14 +1555,11 @@ fn run(
                                 output.wake.clone(),
                             ));
                         }
-                        Err(error) => {
-                            job.completed += 1;
-                            job.failed.push((item, error));
-                        }
+                        Err(error) => job.rows[index].status = Status::Failed(error),
                     }
+                    job.publish(output, false);
                 }
             }
-            // 파일 인코딩/GPU 대기 중에도 다음 반복에서 저장/목록/사진 명령을 우선한다.
             std::thread::sleep(std::time::Duration::from_millis(2));
             continue;
         }
@@ -2524,25 +2536,49 @@ impl Scan {
 }
 
 struct ExportJob {
-    pending: VecDeque<super::export::Item>,
-    total: usize,
-    completed: usize,
-    failed: Vec<(super::export::Item, String)>,
+    pending: VecDeque<(usize, super::export::Item)>,
+    rows: Vec<super::export_queue::Row>,
     active: Option<ExportTask>,
     renderer: Option<super::render::ThumbnailRenderer>,
+}
+impl ExportJob {
+    /// 같은 상태표에서 진행 합계와 재시도 후보를 만들어 중복/누락 집계를 방지한다.
+    fn publish(&self, output: &Output, finished: bool) {
+        let summary = super::export_queue::summary(&self.rows);
+        let failed = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                if let super::export_queue::Status::Failed(error) = &row.status {
+                    Some((row.item.clone(), error.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        output.send(Event::ExportResults(self.rows.clone()));
+        output.send(Event::Export {
+            completed: summary.succeeded + summary.failed,
+            total: self.rows.len(),
+            failed,
+            finished,
+            canceled: summary.canceled,
+        });
+    }
 }
 
 type ExportStamp = (u64, std::time::SystemTime);
 
 /// 한 큐는 한 파일만 실행한다. 출력 센서384MiB/현상768MiB의 예약 수명은 이 핸들과 같다.
 struct ExportTask {
-    item: super::export::Item,
+    index: usize,
     cancel: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<(Result<(), String>, super::render::ThumbnailRenderer)>>,
 }
 impl ExportTask {
     /// DB 연결 없이 읽기 전용 스냅숏을 현상하고 완료 시 UI를 깨운다.
     fn start(
+        index: usize,
         item: super::export::Item,
         stamp: ExportStamp,
         mut renderer: super::render::ThumbnailRenderer,
@@ -2557,7 +2593,7 @@ impl ExportTask {
             (result, renderer)
         });
         Self {
-            item,
+            index,
             cancel,
             handle: Some(handle),
         }
@@ -2695,6 +2731,7 @@ mod tests {
         let (thumbnails, _thumbs) = mpsc::sync_channel(1);
         let (_tx, events) = mpsc::sync_channel(1);
         let worker = Worker {
+            export_busy: Arc::new(AtomicBool::new(false)),
             commands,
             thumbnails,
             events,
