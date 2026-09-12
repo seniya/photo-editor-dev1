@@ -345,6 +345,10 @@ impl App {
 
     /// 미저장 편집을 먼저 커밋하도록 요청하고 새 RAW는 작업 스레드에서 연다.
     fn open(&mut self, path: PathBuf, _target_width: u32) {
+        if let Err(error) = validate_raw_input(&path) {
+            self.fail(error);
+            return;
+        }
         if self.busy {
             return;
         }
@@ -1364,9 +1368,25 @@ const HSL_BAND_NAMES: [&str; 6] = ["빨강", "노랑", "초록", "청록", "파�
 
 const RAW_EXTENSIONS: &[&str] = photo_catalog::RAW_EXTENSIONS;
 
+/// XMP는 사진이 아닌 보정 정보이므로 RAW 디코더나 편집 저장 전에 거부한다.
+fn validate_raw_input(path: &std::path::Path) -> Result<(), String> {
+    if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xmp"))
+    {
+        return Err(
+            "XMP는 사진이 아니라 보정 정보 파일입니다. 같은 사진의 ARW 등 RAW 원본을 열어 주세요."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// RAW를 디코딩한다. LibRaw 백엔드가 없으면 안내만 한다.
 #[cfg(feature = "libraw")]
 fn decode(path: &std::path::Path) -> Result<photo_core::raw_frame::RawFrame, String> {
+    validate_raw_input(path)?;
     use photo_raw::{LibRawFile, RawDecoder};
     let mut file = LibRawFile::open(path).map_err(|e| format!("{e}"))?;
     file.unpack().map_err(|e| format!("{e}"))
@@ -1463,7 +1483,9 @@ impl App {
         if ctx.class() == AdapterClass::Software {
             println!("             ⚠ 소프트웨어 렌더러입니다. 결과는 정확하지만 느립니다.");
         }
+        eprintln!("시작: GPU 현상 파이프라인 준비 중…");
         let pipeline = DevelopPipeline::new(&ctx);
+        eprintln!("시작: GPU 현상 파이프라인 준비 완료");
         // 큐를 미리 깨운다. 첫 업로드는 크기와 무관하게 약 34ms를 더 쓰는데, 그것을
         // 사용자가 첫 사진을 열 때 기다리게 하지 않는다 — 근거는 `GpuContext::warm_up`.
         ctx.warm_up();
@@ -3607,6 +3629,30 @@ fn histogram_ui(ui: &mut egui::Ui, histogram: &photo_core::histogram::Histogram)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// XMP 선택은 worker 없이 즉시 설명하고 현재 보정·보기 상태를 보존한다.
+    #[test]
+    fn xmp_input_keeps_edit_and_view_without_starting_work() {
+        for name in ["photo.xmp", "photo.XMP", "photo.ARW.XmP"] {
+            let mut app = App::new(None);
+            app.spec.set_exposure_ev(1.25);
+            app.view.zoom = 2.0;
+            app.open(PathBuf::from(name), 1600);
+            assert!(app.status_is_error);
+            assert!(app.status.contains("RAW 원본"));
+            assert!(!app.busy);
+            assert_eq!(app.spec.exposure_ev(), 1.25);
+            assert_eq!(app.view.zoom, 2.0);
+        }
+    }
+
+    /// 확장자 안내는 알려진 XMP만 거부하며 목록 밖 RAW의 디코더 판정을 유지한다.
+    #[test]
+    fn raw_input_preflight_preserves_decoder_extension_support() {
+        for name in ["photo.ARW", "photo.dng", "photo.unknown", "photo"] {
+            assert!(validate_raw_input(std::path::Path::new(name)).is_ok());
+        }
+    }
 
     /// 큰따옴표로 감싼 경로를 벗겨야 한다.
     ///

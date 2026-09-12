@@ -1755,6 +1755,7 @@ fn open(
     save: Option<Save>,
     output: &Output,
 ) -> Result<(), String> {
+    super::validate_raw_input(path)?;
     if let Some(save) = save {
         let saved = save_edit(catalog, save)?;
         output.send(Event::Saved(saved.clone()));
@@ -2622,6 +2623,54 @@ mod tests {
         let source = vec![255, 0, 0, 0, 0, 255];
         let result = shrink_rgb(2, 1, &source, Orientation::from_libraw_flip(1));
         assert_eq!(result.rgba, vec![0, 0, 255, 255, 255, 0, 0, 255]);
+    }
+
+    /// XMP 직접 요청도 저장·등록 전에 거부하고 worker가 다음 저장을 계속 처리한다.
+    #[test]
+    fn worker_rejects_xmp_without_saving_and_remains_usable() {
+        let (_dir, db, photo) = fixture();
+        let worker = Worker::start(db.clone(), Arc::new(|| {}));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { total: 1, .. }
+        ));
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(1.125);
+        worker
+            .request(Command::Open {
+                path: photo.path.with_extension("XMP"),
+                save: Some(Save {
+                    photo: photo.clone(),
+                    spec,
+                    selection: Selection::default(),
+                }),
+            })
+            .unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Error {
+                operation: Operation::Edit,
+                ..
+            }
+        ));
+        assert_eq!(
+            Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
+            photo.spec
+        );
+        worker
+            .request(Command::Open {
+                path: photo.path.with_file_name("missing.raw"),
+                save: Some(Save {
+                    photo: photo.clone(),
+                    spec,
+                    selection: Selection::default(),
+                }),
+            })
+            .unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Saved(p) if p.spec == spec
+        ));
     }
 
     /// 열린 사진 전환 실패가 나더라도 그 전에 성공한 저장은 재시작 후 유지된다.
