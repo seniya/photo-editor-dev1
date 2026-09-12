@@ -237,6 +237,24 @@ impl Cache {
         self.tracked.retain(|frame| frame.strong_count() > 0);
     }
 
+    /// 작업자 비정상 종료에도 이미 공개한 센서의 약한 참조 회계를 보존한다.
+    pub(crate) fn tracking(&self) -> Vec<Weak<RawFrame>> {
+        self.tracked
+            .iter()
+            .filter(|frame| frame.strong_count() > 0)
+            .cloned()
+            .collect()
+    }
+
+    /// 캐시를 복구할 때 이전 공개 센서를 중복 없이 회계에 연결한다.
+    pub(crate) fn restore_tracking(&mut self, tracked: Vec<Weak<RawFrame>>) {
+        for frame in tracked {
+            if frame.strong_count() > 0 && !self.tracked.iter().any(|other| other.ptr_eq(&frame)) {
+                self.tracked.push(frame);
+            }
+        }
+    }
+
     /// 같은 센서는 캐시에 한 번만 있으므로 보유 센서 바이트를 단순 합산한다.
     fn retained_bytes(&self) -> u64 {
         self.entries
@@ -638,7 +656,9 @@ fn worker_revisit_and_manual_clear_use_session_cache() {
                     frames.push(frame);
                     break;
                 }
-                Event::Error { message, .. } => panic!("{message}"),
+                Event::Error { message, .. } | Event::OpenFailed { message, .. } => {
+                    panic!("{message}")
+                }
                 _ => {}
             }
         }

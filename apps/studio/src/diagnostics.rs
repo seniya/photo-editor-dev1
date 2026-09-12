@@ -23,6 +23,8 @@ pub struct Diagnostics {
     omitted: usize,
     resources: [Option<String>; 2],
     workload: Option<String>,
+    commands: Option<String>,
+    source: Option<String>,
 }
 impl Default for Diagnostics {
     /// 세션 단조 시계와 빈 제한 큐를 준비한다.
@@ -33,6 +35,8 @@ impl Default for Diagnostics {
             omitted: 0,
             resources: [None, None],
             workload: None,
+            commands: None,
+            source: None,
         }
     }
 }
@@ -58,6 +62,16 @@ impl Diagnostics {
         self.resources[usize::from(!source)] = Some(message.chars().take(MESSAGE_LIMIT).collect());
     }
 
+    /// 원본 진행과 명령 요약은 오류 이력과 독립된 고정 슬롯에 보관한다.
+    pub fn responsiveness(&mut self, source: bool, value: String) {
+        let target = if source {
+            &mut self.source
+        } else {
+            &mut self.commands
+        };
+        *target = Some(value.chars().take(MESSAGE_LIMIT).collect());
+    }
+
     /// 혼합 작업 관측은 고정 슬롯 하나로 유지해 반복 진행이 오류 이력을 밀어내지 않게 한다.
     pub fn workload(&mut self, value: String) {
         self.workload = Some(value.chars().take(MESSAGE_LIMIT).collect());
@@ -74,8 +88,10 @@ impl Diagnostics {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n");
+        let commands = self.commands.as_deref().unwrap_or("명령 측정 없음");
+        let source = self.source.as_deref().unwrap_or("원본 진행 관측 없음");
         format!(
-            "{}\n{environment}\n\n개인정보: 경로·파일명·카메라 정보가 메시지에 포함될 수 있습니다.\n사진 픽셀·RAW·EXIF 전체·환경 변수 전체는 수집하지 않습니다. 자동 전송 없음.\n최근 {LIMIT}건, 이전 {}건 생략. 세션 종료 시 메모리 기록 소멸.\n\n{entries}\n\n마지막 완료/정리 자원 관측 (실시간 RSS/VRAM 아님):\n{resources}\n\n마지막 혼합 작업 관측 (완료 단계 CPU 시간, 실시간 RSS/VRAM 아님):\n{workload}\n\n재현 메모: 실행 단계 / 기대 결과 / 실제 결과 / Windows·GPU 드라이버·DPI / 자료·캐시 조건\n",
+            "{}\n{environment}\n\n개인정보: 경로·파일명·카메라 정보가 메시지에 포함될 수 있습니다.\n사진 픽셀·RAW·EXIF 전체·환경 변수 전체는 수집하지 않습니다. 자동 전송 없음.\n최근 {LIMIT}건, 이전 {}건 생략. 세션 종료 시 메모리 기록 소멸.\n\n{entries}\n\n마지막 완료/정리 자원 관측 (실시간 RSS/VRAM 아님):\n{resources}\n\n마지막 혼합 작업 관측 (완료 단계 CPU 시간, 실시간 RSS/VRAM 아님):\n{workload}\n\n원본 준비/명령 응답 관측:\n{source}\n{commands}\n\n재현 메모: 실행 단계 / 기대 결과 / 실제 결과 / Windows·GPU 드라이버·DPI / 자료·캐시 조건\n",
             version(),
             self.omitted,
         )
@@ -100,6 +116,26 @@ pub fn save(path: &Path, report: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 원본/명령 진행을 반복해도 오류 이력을 밀어내거나 문자열 한계를 넘지 않는다.
+    #[test]
+    fn responsiveness_slots_are_bounded_and_do_not_evict_errors() {
+        let mut state = Diagnostics::default();
+        state.record("오류", "retained-error");
+        for index in 0..1000 {
+            state.responsiveness(index % 2 == 0, "한".repeat(10000));
+        }
+        assert_eq!(
+            state.commands.as_ref().unwrap().chars().count(),
+            MESSAGE_LIMIT
+        );
+        assert_eq!(
+            state.source.as_ref().unwrap().chars().count(),
+            MESSAGE_LIMIT
+        );
+        assert_eq!(state.entries.len(), 1);
+        assert!(state.report("GPU").contains("retained-error"));
+    }
 
     /// 반복 출력 계측은 제한 슬롯을 교체하고 중요한 오류 이력과 별도로 유지된다.
     #[test]

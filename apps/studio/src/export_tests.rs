@@ -324,7 +324,9 @@ fn repeated_edit_export_restart_probe() {
                     );
                     break;
                 }
-                Event::Error { message, .. } => panic!("{message}"),
+                Event::Error { message, .. } | Event::OpenFailed { message, .. } => {
+                    panic!("{message}")
+                }
                 _ => {}
             }
         }
@@ -481,7 +483,9 @@ fn mixed_edit_export_cancel_restart_probe() {
         let photo = loop {
             match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
                 Event::Opened { photo, .. } => break photo,
-                Event::Error { message, .. } => panic!("{message}"),
+                Event::Error { message, .. } | Event::OpenFailed { message, .. } => {
+                    panic!("{message}")
+                }
                 _ => {}
             }
         };
@@ -507,7 +511,9 @@ fn mixed_edit_export_cancel_restart_probe() {
                 {
                     break;
                 }
-                Event::Error { message, .. } => panic!("{message}"),
+                Event::Error { message, .. } | Event::OpenFailed { message, .. } => {
+                    panic!("{message}")
+                }
                 _ => {}
             }
         }
@@ -521,6 +527,15 @@ fn mixed_edit_export_cancel_restart_probe() {
                 selection: photo.selection.clone(),
             }))
             .unwrap();
+        if rounds % 4 == 0 {
+            worker
+                .request(Command::Open {
+                    path: paths[rounds % 2].clone(),
+                    save: None,
+                })
+                .unwrap();
+            worker.request(Command::CancelOpen).unwrap();
+        }
         worker
             .request(Command::Open {
                 path: paths[(rounds + 1) % 2].clone(),
@@ -577,7 +592,9 @@ fn mixed_edit_export_cancel_restart_probe() {
                         canceled_count = canceled;
                     }
                 }
-                Event::Error { message, .. } => panic!("{message}"),
+                Event::Error { message, .. } | Event::OpenFailed { message, .. } => {
+                    panic!("{message}")
+                }
                 _ => {}
             }
         }
@@ -613,6 +630,7 @@ fn mixed_edit_export_cancel_restart_probe() {
         worker.events.recv_timeout(Duration::from_secs(60)).unwrap(),
         Event::Stopped
     ) {}
+    println!("mixed_commands {}", worker.command_report());
     let catalog = Catalog::open(&db).unwrap();
     for photo in saved_versions.values() {
         let reopened = catalog.load(&photo.id).unwrap();

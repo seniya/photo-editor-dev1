@@ -1,6 +1,6 @@
 # Roadmap 43 — 원본 혼합 작업의 자원 관리와 진단
 
-> 작성: 2026-09-12 · 상태: 계획 · 미착수
+> 작성: 2026-09-12 · 상태: A~J 개발·Linux 검증 완료 · Windows 오너 실기 별도
 > 선행: [42](roadmap_42.md) · 상위: [제품 목표](../product/project.md)
 
 원본 준비를 단일 DB writer에서 분리한 경로를 바탕으로 사진 탐색과 저장 정합성을 완주한다.
@@ -20,3 +20,12 @@
 
 Linux 개발 검증과 Windows 오너 실기를 구분한다. 디코더/OS read 강제 중단이나
 전체 RSS 상한은 약속하지 않는다. CI와 대체 러너를 실행하지 않는다.
+
+## 완료 근거
+
+A~J를 구현하고 [통합 검증](../validation/source-navigation.md)에 단계·응답·자원·화면
+근거를 기록했다. 전체 기본616/LibRaw687개, 후속 기본30개, 두 clippy/fmt/wasm,
+실제13종48출력·60MP·107회 혼합·8화면을 확인했다. Windows는
+[오너 안내](../guides/source-navigation.md)에 따라 별도 판정한다.
+
+다음: [44](roadmap_44.md) 썸네일·큰 프리뷰 분리 계획을 작성했다.

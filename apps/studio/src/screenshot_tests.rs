@@ -202,6 +202,8 @@ fn capture_workspaces() {
             "denoise-precision",
             "export",
             "export-tiff",
+            "source-preparing",
+            "source-failure",
             "export-results",
             "export-retry",
             "presets",
@@ -851,6 +853,13 @@ fn capture_workspaces() {
                         ..Default::default()
                     },
                     |ctx| {
+                        if workspace == "source-preparing" {
+                            ctx.data_mut(|data| {
+                                data.insert_temp(egui::Id::new("source-preparing"), true);
+                                data.insert_temp(egui::Id::new("source-navigation"), true);
+                                data.insert_temp(egui::Id::new("workspace-activity"), "작업 처리 중".to_owned());
+                            });
+                        }
                         ctx.data_mut(|d| {
                             d.insert_temp(
                                 egui::Id::new("preset-panel-open"),
@@ -866,14 +875,16 @@ fn capture_workspaces() {
                             } else {
                                 Some(&photo)
                             },
-                            if grid.photos.is_empty() {
+                            if workspace == "source-preparing" { "RAW 디코딩 · 0.8초 · 기존 사진 유지" }
+                            else if workspace == "source-failure" { "원본 파일을 읽을 수 없습니다. 연결을 확인하고 다시 열어 주세요." }
+                            else if grid.photos.is_empty() {
                                 "사진을 열어 시작하세요"
                             } else {
                                 "저장됨"
                             },
-                            false,
+                            workspace == "source-failure",
                             &mut band,
-                            false,
+                            workspace == "source-preparing",
                             !workspace.starts_with("library"),
                             &mut selection,
                             None,
@@ -899,7 +910,7 @@ fn capture_workspaces() {
                             grid.ui(ctx, None, false);
                         } else {
                             if crate::workspace_ui::filmstrip_visible(ctx) {
-                                grid.filmstrip(ctx, None, false, Some(&photos[0].id));
+                                grid.filmstrip(ctx, None, workspace == "source-preparing", Some(&photos[0].id));
                             }
                             egui::CentralPanel::default().frame(egui::Frame::NONE).show(
                                 ctx,
@@ -929,6 +940,12 @@ fn capture_workspaces() {
                         xmp_state.ui(ctx);
                         rebuild_state.ui(ctx);
                         integrity_state.ui(ctx);
+                        if workspace == "source-failure" {
+                            let mut source = crate::source_navigation::State::default();
+                            source.begin(PathBuf::from("Sony_A4_owner_sample.ARW"), false);
+                            source.fail("원본 파일을 읽을 수 없습니다. 드라이브 연결을 확인한 뒤 다시 열어 주세요.".into());
+                            source.ui(ctx, false);
+                        }
                         if workspace == "export-results" || workspace == "export-retry" {
                             let rows: Vec<_> = (0..100).map(|index| {
                                 crate::export_queue::Row {

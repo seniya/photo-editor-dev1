@@ -330,9 +330,10 @@ pub struct Pixels {
 
 /// UI가 소유하는 비차단 작업 창구. 취소는 큐를 기다리지 않는다.
 pub struct Worker {
+    command_metrics: Arc<std::sync::Mutex<super::metrics::Commands>>,
     export_busy: Arc<AtomicBool>,
     export_cancel: Arc<AtomicBool>,
-    commands: SyncSender<(u64, Command)>,
+    commands: SyncSender<(u64, std::time::Instant, Command)>,
     thumbnails: SyncSender<ImageRequest>,
     epochs: Arc<ImageEpochs>,
     pub events: Receiver<Event>,
@@ -363,6 +364,8 @@ impl Worker {
         let worker_export_cancel = export_cancel.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let epochs = Arc::new(ImageEpochs::default());
+        let command_metrics = Arc::new(std::sync::Mutex::new(super::metrics::Commands::default()));
+        let worker_metrics = command_metrics.clone();
         let worker_epochs = epochs.clone();
         let worker_cancel = cancel.clone();
         let worker_stop = stop.clone();
@@ -378,6 +381,7 @@ impl Worker {
                 &worker_export_busy,
                 &worker_stop,
                 &worker_epochs,
+                &worker_metrics,
                 &output,
             ) {
                 output.send(Event::Error {
@@ -387,6 +391,7 @@ impl Worker {
             }
         });
         Self {
+            command_metrics,
             export_busy,
             export_cancel,
             commands,
@@ -459,7 +464,10 @@ impl Worker {
         } else {
             previous
         };
-        match self.commands.try_send((generation, command)) {
+        match self
+            .commands
+            .try_send((generation, std::time::Instant::now(), command))
+        {
             Ok(()) => Ok(()),
             Err(error) => {
                 if starts_export {
@@ -471,6 +479,12 @@ impl Worker {
                 Err(format!("작업 요청 실패: {error}"))
             }
         }
+    }
+
+    /// 짧은 잠금에서 복제한 명령 표본을 UI에서 경로 없는 보고서로 만든다.
+    pub fn command_report(&self) -> String {
+        let metrics = self.command_metrics.lock().unwrap().clone();
+        metrics.report()
     }
 
     /// 이미 큐에 들어간 원본 결과도 UI 공개 직전에 최신 선택과 대조한다.
@@ -612,13 +626,14 @@ pub fn catalog_path() -> Result<PathBuf, String> {
 fn run(
     path: PathBuf,
     session: bool,
-    commands: Receiver<(u64, Command)>,
+    commands: Receiver<(u64, std::time::Instant, Command)>,
     thumbs: Receiver<ImageRequest>,
     cancel: &AtomicBool,
     export_cancel: &Arc<AtomicBool>,
     export_busy: &AtomicBool,
     stop: &Arc<AtomicBool>,
     epochs: &ImageEpochs,
+    command_metrics: &std::sync::Mutex<super::metrics::Commands>,
     output: &Output,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -687,7 +702,14 @@ fn run(
             Err(TryRecvError::Disconnected) => break,
             Err(TryRecvError::Empty) => None,
         };
-        if let Some((source_generation, command)) = command {
+        if let Some((source_generation, queued, command)) = command {
+            let handling = std::time::Instant::now();
+            let queue_ms = queued.elapsed().as_secs_f64() * 1000.;
+            let measured_kind = match &command {
+                Command::Page { .. } => Some(0),
+                Command::Save(_) => Some(1),
+                _ => None,
+            };
             let command = match command {
                 Command::ShutdownWorkspace { save, state } => {
                     workspace_pending = Some(state);
@@ -1103,7 +1125,10 @@ fn run(
                             path: photo.path.clone(),
                         });
                         validate_source(&mut catalog, &photo)?;
-                        sources.submit(source_generation, super::source_worker::Job::Decode(photo));
+                        sources.submit(
+                            source_generation,
+                            super::source_worker::Job::Decode(Box::new(photo)),
+                        );
                         Ok(())
                     });
                     if let Err(message) = result {
@@ -1499,6 +1524,14 @@ fn run(
                     Ok(())
                 }
             };
+            if let Some(kind) = measured_kind {
+                command_metrics.lock().unwrap().record(
+                    kind,
+                    queue_ms,
+                    handling.elapsed().as_secs_f64() * 1000.,
+                    result.is_ok(),
+                );
+            }
             match result {
                 Err(error) if error == super::source_cache::CANCELLED => {
                     output.send(Event::SourceCache(sources.report()));
@@ -1939,6 +1972,26 @@ fn prepare_open(
     Ok(())
 }
 
+/// worker가 준비한 헤더/XMP를 정본에 최초 한 번만 적용한다.
+fn register_source(catalog: &mut Catalog, request: Registration) -> Result<Photo, String> {
+    let photo = catalog
+        .register(&request.path, &request.metadata)
+        .map_err(|e| e.to_string())?;
+    if photo.revision != 0 {
+        return Ok(photo);
+    }
+    let seed = request.initial.ok_or("원본 초기 편집 입력이 없습니다.")?;
+    catalog
+        .initialize_state(
+            &photo.id,
+            &seed.spec,
+            &seed.selection,
+            seed.baseline.as_deref(),
+            seed.warning.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+}
+
 /// I/O 결과를 최신 카탈로그에 연결하며 최신 편집 revision을 센서와 결합한다.
 fn finish_source(
     catalog: &mut Catalog,
@@ -1952,24 +2005,8 @@ fn finish_source(
             if stamp(&request.path)? != before {
                 return Err("등록 전 원본이 바뀌었습니다.".into());
             }
-            let photo = catalog
-                .register(&request.path, &request.metadata)
-                .map_err(|e| e.to_string())?;
-            let photo = if photo.revision == 0 {
-                let seed = request.initial.unwrap();
-                catalog
-                    .initialize_state(
-                        &photo.id,
-                        &seed.spec,
-                        &seed.selection,
-                        seed.baseline.as_deref(),
-                        seed.warning.as_deref(),
-                    )
-                    .map_err(|e| e.to_string())?
-            } else {
-                photo
-            };
-            sources.submit(reply.generation, Job::Decode(photo));
+            let photo = register_source(catalog, request)?;
+            sources.submit(reply.generation, Job::Decode(Box::new(photo)));
         }
         Prepared::Frame(previous, frame, before) => {
             let photo = catalog.load(&previous.id).map_err(|e| e.to_string())?;
@@ -2843,6 +2880,7 @@ mod tests {
         let (thumbnails, _thumbs) = mpsc::sync_channel(1);
         let (_tx, events) = mpsc::sync_channel(1);
         let worker = Worker {
+            command_metrics: Default::default(),
             export_busy: Arc::new(AtomicBool::new(false)),
             commands,
             thumbnails,
@@ -2909,6 +2947,10 @@ mod tests {
         let mut photo = Catalog::open(&db)
             .unwrap()
             .register(&path, &metadata(&path).unwrap())
+            .unwrap();
+        photo = Catalog::open(&db)
+            .unwrap()
+            .initialize_state(&photo.id, &photo.spec, &photo.selection, None, None)
             .unwrap();
         let worker = Worker::start(db.clone(), Arc::new(|| {}));
         while !matches!(
@@ -3573,10 +3615,16 @@ mod tests {
             {
                 continue;
             }
-            let photo = register(&mut catalog, &path).unwrap();
+            let photo =
+                register_source(&mut catalog, source_registration(&path, None).unwrap()).unwrap();
             assert!(photo.metadata.width > 0 && !photo.metadata.model.is_empty());
             assert!(photo.metadata.capture.as_ref().unwrap().iso.is_some());
-            assert_eq!(register(&mut catalog, &path).unwrap().id, photo.id);
+            assert_eq!(
+                register_source(&mut catalog, source_registration(&path, None).unwrap())
+                    .unwrap()
+                    .id,
+                photo.id
+            );
             match thumbnail(&path, None).unwrap_or_else(|e| panic!("{}: {e}", path.display())) {
                 Thumb::Cached(_) => panic!("직접 디코딩에 캐시 경로가 반환됨"),
                 Thumb::Camera(pixels) => {

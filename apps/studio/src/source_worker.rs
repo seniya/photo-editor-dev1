@@ -30,7 +30,7 @@ pub fn stamp(path: &Path) -> Result<Stamp, String> {
 
 pub enum Job {
     Header(PathBuf),
-    Decode(Photo),
+    Decode(Box<Photo>),
 }
 
 pub enum Prepared {
@@ -45,6 +45,8 @@ pub struct Reply {
 
 struct Task {
     generation: u64,
+    started: Instant,
+    header: bool,
     cancel: Arc<AtomicBool>,
     handle: JoinHandle<(source_cache::Cache, Result<Prepared, String>)>,
 }
@@ -72,6 +74,14 @@ pub struct Worker {
     progress: Arc<Mutex<Option<Progress>>>,
     purge: bool,
     last_report: String,
+    tracking: Vec<std::sync::Weak<RawFrame>>,
+    submitted: u64,
+    replaced: u64,
+    completed: u64,
+    cancelled: u64,
+    failed: u64,
+    header_ms: f64,
+    preparation_ms: f64,
 }
 
 impl Worker {
@@ -95,6 +105,14 @@ impl Worker {
             progress: Arc::new(Mutex::new(None)),
             purge: false,
             last_report,
+            tracking: Vec::new(),
+            submitted: 0,
+            replaced: 0,
+            completed: 0,
+            cancelled: 0,
+            failed: 0,
+            header_ms: 0.,
+            preparation_ms: 0.,
         }
     }
 
@@ -104,6 +122,10 @@ impl Worker {
             .requested
             .is_none_or(|(current, _)| current != generation)
         {
+            self.submitted = self.submitted.saturating_add(1);
+            if self.busy() {
+                self.replaced = self.replaced.saturating_add(1);
+            }
             self.requested = Some((generation, Instant::now()));
         }
         self.pending = Some((generation, job));
@@ -125,6 +147,9 @@ impl Worker {
             return;
         }
         let mut cache = self.cache.take().unwrap();
+        self.tracking = cache.tracking();
+        let started = Instant::now();
+        let header = matches!(&job, Job::Header(_));
         let decode = self.decode.clone();
         let epochs = self.epochs.clone();
         let stop = self.stop.clone();
@@ -181,7 +206,7 @@ impl Worker {
                             return Err("원본 준비 중 파일 연결이 바뀌었습니다.".into());
                         }
                         cache.remember_metadata(&photo.path, &photo.metadata);
-                        Ok(Prepared::Frame(photo, frame, before))
+                        Ok(Prepared::Frame(*photo, frame, before))
                     }
                 }
             })();
@@ -190,6 +215,8 @@ impl Worker {
         });
         self.active = Some(Task {
             generation,
+            started,
+            header,
             cancel,
             handle,
         });
@@ -201,12 +228,25 @@ impl Worker {
             return None;
         }
         let task = self.active.take().unwrap();
+        let elapsed = task.started.elapsed().as_secs_f64() * 1000.;
+        if task.header {
+            self.header_ms = elapsed;
+        } else {
+            self.preparation_ms = elapsed;
+        }
         let (mut cache, result) = task.handle.join().unwrap_or_else(|_| {
-            (
-                source_cache::Cache::default(),
-                Err("원본 작업자가 비정상 종료했습니다.".into()),
-            )
+            let mut cache = source_cache::Cache::default();
+            cache.restore_tracking(self.tracking.clone());
+            (cache, Err("원본 작업자가 비정상 종료했습니다.".into()))
         });
+        match &result {
+            Ok(Prepared::Frame(..)) => self.completed = self.completed.saturating_add(1),
+            Err(error) if error == source_cache::CANCELLED => {
+                self.cancelled = self.cancelled.saturating_add(1)
+            }
+            Err(_) => self.failed = self.failed.saturating_add(1),
+            _ => {}
+        }
         if self.purge {
             cache.clear();
             self.purge = false;
@@ -241,7 +281,11 @@ impl Worker {
                 task.handle
                     .join()
                     .map(|(cache, _)| cache)
-                    .unwrap_or_default(),
+                    .unwrap_or_else(|_| {
+                        let mut cache = source_cache::Cache::default();
+                        cache.restore_tracking(self.tracking.clone());
+                        cache
+                    }),
             );
         }
         *self.progress.lock().unwrap() = None;
@@ -258,14 +302,26 @@ impl Worker {
 
     /// 마지막 확정 값과 현재 예약 상태를 구분한다.
     pub fn report(&mut self) -> String {
-        if self.active.is_some() {
+        let cache = if self.active.is_some() {
             format!(
                 "{}; 원본 작업 중: 센서 예약≤384MiB, 이전 완료 값; 비우기 대기={}",
                 self.last_report, self.purge
             )
         } else {
             self.cache.as_mut().unwrap().report()
-        }
+        };
+        format!(
+            "{cache}\nsource_workload active={} pending={} submitted={} replaced={} prepared={} cancelled={} failed={} header_task_ms={:.3} sensor_task_ms={:.3}; task time includes completion polling; no paths; sensor reservation excludes scratch/RSS",
+            usize::from(self.active.is_some()),
+            usize::from(self.pending.is_some()),
+            self.submitted,
+            self.replaced,
+            self.completed,
+            self.cancelled,
+            self.failed,
+            self.header_ms,
+            self.preparation_ms
+        )
     }
 
     /// UI와 스케줄러는 I/O 없이 현재 단계를 읽는다.
@@ -360,11 +416,11 @@ mod tests {
             }
             Ok(frame())
         });
-        worker.submit(1, Job::Decode(photo.clone()));
+        worker.submit(1, Job::Decode(Box::new(photo.clone())));
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         for generation in 2..=100 {
             *worker.epochs.lock().unwrap() = generation;
-            worker.submit(generation, Job::Decode(photo.clone()));
+            worker.submit(generation, Job::Decode(Box::new(photo.clone())));
             assert_eq!(worker.active.as_ref().unwrap().generation, 1);
             assert_eq!(worker.pending.as_ref().unwrap().0, generation);
         }
@@ -391,7 +447,7 @@ mod tests {
             gate.lock().unwrap().recv().unwrap();
             Ok(frame())
         });
-        worker.submit(1, Job::Decode(photo));
+        worker.submit(1, Job::Decode(Box::new(photo)));
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         worker.clear();
         assert!(worker.report().contains("비우기 대기=true"));
@@ -421,14 +477,34 @@ mod tests {
     fn decoder_panic_returns_error_and_next_request_recovers() {
         let (_dir, photo, mut worker) = fixture();
         worker.decode = Arc::new(|_| panic!("test decoder failure"));
-        worker.submit(1, Job::Decode(photo.clone()));
+        worker.submit(1, Job::Decode(Box::new(photo.clone())));
         assert!(matches!(reply(&mut worker).result, Err(error) if error.contains("비정상")));
         worker.decode = Arc::new(|_| Ok(frame()));
-        worker.submit(1, Job::Decode(photo));
+        worker.submit(1, Job::Decode(Box::new(photo)));
         assert!(matches!(reply(&mut worker).result, Ok(Prepared::Frame(..))));
         worker.reset();
         assert!(!worker.busy());
         assert!(worker.progress().is_none());
+        assert_eq!(worker.live_bytes(), 0);
+    }
+
+    /// 캐시가 디코더 panic으로 소실돼도 화면에서 살아 있는 이전 센서는 다음 예산에 남는다.
+    #[test]
+    fn panic_preserves_accounting_for_previously_published_sensor() {
+        let (_dir, photo, mut worker) = fixture();
+        worker.submit(1, Job::Decode(Box::new(photo.clone())));
+        let Ok(Prepared::Frame(_, held, _)) = reply(&mut worker).result else {
+            panic!("frame expected")
+        };
+        let bytes = std::mem::size_of_val(held.data()) as u64;
+        worker.clear();
+        worker.decode = Arc::new(|_| panic!("decode failure after prior publication"));
+        worker.submit(1, Job::Decode(Box::new(photo)));
+        assert!(reply(&mut worker).result.is_err());
+        assert_eq!(worker.live_bytes(), bytes);
+        worker.reset();
+        assert_eq!(worker.live_bytes(), bytes);
+        drop(held);
         assert_eq!(worker.live_bytes(), 0);
     }
 
@@ -444,9 +520,9 @@ mod tests {
             gate.lock().unwrap().recv().unwrap();
             Ok(frame())
         });
-        worker.submit(1, Job::Decode(photo.clone()));
+        worker.submit(1, Job::Decode(Box::new(photo.clone())));
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
-        worker.submit(1, Job::Decode(photo));
+        worker.submit(1, Job::Decode(Box::new(photo)));
         release.send(()).unwrap();
         worker.reset();
         assert!(worker.poll().is_none());

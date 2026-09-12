@@ -567,6 +567,10 @@ impl App {
 
     /// 결과를 한 프레임에 두 개까지만 소비한다. GPU 업로드는 UI 스레드에 모은다.
     fn poll_worker(&mut self) {
+        if let Some(worker) = &self.worker {
+            self.diagnostics
+                .responsiveness(false, worker.command_report());
+        }
         for _ in 0..2 {
             let Some(worker) = self.worker.as_ref() else {
                 break;
@@ -940,13 +944,23 @@ impl App {
                 }
             }
             library::Event::SourceProgress(progress) => {
+                self.diagnostics.responsiveness(
+                    true,
+                    format!(
+                        "source active≤1 pending={} phase={} elapsed_ms={:.3}; generation={}",
+                        usize::from(progress.pending),
+                        progress.phase,
+                        progress.started.elapsed().as_secs_f64() * 1000.,
+                        progress.generation
+                    ),
+                );
                 if self
                     .worker
                     .as_ref()
                     .is_some_and(|worker| worker.source_generation() == progress.generation)
                     && self.after_save == AfterSave::Opening
                 {
-                    self.info(format!(
+                    self.status = format!(
                         "{} · {:.1}초{}",
                         progress.phase,
                         progress.started.elapsed().as_secs_f64(),
@@ -955,7 +969,8 @@ impl App {
                         } else {
                             ""
                         }
-                    ));
+                    );
+                    self.status_is_error = false;
                 }
             }
             library::Event::OpenFailed {
@@ -1349,6 +1364,7 @@ impl App {
                 }
             }
             library::Event::SourceCache(report) => {
+                self.diagnostics.responsiveness(true, report.clone());
                 self.diagnostics.resource(true, report);
             }
             library::Event::Opened {

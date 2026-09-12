@@ -387,3 +387,82 @@ mod tests {
         assert!(!report.contains("/home/"));
     }
 }
+
+/// 명령 대기/처리는 종류별 최근128개만 보관하며 파일 식별자는 저장하지 않는다.
+#[derive(Clone, Default)]
+pub struct Commands {
+    samples: [VecDeque<(f64, f64)>; 2],
+    counts: [u64; 2],
+    failures: [u64; 2],
+}
+
+impl Commands {
+    /// writer의 짧은 계측 잠금 안에서 유한 표본만 추가한다.
+    pub fn record(&mut self, kind: usize, queue_ms: f64, handler_ms: f64, success: bool) {
+        if kind > 1
+            || !queue_ms.is_finite()
+            || !handler_ms.is_finite()
+            || queue_ms < 0.
+            || handler_ms < 0.
+        {
+            return;
+        }
+        self.counts[kind] = self.counts[kind].saturating_add(1);
+        self.failures[kind] = self.failures[kind].saturating_add(u64::from(!success));
+        let samples = &mut self.samples[kind];
+        if samples.len() == 128 {
+            samples.pop_front();
+        }
+        samples.push_back((queue_ms, handler_ms));
+    }
+
+    /// 큐 대기와 writer 처리의 p95를 구분한다. 처리에는 결과 전달 대기가 포함될 수 있다.
+    pub fn report(&self) -> String {
+        let mut report = String::from(
+            "command_metrics samples≤128/kind; queue=request acceptance→handler start; handler includes DB/XMP and result delivery; not input-to-present\n",
+        );
+        for (kind, name) in ["page", "save"].iter().enumerate() {
+            let mut queue: Vec<_> = self.samples[kind].iter().map(|sample| sample.0).collect();
+            let mut work: Vec<_> = self.samples[kind].iter().map(|sample| sample.1).collect();
+            queue.sort_by(f64::total_cmp);
+            work.sort_by(f64::total_cmp);
+            let index = (queue.len() * 95).div_ceil(100).saturating_sub(1);
+            report.push_str(&format!(
+                "{name} processed={} failed={} recent={} queue_p95_ms={:.3} handler_p95_ms={:.3}\n",
+                self.counts[kind],
+                self.failures[kind],
+                queue.len(),
+                queue.get(index).copied().unwrap_or(0.),
+                work.get(index).copied().unwrap_or(0.)
+            ));
+        }
+        report
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    /// 오래된 느린 표본을 버리고 종류/실패 집계를 분리하며 잘못된 수치를 거부한다.
+    #[test]
+    fn command_windows_are_bounded_and_separate_queue_from_handler() {
+        let mut metrics = Commands::default();
+        metrics.record(0, 9999., 8888., true);
+        for _ in 0..128 {
+            metrics.record(0, 2., 3., true);
+        }
+        metrics.record(1, 5., 7., false);
+        metrics.record(1, f64::NAN, 0., true);
+        assert_eq!(metrics.samples[0].len(), 128);
+        assert_eq!(metrics.counts, [129, 1]);
+        let report = metrics.report();
+        assert!(report.contains(
+            "page processed=129 failed=0 recent=128 queue_p95_ms=2.000 handler_p95_ms=3.000"
+        ));
+        assert!(report.contains(
+            "save processed=1 failed=1 recent=1 queue_p95_ms=5.000 handler_p95_ms=7.000"
+        ));
+        assert!(!report.contains("9999"));
+    }
+}

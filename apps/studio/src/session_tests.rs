@@ -1002,3 +1002,27 @@ fn source_navigation_only_unlocks_navigation_actions() {
     app.handle(Action::Undo);
     assert_eq!(app.spec, original);
 }
+
+/// 긴 원본 준비의 진행 갱신은 이전 오류 이력을 밀어내지 않는다.
+#[test]
+fn source_progress_does_not_flood_diagnostic_history() {
+    let (_dir, _db, mut app) = fixture();
+    app.busy = true;
+    app.after_save = AfterSave::Opening;
+    app.diagnostics.record("오류", "retained-before-source");
+    let generation = app.worker.as_ref().unwrap().source_generation();
+    for _ in 0..300 {
+        app.receive(library::Event::SourceProgress(source_worker::Progress {
+            generation,
+            phase: "RAW 디코딩",
+            started: Instant::now(),
+            pending: false,
+        }));
+    }
+    assert!(app.status.contains("RAW 디코딩"));
+    assert!(
+        app.diagnostics
+            .report("test")
+            .contains("retained-before-source")
+    );
+}
