@@ -268,6 +268,65 @@ mod tests {
         }
     }
 
+    /// 최소 창의 상세 창에서 재시도/자원 해제/배치 초기화를 실제 포인터로 요청한다.
+    #[test]
+    fn recovery_and_layout_reset_buttons_are_reachable() {
+        for ppp in [1.0, 1.5, 2.0] {
+            let ctx = Context::default();
+            ctx.set_pixels_per_point(ppp);
+            ctx.data_mut(|d| {
+                d.insert_temp(Id::new("workspace-status-details"), true);
+                d.insert_temp(Id::new("preview-recovery-enabled"), true);
+            });
+            for (label, key, expected) in [
+                ("미리보기 다시 시도", "preview-retry", false),
+                ("미리보기 자원 비우고 재준비", "preview-retry", true),
+                ("보기 배치 초기화", "layout-reset-request", true),
+            ] {
+                let mut output = None;
+                for _ in 0..3 {
+                    output = Some(ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(800.0, 600.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| status_bar(ctx, "미리보기 실패", true),
+                    ));
+                }
+                let pos = position(output.as_ref().unwrap(), label);
+                assert!(pos.x > 0.0 && pos.x < 800.0 && pos.y > 0.0 && pos.y < 600.0);
+                for pressed in [true, false] {
+                    let _ = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(800.0, 600.0),
+                            )),
+                            events: vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: Default::default(),
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                        |ctx| status_bar(ctx, "미리보기 실패", true),
+                    );
+                }
+                assert_eq!(
+                    ctx.data_mut(|d| d.remove_temp::<bool>(Id::new(key))),
+                    Some(expected)
+                );
+            }
+        }
+    }
+
     /// 모달 표시 여부가 아닌 실제 작업 플래그로 상태 우선순위를 결정한다.
     #[test]
     fn activity_distinguishes_pending_and_completed_work() {
@@ -399,6 +458,11 @@ mod tests {
         ctx.data_mut(|d| d.insert_temp(Id::new("filmstrip-visible"), false));
         let hidden = layout_frame(&ctx, &mut app, vec![]);
         assert!(hidden.height() > resized.height() + 100.0);
+        let captured = Preferences::capture(&ctx);
+        assert!(captured.panel_width > crate::theme::PANEL_WIDTH + 30.0);
+        let restored = Context::default();
+        captured.apply(&restored);
+        assert_eq!(Preferences::capture(&restored), captured);
         assert_eq!(app.spec, before);
     }
 

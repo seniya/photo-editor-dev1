@@ -874,3 +874,17 @@ fn async_preview_save_switch_and_restore_keep_latest_state() {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+
+/// 작업 경과는 4Hz로 갱신하고 완료 상태에서는 이벤트를 기다린다.
+#[test]
+fn preview_progress_timer_stops_when_work_finishes() {
+    let now = Instant::now();
+    assert_eq!(
+        crate::preview_wait_policy(false, now),
+        winit::event_loop::ControlFlow::Wait
+    );
+    assert_eq!(
+        crate::preview_wait_policy(true, now),
+        winit::event_loop::ControlFlow::WaitUntil(now + Duration::from_millis(250))
+    );
+}

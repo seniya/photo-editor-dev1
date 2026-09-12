@@ -1439,7 +1439,34 @@ fn decode(_path: &std::path::Path) -> Result<photo_core::raw_frame::RawFrame, St
     Err("LibRaw 백엔드 없이 빌드되었습니다. --features libraw로 빌드하세요.".to_string())
 }
 
+/// 대기 상태만 타이머를 사용해 정지 화면의 연속 redraw와 불필요한 CPU 사용을 막는다.
+fn preview_wait_policy(pending: bool, now: std::time::Instant) -> ControlFlow {
+    if pending {
+        ControlFlow::WaitUntil(now + std::time::Duration::from_millis(250))
+    } else {
+        ControlFlow::Wait
+    }
+}
+
 impl ApplicationHandler for App {
+    /// 대기 중에는 250ms 타이머를 예약하고 완료 뒤에는 입력/작업자 알림만 기다린다.
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        el.set_control_flow(preview_wait_policy(
+            self.preview_pending,
+            std::time::Instant::now(),
+        ));
+    }
+
+    /// egui의 지연 repaint를 자동 처리하지 않는 창 루프에서 작업 경과 표시를 갱신한다.
+    fn new_events(&mut self, _el: &ActiveEventLoop, cause: winit::event::StartCause) {
+        if self.preview_pending
+            && matches!(cause, winit::event::StartCause::ResumeTimeReached { .. })
+            && let Some(live) = &self.live
+        {
+            live.window.request_redraw();
+        }
+    }
+
     /// 재개 시 창을 만들고 초기 사진을 요청한다.
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.live.is_some() {
@@ -1796,7 +1823,6 @@ impl App {
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
                 *preview_pending || *dirty || (preview_worker.is_none() && photo.as_ref().is_some_and(|p| p.rendered_spec != Some(*spec))));
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("workspace-activity"), progress.to_owned()));
-            if *preview_pending { ui_ctx.request_repaint_after(std::time::Duration::from_millis(250)); }
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             ui_ctx.data_mut(|d| {
                 d.insert_temp(egui::Id::new("preview-recovery-enabled"), !*busy && !*preview_pending && (photo.is_some() || current.is_some()));

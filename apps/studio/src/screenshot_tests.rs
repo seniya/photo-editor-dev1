@@ -701,6 +701,19 @@ fn capture_workspaces() {
             let egui_ctx = egui::Context::default();
             fonts::install_korean(&egui_ctx).expect("한글 폰트 필요");
             egui_ctx.set_pixels_per_point(ppp);
+            if std::env::var_os("PHOTO_UI_CAPTURE_RESUME").is_some() {
+                crate::workspace_ui::Preferences {
+                    panel_width: 400.0,
+                    filmstrip: false,
+                    category: 2,
+                    batch_tools: false,
+                }
+                .apply(&egui_ctx);
+                egui_ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::new("workspace-status-details"), true);
+                    d.insert_temp(egui::Id::new("preview-recovery-enabled"), true);
+                });
+            }
             let texture = egui_ctx.load_texture(
                 "photo",
                 egui::ColorImage::from_rgba_unmultiplied(
