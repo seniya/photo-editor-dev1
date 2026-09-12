@@ -22,6 +22,11 @@ def run_check(command, environment, log, timeout):
             timed_out = True
             child.kill()
             code = child.wait()
+        finally:
+            # Interruptions also clean up only this diagnostic child.
+            if child.poll() is None:
+                child.kill()
+                child.wait()
     return {'exit_code': code, 'timeout': timed_out, 'seconds': round(time.monotonic() - started, 3),
             'log': str(log)}
 
