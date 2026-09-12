@@ -1666,7 +1666,9 @@ fn run(
                         output.send(job.progress(false, false));
                         None
                     }
-                    Ok(import_tasks::Reply::Input(result)) => Some(Some(result)),
+                    Ok(import_tasks::Reply::Input(result)) => {
+                        Some(Some(result.map(|value| *value)))
+                    }
                     Err(TryRecvError::Empty) => None,
                     Ok(import_tasks::Reply::Finished) => Some(None),
                     Err(TryRecvError::Disconnected) => {

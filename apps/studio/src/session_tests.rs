@@ -1026,3 +1026,28 @@ fn source_progress_does_not_flood_diagnostic_history() {
             .contains("retained-before-source")
     );
 }
+
+/// 입력 준비 수와 실제 등록 수를 분리해 미등록 chunk를 완료로 표시하지 않는다.
+#[test]
+fn folder_input_progress_distinguishes_pending_registration() {
+    let mut app = App::new(None);
+    app.receive(library::Event::Progress {
+        imported: 0,
+        failed: 1,
+        processed: 9,
+        attempt: 1,
+        root: std::env::temp_dir(),
+        discovered: Some(40),
+        canceled: false,
+        elapsed_ms: 10.0,
+        wal_busy: 0,
+        wal_pending_frames: 0,
+        done: false,
+        last_error: None,
+    });
+    assert!(app.grid.importing);
+    assert!(app.grid.progress.contains("입력 준비·등록 중"));
+    assert!(app.grid.progress.contains("등록/재확인 0장"));
+    assert!(app.grid.progress.contains("등록 대기 8장"));
+    assert!(app.grid.progress.contains("남음 39장"));
+}

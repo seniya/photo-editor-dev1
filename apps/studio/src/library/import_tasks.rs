@@ -4,7 +4,7 @@ use super::*;
 pub(super) enum Reply {
     Discovered(u32),
     Finished,
-    Input(Result<Prepared, String>),
+    Input(Result<Box<Prepared>, String>),
 }
 
 pub(super) struct Prepared {
@@ -47,7 +47,9 @@ impl Prepared {
 
     /// 소비 시점에도 원본을 재대조하고 정본 등록은 writer에 넘긴다.
     pub(super) fn accept(self) -> Result<Registration, String> {
-        if stamp(&self.request.path)? != self.stamp {
+        let current = stamp(&self.request.path)
+            .map_err(|error| format!("{}: {error}", self.request.path.display()))?;
+        if current != self.stamp {
             return Err(format!(
                 "{}: 입력 준비 뒤 원본이 변경되었습니다.",
                 self.request.path.display()
@@ -82,7 +84,9 @@ impl Task {
                 let discovering = walker.discovering;
                 let reply = match walker.next() {
                     Some(Ok(Some(path))) => Some(Reply::Input(
-                        prepare(&path).map_err(|e| format!("{}: {e}", path.display())),
+                        prepare(&path)
+                            .map(Box::new)
+                            .map_err(|e| format!("{}: {e}", path.display())),
                     )),
                     Some(Ok(None)) if discovering && !walker.discovering => {
                         Some(Reply::Discovered(walker.discovered))
@@ -213,7 +217,30 @@ mod tests {
         assert!(input.accept().is_err());
         let input = prepared(&path).unwrap();
         fs::remove_file(&path).unwrap();
-        assert!(input.accept().is_err());
+        assert!(input.accept().unwrap_err().contains("0.ARW"));
+    }
+
+    /// 비정상 종료는 정상 완료 메시지를 내지 않아 writer가 재개 가능한 중단으로 처리한다.
+    #[test]
+    fn panicked_input_does_not_publish_successful_completion() {
+        let (_dir, scan) = fixture(1);
+        let task = Task::start_with(scan, |_| panic!("injected input panic"));
+        assert!(matches!(
+            task.receiver
+                .as_ref()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap(),
+            Reply::Discovered(1)
+        ));
+        assert!(matches!(
+            task.receiver
+                .as_ref()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        drop(task);
     }
 
     /// 파일 오류 뒤 정상 입력과 명시적 종료를 모두 전달한다.
@@ -313,7 +340,7 @@ mod integration_tests {
                 }
                 Reply::Input(Ok(value)) => {
                     writer.processed += 1;
-                    writer.pending.push(value);
+                    writer.pending.push(*value);
                     high_water = high_water.max(writer.pending.len());
                     if writer.pending.len() == REGISTER_CHUNK_LIMIT {
                         flush_import(&mut catalog, &mut writer).unwrap();
@@ -418,20 +445,87 @@ mod integration_tests {
             }
         };
         worker.request(Command::Import(root)).unwrap();
+        let mut final_spec = saved.spec;
+        final_spec.set_exposure_ev(1.5);
+        let save_started = Instant::now();
+        worker
+            .request(Command::Save(Save {
+                photo: saved.clone(),
+                spec: final_spec,
+                selection: saved.selection.clone(),
+            }))
+            .unwrap();
+        let mut saved = saved;
+        let mut save_ms = None;
         let mut page_start = None;
         let mut pages = 0;
         let mut max_ms = 0_f64;
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
+        let (mut import_done, mut source_done, mut image_done, mut export_done) =
+            (false, false, false, false);
+        let mut export_overlap = false;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !(import_done && source_done && image_done && export_done) {
             assert!(Instant::now() < deadline);
-            if page_start.is_none() {
-                worker.page(0, Filter::default()).unwrap();
-                page_start = Some(Instant::now());
+            if page_start.is_none() && !import_done {
+                let started = Instant::now();
+                let generation = worker.page(0, Filter::default()).unwrap();
+                page_start = Some((generation, started));
             }
             match event(&worker) {
-                Event::Page { .. } => {
-                    max_ms = max_ms.max(page_start.take().unwrap().elapsed().as_secs_f64() * 1000.);
-                    pages += 1;
+                Event::Saved(value) => {
+                    assert!(!import_done);
+                    save_ms = Some(save_started.elapsed().as_secs_f64() * 1000.);
+                    saved = value;
+                    worker
+                        .request(Command::Open {
+                            path: saved.path.clone(),
+                            save: None,
+                        })
+                        .unwrap();
+                    assert!(worker.thumbnail(saved.clone()));
+                    let options = crate::export::Options {
+                        long_edge: 640,
+                        ..Default::default()
+                    };
+                    let items =
+                        crate::export::items(vec![saved.clone()], dir.path(), &options).unwrap();
+                    worker.request(Command::Export(items)).unwrap();
+                }
+                Event::Opened { photo, .. } => {
+                    assert_eq!(photo.spec, final_spec);
+                    source_done = true;
+                }
+                Event::Thumbnail { result, .. } => {
+                    result.unwrap();
+                    image_done = true;
+                }
+                Event::ExportResults(rows) => {
+                    if !import_done
+                        && rows
+                            .iter()
+                            .any(|row| row.status == crate::export_queue::Status::Running)
+                    {
+                        export_overlap = true;
+                    }
+                }
+                Event::Export {
+                    completed,
+                    failed,
+                    finished: true,
+                    canceled,
+                    ..
+                } => {
+                    assert_eq!((completed, failed.len(), canceled), (1, 0, 0));
+                    export_done = true;
+                }
+                Event::Page { generation, .. } => {
+                    if let Some((expected, started)) = page_start
+                        && generation == expected
+                    {
+                        max_ms = max_ms.max(started.elapsed().as_secs_f64() * 1000.);
+                        page_start = None;
+                        pages += 1;
+                    }
                 }
                 Event::Progress {
                     imported,
@@ -442,12 +536,19 @@ mod integration_tests {
                     ..
                 } => {
                     assert_eq!((imported, failed, canceled, attempt), (39, 1, false, 2));
-                    break;
+                    import_done = true;
                 }
-                Event::Error { message, .. } => panic!("{message}"),
+                Event::Error { message, .. } | Event::OpenFailed { message, .. } => {
+                    panic!("{message}")
+                }
                 _ => {}
             }
         }
+        assert!(export_overlap);
+        eprintln!(
+            "IMPORT_MIXED save_ms={:.3} source=true image=true export=true export_overlap=true",
+            save_ms.unwrap()
+        );
         worker.request(Command::Shutdown(None)).unwrap();
         while !matches!(event(&worker), Event::Stopped) {}
         let catalog = Catalog::open(&db).unwrap();
