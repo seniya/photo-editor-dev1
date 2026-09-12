@@ -102,6 +102,7 @@ impl Cache {
     }
 
     /// 해시 청크와 디코더 호출 전후에 취소를 확인하며 취소는 정상 캐시를 파괴하지 않는다.
+    #[cfg(test)]
     pub fn load_cancelable(
         &mut self,
         path: &Path,

@@ -801,6 +801,8 @@ impl App {
         }
         if self.request(library::Command::Resume(id)) {
             self.batch_history.shown = false;
+            self.source_navigation.clear();
+            self.after_save = crate::AfterSave::Opening;
             self.busy = true;
         }
     }

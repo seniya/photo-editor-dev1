@@ -17,7 +17,7 @@
 
 ## 0. 한 문단 요약
 
-로드맵 [41](roadmaps/roadmap_41.md)·[42](roadmaps/roadmap_42.md)·[43](roadmaps/roadmap_43.md)을 계획하고 개발을 시작했다. 원본 준비 분리 → 준비 중 탐색/복귀 → 혼합 자원/응답 진단 순서다. 41 원본 작업자 구현과 관련 Linux 검사를 마쳤고, 42 UI·43 통합 검증을 계속한다. 기본 Studio271개와 LibRaw 관련27개가 통과했다.
+로드맵 [41](roadmaps/roadmap_41.md)·[42](roadmaps/roadmap_42.md)·[43](roadmaps/roadmap_43.md)을 계획하고 개발을 시작했다. 원본 준비 분리 → 준비 중 탐색/복귀 → 혼합 자원/응답 진단 순서다. 41 원본 작업자와42 준비 중 탐색/실패 복귀를 구현하고43 진단·통합 검증을 계속한다. 기본 Studio271개와 LibRaw 관련27개가 통과했다.
 
 로드맵 [38](roadmaps/roadmap_38.md)·[39](roadmaps/roadmap_39.md)·[40](roadmaps/roadmap_40.md)의
 A~J 개발·Linux 검증을 완료했다. 원본 청크 취소/세대 차단·촬영 정보 재사용·RAW 사전 예산,

@@ -65,6 +65,7 @@ pub struct Worker {
     cache: Option<source_cache::Cache>,
     active: Option<Task>,
     pending: Option<(u64, Job)>,
+    requested: Option<(u64, Instant)>,
     epochs: Arc<Mutex<u64>>,
     stop: Arc<AtomicBool>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -87,6 +88,7 @@ impl Worker {
             cache: Some(cache),
             active: None,
             pending: None,
+            requested: None,
             epochs,
             stop,
             wake,
@@ -98,6 +100,12 @@ impl Worker {
 
     /// 진행 I/O를 기다리지 않고 최신 요청만 보관한다.
     pub fn submit(&mut self, generation: u64, job: Job) {
+        if self
+            .requested
+            .is_none_or(|(current, _)| current != generation)
+        {
+            self.requested = Some((generation, Instant::now()));
+        }
         self.pending = Some((generation, job));
         if let Some(progress) = self.progress.lock().unwrap().as_mut() {
             progress.pending = true;
@@ -127,7 +135,7 @@ impl Worker {
         *progress.lock().unwrap() = Some(Progress {
             generation,
             phase: "준비 대기",
-            started: Instant::now(),
+            started: self.requested.unwrap().1,
             pending: false,
         });
         let handle = std::thread::spawn(move || {
@@ -226,6 +234,7 @@ impl Worker {
     /// 카탈로그 교체와 정상 종료는 취소 뒤 소유 스레드를 반드시 회수한다.
     pub fn reset(&mut self) {
         self.pending = None;
+        self.requested = None;
         if let Some(task) = self.active.take() {
             task.cancel.store(true, Ordering::Relaxed);
             self.cache = Some(
@@ -261,6 +270,14 @@ impl Worker {
 
     /// UI와 스케줄러는 I/O 없이 현재 단계를 읽는다.
     pub fn progress(&self) -> Option<Progress> {
+        if let Some((generation, _)) = self.pending.as_ref() {
+            return Some(Progress {
+                generation: *generation,
+                phase: "이전 원본 작업 정리 대기",
+                started: self.requested.unwrap().1,
+                pending: true,
+            });
+        }
         self.progress.lock().unwrap().clone()
     }
 

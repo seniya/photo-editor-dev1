@@ -205,6 +205,7 @@ impl Grid {
 
     /// 검색/선별과 사진 카드를 분리하고 보이는 카드에만 썸네일을 요청한다.
     pub fn ui(&mut self, ctx: &egui::Context, worker: Option<&Worker>, busy: bool) -> Action {
+        let navigating = !busy || crate::source_navigation::enabled(ctx);
         let mut action = Action::None;
         let mut visible = Vec::new();
         let mut preview_photo = None;
@@ -286,7 +287,7 @@ impl Grid {
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(
-                            !busy && (has_search(&self.filter) || has_search(&self.query)),
+                            navigating && (has_search(&self.filter) || has_search(&self.query)),
                             egui::Button::new("검색 조건 지우기"),
                         )
                         .clicked()
@@ -542,7 +543,7 @@ impl Grid {
                                                             {
                                                                 Some(Ok((texture, _))) => ui
                                                                     .add_enabled(
-                                                                    !busy,
+                                                                    navigating,
                                                                     egui::Button::image(
                                                                         egui::Image::from_texture(
                                                                             texture,
@@ -557,7 +558,7 @@ impl Grid {
                                                                     .frame(false),
                                                                 ),
                                                                 other => ui.add_enabled(
-                                                                    !busy,
+                                                                    navigating,
                                                                     egui::Button::new(
                                                                         if other.is_some() {
                                                                             "프리뷰 실패 · 열기"
@@ -806,6 +807,7 @@ impl Grid {
         if self.preview.is_some() {
             self.suspend(worker);
         }
+        let navigating = !busy || crate::source_navigation::enabled(ctx);
         let mut action = Action::None;
         let mut visible = Vec::new();
         let focus_id = egui::Id::new("filmstrip-current");
@@ -818,7 +820,7 @@ impl Grid {
                     for (delta, label) in [(-1, "‹"), (1, "›")] {
                         let path = current.and_then(|id| self.adjacent_path(id, delta));
                         if ui
-                            .add_enabled(!busy && path.is_some(), egui::Button::new(label))
+                            .add_enabled(navigating && path.is_some(), egui::Button::new(label))
                             .on_hover_text(if delta < 0 {
                                 "이전 사진 · ←"
                             } else {
@@ -833,7 +835,7 @@ impl Grid {
                     for (delta, label) in [(-1, "이전 선택"), (1, "다음 선택")] {
                         let path = current.and_then(|id| self.adjacent_selected_path(id, delta));
                         if ui
-                            .add_enabled(!busy && path.is_some(), egui::Button::new(label))
+                            .add_enabled(navigating && path.is_some(), egui::Button::new(label))
                             .on_hover_text("현재 페이지의 체크 사진으로 이동 · 전환 전 변경 저장")
                             .clicked()
                         {
@@ -878,7 +880,7 @@ impl Grid {
                                                 ),
                                             };
                                         ui.add_enabled(
-                                            !busy,
+                                            navigating,
                                             button
                                                 .min_size(egui::vec2(92.0, 60.0))
                                                 .selected(current == Some(&photo.id)),
@@ -1421,42 +1423,45 @@ mod navigation_tests {
             grid.adjacent_path(&first.id, 1),
             Some(grid.photos[1].path.clone())
         );
-        let ctx = egui::Context::default();
-        crate::theme::install(&ctx);
-        let mut pos = None;
-        for _ in 0..3 {
-            let out = ctx.run(Default::default(), |ctx| {
-                grid.filmstrip(ctx, None, false, Some(&first.id));
-            });
-            pos = out.shapes.iter().find_map(|s| match &s.shape {
-                egui::epaint::Shape::Text(t) if t.galley.text() == "›" => {
-                    Some(t.pos + t.galley.size() / 2.0)
-                }
-                _ => None,
-            });
+        for preparing in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.data_mut(|data| data.insert_temp(egui::Id::new("source-navigation"), preparing));
+            crate::theme::install(&ctx);
+            let mut pos = None;
+            for _ in 0..3 {
+                let out = ctx.run(Default::default(), |ctx| {
+                    grid.filmstrip(ctx, None, preparing, Some(&first.id));
+                });
+                pos = out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.text() == "›" => {
+                        Some(t.pos + t.galley.size() / 2.0)
+                    }
+                    _ => None,
+                });
+            }
+            let pos = pos.unwrap();
+            let mut action = Action::None;
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        action = grid.filmstrip(ctx, None, preparing, Some(&first.id));
+                    },
+                );
+            }
+            assert!(matches!(action,Action::OpenPath(path) if path==grid.photos[1].path));
         }
-        let pos = pos.unwrap();
-        let mut action = Action::None;
-        for pressed in [true, false] {
-            let _ = ctx.run(
-                egui::RawInput {
-                    events: vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
-                },
-                |ctx| {
-                    action = grid.filmstrip(ctx, None, false, Some(&first.id));
-                },
-            );
-        }
-        assert!(matches!(action,Action::OpenPath(path) if path==grid.photos[1].path));
     }
 }
 

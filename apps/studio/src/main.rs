@@ -78,6 +78,7 @@ mod sharpen_editor;
 mod sharpen_tests;
 mod shortcuts;
 mod source_cache;
+mod source_navigation;
 mod source_worker;
 mod theme;
 mod tiff_export;
@@ -212,6 +213,7 @@ struct Live {
 }
 
 struct App {
+    source_navigation: source_navigation::State,
     resume_state: Option<workspace::State>,
     layout_preferences: workspace_ui::Preferences,
     workspace_enabled: bool,
@@ -302,6 +304,7 @@ impl App {
     /// 시작 인자는 창을 만든 뒤 비동기로 연다.
     fn new(initial: Option<PathBuf>) -> Self {
         Self {
+            source_navigation: Default::default(),
             resume_state: None,
             layout_preferences: Default::default(),
             workspace_enabled: false,
@@ -400,23 +403,33 @@ impl App {
             self.fail(error);
             return;
         }
-        if self.busy {
+        if self.busy && !self.source_can_navigate() {
             return;
         }
         self.cancel_preset();
         self.close_precision();
-        self.view = view::ViewState::default();
         self.histogram_requested = None;
         self.histogram_generation = self.histogram_generation.wrapping_add(1);
         let save = self.pending_edit();
+        let awaiting_save = save.is_some();
         if self.request(library::Command::Open {
             path: path.clone(),
             save,
         }) {
+            self.source_navigation.begin(path.clone(), awaiting_save);
             self.busy = true;
             self.after_save = AfterSave::Opening;
             self.info(format!("{} 열기 준비 중…", path.display()));
         }
+    }
+
+    /// 선행 저장 확인 전에는 재요청·취소로 저장 오류를 가리지 않는다.
+    fn source_can_navigate(&self) -> bool {
+        self.worker.is_some()
+            && self.busy
+            && self.after_save == AfterSave::Opening
+            && !self.source_navigation.awaiting_save
+            && self.pending_edit().is_none()
     }
 
     /// 화면 값과 마지막 커밋을 비교한다. 현상 dirty와 저장 여부는 별개다.
@@ -917,6 +930,15 @@ impl App {
                         .collect(),
                 );
             }
+            library::Event::SourceTarget { generation, path } => {
+                if self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.source_generation() == generation)
+                {
+                    self.source_navigation.begin(path, false);
+                }
+            }
             library::Event::SourceProgress(progress) => {
                 if self
                     .worker
@@ -947,6 +969,9 @@ impl App {
                 {
                     self.busy = false;
                     self.after_save = AfterSave::None;
+                    self.resume_state = None;
+                    self.close_requested = false;
+                    self.source_navigation.fail(message.clone());
                     self.fail(message);
                 }
             }
@@ -959,6 +984,8 @@ impl App {
                 {
                     self.busy = false;
                     self.after_save = AfterSave::None;
+                    self.source_navigation.clear();
+                    self.resume_state = None;
                     self.info("원본 준비를 취소했습니다. 기존 사진과 보정은 유지합니다.".into());
                 }
             }
@@ -1076,6 +1103,7 @@ impl App {
                 self.xmp_review = Some((photo, bytes));
             }
             library::Event::Restored(path) => {
+                self.source_navigation.clear();
                 self.catalog_path = Some(path.clone());
                 self.environment = self
                     .environment
@@ -1279,6 +1307,7 @@ impl App {
                 let _ = (id, revision);
             }
             library::Event::Saved(photo) => {
+                self.source_navigation.saved();
                 self.grid.saved(&photo);
                 // Open 요청 앞의 저장 응답은 Opened/Error가 올 때까지 busy를 유지한다.
                 if self.current.as_ref().is_some_and(|p| p.id == photo.id) {
@@ -1400,6 +1429,12 @@ impl App {
                 }
             }
             library::Event::Error { message, operation } => {
+                if matches!(
+                    operation,
+                    library::Operation::Edit | library::Operation::Fatal
+                ) {
+                    self.source_navigation.clear();
+                }
                 if operation == library::Operation::Page {
                     self.grid.query_pending = false;
                 }
@@ -1851,15 +1886,15 @@ impl App {
     /// UI를 구성하고 사용자 요청과 그릴 것을 함께 반환한다.
     fn run_ui(&mut self) -> Option<(Action, egui::FullOutput)> {
         if let Some(live) = &self.live {
+            let navigation = self.source_can_navigate();
             live.egui_ctx.data_mut(|data| {
-                data.insert_temp(
-                    egui::Id::new("source-preparing"),
-                    self.busy && self.after_save == AfterSave::Opening,
-                )
+                data.insert_temp(egui::Id::new("source-preparing"), navigation);
+                data.insert_temp(egui::Id::new("source-navigation"), navigation);
             });
         }
         // 필드를 분해해 서로 다른 필드의 빌림이 겹치지 않게 한다.
         let Self {
+            source_navigation,
             live,
             spec,
             selection,
@@ -1912,7 +1947,9 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
+            source_navigation.ui(ui_ctx, *busy);
             let dialog_open = batch_review.modal() || batch_relink.modal() || batch_xmp.modal() || xmp_rebuild.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            if dialog_open { ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("source-navigation"), false)); }
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
                 *preview_pending || *dirty || (preview_worker.is_none() && photo.as_ref().is_some_and(|p| p.rendered_spec != Some(*spec))));
@@ -1950,7 +1987,8 @@ impl App {
             }
             if !grid.shown {
                 if workspace_ui::filmstrip_visible(ui_ctx) {
-                    let next=grid.filmstrip(ui_ctx,worker.as_ref(),*busy || dialog_open,current.as_ref().map(|p|&p.id));
+                    let focused = source_navigation.path.as_ref().and_then(|path| grid.photos.iter().find(|photo| &photo.path == path)).map(|photo| photo.id.clone()).or_else(|| current.as_ref().map(|photo| photo.id.clone()));
+                    let next=grid.filmstrip(ui_ctx,worker.as_ref(),*busy || dialog_open,focused.as_ref());
                     if !matches!(next,Action::None) {action=next;}
                 }
                 view.ui(ui_ctx,!dialog_open && !*busy);
@@ -2087,7 +2125,7 @@ impl App {
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
             if matches!(action, Action::None) {
-                action = shortcuts::action(ui_ctx, *busy, dialog_open || presets.draft.is_some(), !grid.shown && photo.is_some());
+                action = shortcuts::action(ui_ctx, *busy && !source_navigation::enabled(ui_ctx), dialog_open || presets.draft.is_some(), !grid.shown && photo.is_some());
             }
         });
         live.egui_state
@@ -2100,7 +2138,18 @@ impl App {
         if !matches!(action, Action::None) {
             self.workspace_restore_allowed = false;
         }
+        let source_navigation = self.source_can_navigate()
+            && matches!(
+                action,
+                Action::OpenPath(_)
+                    | Action::Navigate(_)
+                    | Action::Library
+                    | Action::Develop
+                    | Action::Open
+                    | Action::Browse
+            );
         if self.busy
+            && !source_navigation
             && !matches!(
                 action,
                 Action::None
@@ -2713,17 +2762,27 @@ impl App {
                     self.after_save = AfterSave::None;
                 }
             }
-            Action::Library => self.save(AfterSave::Library),
+            Action::Library => {
+                if self.source_can_navigate() {
+                    self.grid.shown = true;
+                } else {
+                    self.save(AfterSave::Library);
+                }
+            }
             Action::Develop => {
                 if self.photo.is_some() {
                     self.grid.shown = false;
                 }
             }
             Action::Navigate(delta) => {
-                if let Some(path) = self
-                    .current
+                let selected = self
+                    .source_navigation
+                    .path
                     .as_ref()
-                    .and_then(|p| self.grid.adjacent_path(&p.id, delta))
+                    .and_then(|path| self.grid.photos.iter().find(|photo| &photo.path == path))
+                    .or(self.current.as_ref());
+                if let Some(path) =
+                    selected.and_then(|photo| self.grid.adjacent_path(&photo.id, delta))
                 {
                     self.open(path, self.image_target_width());
                 }
@@ -3009,6 +3068,8 @@ impl App {
 
     /// RAW 판독 결과의 저장 명세를 먼저 확정하고 GPU 준비는 별도 요청으로 이어간다.
     fn accept_opened(&mut self, photo: photo_catalog::Photo, opened: Option<OpenPhoto>) {
+        self.source_navigation.clear();
+        self.view = view::ViewState::default();
         self.busy = false;
         self.after_save = AfterSave::None;
         self.spec = photo.spec;
@@ -3085,7 +3146,18 @@ impl App {
                     .data_mut(|data| data.remove_temp::<bool>(egui::Id::new("source-cancel")))
             })
             .unwrap_or(false);
-        if cancel_source && self.busy && self.after_save == AfterSave::Opening {
+        let retry_source = self.live.as_ref().is_some_and(|live| {
+            live.egui_ctx
+                .data_mut(|data| data.remove_temp::<bool>(egui::Id::new("source-retry")))
+                .unwrap_or(false)
+        });
+        if retry_source
+            && !self.busy
+            && let Some(path) = self.source_navigation.path.clone()
+        {
+            self.open(path, self.image_target_width());
+        }
+        if cancel_source && self.source_can_navigate() {
             self.request(library::Command::CancelOpen);
         }
         let request = self.live.as_ref().and_then(|live| {
@@ -3600,14 +3672,17 @@ fn ui(
                 ui.label(egui::RichText::new("studio").size(24.0).strong());
                 ui.add_space(16.0);
                 if ui
-                    .add_enabled(!busy, egui::Button::new("라이브러리").selected(!developing))
+                    .add_enabled(
+                        !busy || source_navigation::enabled(ctx),
+                        egui::Button::new("라이브러리").selected(!developing),
+                    )
                     .clicked()
                 {
                     action = Action::Library;
                 }
                 if ui
                     .add_enabled(
-                        !busy && photo.is_some(),
+                        (!busy || source_navigation::enabled(ctx)) && photo.is_some(),
                         egui::Button::new("현상").selected(developing),
                     )
                     .clicked()

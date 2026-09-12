@@ -1,4 +1,4 @@
-//! 라이브러리 작업 스레드. DB·폴더 탐색·LibRaw·센서 썸네일 GPU/캐시를 직렬 처리한다.
+//! 단일 DB writer. 원본 준비와 출력은 독립 작업자에 넘기고 썸네일/폴더 처리를 조정한다.
 use photo_catalog::cache::{Cache, DISK_BUDGET, Image as CachedImage, Key as CacheKey};
 use photo_catalog::{
     Catalog, Filter, ImportCheckpoint, InitialState, Photo, PhotoId, PhotoMetadata,
@@ -156,6 +156,10 @@ pub enum Command {
 pub enum Event {
     OpenCancelled(u64),
     SourceProgress(super::source_worker::Progress),
+    SourceTarget {
+        generation: u64,
+        path: PathBuf,
+    },
     OpenFailed {
         generation: u64,
         message: String,
@@ -603,7 +607,7 @@ pub fn catalog_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "카탈로그 경로를 찾을 수 없습니다. PHOTO_CATALOG_PATH를 지정하세요.".into())
 }
 
-/// 제어 요청을 썸네일·다음 파일보다 먼저 실행한다. 한 번에 디코더 하나만 사용한다.
+/// 제어 요청과 원본 완료를 저우선순위 썸네일·다음 파일보다 먼저 처리한다.
 #[allow(clippy::too_many_arguments)]
 fn run(
     path: PathBuf,
@@ -1092,9 +1096,24 @@ fn run(
                     output.send(Event::OpenCancelled(source_generation));
                     Ok(())
                 }
-                Command::Resume(id) => resume_photo(&mut catalog, &id).map(|photo| {
-                    sources.submit(source_generation, super::source_worker::Job::Decode(photo));
-                }),
+                Command::Resume(id) => {
+                    let result = resume_photo(&mut catalog, &id).and_then(|photo| {
+                        output.send(Event::SourceTarget {
+                            generation: source_generation,
+                            path: photo.path.clone(),
+                        });
+                        validate_source(&mut catalog, &photo)?;
+                        sources.submit(source_generation, super::source_worker::Job::Decode(photo));
+                        Ok(())
+                    });
+                    if let Err(message) = result {
+                        output.send(Event::OpenFailed {
+                            generation: source_generation,
+                            message,
+                        });
+                    }
+                    Ok(())
+                }
                 Command::ReviewExportRetry(items) => {
                     output.send(Event::ExportRetryReview(super::export_queue::review(
                         &mut catalog,
@@ -1901,7 +1920,6 @@ fn resume_photo(catalog: &mut Catalog, id: &str) -> Result<Photo, String> {
     let photo = catalog
         .load(&id)
         .map_err(|e| format!("작업 재개를 건너뜁니다: {e}"))?;
-    validate_source(catalog, &photo)?;
     Ok(photo)
 }
 
@@ -2178,27 +2196,6 @@ fn validate_source(catalog: &mut Catalog, photo: &Photo) -> Result<(), String> {
         .register(&photo.path, &photo.metadata)
         .map_err(|e| e.to_string())?;
     Ok(())
-}
-
-/// 최소 카메라 정보를 등록하고 XMP를 최초 한 번만 DB의 시작 값으로 읽는다.
-fn register(catalog: &mut Catalog, path: &Path) -> Result<Photo, String> {
-    let metadata = metadata(path)?;
-    let photo = catalog
-        .register(path, &metadata)
-        .map_err(|e| e.to_string())?;
-    if photo.revision != 0 {
-        return Ok(photo);
-    }
-    let seed = read_sidecar(&photo.path);
-    catalog
-        .initialize_state(
-            &photo.id,
-            &seed.spec,
-            &seed.selection,
-            seed.bytes.as_deref(),
-            seed.warning.as_deref(),
-        )
-        .map_err(|e| e.to_string())
 }
 
 /// RAW 메타데이터와 XMP 최초 상태를 writer 잠금 밖에서 한 batch 입력으로 준비한다.
@@ -2893,6 +2890,100 @@ mod tests {
         fs::write(&photo.path, b"changed").unwrap();
         assert!(prepare_export(&mut catalog, &item).is_err());
         assert!(!item.destination.exists());
+    }
+
+    /// Sony 첫 열기·재방문·오프라인에서 원본 뒤에 접수한 목록/저장 응답과 준비 완료를 분리한다.
+    #[cfg(feature = "libraw")]
+    #[test]
+    #[ignore = "원본 명령 응답성 release 기준선/최종 비교"]
+    fn source_command_latency_probe() {
+        use std::time::Instant;
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/test-raw/Sony_A4_owner_sample.ARW");
+        let original =
+            super::super::source_cache::Key::read(&source, "integrity", &|| false).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Sony.ARW");
+        fs::copy(&source, &path).unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let mut photo = Catalog::open(&db)
+            .unwrap()
+            .register(&path, &metadata(&path).unwrap())
+            .unwrap();
+        let worker = Worker::start(db.clone(), Arc::new(|| {}));
+        while !matches!(
+            worker.events.recv_timeout(Duration::from_secs(30)).unwrap(),
+            Event::Page { .. }
+        ) {}
+        let mut held = None;
+        for mode in ["first", "revisit", "offline"] {
+            if mode == "offline" {
+                fs::remove_file(&path).unwrap();
+            }
+            let started = Instant::now();
+            worker
+                .request(Command::Open {
+                    path: path.clone(),
+                    save: None,
+                })
+                .unwrap();
+            let page_generation = worker.page(0, Filter::default()).unwrap();
+            let mut spec = photo.spec;
+            spec.set_exposure_ev(spec.exposure_ev() + 0.125);
+            worker
+                .request(Command::Save(Save {
+                    photo: photo.clone(),
+                    spec,
+                    selection: photo.selection.clone(),
+                }))
+                .unwrap();
+            let (mut page_ms, mut save_ms, mut source_ms) = (None, None, None);
+            while page_ms.is_none() || save_ms.is_none() || source_ms.is_none() {
+                match worker.events.recv_timeout(Duration::from_secs(30)).unwrap() {
+                    Event::Page { generation, .. } if generation == page_generation => {
+                        page_ms = Some(started.elapsed().as_secs_f64() * 1000.)
+                    }
+                    Event::Saved(saved) => {
+                        photo = saved;
+                        save_ms = Some(started.elapsed().as_secs_f64() * 1000.);
+                    }
+                    Event::Opened { frame, .. } => {
+                        assert_ne!(mode, "offline");
+                        if mode == "revisit" {
+                            assert!(Arc::ptr_eq(held.as_ref().unwrap(), &frame));
+                        }
+                        held = Some(frame);
+                        source_ms = Some(started.elapsed().as_secs_f64() * 1000.);
+                    }
+                    Event::OpenFailed { message, .. } | Event::Error { message, .. } => {
+                        assert_eq!(mode, "offline", "{message}");
+                        source_ms = Some(started.elapsed().as_secs_f64() * 1000.);
+                    }
+                    Event::SourceCache(report) => println!("source_detail mode={mode} {report}"),
+                    _ => {}
+                }
+            }
+            assert_eq!(photo.spec, spec);
+            println!(
+                "source_command mode={mode} page_ms={:.3} save_ms={:.3} source_ms={:.3}",
+                page_ms.unwrap(),
+                save_ms.unwrap(),
+                source_ms.unwrap()
+            );
+        }
+        worker.request(Command::Shutdown(None)).unwrap();
+        while !matches!(
+            worker.events.recv_timeout(Duration::from_secs(30)).unwrap(),
+            Event::Stopped
+        ) {}
+        assert_eq!(
+            Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
+            photo.spec
+        );
+        assert!(
+            original
+                == super::super::source_cache::Key::read(&source, "integrity", &|| false).unwrap()
+        );
     }
 
     /// 테스트 전용 DB는 원본처럼 생긴 임시 파일만 등록하며 실제 RAW 성공을 가장하지 않는다.

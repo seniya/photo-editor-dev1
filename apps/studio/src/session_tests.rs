@@ -924,3 +924,81 @@ fn close_during_source_prepare_requires_acknowledged_edit() {
     wait_for_edit(&mut app);
     assert!(app.close_ready);
 }
+
+/// 선행 저장 응답 전에는 새 선택을 거부하고 취소/실패가 이전 보기와 편집을 보존한다.
+#[test]
+fn source_navigation_waits_for_save_and_preserves_previous_view() {
+    let (dir, _db, mut app) = fixture();
+    app.view.zoom = 2.5;
+    app.spec.set_exposure_ev(1.2);
+    let first = dir.path().join("missing-first.raw");
+    app.open(first.clone(), 1600);
+    assert!(app.source_navigation.awaiting_save);
+    assert!(!app.source_can_navigate());
+    let generation = app.worker.as_ref().unwrap().source_generation();
+    app.open(dir.path().join("missing-second.raw"), 1600);
+    assert_eq!(app.worker.as_ref().unwrap().source_generation(), generation);
+    assert_eq!(app.source_navigation.path, Some(first.clone()));
+    wait_for_edit(&mut app);
+    assert_eq!(app.spec.exposure_ev(), 1.2);
+    assert_eq!(app.current.as_ref().unwrap().spec, app.spec);
+    assert_eq!(app.view.zoom, 2.5);
+    assert!(app.source_navigation.failure.is_some());
+    app.open(first, 1600);
+    assert!(!app.source_navigation.awaiting_save);
+    assert!(app.source_can_navigate());
+    let next = dir.path().join("latest.raw");
+    app.handle(Action::OpenPath(next.clone()));
+    assert_eq!(app.source_navigation.path, Some(next));
+    assert!(app.worker.as_ref().unwrap().source_generation() > generation);
+    wait_for_edit(&mut app);
+    assert_eq!(app.view.zoom, 2.5);
+}
+
+/// 이전 세대의 원본 실패/진행이 최신 선택의 상태와 재시도 목적지를 덮지 않는다.
+#[test]
+fn stale_source_failure_and_progress_do_not_replace_latest_status() {
+    let (dir, _db, mut app) = fixture();
+    app.open(dir.path().join("latest.raw"), 1600);
+    let generation = app.worker.as_ref().unwrap().source_generation();
+    let status = app.status.clone();
+    app.receive(library::Event::OpenFailed {
+        generation: generation.wrapping_sub(1),
+        message: "old failure".into(),
+    });
+    app.receive(library::Event::SourceProgress(source_worker::Progress {
+        generation: generation.wrapping_sub(1),
+        phase: "old",
+        started: Instant::now(),
+        pending: false,
+    }));
+    assert_eq!(app.status, status);
+    assert!(app.busy);
+    assert!(app.source_navigation.failure.is_none());
+    app.receive(library::Event::OpenFailed {
+        generation,
+        message: "current failure".into(),
+    });
+    assert!(!app.busy);
+    assert_eq!(
+        app.source_navigation.failure.as_deref(),
+        Some("current failure")
+    );
+}
+
+/// 준비 중 목록 이동은 가능하지만 정본 편집/일괄 명령은 잠근다.
+#[test]
+fn source_navigation_only_unlocks_navigation_actions() {
+    let (_dir, _db, mut app) = fixture();
+    app.busy = true;
+    app.after_save = AfterSave::Opening;
+    app.grid.shown = false;
+    let original = app.spec;
+    app.handle(Action::Library);
+    assert!(app.grid.shown);
+    assert!(app.busy);
+    app.handle(Action::Save);
+    assert!(matches!(app.after_save, AfterSave::Opening));
+    app.handle(Action::Undo);
+    assert_eq!(app.spec, original);
+}
