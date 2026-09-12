@@ -475,6 +475,7 @@ fn mixed_edit_export_cancel_restart_probe() {
     let mut source_cache = String::new();
     let mut image_successes = 0;
     let mut image_stale = 0;
+    let mut image_overlap_requests = 0;
     while rounds < 6 || started.elapsed() < Duration::from_secs(60) {
         worker
             .request(Command::Open {
@@ -491,12 +492,45 @@ fn mixed_edit_export_cancel_restart_probe() {
                 _ => {}
             }
         };
-        // 이미지 시작 기회를 준 뒤 원본/출력/제어를 겹친다. 결과 소비 시각은 렌더 시간과 별개다.
+        // 활성 이미지 렌더 관측 또는 실제 완료를 기다려 단순 대기 요청만 혼합으로 세지 않는다.
         assert!(worker.thumbnail(photo.clone()));
         let preview_generation = worker.preview(photo.clone()).unwrap();
-        std::thread::sleep(Duration::from_millis(5));
         let mut thumbnail_done = false;
         let mut preview_done = false;
+        let mut fresh_image_done = false;
+        let image_wait = Instant::now();
+        loop {
+            let image_report = worker.command_report();
+            if image_report.contains("image_workload active=1")
+                && image_report.contains("phase=render")
+            {
+                image_overlap_requests += 1;
+                break;
+            }
+            match worker.events.try_recv() {
+                Ok(Event::Thumbnail { result, .. }) => {
+                    result.unwrap();
+                    thumbnail_done = true;
+                    image_successes += 1;
+                }
+                Ok(Event::Preview { request, result })
+                    if request.generation == preview_generation =>
+                {
+                    result.unwrap();
+                    preview_done = true;
+                    image_successes += 1;
+                }
+                Ok(Event::Error { message, .. } | Event::OpenFailed { message, .. }) => {
+                    panic!("{message}")
+                }
+                _ => {}
+            }
+            if thumbnail_done && preview_done {
+                break;
+            }
+            assert!(image_wait.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let options = export::Options {
             format: [
                 export::Format::Png,
@@ -573,18 +607,33 @@ fn mixed_edit_export_cancel_restart_probe() {
         let mut finished = false;
         let mut canceled_count = 0;
         let mut workload = String::new();
-        while !saved || !opened || !finished || !thumbnail_done || !preview_done || !paged {
+        while !saved
+            || !opened
+            || !finished
+            || !thumbnail_done
+            || !preview_done
+            || !paged
+            || !fresh_image_done
+        {
             match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
                 Event::Page { generation, .. } if generation == page_generation => paged = true,
-                Event::Thumbnail { result, .. } => {
+                Event::Thumbnail {
+                    revision, result, ..
+                } => {
                     match result {
                         Ok(_) => image_successes += 1,
                         Err(error) => {
+                            assert_eq!(revision, photo.revision, "새 정본 이미지 실패: {error}");
                             assert!(error.contains("편집 또는 원본 연결"), "{error}");
                             image_stale += 1;
                         }
                     }
-                    thumbnail_done = true;
+                    if revision == photo.revision {
+                        thumbnail_done = true;
+                    } else {
+                        assert_eq!(revision, photo.revision + 1);
+                        fresh_image_done = true;
+                    }
                 }
                 Event::Preview { request, result } if request.generation == preview_generation => {
                     match result {
@@ -598,6 +647,7 @@ fn mixed_edit_export_cancel_restart_probe() {
                 }
                 Event::Saved(photo) => {
                     assert_eq!(photo.spec, spec);
+                    assert!(worker.thumbnail(photo.clone()));
                     saved_versions.insert(photo.id.as_str().to_owned(), photo.clone());
                     latencies.push(save_requested.elapsed().as_secs_f64() * 1000.);
                     if rounds == 0 {
@@ -672,8 +722,18 @@ fn mixed_edit_export_cancel_restart_probe() {
         Event::Stopped
     ) {}
     println!("mixed_commands {}", worker.command_report());
-    println!("mixed_images succeeded={image_successes} stale={image_stale}");
-    assert_eq!(image_successes + image_stale, rounds * 2);
+    println!(
+        "mixed_images succeeded={image_successes} stale={image_stale} export_requested_after_image_active={image_overlap_requests}"
+    );
+    assert!(image_overlap_requests > 0);
+    assert!(image_successes >= rounds);
+    assert!(
+        worker
+            .command_report()
+            .lines()
+            .any(|line| line.starts_with("image_gpu=") && line.contains("Hardware"))
+    );
+    assert_eq!(image_successes + image_stale, rounds * 3);
     let catalog = Catalog::open(&db).unwrap();
     for photo in saved_versions.values() {
         let reopened = catalog.load(&photo.id).unwrap();
