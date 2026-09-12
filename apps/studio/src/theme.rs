@@ -30,7 +30,7 @@ pub fn install(ctx: &egui::Context) {
     style
         .text_styles
         .insert(egui::TextStyle::Heading, egui::FontId::proportional(20.0));
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.interact_size = egui::vec2(28.0, 28.0);
     style.spacing.slider_width = 175.0;
@@ -44,7 +44,7 @@ pub fn install(ctx: &egui::Context) {
     style.visuals.selection.bg_fill = Color32::from_rgb(42, 75, 108);
     style.visuals.selection.stroke = egui::Stroke::new(1.5_f32, ACCENT);
     style.visuals.widgets.inactive.bg_fill = CARD;
-    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_gray(95));
+    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_gray(64));
     style.visuals.widgets.inactive.weak_bg_fill = CARD;
     style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
     style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, ACCENT);
@@ -86,7 +86,18 @@ pub fn adjustment(
                 }
             });
         });
-        ui.add(egui::Slider::new(value, range).fixed_decimals(2));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 82.0).max(90.0);
+            ui.add(egui::Slider::new(value, range.clone()).show_value(false))
+                .on_hover_text(format!("{label} · 화살표 키로 조절"));
+            ui.add(
+                egui::DragValue::new(value)
+                    .range(range)
+                    .speed(0.01)
+                    .fixed_decimals(2),
+            )
+            .on_hover_text(format!("{label} · 클릭하여 숫자 입력"));
+        });
         before != *value
     })
     .inner
@@ -299,6 +310,56 @@ mod tests {
         assert!(changed);
         assert_eq!(value, 0.0);
     }
+    /// 슬라이더 옆 숫자를 클릭하고 키보드로 입력하면 같은 값과 변경 신호를 전달한다.
+    #[test]
+    fn adjustment_numeric_input_accepts_keyboard_and_clamps_range() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut value = 1.25;
+        let mut output = None;
+        for _ in 0..2 {
+            output = Some(ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    adjustment(ui, "노출", &mut value, -5.0..=5.0, 0.0);
+                });
+            }));
+        }
+        let pos = label_position(output.as_ref().unwrap(), "1.25");
+        for pressed in [true, false] {
+            let _ = ctx.run(pointer(pos, pressed), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    adjustment(ui, "노출", &mut value, -5.0..=5.0, 0.0);
+                });
+            });
+        }
+        let mut changed = false;
+        for events in [
+            vec![],
+            vec![egui::Event::Text("99".into())],
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        changed |= adjustment(ui, "노출", &mut value, -5.0..=5.0, 0.0);
+                    });
+                },
+            );
+        }
+        assert!(changed);
+        assert_eq!(value, 5.0);
+    }
+
     /// 출력 크기 프리셋과 시작 버튼이 실제 입력으로 Options와 Action을 연결한다.
     #[test]
     fn export_presets_and_start_are_reachable_at_minimum_window() {

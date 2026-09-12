@@ -34,61 +34,77 @@ pub fn bar(
     } = context;
     let mut action = Action::None;
     egui::TopBottomPanel::top("copy-context").show(ctx, |ui| {
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("일괄 대상 {selected}장"));
-                if can_paste {
-                    ui.add(egui::Label::new(format!("복사 원본: {source}")).truncate())
-                        .on_hover_text(source);
-                } else {
-                    ui.weak("현상 화면의 ‘복사’로 보정을 가져오세요.");
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.add_enabled_ui(can_paste, |ui| {
-                    ui.checkbox(&mut groups.wb, "WB");
-                    ui.checkbox(&mut groups.tone, "노출·톤");
-                    ui.checkbox(&mut groups.hsl, "HSL");
-                    ui.checkbox(&mut groups.crop, "자르기·수평");
-                    ui.checkbox(&mut groups.lens, "수동 렌즈");
-                    ui.checkbox(&mut groups.denoise, "노이즈 감소");
-                    ui.checkbox(&mut groups.sharpen, "선명화");
-                });
-                if ui
-                    .add_enabled(
-                        can_paste && selected > 0 && groups.any(),
-                        egui::Button::new("선택에 적용"),
-                    )
-                    .clicked()
-                {
-                    action = Action::PasteBatch;
-                }
-                if ui
-                    .add_enabled(undo_count > 0, egui::Button::new("일괄 적용 취소"))
-                    .clicked()
-                {
-                    action = Action::UndoBatch;
-                }
-                if ui
-                    .add_enabled(has_result, egui::Button::new("최근 일괄 결과…"))
-                    .clicked()
-                {
-                    action = Action::BatchOpenResult;
-                }
-                if ui
-                    .add_enabled(has_history, egui::Button::new("일괄 이력…"))
-                    .clicked()
-                {
-                    action = Action::BatchHistoryOpen;
-                }
-                if ui
-                    .add_enabled(selected > 0, egui::Button::new("선택 출력…"))
-                    .clicked()
-                {
-                    action = Action::ExportBatch;
-                }
-            });
+        let id = egui::Id::new("batch-tools-expanded");
+        let mut expanded = ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+        ui.horizontal(|ui| {
+            ui.toggle_value(&mut expanded, "일괄 도구")
+                .on_hover_text("선택 사진 보정 적용·출력·이력");
+            ui.weak(format!("선택 {selected}장"));
         });
+        ctx.data_mut(|d| d.insert_temp(id, expanded));
+        if !expanded {
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("batch-tools-scroll")
+            .max_height(160.0)
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("일괄 대상 {selected}장"));
+                        if can_paste {
+                            ui.add(egui::Label::new(format!("복사 원본: {source}")).truncate())
+                                .on_hover_text(source);
+                        } else {
+                            ui.weak("현상 화면의 ‘복사’로 보정을 가져오세요.");
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_enabled_ui(can_paste, |ui| {
+                            ui.checkbox(&mut groups.wb, "WB");
+                            ui.checkbox(&mut groups.tone, "노출·톤");
+                            ui.checkbox(&mut groups.hsl, "HSL");
+                            ui.checkbox(&mut groups.crop, "자르기·수평");
+                            ui.checkbox(&mut groups.lens, "수동 렌즈");
+                            ui.checkbox(&mut groups.denoise, "노이즈 감소");
+                            ui.checkbox(&mut groups.sharpen, "선명화");
+                        });
+                        if ui
+                            .add_enabled(
+                                can_paste && selected > 0 && groups.any(),
+                                egui::Button::new("선택에 적용"),
+                            )
+                            .clicked()
+                        {
+                            action = Action::PasteBatch;
+                        }
+                        if ui
+                            .add_enabled(undo_count > 0, egui::Button::new("일괄 적용 취소"))
+                            .clicked()
+                        {
+                            action = Action::UndoBatch;
+                        }
+                        if ui
+                            .add_enabled(has_result, egui::Button::new("최근 일괄 결과…"))
+                            .clicked()
+                        {
+                            action = Action::BatchOpenResult;
+                        }
+                        if ui
+                            .add_enabled(has_history, egui::Button::new("일괄 이력…"))
+                            .clicked()
+                        {
+                            action = Action::BatchHistoryOpen;
+                        }
+                        if ui
+                            .add_enabled(selected > 0, egui::Button::new("선택 출력…"))
+                            .clicked()
+                        {
+                            action = Action::ExportBatch;
+                        }
+                    });
+                });
+            });
     });
     action
 }
@@ -139,10 +155,89 @@ mod tests {
             .unwrap_or_else(|| panic!("라벨 없음: {label}"))
     }
 
+    /// 최소 창에서 접힌 도구가 한 줄만 차지하고 펼쳐도 사진 공간을 제한적으로 사용한다.
+    #[test]
+    fn collapsed_batch_toolbar_preserves_canvas_and_groups() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut groups = photo_core::copy_edits::CopyGroups::default();
+        let original = groups;
+        let mut height = 0.0;
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    bar(
+                        ctx,
+                        "소니 사진.ARW",
+                        &mut groups,
+                        BarContext {
+                            selected: 2,
+                            can_paste: true,
+                            undo_count: 0,
+                            has_result: false,
+                            has_history: false,
+                            busy: false,
+                        },
+                    );
+                    height = ctx.available_rect().height();
+                },
+            ));
+        }
+        assert!(height > 550.0, "접힌 도구 높이: {}", 600.0 - height);
+        let pos = position(output.as_ref().unwrap(), "일괄 도구");
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    bar(
+                        ctx,
+                        "소니 사진.ARW",
+                        &mut groups,
+                        BarContext {
+                            selected: 2,
+                            can_paste: true,
+                            undo_count: 0,
+                            has_result: false,
+                            has_history: false,
+                            busy: false,
+                        },
+                    );
+                    height = ctx.available_rect().height();
+                },
+            );
+        }
+        assert!(ctx.data(|d| {
+            d.get_temp::<bool>(egui::Id::new("batch-tools-expanded"))
+                .unwrap()
+        }));
+        assert!(height > 380.0);
+        assert_eq!(groups, original);
+    }
+
     /// 실제 그룹 체크박스·적용 버튼 입력과 모달 잠금의 차단을 확인한다.
     #[test]
     fn group_controls_and_apply_are_in_context_and_protected() {
         let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("batch-tools-expanded"), true));
         let mut groups = photo_core::copy_edits::CopyGroups::default();
         let mut latest = None;
         for _ in 0..3 {

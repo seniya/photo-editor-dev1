@@ -790,18 +790,15 @@ fn capture_workspaces() {
             let mut selection = photo_catalog::Selection::default();
             let mut path = String::new();
             let mut band = 0;
+            if ["sharpen", "denoise"].contains(&workspace) {
+                egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("adjustment-category"), 2usize));
+            } else if workspace == "lens" {
+                egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("adjustment-category"), 3usize));
+            }
             let lens_scroll = std::env::var("PHOTO_UI_CAPTURE_SCROLL")
                 .ok()
                 .and_then(|value| value.parse::<f32>().ok())
-                .unwrap_or(if workspace == "sharpen" {
-                    720.0
-                } else if workspace == "denoise" {
-                    550.0
-                } else if workspace == "lens" {
-                    650.0
-                } else {
-                    0.0
-                });
+                .unwrap_or(if workspace == "sharpen" { 250.0 } else { 0.0 });
             for pass in 0..6 {
                 let output = egui_ctx.run(
                     egui::RawInput {
