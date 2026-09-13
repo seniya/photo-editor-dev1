@@ -22,7 +22,7 @@
 비모달 카메라 색감 검토·명시적 적용·후속 편집 보호와 진단을 제공한다.
 전체 기본662개/LibRaw732개와 후속 분석4개·세션34개, 두 clippy/fmt/wasm,
 실제13RAW 히스토그램26개 정확 일치·카메라9성공/4예상 실패, 60초 혼합56회를 확인했다.
-Linux 화면9개를 생성했다. [검증·한계](validation/analysis-scheduling.md),
+Linux 화면9개를 생성했다. 제품 release `c1265a47e351`의 LibRaw 빌드(41.47s)와 버전 표시도 확인했다. [검증·한계](validation/analysis-scheduling.md),
 [Windows 안내](guides/analysis-scheduling.md), 오너53은 미검증 대기다.
 다음은 [56 XMP 일괄 적용](roadmaps/roadmap_56.md)이며 계획·미착수다.
 

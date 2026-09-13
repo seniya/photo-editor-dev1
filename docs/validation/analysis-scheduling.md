@@ -69,3 +69,7 @@ RAW/GPU 수학·출력 형식은 변경하지 않아 기존60MP 픽셀/전체 �
 입력은 변경하지 않아5만 파일도 반복하지 않았다. Windows/Dx12/NTFS 실기는 대기다.
 CI와 대체 러너는 실행하지 않았다. 일괄 XMP 최종 적용의 writer 점유는 남으며
 [로드맵56](../roadmaps/roadmap_56.md)으로 계획했다.
+
+제품 `cargo build --release -p studio --features libraw`는41.47초에 통과했다.
+`studio 0.0.0 (c1265a47e351; linux-x86_64; libraw=true)` 버전을 확인했다.
+이후 인계 문서만 변경했으며 코드 검사/빌드를 반복하지 않았다.
