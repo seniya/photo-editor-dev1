@@ -213,20 +213,26 @@ fn camera_match_result_is_scoped_and_durable() {
         error_after: 4.0,
     };
     app.spec.set_exposure_ev(0.75);
-    app.busy = true;
+    let generation = app
+        .camera_analysis
+        .begin(photo.clone(), app.spec, app.selection.clone());
     app.receive(library::Event::CameraMatched {
+        generation,
         id: photo.id.clone(),
         revision: photo.revision + 1,
         result: Ok(estimate),
     });
-    assert!(app.busy);
+    assert!(!app.busy);
     assert!(app.spec.camera_look().is_none());
     app.receive(library::Event::CameraMatched {
+        generation,
         id: photo.id.clone(),
         revision: photo.revision,
         result: Ok(estimate),
     });
     assert!(!app.busy);
+    assert!(app.spec.camera_look().is_none());
+    app.handle(Action::ApplyCamera);
     assert_eq!(app.spec.exposure_ev(), 0.75);
     assert_eq!(app.spec.camera_look(), Some(look));
     app.save(AfterSave::None);
@@ -1111,4 +1117,45 @@ fn xmp_completion_during_new_edit_preserves_unsaved_message() {
     assert!(app.pending_edit().is_some());
     assert_eq!(app.status, "새 보정 미저장");
     assert_eq!(app.current.as_ref().unwrap().sync_state, "synced");
+}
+
+/// 오래된 히스토그램 응답은 최신 대기를 해제하지 않으며 명시 재시도는 같은 키를 다시 연다.
+#[test]
+fn histogram_generation_and_explicit_retry_preserve_latest_pending() {
+    let mut app = App::new(None);
+    app.histogram_generation = 8;
+    app.histogram_pending = true;
+    app.receive(library::Event::Histogram {
+        generation: 7,
+        path: "old.raw".into(),
+        spec: EditSpec::neutral(),
+        result: Err("late".into()),
+    });
+    assert!(app.histogram_pending);
+    app.histogram_requested = Some(("same.raw".into(), EditSpec::neutral()));
+    app.histogram_error = Some("GPU error".into());
+    app.handle(Action::RetryHistogram);
+    assert!(app.histogram_requested.is_none());
+    assert!(app.histogram_error.is_none());
+}
+
+/// 오류와 재시도 표시가 생겨도 다음 컨트롤의 위치를 바꾸지 않는다.
+#[test]
+fn histogram_error_row_has_stable_height() {
+    let ctx = egui::Context::default();
+    let mut positions = Vec::new();
+    for error in [
+        None,
+        Some("아주 긴 GPU 분석 오류 메시지는 한 줄로 제한하고 툴팁으로 확인합니다."),
+        None,
+    ] {
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                histogram_status_ui(ui, error);
+                positions.push(ui.button("next adjustment").rect);
+            });
+        });
+    }
+    assert_eq!(positions[0], positions[1]);
+    assert_eq!(positions[1], positions[2]);
 }

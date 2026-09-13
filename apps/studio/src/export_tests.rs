@@ -254,6 +254,19 @@ fn histogram_updates_and_discards_stale_results() {
         app.photo.as_ref().unwrap().histogram.as_ref().unwrap().1,
         histograms[1]
     );
+    app.histogram_pending = true;
+    app.receive(Event::Histogram {
+        generation: 7,
+        path: path.clone(),
+        spec: edited,
+        result: Err("GPU error".into()),
+    });
+    assert!(!app.histogram_pending);
+    assert_eq!(app.histogram_error.as_deref(), Some("GPU error"));
+    assert_eq!(
+        app.photo.as_ref().unwrap().histogram.as_ref().unwrap().1,
+        histograms[1]
+    );
     for (generation, response_path) in [(6, path), (7, dir.path().join("different.DNG"))] {
         app.receive(Event::Histogram {
             generation,

@@ -19,6 +19,7 @@ use std::{
 #[cfg(any(feature = "libraw", test))]
 use photo_core::orientation::Orientation;
 
+mod analysis_tasks;
 #[cfg(test)]
 mod image_integration_tests;
 mod image_tasks;
@@ -41,6 +42,7 @@ pub struct ImageRequest {
 /// UI와 작업 스레드가 공유하는 폐기 세대. DB 저장 요청에는 적용하지 않는다.
 #[derive(Default)]
 struct ImageEpochs {
+    analysis: Arc<AtomicU64>,
     files: Arc<AtomicU64>,
     thumbnails: Arc<AtomicU64>,
     preview: Arc<AtomicU64>,
@@ -155,6 +157,7 @@ pub enum Command {
         save: Option<Save>,
     },
     MatchCamera {
+        generation: u64,
         photo: Photo,
         frame: Arc<RawFrame>,
     },
@@ -240,6 +243,7 @@ pub enum Event {
         bytes: Option<Vec<u8>>,
     },
     CameraMatched {
+        generation: u64,
         id: PhotoId,
         revision: i64,
         result: Result<photo_core::camera_look::LookEstimate, String>,
@@ -343,7 +347,7 @@ pub struct Worker {
     command_metrics: Arc<std::sync::Mutex<super::metrics::Commands>>,
     export_busy: Arc<AtomicBool>,
     export_cancel: Arc<AtomicBool>,
-    commands: SyncSender<(u64, u64, std::time::Instant, Command)>,
+    commands: SyncSender<(u64, u64, u64, std::time::Instant, Command)>,
     thumbnails: SyncSender<ImageRequest>,
     epochs: Arc<ImageEpochs>,
     pub events: Receiver<Event>,
@@ -477,6 +481,7 @@ impl Worker {
         match self.commands.try_send((
             generation,
             self.epochs.files.load(Ordering::Relaxed),
+            self.epochs.analysis.load(Ordering::Relaxed),
             std::time::Instant::now(),
             command,
         )) {
@@ -588,6 +593,11 @@ impl Worker {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
+    /// 분석 취소는 XMP/폴더 입력 취소와 독립된 세대를 사용한다.
+    pub fn cancel_analysis(&self) {
+        self.epochs.analysis.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// 진행 중인 묶음 해시·복사를 다음 스트리밍 경계에서 중단한다.
     pub fn cancel_file_operation(&self) {
         self.epochs.files.fetch_add(1, Ordering::Relaxed);
@@ -639,7 +649,7 @@ pub fn catalog_path() -> Result<PathBuf, String> {
 fn run(
     path: PathBuf,
     session: bool,
-    commands: Receiver<(u64, u64, std::time::Instant, Command)>,
+    commands: Receiver<(u64, u64, u64, std::time::Instant, Command)>,
     thumbs: Receiver<ImageRequest>,
     cancel: &AtomicBool,
     export_cancel: &Arc<AtomicBool>,
@@ -684,7 +694,7 @@ fn run(
     let mut workspace_pending = None;
     let mut images = image_tasks::Worker::new(&path, stop.clone(), output.wake.clone());
     let mut pending_images = image_tasks::Pending::default();
-    let mut renderer = super::render::ThumbnailRenderer::default();
+    let mut analysis = analysis_tasks::Worker::default();
     let mut sources = super::source_worker::Worker::new(
         epochs.sources.clone(),
         stop.clone(),
@@ -790,11 +800,13 @@ fn run(
             output.send(event);
         }
         xmp_tasks.advance(&mut catalog, &mut resume_sync, output);
+        analysis.advance(&mut catalog, epochs, output);
         let image_report = images.report(&pending_images, sources.live_bytes(), exports.is_some());
         {
             let mut metrics = command_metrics.lock().unwrap();
             metrics.image(image_report);
             metrics.xmp(xmp_tasks.report());
+            metrics.analysis(analysis.report());
         }
         let command = if command_streak == 8 {
             None
@@ -805,7 +817,9 @@ fn run(
                 Err(TryRecvError::Empty) => None,
             }
         };
-        if let Some((source_generation, file_generation, queued, command)) = command {
+        if let Some((source_generation, file_generation, analysis_generation, queued, command)) =
+            command
+        {
             command_streak += 1;
             let handling = std::time::Instant::now();
             let queue_ms = queued.elapsed().as_secs_f64() * 1000.;
@@ -1098,6 +1112,7 @@ fn run(
                                 } = report;
                                 sources.reset();
                                 images.reset();
+                                analysis.reset();
                                 xmp_tasks.reset();
                                 xmp_inventory.reset();
                                 catalog = restored_catalog;
@@ -1127,7 +1142,6 @@ fn run(
                                     output.wake.clone(),
                                 );
                                 pending_images = Default::default();
-                                renderer = super::render::ThumbnailRenderer::default();
                                 offset = 0;
                                 filter = Filter::default();
                                 resume_sync = false;
@@ -1255,6 +1269,7 @@ fn run(
                 }
                 Command::ShutdownWorkspace { .. } => unreachable!("위에서 Shutdown으로 정규화"),
                 Command::ClearSourceCache => {
+                    analysis.reset();
                     sources.clear();
                     output.send(Event::SourceCache(sources.report()));
                     Ok(())
@@ -1420,18 +1435,17 @@ fn run(
                     spec,
                     generation,
                 } => {
-                    let result = renderer
-                        .finish_sized(Thumb::Sensor { frame, spec }, 512)
-                        .and_then(|image| {
-                            photo_core::histogram::Histogram::from_rgba(&image.rgba)
-                                .ok_or("히스토그램 픽셀 오류".into())
-                        });
-                    output.send(Event::Histogram {
-                        generation,
-                        path,
-                        spec,
-                        result: result.map(Box::new),
-                    });
+                    analysis.submit(
+                        analysis_tasks::Job::Histogram {
+                            path,
+                            frame,
+                            spec,
+                            generation,
+                        },
+                        source_generation,
+                        analysis_generation,
+                        output,
+                    );
                     Ok(())
                 }
                 Command::Backup(destination) => catalog
@@ -1455,6 +1469,7 @@ fn run(
                             .and_then(|restored| {
                                 sources.reset();
                                 images.reset();
+                                analysis.reset();
                                 xmp_tasks.reset();
                                 xmp_inventory.reset();
                                 catalog = restored;
@@ -1481,7 +1496,6 @@ fn run(
                                     output.wake.clone(),
                                 );
                                 pending_images = Default::default();
-                                renderer = super::render::ThumbnailRenderer::default();
                                 offset = 0;
                                 filter = Filter::default();
                                 // 복원 직후 과거 pending을 외부 XMP에 자동 기록하지 않는다.
@@ -1650,13 +1664,36 @@ fn run(
                         resume_sync = true;
                         sources.submit(source_generation, super::source_worker::Job::Header(path));
                     }),
-                Command::MatchCamera { photo, frame } => {
-                    let result = match_camera(&mut catalog, &mut renderer, &photo, frame);
-                    output.send(Event::CameraMatched {
-                        id: photo.id,
-                        revision: photo.revision,
-                        result,
-                    });
+                Command::MatchCamera {
+                    generation,
+                    photo,
+                    frame,
+                } => {
+                    if validate_source(&mut catalog, &photo).is_ok()
+                        && catalog.load(&photo.id).is_ok_and(|live| {
+                            live.revision == photo.revision
+                                && live.path == photo.path
+                                && live.online
+                        })
+                    {
+                        analysis.submit(
+                            analysis_tasks::Job::Camera {
+                                generation,
+                                photo: Box::new(photo),
+                                frame,
+                            },
+                            source_generation,
+                            analysis_generation,
+                            output,
+                        );
+                    } else {
+                        output.send(Event::CameraMatched {
+                            generation,
+                            id: photo.id,
+                            revision: photo.revision,
+                            result: Err("현재 정본 사진을 다시 확인하세요.".into()),
+                        });
+                    }
                     Ok(())
                 }
             };
@@ -1691,6 +1728,7 @@ fn run(
                     }
                     sources.reset();
                     images.reset();
+                    analysis.reset();
                     xmp_tasks.reset();
                     xmp_inventory.reset();
                     command_metrics.lock().unwrap().xmp(xmp_tasks.report());
@@ -1699,7 +1737,6 @@ fn run(
                     drop(scan);
                     drop(catalog);
                     drop(images);
-                    drop(renderer);
                     output.send(Event::Stopped);
                     return Ok(());
                 }
@@ -2163,17 +2200,12 @@ fn finish_source(
 }
 
 /// 중립 센서 출력과 카메라 JPEG를 비교한다. 선택 요청에만 실행하며 정본 편집은 바꾸지 않는다.
-fn match_camera(
-    catalog: &mut Catalog,
+fn match_camera_input(
     renderer: &mut super::render::ThumbnailRenderer,
     photo: &Photo,
     frame: Arc<RawFrame>,
 ) -> Result<photo_core::camera_look::LookEstimate, String> {
-    validate_source(catalog, photo)?;
-    let live = catalog.load(&photo.id).map_err(|e| e.to_string())?;
-    if live.revision != photo.revision {
-        return Err("편집이 바뀌었습니다. 사진을 다시 열어 주세요.".into());
-    }
+    let before = super::source_worker::stamp(&photo.path)?;
     let camera = match image(&photo.path, None, 512)? {
         Thumb::Camera(pixels) => pixels,
         _ => return Err("이 사진에서 사용할 수 있는 카메라 JPEG를 찾지 못했습니다.".into()),
@@ -2195,7 +2227,9 @@ fn match_camera(
     let reference = look_samples(camera.width, camera.height, &camera.rgba, 128, height)?;
     let result = photo_core::camera_look::estimate(&source, &reference, 128)
         .ok_or("안정적인 색감 보정을 찾지 못했습니다. 기존 보정은 유지합니다.")?;
-    validate_source(catalog, photo)?;
+    if super::source_worker::stamp(&photo.path)? != before {
+        return Err("분석 중 원본이 바뀌었습니다.".into());
+    }
     Ok(result)
 }
 

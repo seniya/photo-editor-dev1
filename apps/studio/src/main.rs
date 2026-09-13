@@ -35,6 +35,7 @@ mod batch_review;
 #[cfg(test)]
 mod batch_tests;
 mod batch_xmp;
+mod camera_analysis;
 mod catalog_bundle;
 mod curve_editor;
 mod denoise_editor;
@@ -250,6 +251,8 @@ struct App {
     catalog_path: Option<PathBuf>,
     pending_bundle: Option<(PathBuf, catalog_bundle::Selection)>,
     view: view::ViewState,
+    camera_analysis: camera_analysis::State,
+    histogram_error: Option<String>,
     histogram_pending: bool,
     histogram_generation: u64,
     histogram_requested: Option<(PathBuf, EditSpec)>,
@@ -342,6 +345,8 @@ impl App {
             catalog_path: None,
             pending_bundle: None,
             view: view::ViewState::default(),
+            camera_analysis: Default::default(),
+            histogram_error: None,
             histogram_pending: false,
             histogram_generation: 0,
             histogram_requested: None,
@@ -408,6 +413,9 @@ impl App {
         }
         self.cancel_preset();
         self.close_precision();
+        self.camera_analysis.clear();
+        self.histogram_pending = false;
+        self.histogram_error = None;
         self.histogram_requested = None;
         self.histogram_generation = self.histogram_generation.wrapping_add(1);
         let save = self.pending_edit();
@@ -1100,12 +1108,21 @@ impl App {
                 result,
                 generation,
             } => {
+                if generation != self.histogram_generation {
+                    return;
+                }
                 self.histogram_pending = false;
                 let visible = self.display_spec();
                 if let Some(photo) = self.photo.as_mut().filter(|p| {
                     p.path == path && visible == spec && generation == self.histogram_generation
                 }) {
-                    photo.histogram = result.ok().map(|h| (spec, *h));
+                    match result {
+                        Ok(histogram) => {
+                            photo.histogram = Some((spec, *histogram));
+                            self.histogram_error = None;
+                        }
+                        Err(error) => self.histogram_error = Some(error),
+                    }
                 }
             }
             library::Event::Replay { id, result } => self.receive_replay(id, result),
@@ -1139,6 +1156,9 @@ impl App {
                 self.batch_undo.clear();
                 self.batch_history = Default::default();
                 self.batch_review = Default::default();
+                self.camera_analysis.clear();
+                self.histogram_pending = false;
+                self.histogram_error = None;
                 self.histogram_requested = None;
                 self.histogram_generation = self.histogram_generation.wrapping_add(1);
                 self.busy = false;
@@ -1360,27 +1380,19 @@ impl App {
                 }
             }
             library::Event::CameraMatched {
+                generation,
                 id,
                 revision,
                 result,
             } => {
-                if self
-                    .current
-                    .as_ref()
-                    .is_some_and(|p| p.id == id && p.revision == revision)
-                {
-                    self.busy = false;
-                    match result {
-                        Ok(estimate) => {
-                            self.spec.set_camera_look(Some(estimate.look));
-                            self.dirty = true;
-                            self.info(
-                                "카메라 색감에 가깝게 맞췄습니다. ‘중립 RAW’로 되돌릴 수 있습니다."
-                                    .into(),
-                            );
-                        }
-                        Err(error) => self.fail(error),
-                    }
+                if self.camera_analysis.accepts(generation, &id, revision) {
+                    self.camera_analysis.receive(
+                        generation,
+                        self.current.as_ref(),
+                        self.spec,
+                        &self.selection,
+                        result,
+                    );
                 }
             }
             library::Event::SourceCache(report) => {
@@ -1399,6 +1411,11 @@ impl App {
                 {
                     return;
                 }
+                self.camera_analysis.clear();
+                self.histogram_generation = self.histogram_generation.wrapping_add(1);
+                self.histogram_pending = false;
+                self.histogram_requested = None;
+                self.histogram_error = None;
                 self.preview_generation = self.preview_generation.wrapping_add(1);
                 self.preview_source = Some((photo.path.clone(), frame.clone()));
                 if let Some(worker) = &self.preview_worker {
@@ -1924,12 +1941,21 @@ impl App {
         if let Some(live) = &self.live {
             let navigation = self.source_can_navigate();
             live.egui_ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new("histogram-error"),
+                    self.histogram_error.clone(),
+                );
+                data.insert_temp(
+                    egui::Id::new("camera-analysis-pending"),
+                    self.camera_analysis.pending,
+                );
                 data.insert_temp(egui::Id::new("source-preparing"), navigation);
                 data.insert_temp(egui::Id::new("source-navigation"), navigation);
             });
         }
         // 필드를 분해해 서로 다른 필드의 빌림이 겹치지 않게 한다.
         let Self {
+            camera_analysis,
             source_navigation,
             live,
             spec,
@@ -2144,6 +2170,8 @@ impl App {
                         ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
                     });
             }
+            let next = camera_analysis.ui(ui_ctx);
+            if !matches!(next,Action::None) {action=next;}
             let next = batch_review.ui(ui_ctx, *busy, batch_undo.len());
             if !matches!(next,Action::None) {action=next;}
             let next = batch_history.ui(ui_ctx, *busy);
@@ -2190,6 +2218,7 @@ impl App {
                 action,
                 Action::None
                     | Action::Support
+                    | Action::CancelCamera
                     | Action::SaveDiagnostics
                     | Action::BundleCancel
                     | Action::BatchRelinkCancel
@@ -2765,16 +2794,56 @@ impl App {
             }
             Action::CloseReview => self.xmp_review = None,
             Action::MatchCamera => {
+                if self.camera_analysis.pending {
+                    return;
+                }
                 if let (Some(photo), Some(opened)) = (&self.current, &self.photo) {
-                    let command = library::Command::MatchCamera {
-                        photo: photo.clone(),
-                        frame: opened.frame.clone(),
-                    };
-                    if self.request(command) {
-                        self.busy = true;
-                        self.info("카메라 색감을 비교하고 있습니다.".into());
+                    let photo = photo.clone();
+                    let frame = opened.frame.clone();
+                    let generation = self.camera_analysis.begin(
+                        photo.clone(),
+                        self.spec,
+                        self.selection.clone(),
+                    );
+                    if !self.request(library::Command::MatchCamera {
+                        generation,
+                        photo,
+                        frame,
+                    }) {
+                        self.camera_analysis.clear();
                     }
                 }
+            }
+            Action::ApplyCamera => {
+                match self
+                    .camera_analysis
+                    .apply(self.current.as_ref(), self.spec, &self.selection)
+                {
+                    Ok(spec) => {
+                        if let Some(photo) = &self.current {
+                            self.history.observe(&photo.id, self.spec, false);
+                        }
+                        self.spec = spec;
+                        if let Some(photo) = &self.current {
+                            self.history.observe(&photo.id, self.spec, false);
+                        }
+                        self.dirty = true;
+                        self.info("검토한 카메라 색감을 적용했습니다.".into());
+                    }
+                    Err(error) => self.fail(error),
+                }
+            }
+            Action::CancelCamera => {
+                self.camera_analysis.clear();
+                if let Some(worker) = &self.worker {
+                    worker.cancel_analysis();
+                }
+                self.histogram_pending = false;
+                self.histogram_requested = None;
+            }
+            Action::RetryHistogram => {
+                self.histogram_error = None;
+                self.histogram_requested = None;
             }
             Action::Sync => {
                 if self.pending_edit().is_some() {
@@ -3220,6 +3289,11 @@ impl App {
                 self.fail(error);
                 return;
             }
+            self.camera_analysis.clear();
+            self.histogram_generation = self.histogram_generation.wrapping_add(1);
+            self.histogram_pending = false;
+            self.histogram_requested = None;
+            self.histogram_error = None;
             self.preview_generation = self.preview_generation.wrapping_add(1);
             if let Some(worker) = &self.preview_worker {
                 worker.invalidate(self.preview_generation);
@@ -3287,7 +3361,7 @@ impl App {
 
     /// 동시에 표본 작업 하나만 요청한다. 작업 도중 바뀐 명세는 완료 후 다시 요청한다.
     fn request_histogram(&mut self) {
-        if self.histogram_pending || self.grid.shown || self.busy {
+        if self.grid.shown || self.busy {
             return;
         }
         let Some(photo) = self.photo.as_ref() else {
@@ -3301,8 +3375,9 @@ impl App {
         if self.histogram_requested.as_ref() == Some(&key) {
             return;
         }
+        let generation = self.histogram_generation.wrapping_add(1);
         let command = library::Command::Histogram {
-            generation: self.histogram_generation,
+            generation,
             path: photo.path.clone(),
             frame: photo.frame.clone(),
             spec: visible,
@@ -3312,7 +3387,9 @@ impl App {
             .as_ref()
             .is_some_and(|w| w.request(command).is_ok())
         {
+            self.histogram_generation = generation;
             self.histogram_pending = true;
+            self.histogram_error = None;
             self.histogram_requested = Some(key);
         }
     }
@@ -3649,6 +3726,9 @@ enum Action {
     ResolveXmp(photo_catalog::XmpChoice),
     CloseReview,
     MatchCamera,
+    ApplyCamera,
+    CancelCamera,
+    RetryHistogram,
     None,
     /// 파일 선택 대화상자를 연다.
     Browse,
@@ -3841,6 +3921,15 @@ fn ui(
                         .filter(|(s, _)| s == spec)
                         .map(|(_, histogram)| histogram);
                     histogram_ui(ui, histogram);
+                    let error = ui
+                        .ctx()
+                        .data(|data| {
+                            data.get_temp::<Option<String>>(egui::Id::new("histogram-error"))
+                        })
+                        .flatten();
+                    if histogram_status_ui(ui, error.as_deref()) {
+                        action = Action::RetryHistogram;
+                    }
                     ui.separator();
                     ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
                         let mut changed = false;
@@ -4031,7 +4120,18 @@ fn ui(
                         if category == 1 || category == 4 {
                             ui.collapsing("카메라 색감", |ui| {
                                 ui.weak("카메라 프리뷰를 참고한 선택적 근사입니다.");
-                                if ui.button("카메라 색감 맞추기").clicked() {
+                                if ui
+                                    .add_enabled(
+                                        !ui.ctx().data(|data| {
+                                            data.get_temp::<bool>(egui::Id::new(
+                                                "camera-analysis-pending",
+                                            ))
+                                            .unwrap_or(false)
+                                        }),
+                                        egui::Button::new("카메라 색감 맞추기"),
+                                    )
+                                    .clicked()
+                                {
                                     action = Action::MatchCamera;
                                 }
                                 if ui
@@ -4145,6 +4245,25 @@ fn capture_text(capture: Option<&photo_core::capture::CaptureMetadata>) -> Strin
         text.push_str(&format!("\n오류: {error}"));
     }
     text
+}
+
+/// 오류 유무와 무관하게 한 줄 높이를 예약해 아래 보정 도구가 이동하지 않게 한다.
+fn histogram_status_ui(ui: &mut egui::Ui, error: Option<&str>) -> bool {
+    let mut retry = false;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.), egui::Sense::hover());
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    if let Some(error) = error {
+        retry = child.small_button("다시 계산").clicked();
+        child
+            .add(egui::Label::new(error).truncate())
+            .on_hover_text(error);
+    }
+    retry
 }
 
 /// 비동기 갱신 중에도 제목·그래프 높이를 유지해 아래 보정 컨트롤이 움직이지 않게 한다.

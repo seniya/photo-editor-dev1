@@ -391,6 +391,7 @@ mod tests {
 /// 명령 대기/처리는 종류별 최근128개만 보관하며 파일 식별자는 저장하지 않는다.
 #[derive(Clone, Default)]
 pub struct Commands {
+    analysis: Option<String>,
     xmp: Option<String>,
     image: Option<String>,
     samples: [VecDeque<(f64, f64)>; 2],
@@ -399,6 +400,11 @@ pub struct Commands {
 }
 
 impl Commands {
+    /// 분석 진단은 고정 길이 슬롯에만 저장한다.
+    pub fn analysis(&mut self, report: String) {
+        self.analysis = Some(report.chars().take(2048).collect());
+    }
+
     /// XMP 관측도 고정 길이 슬롯에 보관하며 명령 표본을 유지한다.
     pub fn xmp(&mut self, report: String) {
         self.xmp = Some(report.chars().take(1024).collect());
@@ -447,6 +453,9 @@ impl Commands {
                 queue.get(index).copied().unwrap_or(0.),
                 work.get(index).copied().unwrap_or(0.)
             ));
+        }
+        if let Some(analysis) = &self.analysis {
+            report.push_str(analysis);
         }
         if let Some(xmp) = &self.xmp {
             report.push_str(xmp);
