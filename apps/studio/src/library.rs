@@ -23,6 +23,7 @@ use photo_core::orientation::Orientation;
 mod image_integration_tests;
 mod image_tasks;
 mod import_tasks;
+mod xmp_tasks;
 
 pub const PAGE_SIZE: u32 = 100;
 pub const THUMB_EDGE: u32 = 256;
@@ -689,6 +690,7 @@ fn run(
     // 기본 목록은 세대 0이다. worker 시작 전에 들어온 UI 요청의 새 세대를 빌려 표시하지 않는다.
     let mut page_generation = 0;
     let mut resume_sync = true;
+    let mut xmp_tasks = xmp_tasks::Worker::default();
     let mut exports: Option<ExportJob> = None;
     let mut export_renderer: Option<super::render::ThumbnailRenderer> = None;
     if !restored_workspace {
@@ -776,6 +778,7 @@ fn run(
             }
             (output.wake)();
         }
+        xmp_tasks.advance(&mut catalog, &mut resume_sync, output);
         let image_report = images.report(&pending_images, sources.live_bytes(), exports.is_some());
         command_metrics.lock().unwrap().image(image_report);
         let command = if command_streak == 8 {
@@ -1050,6 +1053,7 @@ fn run(
                                 } = report;
                                 sources.reset();
                                 images.reset();
+                                xmp_tasks.reset();
                                 catalog = restored_catalog;
                                 active_path = catalog_path.clone();
                                 let (store, user_state) =
@@ -1405,6 +1409,7 @@ fn run(
                             .and_then(|restored| {
                                 sources.reset();
                                 images.reset();
+                                xmp_tasks.reset();
                                 catalog = restored;
                                 active_path = destination.clone();
                                 let (store, result) =
@@ -1508,7 +1513,7 @@ fn run(
                     .map(|updated| {
                         output.send(Event::Saved(updated.clone()));
                         if choice == photo_catalog::XmpChoice::Catalog {
-                            report_sync(&mut catalog, &updated, output);
+                            resume_sync = true;
                         }
                     }),
                 Command::Page {
@@ -1532,10 +1537,12 @@ fn run(
                         )
                     }
                 }
-                Command::Sync { id, revision } => {
-                    sync(&mut catalog, &id, revision, output);
-                    Ok(())
-                }
+                Command::Sync { id, revision } => catalog
+                    .retry_xmp(&id, revision)
+                    .map_err(|error| error.to_string())
+                    .map(|()| {
+                        resume_sync = true;
+                    }),
                 Command::Prepare => {
                     if scan.is_some() {
                         Err("폴더 가져오기가 끝나면 썸네일을 준비합니다.".into())
@@ -1575,7 +1582,7 @@ fn run(
                     if let Some(save) = save {
                         save_edit(&mut catalog, save).map(|photo| {
                             output.send(Event::Saved(photo.clone()));
-                            report_sync(&mut catalog, &photo, output);
+                            resume_sync = true;
                         })
                     } else {
                         Ok(())
@@ -1583,7 +1590,7 @@ fn run(
                 }
                 Command::Save(save) => save_edit(&mut catalog, save).map(|photo| {
                     output.send(Event::Saved(photo.clone()));
-                    report_sync(&mut catalog, &photo, output);
+                    resume_sync = true;
                 }),
                 Command::Preview(request) => {
                     if request.generation == epochs.preview.load(Ordering::Relaxed) {
@@ -1593,6 +1600,7 @@ fn run(
                 }
                 Command::Open { path, save } => prepare_open(&mut catalog, &path, save, output)
                     .map(|()| {
+                        resume_sync = true;
                         sources.submit(source_generation, super::source_worker::Job::Header(path));
                     }),
                 Command::MatchCamera { photo, frame } => {
@@ -1636,6 +1644,7 @@ fn run(
                     }
                     sources.reset();
                     images.reset();
+                    xmp_tasks.reset();
                     drop(exports);
                     drop(export_renderer);
                     drop(scan);
@@ -1858,20 +1867,6 @@ fn run(
         }
         if scan.is_some() {
             std::thread::park_timeout(std::time::Duration::from_millis(2));
-        } else if resume_sync {
-            match catalog.pending_xmp(1) {
-                Ok(photos) if !photos.is_empty() => {
-                    resume_sync = report_sync(&mut catalog, &photos[0], output);
-                }
-                Ok(_) => resume_sync = false,
-                Err(e) => {
-                    resume_sync = false;
-                    output.send(Event::Error {
-                        message: e.to_string(),
-                        operation: Operation::Sync,
-                    });
-                }
-            }
         } else if let Some(job) = preparation.as_mut() {
             if cancel.load(Ordering::Relaxed) || (!job.verifying && !images.cache_available()) {
                 if !cancel.load(Ordering::Relaxed) {
@@ -2029,29 +2024,6 @@ fn publish_page(
     Ok(())
 }
 
-/// 명시적 재시도는 성공/충돌/실패 상태를 별도 이벤트로 전달한다.
-fn sync(catalog: &mut Catalog, id: &PhotoId, revision: i64, output: &Output) -> bool {
-    match catalog.sync_xmp(id, revision) {
-        Ok(report) => {
-            output.send(Event::Synced(report));
-            true
-        }
-        Err(error) => {
-            output.send(Event::SyncFailed {
-                id: id.clone(),
-                revision,
-                message: error.to_string(),
-            });
-            false
-        }
-    }
-}
-
-/// 정본 저장 응답과 별도로 동기화 오류를 알려 사진 전환을 취소하지 않는다.
-fn report_sync(catalog: &mut Catalog, photo: &Photo, output: &Output) -> bool {
-    sync(catalog, &photo.id, photo.revision, output)
-}
-
 /// 저장 실패는 사진 전환보다 먼저 반환해 이전 사진의 미저장 값을 유지한다.
 fn save_edit(catalog: &mut Catalog, save: Save) -> Result<Photo, String> {
     catalog
@@ -2085,7 +2057,6 @@ fn prepare_open(
     if let Some(save) = save {
         let saved = save_edit(catalog, save)?;
         output.send(Event::Saved(saved.clone()));
-        report_sync(catalog, &saved, output);
     }
     Ok(())
 }
@@ -3276,7 +3247,7 @@ mod tests {
     }
 
     /// 테스트 전용 DB는 원본처럼 생긴 임시 파일만 등록하며 실제 RAW 성공을 가장하지 않는다.
-    fn fixture() -> (tempfile::TempDir, PathBuf, Photo) {
+    pub(super) fn fixture() -> (tempfile::TempDir, PathBuf, Photo) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("사진.raw");
         fs::write(&path, b"fixture").unwrap();
@@ -3499,11 +3470,22 @@ mod tests {
             })
             .unwrap();
         assert!(matches!(next_operation_event(&worker), Event::Saved(p) if p.spec == spec));
-        assert!(matches!(next_operation_event(&worker), Event::Synced(_)));
-        assert!(matches!(
-            next_operation_event(&worker),
-            Event::OpenFailed { generation, .. } if generation == worker.source_generation()
-        ));
+        let mut synced = false;
+        let mut failed = false;
+        for _ in 0..2 {
+            match next_operation_event(&worker) {
+                Event::Synced(report) => {
+                    assert_eq!(report.id, photo.id);
+                    synced = true;
+                }
+                Event::OpenFailed { generation, .. } => {
+                    assert_eq!(generation, worker.source_generation());
+                    failed = true;
+                }
+                _ => panic!("저장 뒤 독립 XMP/원본 결과가 필요합니다."),
+            }
+        }
+        assert!(synced && failed);
         assert_eq!(
             Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
             spec

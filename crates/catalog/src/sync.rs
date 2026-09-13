@@ -53,6 +53,49 @@ pub struct XmpRebuildSource {
     pub raw_modified_stamp: String,
 }
 
+/// DB에서 고정한 단일 동기화 입력. 작업자는 DB 연결을 소유하지 않는다.
+pub struct XmpSyncInput {
+    photo: Photo,
+    baseline: Option<Vec<u8>>,
+    size: i64,
+    stamp: String,
+}
+
+/// 제한 읽기·병합을 마친 입력. 공개는 최신 정본을 확인하는 writer만 수행한다.
+pub struct PreparedXmpSync {
+    input: XmpSyncInput,
+    generated: std::result::Result<Vec<u8>, Failure>,
+}
+
+impl XmpSyncInput {
+    /// 파일 준비 중 새 저장을 허용하며 원본·동명·외부 원문 충돌을 미리 검사한다.
+    pub fn prepare(self) -> PreparedXmpSync {
+        let generated = (|| {
+            source_unchanged(&self.photo.path, self.size, &self.stamp)?;
+            check_name_collision(&self.photo.path)?;
+            let generated = xmp::merge(
+                self.baseline.as_deref(),
+                &self.photo.spec,
+                &self.photo.selection,
+            )
+            .map_err(|error| conflict(&error))?;
+            let current = read(&self.photo.path.with_extension("xmp"))?;
+            if current.as_deref() != self.baseline.as_deref()
+                && current.as_deref() != Some(generated.as_slice())
+            {
+                return Err(conflict(
+                    "외부 XMP가 기준 문서와 다릅니다. 두 편집을 보존했습니다.",
+                ));
+            }
+            Ok(generated)
+        })();
+        PreparedXmpSync {
+            input: self,
+            generated,
+        }
+    }
+}
+
 struct Written {
     bytes: Vec<u8>,
     backup: Option<PathBuf>,
@@ -184,11 +227,6 @@ pub fn preflight_xmp_rebuild(source: &XmpRebuildSource) -> std::result::Result<(
     Ok(())
 }
 
-/// 새 파일은 noclobber, 기존 파일은 원문 백업 뒤 원자적 이름 교체를 사용한다.
-fn write(photo: &Photo, baseline: Option<&[u8]>) -> std::result::Result<Written, Failure> {
-    write_expected(photo, baseline, baseline)
-}
-
 /// 보존할 원문과 현재 있어야 할 파일을 분리해 유실 sidecar도 안전하게 재구축한다.
 fn write_expected(
     photo: &Photo,
@@ -196,9 +234,19 @@ fn write_expected(
     expected_current: Option<&[u8]>,
 ) -> std::result::Result<Written, Failure> {
     check_name_collision(&photo.path)?;
-    let destination = photo.path.with_extension("xmp");
     let generated =
         xmp::merge(preserved, &photo.spec, &photo.selection).map_err(|e| conflict(&e))?;
+    write_generated(photo, expected_current, generated)
+}
+
+/// 준비한 바이트도 공개 직전 원문·동명 검사를 다시 거쳐 원자 교체한다.
+fn write_generated(
+    photo: &Photo,
+    expected_current: Option<&[u8]>,
+    generated: Vec<u8>,
+) -> std::result::Result<Written, Failure> {
+    check_name_collision(&photo.path)?;
+    let destination = photo.path.with_extension("xmp");
     let current = read(&destination)?;
     // 파일 교체 후 DB 완료 기록 전에 중단된 경우 같은 생성 결과임을 확인하고 복구한다.
     if current.as_deref() == Some(generated.as_slice()) {
@@ -394,9 +442,43 @@ impl Catalog {
         })
     }
 
-    /// 단일 DB 쓰기 트랜잭션 안에서 편집 버전을 확인하고 완료 상태를 갱신한다.
-    /// 파일 교체 뒤 DB 커밋 전 중단은 다음 동기화에서 생성 바이트를 비교해 복구한다.
+    /// 파일 접근 없이 한 사진의 최신 정본과 baseline을 고정한다.
+    pub fn xmp_sync_input(&self, id: &PhotoId, revision: i64) -> Result<XmpSyncInput> {
+        let photo = self.load(id)?;
+        if photo.revision != revision {
+            return Err(CatalogError::Conflict);
+        }
+        if !photo.online {
+            return Err(CatalogError::SourceChanged);
+        }
+        let (baseline, size, stamp) = self.connection.query_row(
+            "SELECT x.baseline,l.byte_size,l.modified_stamp FROM xmp_sync x JOIN locations l ON l.photo_id=x.photo_id WHERE x.photo_id=?1",
+            [id.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        Ok(XmpSyncInput {
+            photo,
+            baseline,
+            size,
+            stamp,
+        })
+    }
+
+    /// 동기 호출도 같은 준비/최신 정본 확인 계약을 사용한다.
     pub fn sync_xmp(&mut self, id: &PhotoId, revision: i64) -> Result<SyncReport> {
+        let prepared = self.xmp_sync_input(id, revision)?.prepare();
+        self.finish_xmp_sync(prepared)
+    }
+
+    /// 이전 revision·경로·baseline 결과를 쓰기 전에 거절하고 파일 공개 뒤 완료를 기록한다.
+    pub fn finish_xmp_sync(&mut self, prepared: PreparedXmpSync) -> Result<SyncReport> {
+        let XmpSyncInput {
+            photo: expected,
+            baseline,
+            size,
+            stamp,
+        } = prepared.input;
+        let id = &expected.id;
+        let revision = expected.revision;
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -405,18 +487,23 @@ impl Catalog {
             [id.as_str()],
             read_photo,
         )?;
-        if photo.revision != revision {
-            return Err(CatalogError::Conflict);
-        }
-        let (baseline, size, stamp): (Option<Vec<u8>>, i64, String) = tx.query_row(
+        let current: (Option<Vec<u8>>, i64, String) = tx.query_row(
             "SELECT x.baseline,l.byte_size,l.modified_stamp FROM xmp_sync x JOIN locations l ON l.photo_id=x.photo_id WHERE x.photo_id=?1",
             [id.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        if !photo.online {
-            return Err(CatalogError::SourceChanged);
+        if photo.revision != revision
+            || photo.path != expected.path
+            || !photo.online
+            || photo.spec != expected.spec
+            || photo.selection != expected.selection
+            || current != (baseline.clone(), size, stamp.clone())
+        {
+            return Err(CatalogError::Conflict);
         }
-        let result = source_unchanged(&photo.path, size, &stamp)
-            .and_then(|_| write(&photo, baseline.as_deref()));
+        let result = prepared.generated.and_then(|generated| {
+            source_unchanged(&photo.path, size, &stamp)?;
+            write_generated(&photo, baseline.as_deref(), generated)
+        });
         let (status, message, backup) = match result {
             Ok(written) => {
                 tx.execute("UPDATE xmp_sync SET state='synced',synced_revision=?2,baseline=?3,last_error=NULL WHERE photo_id=?1",
@@ -440,6 +527,32 @@ impl Catalog {
             message,
             backup,
         })
+    }
+
+    /// 명시적 재시도는 최신 버전만 pending으로 돌리고 외부 baseline은 보존한다.
+    pub fn retry_xmp(&mut self, id: &PhotoId, revision: i64) -> Result<()> {
+        let changed = self.connection.execute(
+            "UPDATE xmp_sync SET state='pending',last_error=NULL WHERE photo_id=?1 AND EXISTS (SELECT 1 FROM edits WHERE photo_id=?1 AND revision=?2)",
+            params![id.as_str(), revision],
+        )?;
+        if changed != 1 {
+            return Err(CatalogError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// 준비를 시작하지 못한 사진을 격리하며 더 최신 저장의 pending은 건드리지 않는다.
+    pub fn fail_xmp_preparation(
+        &mut self,
+        id: &PhotoId,
+        revision: i64,
+        message: &str,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE xmp_sync SET state='failed',last_error=?3 WHERE photo_id=?1 AND state='pending' AND EXISTS (SELECT 1 FROM edits WHERE photo_id=?1 AND revision=?2)",
+            params![id.as_str(), revision, message],
+        )?;
+        Ok(())
     }
 
     /// 재시작 후 미완료 동기화만 소량 재개하며 충돌/실패를 무한 재시도하지 않는다.

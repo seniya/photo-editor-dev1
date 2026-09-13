@@ -323,3 +323,82 @@ fn rebuild_rechecks_raw_revision_and_current_sidecar() {
         }
     }
 }
+
+/// 준비 중 다른 DB 연결의 최신 저장을 오래된 결과가 덮어쓰지 않는다.
+#[test]
+fn prepared_sync_rejects_newer_revision_without_touching_sidecar() {
+    let (_dir, db, photo, mut catalog) = fixture(true);
+    let photo = save(&mut catalog, &photo);
+    let before = fs::read(photo.path.with_extension("xmp")).unwrap();
+    let input = catalog.xmp_sync_input(&photo.id, photo.revision).unwrap();
+    let mut other = Catalog::open(&db).unwrap();
+    let latest = save(&mut other, &photo);
+    let prepared = std::thread::spawn(move || input.prepare()).join().unwrap();
+    assert!(matches!(
+        catalog.finish_xmp_sync(prepared),
+        Err(CatalogError::Conflict)
+    ));
+    assert_eq!(fs::read(photo.path.with_extension("xmp")).unwrap(), before);
+    assert_eq!(catalog.load(&photo.id).unwrap().revision, latest.revision);
+    assert_eq!(catalog.load(&photo.id).unwrap().sync_state, "pending");
+}
+
+/// 준비가 끝난 뒤 외부에서 생성한 문서는 최종 재대조에서 보존한다.
+#[test]
+fn prepared_sync_rechecks_external_document_before_publication() {
+    let (_dir, _db, photo, mut catalog) = fixture(false);
+    let photo = save(&mut catalog, &photo);
+    let prepared = catalog
+        .xmp_sync_input(&photo.id, photo.revision)
+        .unwrap()
+        .prepare();
+    fs::write(photo.path.with_extension("xmp"), b"external").unwrap();
+    assert_eq!(
+        catalog.finish_xmp_sync(prepared).unwrap().status,
+        SyncStatus::Conflict
+    );
+    assert_eq!(
+        fs::read(photo.path.with_extension("xmp")).unwrap(),
+        b"external"
+    );
+}
+
+/// 새 저장 이후 이전 입력 오류와 재시도 요청은 최신 대기를 바꾸지 않는다.
+#[test]
+fn preparation_failure_and_retry_are_revision_guarded() {
+    let (_dir, _db, photo, mut catalog) = fixture(false);
+    let first = save(&mut catalog, &photo);
+    catalog
+        .fail_xmp_preparation(&first.id, first.revision, "offline")
+        .unwrap();
+    assert_eq!(catalog.load(&first.id).unwrap().sync_state, "failed");
+    catalog.retry_xmp(&first.id, first.revision).unwrap();
+    assert_eq!(catalog.pending_xmp(1).unwrap().len(), 1);
+    let latest = save(&mut catalog, &first);
+    catalog
+        .fail_xmp_preparation(&first.id, first.revision, "late")
+        .unwrap();
+    assert!(matches!(
+        catalog.retry_xmp(&first.id, first.revision),
+        Err(CatalogError::Conflict)
+    ));
+    assert_eq!(catalog.load(&first.id).unwrap().revision, latest.revision);
+    assert_eq!(catalog.load(&first.id).unwrap().sync_state, "pending");
+}
+
+/// 준비 중 원본이 교체되면 기존 RAW 옆에 과거 명세를 공개하지 않는다.
+#[test]
+fn prepared_sync_rechecks_source_stamp() {
+    let (_dir, _db, photo, mut catalog) = fixture(false);
+    let photo = save(&mut catalog, &photo);
+    let prepared = catalog
+        .xmp_sync_input(&photo.id, photo.revision)
+        .unwrap()
+        .prepare();
+    fs::write(&photo.path, b"replacement source").unwrap();
+    assert_eq!(
+        catalog.finish_xmp_sync(prepared).unwrap().status,
+        SyncStatus::Conflict
+    );
+    assert!(!photo.path.with_extension("xmp").exists());
+}
