@@ -1,6 +1,6 @@
 # Roadmap 55 — 분석 혼합 진단·실파일 운용
 
-> 작성: 2026-09-13 · 상태: 계획 · 미착수
+> 작성: 2026-09-13 · 상태: A~J 개발·Linux 검증 완료 / Windows 오너 실기 대기
 > 선행: [54](roadmap_54.md) · 상위: [제품 목표](../product/project.md)
 
 계산 중 편집·저장·탐색을 이어가면서 최신 명세와 사용자 선택을 보존한다.
@@ -20,3 +20,7 @@
 
 새 색감 추정 알고리즘·품질 기준값 확정·단일 GPU/OS 호출 강제 중단·전체 RSS 상한은
 범위 밖이다. Linux 개발과 Windows 오너 실기를 구분하고 CI/대체 러너는 실행하지 않는다.
+
+완료 근거: [통합 검증](../validation/analysis-scheduling.md), [Windows 안내](../guides/analysis-scheduling.md),
+[ADR-0076](../adr/ADR-0076-분석-작업자와-명시적-카메라-색감-적용.md).
+다음 개발은 [56 XMP 일괄 적용](roadmap_56.md)이다.

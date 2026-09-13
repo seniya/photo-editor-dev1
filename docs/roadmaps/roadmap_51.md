@@ -1,6 +1,6 @@
 # Roadmap 51 — 히스토그램·카메라 룩 준비와 최신 편집 연결
 
-> 작성: 2026-09-13 · 상태: 착수 · 계산/공개 경계 조사
+> 작성: 2026-09-13 · 상태: A~J 개발·Linux 검증 완료 / Windows 오너 실기 대기
 > 선행: [50](roadmap_50.md) · 상위: [제품 목표](../product/project.md)
 
 XMP 준비 분리 뒤에도 히스토그램·카메라 룩의 writer 렌더가 남는다. 편집 의미와
@@ -20,6 +20,10 @@ XMP 준비 분리 뒤에도 히스토그램·카메라 룩의 writer 렌더가 �
 | J | 통합·Windows 인계 | 두 구성·실제 RAW/GPU·재현·PowerShell 안내 |
 
 새 자동 보정 알고리즘, 품질 기준값 확정과 Windows 실기 대체는 범위 밖이다.
-계획이며 구현 완료가 아니다. Linux/Windows CI와 대체 러너는 실행하지 않는다.
+Linux/Windows CI와 대체 러너는 실행하지 않는다.
 
 후속: [52 히스토그램](roadmap_52.md) → [53 색감 검토](roadmap_53.md) → [54 자원](roadmap_54.md) → [55 통합](roadmap_55.md).
+
+완료 근거: [통합 검증](../validation/analysis-scheduling.md), [Windows 안내](../guides/analysis-scheduling.md),
+[ADR-0076](../adr/ADR-0076-분석-작업자와-명시적-카메라-색감-적용.md).
+다음 개발은 [56 XMP 일괄 적용](roadmap_56.md)이다.

@@ -1059,6 +1059,7 @@ fn capture_analysis_review() {
             for pass in 0..3 {
                 let output = ctx.run(
                     egui::RawInput {
+                        time: Some(pass as f64 * 0.25),
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
                             egui::vec2(width as f32, height as f32),
@@ -1082,7 +1083,8 @@ fn capture_analysis_review() {
                 let file = if pass == 2 {
                     directory.join(format!("analysis-{mode}-{width}x{height}-{ppp}.png"))
                 } else {
-                    dir.path().join(format!("warm-{pass}.png"))
+                    dir.path()
+                        .join(format!("warm-{mode}-{width}-{height}-{ppp}-{pass}.png"))
                 };
                 save_screen(
                     &gpu,
