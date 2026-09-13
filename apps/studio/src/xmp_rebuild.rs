@@ -1,8 +1,8 @@
 //! SQLite 정본에서 누락·대기 XMP를 계획하고 재검사 뒤 사진별로 재구축한다.
 use crate::Action;
-use photo_catalog::{
-    Catalog, Photo, PhotoId, SyncStatus, XmpRebuildSource, preflight_xmp_rebuild, read_sidecar,
-};
+#[cfg(test)]
+use photo_catalog::{Catalog, SyncStatus};
+use photo_catalog::{Photo, PhotoId, XmpRebuildSource, preflight_xmp_rebuild, read_sidecar};
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -81,7 +81,7 @@ pub struct Row {
 
 impl Row {
     /// 자동 재구축 대상으로 선택할 수 있는 사전 검증 통과 행인지 반환한다.
-    fn eligible(&self) -> bool {
+    pub(crate) fn eligible(&self) -> bool {
         matches!(self.status, RowStatus::Missing | RowStatus::Pending)
     }
 }
@@ -297,6 +297,7 @@ fn excluded(source: &XmpRebuildSource, status: RowStatus, detail: String) -> Row
 }
 
 /// 포함한 사진을 하나씩 재검사·공개하고 취소 뒤 남은 사진은 수정하지 않는다.
+#[cfg(test)]
 pub fn apply(
     catalog: &mut Catalog,
     mut review: Review,
@@ -356,6 +357,7 @@ pub struct State {
     selected: Vec<PhotoId>,
     selected_only: bool,
     pub pending: bool,
+    pub progress: Option<crate::library::XmpApplyProgress>,
     pub error: Option<String>,
 }
 
@@ -366,12 +368,14 @@ impl State {
         self.selected = selected;
         self.selected_only = false;
         self.pending = false;
+        self.progress = None;
         self.error = None;
     }
 
     /// worker의 제한 조사 결과를 사진별 쓰기 계획 화면에 반영한다.
     pub fn inventoried(&mut self, result: Result<Review, String>) {
         self.pending = false;
+        self.progress = None;
         match result {
             Ok(review) => {
                 self.screen = Some(Screen::Review(review));
@@ -384,6 +388,7 @@ impl State {
     /// 파일 공개·재검증 결과를 유지하고 최신 사진을 호출자에게 돌려준다.
     pub fn finished(&mut self, result: Result<Outcome, String>) -> Option<Vec<Photo>> {
         self.pending = false;
+        self.progress = None;
         match result {
             Ok(outcome) => {
                 self.screen = Some(Screen::Review(outcome.review));
@@ -422,6 +427,8 @@ impl State {
                             ui.colored_label(egui::Color32::LIGHT_RED, error);
                         }
                         if self.pending {
+                            let progress = self.progress.as_ref().map(|p| p.label()).unwrap_or_else(|| "적용 요청을 준비하고 있습니다…".into());
+                            ui.add(egui::Label::new(&progress).truncate()).on_hover_text(&progress);
                             ui.label("RAW·DB·XMP 기준을 작업 스레드에서 다시 확인하고 있습니다…");
                             ui.weak("취소는 사진 경계에서 반영되며 시작하지 않은 사진은 바꾸지 않습니다.");
                             return;

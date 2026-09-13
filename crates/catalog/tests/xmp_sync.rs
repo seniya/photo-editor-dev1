@@ -463,3 +463,40 @@ fn oversized_conflict_does_not_block_other_photo_and_explicit_retry_recovers() {
         SyncStatus::Synced
     );
 }
+
+/// 준비 완료 뒤 원본·DB revision·외부 XMP 변경을 모두 재대조한다.
+#[test]
+fn prepared_rebuild_rechecks_changes_after_preparation() {
+    for changed in ["raw", "revision", "xmp"] {
+        let (_dir, _db, photo, mut catalog) = fixture(false);
+        let photo = save(&mut catalog, &photo);
+        let source = catalog
+            .xmp_rebuild_sources(Some(std::slice::from_ref(&photo.id)))
+            .unwrap()
+            .remove(0);
+        let prepared = source.prepare_rebuild(None);
+        match changed {
+            "raw" => fs::write(&photo.path, b"changed raw contents").unwrap(),
+            "revision" => {
+                catalog
+                    .save(
+                        &photo.id,
+                        photo.revision,
+                        &EditSpec::neutral(),
+                        &Selection::default(),
+                    )
+                    .unwrap();
+            }
+            _ => fs::write(photo.path.with_extension("xmp"), b"external").unwrap(),
+        }
+        assert!(catalog.finish_xmp_rebuild(prepared).is_err(), "{changed}");
+        if changed != "xmp" {
+            assert!(!photo.path.with_extension("xmp").exists(), "{changed}");
+        } else {
+            assert_eq!(
+                fs::read(photo.path.with_extension("xmp")).unwrap(),
+                b"external"
+            );
+        }
+    }
+}

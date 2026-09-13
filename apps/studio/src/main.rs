@@ -644,6 +644,13 @@ impl App {
                 }
                 self.xmp_rebuild.inventoried(result);
             }
+            library::Event::XmpApplyProgress(progress) => {
+                if progress.rebuild {
+                    self.xmp_rebuild.progress = Some(progress);
+                } else {
+                    self.batch_xmp.progress = Some(progress);
+                }
+            }
             library::Event::XmpRebuildApplied(result) => {
                 self.busy = false;
                 match result {
@@ -653,11 +660,9 @@ impl App {
                         self.diagnostics.record("XMP 재구축 결과", &summary);
                         self.info(format!("XMP 재구축 완료 · {summary}"));
                         for photo in photos {
-                            if self
-                                .current
-                                .as_ref()
-                                .is_some_and(|current| current.id == photo.id)
-                            {
+                            if self.current.as_ref().is_some_and(|current| {
+                                current.id == photo.id && current.revision <= photo.revision
+                            }) {
                                 self.current = Some(photo);
                             }
                         }
@@ -692,11 +697,9 @@ impl App {
                         let photos = self.batch_xmp.finished(Ok(outcome)).unwrap_or_default();
                         self.grid.invalidate_sources(&photos);
                         for photo in &photos {
-                            if self
-                                .current
-                                .as_ref()
-                                .is_some_and(|current| current.id == photo.id)
-                            {
+                            if self.current.as_ref().is_some_and(|current| {
+                                current.id == photo.id && current.revision <= photo.revision
+                            }) {
                                 self.current = Some(photo.clone());
                                 self.spec = photo.spec;
                                 self.selection = photo.selection.clone();

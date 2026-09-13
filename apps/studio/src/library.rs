@@ -26,10 +26,12 @@ mod analysis_tasks;
 mod image_integration_tests;
 mod image_tasks;
 mod import_tasks;
+mod xmp_apply;
 #[cfg(all(test, feature = "libraw"))]
 mod xmp_integration_tests;
 mod xmp_inventory;
 mod xmp_tasks;
+pub(crate) use xmp_apply::Progress as XmpApplyProgress;
 
 pub const PAGE_SIZE: u32 = 100;
 pub const THUMB_EDGE: u32 = 256;
@@ -184,6 +186,7 @@ pub enum Event {
     ExportRetryReview(Result<Vec<super::export_queue::RetryRow>, String>),
     IntegrityInspected(Result<super::integrity::Report, String>),
     IntegrityVerified(Result<String, String>),
+    XmpApplyProgress(XmpApplyProgress),
     XmpRebuildInventory(Result<super::xmp_rebuild::Review, String>),
     XmpRebuildApplied(Result<super::xmp_rebuild::Outcome, String>),
     BatchXmpInventory(Result<super::batch_xmp::Review, String>),
@@ -711,6 +714,7 @@ fn run(
     let mut resume_sync = true;
     let mut xmp_tasks = xmp_tasks::Worker::default();
     let mut xmp_inventory = xmp_inventory::Worker::default();
+    let mut xmp_apply = xmp_apply::Worker::default();
     let mut exports: Option<ExportJob> = None;
     let mut export_renderer: Option<super::render::ThumbnailRenderer> = None;
     if !restored_workspace {
@@ -801,13 +805,27 @@ fn run(
         if let Some(event) = xmp_inventory.poll() {
             output.send(event);
         }
-        xmp_tasks.advance(&mut catalog, &mut resume_sync, output);
+        if let Some(event) = xmp_apply.advance(&mut catalog, epochs, output) {
+            output.send(event);
+            resume_sync = xmp_apply.resume_sync_allowed();
+            publish_page(
+                &catalog,
+                offset,
+                &filter,
+                page_generation,
+                &epochs.pages,
+                output,
+            )?;
+        }
+        if !xmp_apply.busy() {
+            xmp_tasks.advance(&mut catalog, &mut resume_sync, output);
+        }
         analysis.advance(&mut catalog, epochs, output);
         let image_report = images.report(&pending_images, sources.live_bytes(), exports.is_some());
         {
             let mut metrics = command_metrics.lock().unwrap();
             metrics.image(image_report);
-            metrics.xmp(xmp_tasks.report());
+            metrics.xmp(format!("{}{}", xmp_tasks.report(), xmp_apply.report()));
             metrics.analysis(analysis.report());
         }
         let command = if command_streak == 8 {
@@ -877,6 +895,7 @@ fn run(
                         || preparation.is_some()
                         || exports.is_some()
                         || xmp_inventory.busy()
+                        || xmp_apply.busy()
                     {
                         output.send(Event::XmpRebuildInventory(Err(
                             "진행 중인 가져오기/준비/출력을 마친 뒤 XMP 재구축을 계획하세요."
@@ -911,30 +930,32 @@ fn run(
                     Ok(())
                 }
                 Command::XmpRebuildApply(review) => {
-                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                    if scan.is_some()
+                        || preparation.is_some()
+                        || exports.is_some()
+                        || xmp_inventory.busy()
+                        || xmp_apply.busy()
+                    {
                         output.send(Event::XmpRebuildApplied(Err(
-                            "진행 중인 가져오기/준비/출력을 마친 뒤 XMP를 재구축하세요.".into(),
+                            "진행 중인 파일 작업을 마친 뒤 XMP를 적용하세요.".into(),
                         )));
                         continue;
                     }
-                    let result = super::xmp_rebuild::apply(&mut catalog, review, &|| {
-                        cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
-                    });
-                    output.send(Event::XmpRebuildApplied(result));
-                    publish_page(
-                        &catalog,
-                        offset,
-                        &filter,
-                        page_generation,
-                        &epochs.pages,
-                        output,
-                    )
+                    xmp_tasks.reset();
+                    match xmp_apply.start(xmp_apply::Review::Rebuild(review), file_generation) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            output.send(Event::XmpRebuildApplied(Err(error)));
+                            Ok(())
+                        }
+                    }
                 }
                 Command::BatchXmpInventory(scope) => {
                     if scan.is_some()
                         || preparation.is_some()
                         || exports.is_some()
                         || xmp_inventory.busy()
+                        || xmp_apply.busy()
                     {
                         output.send(Event::BatchXmpInventory(Err(
                             "진행 중인 가져오기/준비/출력을 마친 뒤 XMP를 검토하세요.".into(),
@@ -968,28 +989,25 @@ fn run(
                     Ok(())
                 }
                 Command::BatchXmpApply(review) => {
-                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                    if scan.is_some()
+                        || preparation.is_some()
+                        || exports.is_some()
+                        || xmp_inventory.busy()
+                        || xmp_apply.busy()
+                    {
                         output.send(Event::BatchXmpApplied(Err(
-                            "진행 중인 가져오기/준비/출력을 마친 뒤 XMP 선택을 반영하세요.".into(),
+                            "진행 중인 파일 작업을 마친 뒤 XMP를 적용하세요.".into(),
                         )));
                         continue;
                     }
-                    let result = super::batch_xmp::apply(&mut catalog, review, &|| {
-                        cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
-                    });
-                    if result.is_ok() {
-                        epochs.thumbnails.fetch_add(1, Ordering::Relaxed);
-                        epochs.preview.fetch_add(1, Ordering::Relaxed);
+                    xmp_tasks.reset();
+                    match xmp_apply.start(xmp_apply::Review::Reconcile(review), file_generation) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            output.send(Event::BatchXmpApplied(Err(error)));
+                            Ok(())
+                        }
                     }
-                    output.send(Event::BatchXmpApplied(result));
-                    publish_page(
-                        &catalog,
-                        offset,
-                        &filter,
-                        page_generation,
-                        &epochs.pages,
-                        output,
-                    )
                 }
                 Command::BatchRelinkInventory(scope) => {
                     if scan.is_some() || preparation.is_some() || exports.is_some() {
@@ -1117,6 +1135,7 @@ fn run(
                                 analysis.reset();
                                 xmp_tasks.reset();
                                 xmp_inventory.reset();
+                                xmp_apply.reset();
                                 catalog = restored_catalog;
                                 active_path = catalog_path.clone();
                                 let (store, user_state) =
@@ -1474,6 +1493,7 @@ fn run(
                                 analysis.reset();
                                 xmp_tasks.reset();
                                 xmp_inventory.reset();
+                                xmp_apply.reset();
                                 catalog = restored;
                                 active_path = destination.clone();
                                 let (store, result) =
@@ -1733,9 +1753,10 @@ fn run(
                     analysis.reset();
                     xmp_tasks.reset();
                     xmp_inventory.reset();
+                    xmp_apply.reset();
                     {
                         let mut metrics = command_metrics.lock().unwrap();
-                        metrics.xmp(xmp_tasks.report());
+                        metrics.xmp(format!("{}{}", xmp_tasks.report(), xmp_apply.report()));
                         metrics.analysis(analysis.report());
                     }
                     drop(exports);
@@ -2034,7 +2055,7 @@ fn run(
                     preparation = None;
                 }
             }
-        } else {
+        } else if !xmp_apply.busy() || xmp_apply.waiting() {
             // 유휴 재확인 주기는 10ms다. OS 스케줄링·파일 작업·이벤트 소비를 포함한 입력 지연 상한은 아니다.
             std::thread::park_timeout(std::time::Duration::from_millis(10));
         }
@@ -3752,10 +3773,12 @@ mod tests {
         ));
         review.rows[0].included = true;
         worker.request(Command::XmpRebuildApply(review)).unwrap();
-        let Event::XmpRebuildApplied(Ok(outcome)) =
-            worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
-        else {
-            panic!("XMP 재구축 적용 이벤트 필요");
+        let outcome = loop {
+            match worker.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::XmpRebuildApplied(Ok(outcome)) => break outcome,
+                Event::XmpApplyProgress(progress) => assert!(progress.completed <= progress.total),
+                _ => panic!("XMP 적용/진행 이벤트 필요"),
+            }
         };
         assert_eq!(outcome.photos.len(), 1);
         assert_eq!(
@@ -3805,10 +3828,12 @@ mod tests {
         );
         review.rows[0].choice = super::super::batch_xmp::Choice::External;
         worker.request(Command::BatchXmpApply(review)).unwrap();
-        let Event::BatchXmpApplied(Ok(outcome)) =
-            worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
-        else {
-            panic!("XMP 반영 이벤트 필요");
+        let outcome = loop {
+            match worker.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::BatchXmpApplied(Ok(outcome)) => break outcome,
+                Event::XmpApplyProgress(progress) => assert!(progress.completed <= progress.total),
+                _ => panic!("XMP 적용/진행 이벤트 필요"),
+            }
         };
         assert_eq!(outcome.photos.len(), 1);
         assert_eq!(outcome.photos[0].spec, external);

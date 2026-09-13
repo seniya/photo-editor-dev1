@@ -14,8 +14,8 @@ pub use recovery::{
 mod sync;
 pub mod xmp;
 pub use sync::{
-    PreparedXmpSync, RAW_EXTENSIONS, SyncReport, SyncStatus, XmpRebuildSource, XmpSyncInput,
-    preflight_xmp_rebuild, read_sidecar,
+    PreparedXmpRebuild, PreparedXmpSync, RAW_EXTENSIONS, SyncReport, SyncStatus, XmpRebuildSource,
+    XmpSyncInput, preflight_xmp_rebuild, read_sidecar,
 };
 
 use photo_core::{

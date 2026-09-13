@@ -53,6 +53,41 @@ pub struct XmpRebuildSource {
     pub raw_modified_stamp: String,
 }
 
+/// 재구축 병합 결과와 검토 원문을 소유하며 DB/파일 공개는 하지 않는다.
+pub struct PreparedXmpRebuild {
+    source: XmpRebuildSource,
+    reviewed: Option<Vec<u8>>,
+    generated: std::result::Result<Vec<u8>, Failure>,
+}
+
+impl XmpRebuildSource {
+    /// 검토 입력을 DB 없는 작업자에서 검사·병합하고 공개 직전 재검사할 근거를 보존한다.
+    pub fn prepare_rebuild(self, reviewed: Option<Vec<u8>>) -> PreparedXmpRebuild {
+        let generated = (|| {
+            source_unchanged(
+                &self.photo.path,
+                self.raw_byte_size,
+                &self.raw_modified_stamp,
+            )?;
+            check_name_collision(&self.photo.path)?;
+            if read(&self.photo.path.with_extension("xmp"))? != reviewed {
+                return Err(conflict("검토 뒤 외부 XMP가 바뀌었습니다."));
+            }
+            xmp::merge(
+                reviewed.as_deref().or(self.baseline.as_deref()),
+                &self.photo.spec,
+                &self.photo.selection,
+            )
+            .map_err(|error| conflict(&error))
+        })();
+        PreparedXmpRebuild {
+            source: self,
+            reviewed,
+            generated,
+        }
+    }
+}
+
 /// DB에서 고정한 단일 동기화 입력. 작업자는 DB 연결을 소유하지 않는다.
 pub struct XmpSyncInput {
     photo: Photo,
@@ -237,17 +272,6 @@ pub fn preflight_xmp_rebuild(source: &XmpRebuildSource) -> std::result::Result<(
     Ok(())
 }
 
-/// 보존할 원문과 현재 있어야 할 파일을 분리해 유실 sidecar도 안전하게 재구축한다.
-fn write_expected(
-    photo: &Photo,
-    preserved: Option<&[u8]>,
-    expected_current: Option<&[u8]>,
-) -> std::result::Result<Written, Failure> {
-    let generated =
-        xmp::merge(preserved, &photo.spec, &photo.selection).map_err(|e| conflict(&e))?;
-    write_generated(photo, expected_current, generated)
-}
-
 /// 준비한 바이트도 공개 직전 원문·동명 검사를 다시 거쳐 원자 교체한다.
 fn write_generated(
     photo: &Photo,
@@ -381,6 +405,16 @@ impl Catalog {
         source: &XmpRebuildSource,
         reviewed: Option<&[u8]>,
     ) -> Result<SyncReport> {
+        self.finish_xmp_rebuild(source.clone().prepare_rebuild(reviewed.map(<[u8]>::to_vec)))
+    }
+
+    /// 준비 이후 최신 DB·RAW·검토 원문을 다시 대조하고 writer에서만 파일을 공개한다.
+    pub fn finish_xmp_rebuild(&mut self, prepared: PreparedXmpRebuild) -> Result<SyncReport> {
+        let PreparedXmpRebuild {
+            source,
+            reviewed,
+            generated,
+        } = prepared;
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -418,12 +452,12 @@ impl Catalog {
         if read(&photo.path.with_extension("xmp"))
             .map_err(|error| CatalogError::InvalidData(error.message))?
             .as_deref()
-            != reviewed
+            != reviewed.as_deref()
         {
             return Err(CatalogError::Conflict);
         }
-        let preserved = reviewed.or(baseline.as_deref());
-        let result = write_expected(&photo, preserved, reviewed);
+        let result =
+            generated.and_then(|bytes| write_generated(&photo, reviewed.as_deref(), bytes));
         let (status, message, backup) = match result {
             Ok(written) => {
                 tx.execute(

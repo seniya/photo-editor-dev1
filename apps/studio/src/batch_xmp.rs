@@ -1,14 +1,13 @@
 //! 재연결 뒤 XMP sidecar를 제한 병렬 분류하고 사진별 선택으로 정합한다.
 use crate::Action;
-use photo_catalog::{
-    Catalog, Photo, PhotoId, SyncStatus, XmpChoice, XmpResolution, XmpReviewSource,
-};
-use std::{
-    collections::HashMap,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+#[cfg(test)]
+use photo_catalog::{Catalog, SyncStatus, XmpChoice, XmpResolution};
+use photo_catalog::{Photo, PhotoId, XmpReviewSource};
+#[cfg(test)]
+use std::collections::HashMap;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
 };
 
 const READ_WORKERS: usize = 4;
@@ -38,6 +37,7 @@ pub enum RowStatus {
     Damaged,
     Applied,
     Failed,
+    Cancelled,
 }
 
 impl RowStatus {
@@ -50,6 +50,7 @@ impl RowStatus {
             Self::Damaged => "손상/제한",
             Self::Applied => "반영 완료",
             Self::Failed => "반영 실패",
+            Self::Cancelled => "취소",
         }
     }
 }
@@ -69,16 +70,20 @@ pub struct Row {
 
 impl Row {
     /// 현재 파일 상태에서 카탈로그 유지 선택을 제공해도 되는지 반환한다.
-    fn can_catalog(&self) -> bool {
+    pub(crate) fn can_catalog(&self) -> bool {
         !matches!(
             self.status,
-            RowStatus::Damaged | RowStatus::Applied | RowStatus::Failed
+            RowStatus::Damaged | RowStatus::Applied | RowStatus::Failed | RowStatus::Cancelled
         )
     }
 
     /// 현재 파일 상태에서 외부 가져오기 선택을 제공해도 되는지 반환한다.
-    fn can_external(&self) -> bool {
-        self.external.is_some() && !matches!(self.status, RowStatus::Applied | RowStatus::Failed)
+    pub(crate) fn can_external(&self) -> bool {
+        self.external.is_some()
+            && !matches!(
+                self.status,
+                RowStatus::Applied | RowStatus::Failed | RowStatus::Cancelled
+            )
     }
 }
 
@@ -104,7 +109,12 @@ impl Review {
     pub fn retry_ids(&self) -> Vec<PhotoId> {
         self.rows
             .iter()
-            .filter(|row| matches!(row.status, RowStatus::Damaged | RowStatus::Failed))
+            .filter(|row| {
+                matches!(
+                    row.status,
+                    RowStatus::Damaged | RowStatus::Failed | RowStatus::Cancelled
+                )
+            })
             .map(|row| row.source.photo.id.clone())
             .collect()
     }
@@ -118,6 +128,7 @@ impl Review {
             RowStatus::Damaged,
             RowStatus::Applied,
             RowStatus::Failed,
+            RowStatus::Cancelled,
         ];
         order
             .into_iter()
@@ -130,6 +141,7 @@ impl Review {
     }
 
     /// 선택된 유효 행만 카탈로그 원자 반영 입력으로 복사한다.
+    #[cfg(test)]
     fn resolutions(&self) -> Vec<XmpResolution> {
         self.rows
             .iter()
@@ -298,7 +310,8 @@ fn differences(photo: &Photo, external: &photo_catalog::xmp::State) -> Vec<&'sta
     groups
 }
 
-/// 선택 묶음을 DB에 원자 반영한 뒤 카탈로그 유지 사진의 XMP를 사진별로 동기화한다.
+/// 기존 동기 호출의 묶음 원자 계약을 유지한다. 제품 UI는 사진별 작업자를 사용한다.
+#[cfg(test)]
 pub fn apply(
     catalog: &mut Catalog,
     mut review: Review,
@@ -362,6 +375,7 @@ pub struct State {
     selected: Vec<PhotoId>,
     selected_only: bool,
     pub pending: bool,
+    pub progress: Option<crate::library::XmpApplyProgress>,
     pub error: Option<String>,
 }
 
@@ -372,12 +386,14 @@ impl State {
         self.selected = selected;
         self.selected_only = false;
         self.pending = false;
+        self.progress = None;
         self.error = None;
     }
 
     /// worker의 제한 읽기 결과를 사진별 검토 화면에 반영한다.
     pub fn inventoried(&mut self, result: Result<Review, String>) {
         self.pending = false;
+        self.progress = None;
         match result {
             Ok(review) => {
                 self.screen = Some(Screen::Review(review));
@@ -390,6 +406,7 @@ impl State {
     /// DB와 파일 반영 결과를 유지하고 갱신된 사진을 호출자에게 돌려준다.
     pub fn finished(&mut self, result: Result<Outcome, String>) -> Option<Vec<Photo>> {
         self.pending = false;
+        self.progress = None;
         match result {
             Ok(outcome) => {
                 self.screen = Some(Screen::Review(outcome.review));
@@ -428,8 +445,10 @@ impl State {
                             ui.colored_label(egui::Color32::LIGHT_RED, error);
                         }
                         if self.pending {
+                            let progress = self.progress.as_ref().map(|p| p.label()).unwrap_or_else(|| "적용 요청을 준비하고 있습니다…".into());
+                            ui.add(egui::Label::new(&progress).truncate()).on_hover_text(&progress);
                             ui.label("XMP 원문과 카탈로그 정본을 작업 스레드에서 확인하고 있습니다…");
-                            ui.weak("취소는 파일 읽기 경계에서 반영되며 선택 전에는 DB나 XMP를 바꾸지 않습니다.");
+                            ui.weak("사진별로 적용합니다. 취소해도 완료한 사진은 유지하며 DB 선택 뒤 미공개 XMP는 재시작에서 복구합니다.");
                             return;
                         }
                         match &mut self.screen {
@@ -447,6 +466,7 @@ impl State {
                             }
                             Some(Screen::Review(review)) => {
                                 ui.heading("사진별 XMP 선택");
+                                ui.weak("사진별로 적용하며 실패/취소해도 이미 완료한 사진은 유지됩니다.");
                                 ui.label(review.summary());
                                 ui.weak("비소유 속성은 승패 비교에서 제외하고, 카탈로그 유지 시 기존 원문 범위를 보존합니다.");
                                 ui.separator();

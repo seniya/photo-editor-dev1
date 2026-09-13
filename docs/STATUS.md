@@ -17,6 +17,9 @@
 
 ## 0. 한 문단 요약
 
+56~60 계획을 채택하고 개발 중이다. 재구축 준비 분리·사진별 정합·진행/취소·복구/진단을
+구현하고 Linux 통합 검증까지 이어간다. 아직 완료 판정은 아니다.
+
 2026-09-13: [51](roadmaps/roadmap_51.md)~[55](roadmaps/roadmap_55.md)의 A~J 개발·Linux 검증을 완료했다.
 분석 활성1/종류별 대기1·센서384MiB 논리 검사, 최신 히스토그램·고정 오류/재시도,
 비모달 카메라 색감 검토·명시적 적용·후속 편집 보호와 진단을 제공한다.
@@ -24,7 +27,7 @@
 실제13RAW 히스토그램26개 정확 일치·카메라9성공/4예상 실패, 60초 혼합56회를 확인했다.
 Linux 화면9개를 생성했다. 제품 release `c1265a47e351`의 LibRaw 빌드(41.47s)와 버전 표시도 확인했다. [검증·한계](validation/analysis-scheduling.md),
 [Windows 안내](guides/analysis-scheduling.md), 오너53은 미검증 대기다.
-다음은 [56 XMP 일괄 적용](roadmaps/roadmap_56.md)이며 계획·미착수다.
+다음은 [56 XMP 일괄 적용](roadmaps/roadmap_56.md)이며 후속57~60과 함께 개발 중이다.
 
 
 [47](roadmaps/roadmap_47.md)~[50](roadmaps/roadmap_50.md)의 A~J 개발·Linux 검증을 완료했다.
