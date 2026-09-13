@@ -1092,3 +1092,23 @@ fn stale_xmp_failure_does_not_replace_current_status() {
         Some("offline")
     );
 }
+
+/// 저장 후 추가 편집 중 도착한 XMP 성공은 미저장 안내를 저장 완료로 바꾸지 않는다.
+#[test]
+fn xmp_completion_during_new_edit_preserves_unsaved_message() {
+    let (_dir, _db, mut app) = fixture();
+    app.spec.set_exposure_ev(1.5);
+    app.info("새 보정 미저장".into());
+    let photo = app.current.clone().unwrap();
+    app.receive(library::Event::Synced(photo_catalog::SyncReport {
+        id: photo.id,
+        revision: photo.revision,
+        path: photo.path.with_extension("xmp"),
+        status: photo_catalog::SyncStatus::Synced,
+        message: None,
+        backup: None,
+    }));
+    assert!(app.pending_edit().is_some());
+    assert_eq!(app.status, "새 보정 미저장");
+    assert_eq!(app.current.as_ref().unwrap().sync_state, "synced");
+}

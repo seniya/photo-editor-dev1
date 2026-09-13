@@ -243,7 +243,6 @@ fn write_expected(
     preserved: Option<&[u8]>,
     expected_current: Option<&[u8]>,
 ) -> std::result::Result<Written, Failure> {
-    check_name_collision(&photo.path)?;
     let generated =
         xmp::merge(preserved, &photo.spec, &photo.selection).map_err(|e| conflict(&e))?;
     write_generated(photo, expected_current, generated)

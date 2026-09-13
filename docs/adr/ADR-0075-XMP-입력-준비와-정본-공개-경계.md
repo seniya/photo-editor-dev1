@@ -1,7 +1,7 @@
 # ADR-0075 — XMP 입력 준비와 정본 공개 경계
 
 - 날짜: 2026-09-13
-- 상태: 채택·구현 및 검증 중
+- 상태: 채택·개발 및 Linux 검증 완료
 - 대상: [47](../roadmaps/roadmap_47.md)~[50](../roadmaps/roadmap_50.md)
 
 ## 배경
@@ -13,7 +13,7 @@ DB 저장 응답 이후에도 writer에서 XMP 읽기·병합·파일 공개를 
 
 DB에서 한 사진의 명세·revision·경로·baseline·RAW stamp를 고정하고 DB 없는 작업자가
 1MiB 제한 읽기·병합·사전 충돌 검사를 수행한다. 활성 준비는 한 건이며 별도 경로 큐 없이
-DB pending에서 다음 한 건을 읽는다. 새 저장은 pending과 최신 revision을 갱신한다.
+DB pending에서 안정 ID 커서로 순환해 다음 한 건을 읽는다. 새 저장은 pending과 최신 revision을 갱신한다.
 writer는 완료 공개 전에 revision·명세·선별·경로·baseline·stamp를 다시 비교한다.
 원본 및 외부 원문을 다시 확인한 후 기존 임시 파일·백업·원자 교체·재파싱·DB 완료 순서를 유지한다.
 명시적 재시도도 최신 revision만 pending으로 바꾼다. 충돌·실패는 자동 반복하지 않는다.

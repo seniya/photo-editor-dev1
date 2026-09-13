@@ -1291,6 +1291,12 @@ impl App {
                 self.close_ready = true;
             }
             library::Event::Synced(report) => {
+                let unsaved = self.pending_edit().is_some();
+                let relevant = self
+                    .current
+                    .iter()
+                    .chain(self.grid.photos.iter())
+                    .any(|photo| photo.id == report.id && photo.revision == report.revision);
                 let current = self
                     .current
                     .as_mut()
@@ -1298,11 +1304,11 @@ impl App {
                 if let Some(photo) = current {
                     photo.sync_state = report.status.as_str().into();
                     photo.sync_error = report.message.clone();
-                    if report.message.is_none() {
+                    if report.message.is_none() && !unsaved {
                         self.info("편집과 XMP를 저장했습니다.".into());
                     }
                 }
-                if let Some(message) = &report.message {
+                if relevant && let Some(message) = &report.message {
                     self.fail(format!(
                         "편집은 DB에 저장됨 · {}: {message}",
                         report.path.display()
