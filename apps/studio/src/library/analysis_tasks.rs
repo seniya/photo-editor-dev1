@@ -10,7 +10,7 @@ pub(super) enum Job {
         generation: u64,
         path: PathBuf,
         frame: Arc<RawFrame>,
-        spec: EditSpec,
+        spec: Box<EditSpec>,
     },
     Camera {
         generation: u64,
@@ -43,7 +43,7 @@ impl Job {
             } => Event::Histogram {
                 generation: *generation,
                 path: path.clone(),
-                spec: *spec,
+                spec: **spec,
                 result: Err(message),
             },
             Self::Camera {
@@ -69,7 +69,7 @@ impl Job {
                     .finish_sized(
                         Thumb::Sensor {
                             frame: frame.clone(),
-                            spec: *spec,
+                            spec: **spec,
                         },
                         512,
                     )
@@ -80,7 +80,7 @@ impl Job {
                 Event::Histogram {
                     generation: *generation,
                     path: path.clone(),
-                    spec: *spec,
+                    spec: **spec,
                     result: result.map(Box::new),
                 }
             }
@@ -111,6 +111,8 @@ struct Active {
 
 #[derive(Default)]
 pub(super) struct Worker {
+    environment: Option<String>,
+    peak_bytes: u64,
     pending: [Option<Pending>; 2],
     active: Option<Active>,
     renderer: Option<super::super::render::ThumbnailRenderer>,
@@ -172,6 +174,7 @@ impl Worker {
                     .failure("더 최신 분석 요청으로 대체했습니다.".into()),
             );
         }
+        self.peak_bytes = self.peak_bytes.max(self.bytes(Some(&job)));
         self.pending[kind] = Some(Pending {
             job,
             source,
@@ -195,6 +198,7 @@ impl Worker {
             let result = active.task.join();
             let event = match result {
                 Ok((renderer, event, ms)) => {
+                    self.environment = Some(renderer.environment());
                     self.renderer = Some(renderer);
                     self.work_ms = ms;
                     event
@@ -296,7 +300,7 @@ impl Worker {
     /// 고정 카운터·논리 센서와 실제 어댑터를 경로 없이 보고한다.
     pub fn report(&self) -> String {
         format!(
-            "analysis_workload active={} pending_hist={} pending_camera={} started={} completed={} failed={} replaced={} discarded={} sensor_bytes={} sensor_budget={} queue_ms={:.3} work_ms={:.3}; active≤1 pending≤2; not RSS/VRAM/input-to-present\nanalysis_gpu={}\n",
+            "analysis_workload active={} pending_hist={} pending_camera={} started={} completed={} failed={} replaced={} discarded={} sensor_bytes={} sensor_budget={} peak_sensor_bytes={} queue_ms={:.3} work_ms={:.3}; active≤1 pending≤2; not RSS/VRAM/input-to-present\nanalysis_last_gpu={}\n",
             u8::from(self.active.is_some()),
             u8::from(self.pending[0].is_some()),
             u8::from(self.pending[1].is_some()),
@@ -307,12 +311,10 @@ impl Worker {
             self.counts[4],
             self.bytes(None),
             SENSOR_BUDGET,
+            self.peak_bytes,
             self.queue_ms,
             self.work_ms,
-            self.renderer
-                .as_ref()
-                .map(|renderer| renderer.environment())
-                .unwrap_or_else(|| "활성 작업자 소유 또는 미준비".into())
+            self.environment.as_deref().unwrap_or("GPU 미준비")
         )
     }
 }
@@ -333,7 +335,7 @@ mod tests {
             generation,
             path: "sample.raw".into(),
             frame: crate::gpu_check::sample_frame(16, 12),
-            spec: EditSpec::neutral(),
+            spec: Box::new(EditSpec::neutral()),
         }
     }
     /// 결과를 막지 않는 제한 테스트 큐를 만든다.
@@ -361,6 +363,7 @@ mod tests {
             (Default::default(), response, 1.)
         });
         let mut worker = Worker {
+            environment: None,
             pending: [None, None],
             renderer: None,
             active: Some(Active {
@@ -456,5 +459,84 @@ mod tests {
         worker.advance(&mut catalog, &epochs, &output);
         assert!(worker.active.is_none());
         assert_eq!(worker.counts[4], 2);
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    /// 활성 계산의 패닉 뒤에도 대기 색감에 차례를 주고 종료에서 모든 센서를 회수한다.
+    #[test]
+    fn panic_recovers_and_camera_turn_precedes_new_histogram() {
+        let (_dir, db, photo) = super::super::tests::fixture();
+        let mut catalog = Catalog::open(&db).unwrap();
+        let frame = crate::gpu_check::sample_frame(16, 12);
+        let histogram = Job::Histogram {
+            generation: 1,
+            path: photo.path.clone(),
+            frame: frame.clone(),
+            spec: Box::new(photo.spec),
+        };
+        let active_input = Pending {
+            job: histogram.clone(),
+            queued: Instant::now(),
+            source: 0,
+            cancel: 0,
+        };
+        let task = std::thread::spawn(
+            || -> (super::super::super::render::ThumbnailRenderer, Event, f64) {
+                panic!("injected analysis panic")
+            },
+        );
+        let mut worker = Worker {
+            environment: None,
+            pending: [
+                Some(Pending {
+                    job: histogram,
+                    queued: Instant::now(),
+                    source: 0,
+                    cancel: 0,
+                }),
+                Some(Pending {
+                    job: Job::Camera {
+                        generation: 2,
+                        photo: Box::new(photo),
+                        frame: frame.clone(),
+                    },
+                    queued: Instant::now(),
+                    source: 0,
+                    cancel: 0,
+                }),
+            ],
+            active: Some(Active {
+                input: active_input,
+                task,
+            }),
+            renderer: None,
+            next: 1,
+            ..Default::default()
+        };
+        let (tx, events) = mpsc::sync_channel(8);
+        let output = Output {
+            tx,
+            wake: Arc::new(|| {}),
+        };
+        let epochs = ImageEpochs::default();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while worker.counts[1] == 0 {
+            worker.advance(&mut catalog, &epochs, &output);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            Event::Histogram { result: Err(_), .. }
+        ));
+        assert_eq!(worker.active.as_ref().unwrap().input.job.kind(), 1);
+        worker.reset();
+        assert_eq!(worker.bytes(None), 0);
+        assert!(worker.active.is_none());
+        assert_eq!(Arc::strong_count(&frame), 1);
     }
 }

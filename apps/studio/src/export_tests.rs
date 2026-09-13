@@ -489,6 +489,8 @@ fn mixed_edit_export_cancel_restart_probe() {
     let mut image_successes = 0;
     let mut image_stale = 0;
     let mut image_overlap_requests = 0;
+    let mut analysis_successes = 0;
+    let mut analysis_overlap = 0;
     while rounds < 6 || started.elapsed() < Duration::from_secs(60) {
         worker
             .request(Command::Open {
@@ -618,6 +620,7 @@ fn mixed_edit_export_cancel_restart_probe() {
         let mut saved = false;
         let mut opened = false;
         let mut finished = false;
+        let mut analysis_done = false;
         let mut canceled_count = 0;
         let mut workload = String::new();
         while !saved
@@ -627,6 +630,7 @@ fn mixed_edit_export_cancel_restart_probe() {
             || !preview_done
             || !paged
             || !fresh_image_done
+            || !analysis_done
         {
             match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
                 Event::Page { generation, .. } if generation == page_generation => paged = true,
@@ -671,9 +675,29 @@ fn mixed_edit_export_cancel_restart_probe() {
                     }
                     saved = true;
                 }
-                Event::Opened { photo: other, .. } => {
+                Event::Opened {
+                    photo: other,
+                    frame,
+                    ..
+                } => {
                     assert_ne!(other.id, photo.id);
+                    worker
+                        .request(Command::Histogram {
+                            generation: rounds as u64 + 1,
+                            path: other.path.clone(),
+                            frame,
+                            spec: other.spec,
+                        })
+                        .unwrap();
                     opened = true;
+                }
+                Event::Histogram {
+                    generation, result, ..
+                } if generation == rounds as u64 + 1 => {
+                    assert!(result.unwrap().samples > 0);
+                    analysis_done = true;
+                    analysis_successes += 1;
+                    analysis_overlap += usize::from(!finished);
                 }
                 Event::Workload(report) => workload = report,
                 Event::SourceCache(report) => source_cache = report,
@@ -737,6 +761,17 @@ fn mixed_edit_export_cancel_restart_probe() {
     println!("mixed_commands {}", worker.command_report());
     println!(
         "mixed_images succeeded={image_successes} stale={image_stale} export_requested_after_image_active={image_overlap_requests}"
+    );
+    println!(
+        "mixed_analysis succeeded={analysis_successes} completed_before_export={analysis_overlap}"
+    );
+    assert_eq!(analysis_successes, rounds);
+    assert!(analysis_overlap > 0);
+    assert!(
+        worker
+            .command_report()
+            .lines()
+            .any(|line| line.starts_with("analysis_last_gpu=") && line.contains("Hardware"))
     );
     assert!(image_overlap_requests > 0);
     assert!(image_successes >= rounds);

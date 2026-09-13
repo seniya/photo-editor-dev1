@@ -235,6 +235,11 @@ fn camera_match_result_is_scoped_and_durable() {
     app.handle(Action::ApplyCamera);
     assert_eq!(app.spec.exposure_ev(), 0.75);
     assert_eq!(app.spec.camera_look(), Some(look));
+    let applied = app.spec;
+    app.handle(Action::Undo);
+    assert!(app.spec.camera_look().is_none());
+    app.handle(Action::Redo);
+    assert_eq!(app.spec, applied);
     app.save(AfterSave::None);
     wait_for_edit(&mut app);
     assert_eq!(

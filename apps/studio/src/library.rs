@@ -19,6 +19,8 @@ use std::{
 #[cfg(any(feature = "libraw", test))]
 use photo_core::orientation::Orientation;
 
+#[cfg(all(test, feature = "libraw"))]
+mod analysis_integration_tests;
 mod analysis_tasks;
 #[cfg(test)]
 mod image_integration_tests;
@@ -1439,7 +1441,7 @@ fn run(
                         analysis_tasks::Job::Histogram {
                             path,
                             frame,
-                            spec,
+                            spec: Box::new(spec),
                             generation,
                         },
                         source_generation,
@@ -1731,7 +1733,11 @@ fn run(
                     analysis.reset();
                     xmp_tasks.reset();
                     xmp_inventory.reset();
-                    command_metrics.lock().unwrap().xmp(xmp_tasks.report());
+                    {
+                        let mut metrics = command_metrics.lock().unwrap();
+                        metrics.xmp(xmp_tasks.report());
+                        metrics.analysis(analysis.report());
+                    }
                     drop(exports);
                     drop(export_renderer);
                     drop(scan);
@@ -4416,7 +4422,9 @@ mod camera_look_tests {
         let photo = catalog.register(&path, &PhotoMetadata::default()).unwrap();
         let frame = Arc::new(super::super::decode(&path).unwrap());
         let mut renderer = super::super::render::ThumbnailRenderer::default();
-        let result = match_camera(&mut catalog, &mut renderer, &photo, frame.clone()).unwrap();
+        validate_source(&mut catalog, &photo).unwrap();
+        let result = match_camera_input(&mut renderer, &photo, frame.clone()).unwrap();
+        validate_source(&mut catalog, &photo).unwrap();
         eprintln!(
             "Sony camera look validation MAE: {:.3} -> {:.3}",
             result.error_before, result.error_after

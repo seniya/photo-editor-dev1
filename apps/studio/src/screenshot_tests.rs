@@ -1007,3 +1007,92 @@ fn capture_workspaces() {
         }
     }
 }
+
+/// 새 비모달 분석 창과 고정 오류 행을 최소 창/배율별 실제 Vulkan 화면으로 보관한다.
+#[test]
+#[ignore = "PHOTO_UI_CAPTURE_DIR 지정 분석 검토 화면 기록"]
+fn capture_analysis_review() {
+    let directory =
+        PathBuf::from(std::env::var("PHOTO_UI_CAPTURE_DIR").expect("화면 출력 폴더 필요"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let gpu = GpuContext::for_tests().expect("실제 GPU 필요");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.raw");
+    std::fs::write(&path, b"raw").unwrap();
+    let photo = photo_catalog::Catalog::open(&dir.path().join("catalog.sqlite"))
+        .unwrap()
+        .register(&path, &Default::default())
+        .unwrap();
+    let look = photo_core::camera_look::CameraLook::new(std::array::from_fn(|i| {
+        [((i as f32 / 32.).sqrt() * 65535.).round() as u16; 3]
+    }))
+    .unwrap();
+    for (width, height, ppp) in [(800, 600, 1.), (1280, 800, 1.), (800, 600, 2.)] {
+        for mode in ["pending", "review", "failed"] {
+            let ctx = egui::Context::default();
+            fonts::install_korean(&ctx).unwrap();
+            ctx.set_pixels_per_point(ppp);
+            let mut state = camera_analysis::State::default();
+            let generation = state.begin(photo.clone(), photo.spec, photo.selection.clone());
+            if mode != "pending" {
+                state.receive(
+                    generation,
+                    Some(&photo),
+                    photo.spec,
+                    &photo.selection,
+                    if mode == "review" {
+                        Ok(photo_core::camera_look::LookEstimate {
+                            look,
+                            error_before: 25.,
+                            error_after: 4.,
+                        })
+                    } else {
+                        Err("카메라 JPEG를 읽을 수 없습니다. 기존 편집은 유지했습니다.".into())
+                    },
+                );
+            }
+            let mut renderer = egui_wgpu::Renderer::new(
+                gpu.device(),
+                wgpu::TextureFormat::Rgba8Unorm,
+                Default::default(),
+            );
+            for pass in 0..3 {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width as f32, height as f32),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            ui.heading("분석 중에도 편집·저장 가능");
+                            histogram_ui(ui, None);
+                            histogram_status_ui(
+                                ui,
+                                (mode == "failed")
+                                    .then_some("히스토그램 계산 실패 · 다시 계산할 수 있습니다."),
+                            );
+                            ui.label("노출 · 현재 편집값은 유지됩니다.");
+                        });
+                        let _ = state.ui(ctx);
+                    },
+                );
+                let file = if pass == 2 {
+                    directory.join(format!("analysis-{mode}-{width}x{height}-{ppp}.png"))
+                } else {
+                    dir.path().join(format!("warm-{pass}.png"))
+                };
+                save_screen(
+                    &gpu,
+                    &ctx,
+                    &mut renderer,
+                    output,
+                    [(width as f32 * ppp) as u32, (height as f32 * ppp) as u32],
+                    &file,
+                );
+            }
+        }
+    }
+}

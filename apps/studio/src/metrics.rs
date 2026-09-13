@@ -521,3 +521,19 @@ mod xmp_tests {
         assert!(metrics.report().contains("xmp_workload active=0"));
     }
 }
+
+#[cfg(test)]
+mod analysis_tests {
+    use super::*;
+    /// 분석 슬롯도 고정 길이이며 다른 진단·명령 표본을 지우지 않는다.
+    #[test]
+    fn bounded_analysis_report_keeps_other_metrics() {
+        let mut metrics = Commands::default();
+        metrics.record(0, 1., 2., true);
+        metrics.xmp("xmp marker".into());
+        metrics.analysis("x".repeat(10000));
+        assert_eq!(metrics.analysis.as_ref().unwrap().len(), 2048);
+        assert!(metrics.report().contains("page processed=1"));
+        assert!(metrics.report().contains("xmp marker"));
+    }
+}
