@@ -1,6 +1,6 @@
 # Roadmap 57 — XMP 정합의 사진별 원자 적용·실패 격리
 
-> 작성: 2026-09-13 · 상태: 개발·검증 중
+> 작성: 2026-09-13 · 상태: A~J 개발·Linux 검증 완료 / Windows 오너 실기 대기
 > 선행: [56](roadmap_56.md) · 상위: [제품 목표](../product/project.md)
 
 56의 재구축 준비 분리를 이어 사진별 정합·진행·복구를 완성한다.
@@ -21,3 +21,7 @@
 정합 UI는 사진별 원자 적용으로 바꾸며 이미 완료한 사진은 취소로 되돌리지 않는다.
 검토 전체 원문 보관과 단일 파일 공개의 read/fsync/rename/reparse 비용은 남는다.
 Windows 오너 실기를 Linux 검증과 구분하며 CI/대체 러너는 실행하지 않는다.
+
+완료 근거: [통합 검증](../validation/xmp-application.md), [Windows 안내](../guides/xmp-application.md),
+[ADR0077](../adr/ADR-0077-일괄-XMP의-사진별-적용과-준비-분리.md).
+다음 개발은 [61 비모달 XMP 검토](roadmap_61.md)이며 계획·미착수다.

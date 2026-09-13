@@ -396,7 +396,7 @@ mod tests {
     use photo_catalog::PhotoMetadata;
 
     /// 작은 실제 파일과 저장된 pending 편집으로 여러 사진의 적용 경계를 만든다.
-    fn fixture(count: usize) -> (tempfile::TempDir, Catalog, xmp_rebuild::Review) {
+    pub(super) fn fixture(count: usize) -> (tempfile::TempDir, Catalog, xmp_rebuild::Review) {
         let dir = tempfile::tempdir().unwrap();
         let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
         for index in 0..count {
@@ -416,7 +416,11 @@ mod tests {
     }
 
     /// 진행 이벤트를 매번 소비하고 실제 최종 결과까지 유한 시간 안에 전진시킨다.
-    fn finish(worker: &mut Worker, catalog: &mut Catalog, epochs: &ImageEpochs) -> Event {
+    pub(super) fn finish(
+        worker: &mut Worker,
+        catalog: &mut Catalog,
+        epochs: &ImageEpochs,
+    ) -> Event {
         let (tx, rx) = mpsc::sync_channel(8);
         let output = Output {
             tx,
@@ -793,6 +797,173 @@ mod integration_tests {
         assert_eq!(
             Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
             spec
+        );
+    }
+
+    /// 실제 종료/복원 명령이 준비를 회수하며 새 카탈로그 뒤에 이전 결과를 공개하지 않는다.
+    #[test]
+    fn shutdown_and_restore_reclaim_active_xmp_job() {
+        for restore in [false, true] {
+            let (dir, catalog, review) = super::tests::fixture(8);
+            let old_db = dir.path().join("catalog.sqlite");
+            let ids = review
+                .rows
+                .iter()
+                .map(|r| r.source.photo.id.clone())
+                .collect::<Vec<_>>();
+            drop(catalog);
+            let fresh = Catalog::open(&dir.path().join("fresh.sqlite")).unwrap();
+            let backup = dir.path().join("backup.sqlite");
+            fresh.backup(&backup).unwrap();
+            drop(fresh);
+            let worker = super::super::Worker::start(old_db.clone(), Arc::new(|| {}));
+            while !matches!(
+                worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+                Event::Page { .. }
+            ) {}
+            worker.request(Command::XmpRebuildApply(review)).unwrap();
+            while !matches!(
+                worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+                Event::XmpApplyProgress(_)
+            ) {}
+            if restore {
+                let destination = dir.path().join("restored.sqlite");
+                worker
+                    .request(Command::Restore {
+                        source: backup,
+                        destination: destination.clone(),
+                    })
+                    .unwrap();
+                loop {
+                    match worker.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                        Event::Restored(path) => {
+                            assert_eq!(path, destination);
+                            break;
+                        }
+                        Event::Error { message, .. } => panic!("{message}"),
+                        _ => {}
+                    }
+                }
+                let generation = worker.page(0, Filter::default()).unwrap();
+                loop {
+                    match worker.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                        Event::XmpApplyProgress(_) | Event::XmpRebuildApplied(_) => {
+                            panic!("old catalog result after restore")
+                        }
+                        Event::Page {
+                            generation: actual,
+                            photos,
+                            ..
+                        } if actual == generation => {
+                            assert!(photos.is_empty());
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            worker.request(Command::Shutdown(None)).unwrap();
+            while !matches!(
+                worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+                Event::Stopped
+            ) {}
+            let catalog = Catalog::open(&old_db).unwrap();
+            assert!(ids.iter().all(|id| catalog.load(id).unwrap().revision == 1));
+            assert!(worker.command_report().contains("xmp_apply active=0"));
+        }
+    }
+
+    /// 실제13RAW의 재구축/외부 정합 후 원문·DB·재시작과 원본 SHA256을 대조한다.
+    #[test]
+    #[ignore = "실제 RAW 13종 일괄 적용/원본 보존"]
+    fn actual_raw_incremental_xmp_probe() {
+        use sha2::{Digest, Sha256};
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw");
+        let mut names: Vec<_> = include_str!("../../../../assets/test-raw/manifest.toml")
+            .lines()
+            .filter_map(|line| line.strip_prefix("file = \"")?.strip_suffix('"'))
+            .filter(|name| *name != "Nikon_Z8_high_efficiency.NEF")
+            .collect();
+        names.push("Sony_A4_owner_sample.ARW");
+        assert_eq!(names.len(), 13);
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let mut catalog = Catalog::open(&db).unwrap();
+        let mut hashes = Vec::new();
+        for name in &names {
+            let path = dir.path().join(name);
+            fs::copy(root.join(name), &path).unwrap();
+            hashes.push((path.clone(), Sha256::digest(fs::read(&path).unwrap())));
+            let photo = catalog.register(&path, &PhotoMetadata::default()).unwrap();
+            let mut spec = photo.spec;
+            spec.set_exposure_ev(0.75);
+            catalog
+                .save(&photo.id, photo.revision, &spec, &photo.selection)
+                .unwrap();
+        }
+        let mut review = super::super::super::xmp_rebuild::inventory(
+            catalog.xmp_rebuild_sources(None).unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        for row in &mut review.rows {
+            row.included = true;
+        }
+        let mut worker = Worker::default();
+        let epochs = ImageEpochs::default();
+        worker.start(Review::Rebuild(review), 0).unwrap();
+        let Event::XmpRebuildApplied(Ok(outcome)) =
+            super::tests::finish(&mut worker, &mut catalog, &epochs)
+        else {
+            panic!("rebuild")
+        };
+        assert_eq!(worker.last.succeeded, 13);
+        let ids = outcome
+            .photos
+            .iter()
+            .map(|p| p.id.clone())
+            .collect::<Vec<_>>();
+        for photo in &outcome.photos {
+            let bytes = fs::read(photo.path.with_extension("xmp")).unwrap();
+            let state = photo_catalog::xmp::parse(&bytes).unwrap();
+            assert_eq!(state.spec, photo.spec);
+        }
+        let mut review = super::super::super::batch_xmp::inventory(
+            catalog.xmp_review_sources(Some(&ids)).unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        for (i, row) in review.rows.iter_mut().enumerate() {
+            row.choice = if i % 2 == 0 {
+                super::super::super::batch_xmp::Choice::External
+            } else {
+                super::super::super::batch_xmp::Choice::Catalog
+            };
+        }
+        worker.start(Review::Reconcile(review), 0).unwrap();
+        let Event::BatchXmpApplied(Ok(outcome)) =
+            super::tests::finish(&mut worker, &mut catalog, &epochs)
+        else {
+            panic!("reconcile")
+        };
+        assert_eq!(worker.last.succeeded, 13);
+        drop(catalog);
+        let catalog = Catalog::open(&db).unwrap();
+        for photo in outcome.photos {
+            let stored = catalog.load(&photo.id).unwrap();
+            let state =
+                photo_catalog::xmp::parse(&fs::read(photo.path.with_extension("xmp")).unwrap())
+                    .unwrap();
+            assert_eq!(state.spec, stored.spec);
+            assert_eq!(state.selection, stored.selection);
+            assert_eq!(stored.sync_state, "synced");
+        }
+        for (path, hash) in hashes {
+            assert_eq!(Sha256::digest(fs::read(path).unwrap()), hash);
+        }
+        println!(
+            "actual_raw_incremental_xmp files=13 rebuild=13 reconcile=13 original_sha256=equal {}",
+            worker.report()
         );
     }
 

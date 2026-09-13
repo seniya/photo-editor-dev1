@@ -539,7 +539,7 @@ impl State {
                                 }
                                 let retry = review.retry_ids();
                                 if !retry.is_empty()
-                                    && ui.button("실패만 최신 기준 재검토").clicked()
+                                    && ui.button("실패·취소만 최신 기준 재검토").clicked()
                                 {
                                     action = Action::BatchXmpInventory(Scope::Selected(retry));
                                 }
@@ -943,7 +943,7 @@ mod tests {
                 .unwrap()
                 .shapes
                 .iter()
-                .find_map(|shape| shape_text_center(&shape.shape, "실패만 최신 기준 재검토"))
+                .find_map(|shape| shape_text_center(&shape.shape, "실패·취소만 최신 기준 재검토"))
                 .expect("고정 재검토 버튼");
             let mut action = Action::None;
             for pressed in [true, false] {
@@ -1084,5 +1084,86 @@ mod tests {
         assert_eq!(actual.rgba, expected.rgba);
         assert_eq!(Sha256::digest(fs::read(raw).unwrap()), raw_hash);
         assert_eq!(fs::read(restored.path.with_extension("xmp")).unwrap(), xmp);
+    }
+    /// 진행 숫자와 준비 상태가 바뀌어도 최소 창의 취소 버튼은 같은 위치에서 클릭된다.
+    #[test]
+    fn progress_keeps_cancel_reachable_and_stable() {
+        for ppp in [1.0, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            crate::fonts::install_korean(&ctx).unwrap();
+            ctx.set_pixels_per_point(ppp);
+            let mut state = State::default();
+            state.open(Vec::new());
+            state.pending = true;
+            let mut positions = Vec::new();
+            for (index, completed) in [0, 1, 9_999, 10_000].into_iter().enumerate() {
+                state.progress = Some(crate::library::XmpApplyProgress {
+                    total: 10_000,
+                    completed,
+                    succeeded: completed,
+                    preparing: index % 2 == 0,
+                    ..Default::default()
+                });
+                for pass in 0..3 {
+                    let output = ctx.run(
+                        egui::RawInput {
+                            time: Some((index * 3 + pass) as f64 * 0.25),
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(800., 600.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            let _ = state.ui(ctx);
+                        },
+                    );
+                    if pass == 2 {
+                        let position = output
+                            .shapes
+                            .iter()
+                            .find_map(|shape| shape_text_center(&shape.shape, "취소"))
+                            .expect("취소 버튼 표시");
+                        assert!(
+                            position.x >= 0.
+                                && position.x <= 800.
+                                && position.y >= 0.
+                                && position.y <= 600.
+                        );
+                        positions.push(position);
+                    }
+                }
+            }
+            assert!(positions.iter().all(|p| p.distance(positions[0]) < 1.));
+            let pos = positions[0];
+            let mut action = crate::Action::None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    time: Some(4.),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 600.),
+                    )),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: Default::default(),
+                        },
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| action = state.ui(ctx),
+            );
+            assert!(matches!(action, crate::Action::BatchXmpCancel));
+        }
     }
 }

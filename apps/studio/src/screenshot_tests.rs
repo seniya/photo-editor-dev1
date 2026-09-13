@@ -1098,3 +1098,136 @@ fn capture_analysis_review() {
         }
     }
 }
+
+/// 일괄 XMP의 실제 진행/부분 결과를 최소 창과 배율별 Vulkan 화면으로 보관한다.
+#[test]
+#[ignore = "PHOTO_UI_CAPTURE_DIR 지정 일괄 XMP 화면 기록"]
+fn capture_incremental_xmp() {
+    let directory = PathBuf::from(std::env::var("PHOTO_UI_CAPTURE_DIR").expect("화면 폴더 필요"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let gpu = GpuContext::for_tests().expect("실제 GPU 필요");
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalog = photo_catalog::Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        let raw = dir.path().join(format!("IMG_{i}.DNG"));
+        std::fs::write(&raw, format!("raw-{i}")).unwrap();
+        ids.push(catalog.register(&raw, &Default::default()).unwrap().id);
+    }
+    for (width, height, ppp) in [(800, 600, 1.), (1280, 800, 1.5), (800, 600, 2.)] {
+        for mode in [
+            "rebuild-pending",
+            "rebuild-result",
+            "reconcile-pending",
+            "reconcile-result",
+        ] {
+            let ctx = egui::Context::default();
+            fonts::install_korean(&ctx).unwrap();
+            ctx.set_pixels_per_point(ppp);
+            let pending = mode.ends_with("pending");
+            let rebuilding = mode.starts_with("rebuild");
+            let mut rebuild = xmp_rebuild::State::default();
+            let mut reconcile = batch_xmp::State::default();
+            if rebuilding {
+                let mut review =
+                    xmp_rebuild::inventory(catalog.xmp_rebuild_sources(None).unwrap(), &|| false)
+                        .unwrap();
+                for (i, row) in review.rows.iter_mut().enumerate() {
+                    row.status = [
+                        xmp_rebuild::RowStatus::Rebuilt,
+                        xmp_rebuild::RowStatus::Failed,
+                        xmp_rebuild::RowStatus::Cancelled,
+                    ][i];
+                    row.detail = [
+                        "공개 파일과 정본 대조 완료",
+                        "외부 XMP 변경: 최신 기준으로 다시 검토하세요.",
+                        "시작 전에 취소하여 원본과 편집을 유지했습니다.",
+                    ][i]
+                        .into();
+                }
+                rebuild.inventoried(Ok(review));
+                rebuild.pending = pending;
+                rebuild.progress = pending.then_some(library::XmpApplyProgress {
+                    rebuild: true,
+                    total: 10_000,
+                    completed: 38,
+                    succeeded: 36,
+                    failed: 1,
+                    cancelled: 1,
+                    preparing: true,
+                });
+            } else {
+                let mut review =
+                    batch_xmp::inventory(catalog.xmp_review_sources(Some(&ids)).unwrap(), &|| {
+                        false
+                    })
+                    .unwrap();
+                for (i, row) in review.rows.iter_mut().enumerate() {
+                    row.status = [
+                        batch_xmp::RowStatus::Applied,
+                        batch_xmp::RowStatus::Failed,
+                        batch_xmp::RowStatus::Cancelled,
+                    ][i];
+                    row.detail = [
+                        "사진별 DB와 XMP 반영 완료",
+                        "외부 변경을 보존했습니다. 다시 검토하세요.",
+                        "취소: DB 선택 뒤 미공개 XMP는 pending으로 복구합니다.",
+                    ][i]
+                        .into();
+                }
+                reconcile.inventoried(Ok(review));
+                reconcile.pending = pending;
+                reconcile.progress = pending.then_some(library::XmpApplyProgress {
+                    rebuild: false,
+                    total: 10_000,
+                    completed: 38,
+                    succeeded: 36,
+                    failed: 1,
+                    cancelled: 1,
+                    preparing: true,
+                });
+            }
+            let mut renderer = egui_wgpu::Renderer::new(
+                gpu.device(),
+                wgpu::TextureFormat::Rgba8Unorm,
+                Default::default(),
+            );
+            for pass in 0..3 {
+                let output = ctx.run(
+                    egui::RawInput {
+                        time: Some(pass as f64 * 0.25),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width as f32, height as f32),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            ui.heading("XMP 사진별 적용 · 완료한 사진은 유지됩니다");
+                        });
+                        if rebuilding {
+                            let _ = rebuild.ui(ctx);
+                        } else {
+                            let _ = reconcile.ui(ctx);
+                        }
+                    },
+                );
+                let path = if pass == 2 {
+                    directory.join(format!("xmp-{mode}-{width}x{height}-{ppp}.png"))
+                } else {
+                    dir.path()
+                        .join(format!("warm-{mode}-{width}-{height}-{ppp}-{pass}.png"))
+                };
+                save_screen(
+                    &gpu,
+                    &ctx,
+                    &mut renderer,
+                    output,
+                    [(width as f32 * ppp) as u32, (height as f32 * ppp) as u32],
+                    &path,
+                );
+            }
+        }
+    }
+}

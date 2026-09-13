@@ -1,6 +1,6 @@
 # Roadmap 56 — XMP 일괄 적용의 진행·취소·명령 응답
 
-> 작성: 2026-09-13 · 상태: 개발 중
+> 작성: 2026-09-13 · 상태: A~J 개발·Linux 검증 완료 / Windows 오너 실기 대기
 > 선행: [55](roadmap_55.md) · 상위: [제품 목표](../product/project.md)
 
 분석 GPU 작업을 분리한 뒤에도 XMP 일괄 재구축의 파일 적용이 writer를 오래 점유한다.
@@ -20,6 +20,10 @@
 | J | 실파일·두 구성 인계 | 1만 파일/실제 RAW·실패/복구·Windows 절차 |
 
 최종 외부 rename 경쟁의 완전 제거·OS 호출 강제 취소·Windows 실기 대체는 범위 밖이다.
-CI/대체 러너는 실행하지 않는다. 계획이며 구현 완료가 아니다.
+CI/대체 러너는 실행하지 않았다. Windows 실기는 별도다.
 
 후속: [57 정합](roadmap_57.md) → [58 진행](roadmap_58.md) → [59 복구](roadmap_59.md) → [60 통합](roadmap_60.md).
+
+완료 근거: [통합 검증](../validation/xmp-application.md), [Windows 안내](../guides/xmp-application.md),
+[ADR0077](../adr/ADR-0077-일괄-XMP의-사진별-적용과-준비-분리.md).
+다음 개발은 [61 비모달 XMP 검토](roadmap_61.md)이며 계획·미착수다.

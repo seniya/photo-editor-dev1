@@ -478,6 +478,15 @@ fn mixed_edit_export_cancel_restart_probe() {
         hashes.push(Sha256::digest(std::fs::read(&path).unwrap()));
         paths.push(path);
     }
+    let mut xmp_catalog = photo_catalog::Catalog::open(&db).unwrap();
+    let mut xmp_ids = Vec::new();
+    for index in 0..32 {
+        let path = dir.path().join(format!("xmp-mixed-{index}.DNG"));
+        std::fs::write(&path, format!("XMP scheduling fixture {index}")).unwrap();
+        xmp_ids.push(xmp_catalog.register(&path, &Default::default()).unwrap().id);
+    }
+    drop(xmp_catalog);
+    let mut xmp_rounds = 0;
     let worker = WorkerGuard(Worker::start(db.clone(), Arc::new(|| {})));
     let started = Instant::now();
     let mut rounds = 0;
@@ -558,6 +567,20 @@ fn mixed_edit_export_cancel_restart_probe() {
         };
         let items = export::items(vec![photo.clone()], dir.path(), &options).unwrap();
         let destination = items[0].destination.clone();
+        let catalog = photo_catalog::Catalog::open(&db).unwrap();
+        let sources = catalog.xmp_rebuild_sources(Some(&xmp_ids)).unwrap();
+        for source in &sources {
+            let path = source.photo.path.with_extension("xmp");
+            if path.exists() {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        let mut review = crate::xmp_rebuild::inventory(sources, &|| false).unwrap();
+        for row in &mut review.rows {
+            row.included = true;
+        }
+        worker.request(Command::XmpRebuildApply(review)).unwrap();
+        let mut xmp_done = false;
         worker.request(Command::Export(items.clone())).unwrap();
         loop {
             match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
@@ -577,6 +600,19 @@ fn mixed_edit_export_cancel_restart_probe() {
                         .any(|row| row.status == crate::export_queue::Status::Running) =>
                 {
                     break;
+                }
+                Event::XmpRebuildApplied(result) => {
+                    let outcome = result.unwrap();
+                    assert_eq!(
+                        outcome
+                            .review
+                            .rows
+                            .iter()
+                            .filter(|r| r.status == crate::xmp_rebuild::RowStatus::Rebuilt)
+                            .count(),
+                        32
+                    );
+                    xmp_done = true;
                 }
                 Event::Error { message, .. } | Event::OpenFailed { message, .. } => {
                     panic!("{message}")
@@ -631,6 +667,7 @@ fn mixed_edit_export_cancel_restart_probe() {
             || !paged
             || !fresh_image_done
             || !analysis_done
+            || !xmp_done
         {
             match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
                 Event::Page { generation, .. } if generation == page_generation => paged = true,
@@ -720,12 +757,26 @@ fn mixed_edit_export_cancel_restart_probe() {
                         canceled_count = canceled;
                     }
                 }
+                Event::XmpRebuildApplied(result) => {
+                    let outcome = result.unwrap();
+                    assert_eq!(
+                        outcome
+                            .review
+                            .rows
+                            .iter()
+                            .filter(|r| r.status == crate::xmp_rebuild::RowStatus::Rebuilt)
+                            .count(),
+                        32
+                    );
+                    xmp_done = true;
+                }
                 Event::Error { message, .. } | Event::OpenFailed { message, .. } => {
                     panic!("{message}")
                 }
                 _ => {}
             }
         }
+        xmp_rounds += usize::from(xmp_done);
         assert!(canceled_count <= 1);
         assert_eq!(destination.is_file(), canceled_count == 0);
         cancellations += canceled_count;
@@ -753,6 +804,8 @@ fn mixed_edit_export_cancel_restart_probe() {
         );
         rounds += 1;
     }
+    assert_eq!(xmp_rounds, rounds);
+    println!("mixed_xmp rounds={xmp_rounds} rows_per_round=32");
     worker.request(Command::Shutdown(None)).unwrap();
     while !matches!(
         worker.events.recv_timeout(Duration::from_secs(60)).unwrap(),
