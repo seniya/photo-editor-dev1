@@ -23,6 +23,9 @@ use photo_core::orientation::Orientation;
 mod image_integration_tests;
 mod image_tasks;
 mod import_tasks;
+#[cfg(all(test, feature = "libraw"))]
+mod xmp_integration_tests;
+mod xmp_inventory;
 mod xmp_tasks;
 
 pub const PAGE_SIZE: u32 = 100;
@@ -38,6 +41,7 @@ pub struct ImageRequest {
 /// UI와 작업 스레드가 공유하는 폐기 세대. DB 저장 요청에는 적용하지 않는다.
 #[derive(Default)]
 struct ImageEpochs {
+    files: Arc<AtomicU64>,
     thumbnails: Arc<AtomicU64>,
     preview: Arc<AtomicU64>,
     pages: AtomicU64,
@@ -339,7 +343,7 @@ pub struct Worker {
     command_metrics: Arc<std::sync::Mutex<super::metrics::Commands>>,
     export_busy: Arc<AtomicBool>,
     export_cancel: Arc<AtomicBool>,
-    commands: SyncSender<(u64, std::time::Instant, Command)>,
+    commands: SyncSender<(u64, u64, std::time::Instant, Command)>,
     thumbnails: SyncSender<ImageRequest>,
     epochs: Arc<ImageEpochs>,
     pub events: Receiver<Event>,
@@ -470,10 +474,12 @@ impl Worker {
         } else {
             previous
         };
-        match self
-            .commands
-            .try_send((generation, std::time::Instant::now(), command))
-        {
+        match self.commands.try_send((
+            generation,
+            self.epochs.files.load(Ordering::Relaxed),
+            std::time::Instant::now(),
+            command,
+        )) {
             Ok(()) => Ok(()),
             Err(error) => {
                 if starts_export {
@@ -584,6 +590,7 @@ impl Worker {
 
     /// 진행 중인 묶음 해시·복사를 다음 스트리밍 경계에서 중단한다.
     pub fn cancel_file_operation(&self) {
+        self.epochs.files.fetch_add(1, Ordering::Relaxed);
         self.cancel.store(true, Ordering::Relaxed);
     }
 }
@@ -632,7 +639,7 @@ pub fn catalog_path() -> Result<PathBuf, String> {
 fn run(
     path: PathBuf,
     session: bool,
-    commands: Receiver<(u64, std::time::Instant, Command)>,
+    commands: Receiver<(u64, u64, std::time::Instant, Command)>,
     thumbs: Receiver<ImageRequest>,
     cancel: &AtomicBool,
     export_cancel: &Arc<AtomicBool>,
@@ -691,6 +698,7 @@ fn run(
     let mut page_generation = 0;
     let mut resume_sync = true;
     let mut xmp_tasks = xmp_tasks::Worker::default();
+    let mut xmp_inventory = xmp_inventory::Worker::default();
     let mut exports: Option<ExportJob> = None;
     let mut export_renderer: Option<super::render::ThumbnailRenderer> = None;
     if !restored_workspace {
@@ -778,9 +786,16 @@ fn run(
             }
             (output.wake)();
         }
+        if let Some(event) = xmp_inventory.poll() {
+            output.send(event);
+        }
         xmp_tasks.advance(&mut catalog, &mut resume_sync, output);
         let image_report = images.report(&pending_images, sources.live_bytes(), exports.is_some());
-        command_metrics.lock().unwrap().image(image_report);
+        {
+            let mut metrics = command_metrics.lock().unwrap();
+            metrics.image(image_report);
+            metrics.xmp(xmp_tasks.report());
+        }
         let command = if command_streak == 8 {
             None
         } else {
@@ -790,7 +805,7 @@ fn run(
                 Err(TryRecvError::Empty) => None,
             }
         };
-        if let Some((source_generation, queued, command)) = command {
+        if let Some((source_generation, file_generation, queued, command)) = command {
             command_streak += 1;
             let handling = std::time::Instant::now();
             let queue_ms = queued.elapsed().as_secs_f64() * 1000.;
@@ -842,7 +857,11 @@ fn run(
                     Ok(())
                 }
                 Command::XmpRebuildInventory(scope) => {
-                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                    if scan.is_some()
+                        || preparation.is_some()
+                        || exports.is_some()
+                        || xmp_inventory.busy()
+                    {
                         output.send(Event::XmpRebuildInventory(Err(
                             "진행 중인 가져오기/준비/출력을 마친 뒤 XMP 재구축을 계획하세요."
                                 .into(),
@@ -853,15 +872,26 @@ fn run(
                         super::xmp_rebuild::Scope::All => None,
                         super::xmp_rebuild::Scope::Selected(ids) => Some(ids.as_slice()),
                     };
-                    let result = catalog
+                    match catalog
                         .xmp_rebuild_sources(ids)
                         .map_err(|error| error.to_string())
-                        .and_then(|sources| {
-                            super::xmp_rebuild::inventory(sources, &|| {
-                                cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
-                            })
-                        });
-                    output.send(Event::XmpRebuildInventory(result));
+                    {
+                        Ok(sources) => xmp_inventory.start(
+                            xmp_inventory::Kind::Rebuild,
+                            epochs,
+                            file_generation,
+                            stop.clone(),
+                            output.wake.clone(),
+                            move |cancelled| {
+                                Event::XmpRebuildInventory(super::xmp_rebuild::inventory(
+                                    sources, &cancelled,
+                                ))
+                            },
+                        ),
+                        Err(error) => {
+                            output.send(Event::XmpRebuildInventory(Err(error)));
+                        }
+                    }
                     Ok(())
                 }
                 Command::XmpRebuildApply(review) => {
@@ -885,7 +915,11 @@ fn run(
                     )
                 }
                 Command::BatchXmpInventory(scope) => {
-                    if scan.is_some() || preparation.is_some() || exports.is_some() {
+                    if scan.is_some()
+                        || preparation.is_some()
+                        || exports.is_some()
+                        || xmp_inventory.busy()
+                    {
                         output.send(Event::BatchXmpInventory(Err(
                             "진행 중인 가져오기/준비/출력을 마친 뒤 XMP를 검토하세요.".into(),
                         )));
@@ -895,15 +929,26 @@ fn run(
                         super::batch_xmp::Scope::AllConflicts => None,
                         super::batch_xmp::Scope::Selected(ids) => Some(ids.as_slice()),
                     };
-                    let result = catalog
+                    match catalog
                         .xmp_review_sources(ids)
                         .map_err(|error| error.to_string())
-                        .and_then(|sources| {
-                            super::batch_xmp::inventory(sources, &|| {
-                                cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
-                            })
-                        });
-                    output.send(Event::BatchXmpInventory(result));
+                    {
+                        Ok(sources) => xmp_inventory.start(
+                            xmp_inventory::Kind::Reconcile,
+                            epochs,
+                            file_generation,
+                            stop.clone(),
+                            output.wake.clone(),
+                            move |cancelled| {
+                                Event::BatchXmpInventory(super::batch_xmp::inventory(
+                                    sources, &cancelled,
+                                ))
+                            },
+                        ),
+                        Err(error) => {
+                            output.send(Event::BatchXmpInventory(Err(error)));
+                        }
+                    }
                     Ok(())
                 }
                 Command::BatchXmpApply(review) => {
@@ -1054,6 +1099,7 @@ fn run(
                                 sources.reset();
                                 images.reset();
                                 xmp_tasks.reset();
+                                xmp_inventory.reset();
                                 catalog = restored_catalog;
                                 active_path = catalog_path.clone();
                                 let (store, user_state) =
@@ -1410,6 +1456,7 @@ fn run(
                                 sources.reset();
                                 images.reset();
                                 xmp_tasks.reset();
+                                xmp_inventory.reset();
                                 catalog = restored;
                                 active_path = destination.clone();
                                 let (store, result) =
@@ -1645,6 +1692,8 @@ fn run(
                     sources.reset();
                     images.reset();
                     xmp_tasks.reset();
+                    xmp_inventory.reset();
+                    command_metrics.lock().unwrap().xmp(xmp_tasks.report());
                     drop(exports);
                     drop(export_renderer);
                     drop(scan);

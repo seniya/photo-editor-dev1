@@ -391,6 +391,7 @@ mod tests {
 /// 명령 대기/처리는 종류별 최근128개만 보관하며 파일 식별자는 저장하지 않는다.
 #[derive(Clone, Default)]
 pub struct Commands {
+    xmp: Option<String>,
     image: Option<String>,
     samples: [VecDeque<(f64, f64)>; 2],
     counts: [u64; 2],
@@ -398,6 +399,11 @@ pub struct Commands {
 }
 
 impl Commands {
+    /// XMP 관측도 고정 길이 슬롯에 보관하며 명령 표본을 유지한다.
+    pub fn xmp(&mut self, report: String) {
+        self.xmp = Some(report.chars().take(1024).collect());
+    }
+
     /// 이미지 작업 관측은 고정 슬롯에만 저장하여 명령 표본과 오류 이력을 밀어내지 않는다.
     pub fn image(&mut self, report: String) {
         self.image = Some(report.chars().take(2048).collect());
@@ -442,6 +448,9 @@ impl Commands {
                 work.get(index).copied().unwrap_or(0.)
             ));
         }
+        if let Some(xmp) = &self.xmp {
+            report.push_str(xmp);
+        }
         if let Some(image) = &self.image {
             report.push_str(image);
         }
@@ -484,5 +493,22 @@ mod command_tests {
         }
         assert_eq!(metrics.image.as_ref().unwrap().chars().count(), 2048);
         assert!(metrics.report().contains("save processed=1"));
+    }
+}
+
+#[cfg(test)]
+mod xmp_tests {
+    use super::*;
+
+    /// 긴 XMP 진단도 고정 슬롯을 넘지 않으며 페이지/저장 계측을 밀어내지 않는다.
+    #[test]
+    fn xmp_slot_is_bounded_and_preserves_command_samples() {
+        let mut metrics = Commands::default();
+        metrics.record(1, 2., 3., true);
+        metrics.xmp("x".repeat(5000));
+        assert_eq!(metrics.xmp.as_ref().unwrap().len(), 1024);
+        assert!(metrics.report().contains("save processed=1"));
+        metrics.xmp("xmp_workload active=0".into());
+        assert!(metrics.report().contains("xmp_workload active=0"));
     }
 }

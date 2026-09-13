@@ -63,13 +63,22 @@ pub struct XmpSyncInput {
 
 /// 제한 읽기·병합을 마친 입력. 공개는 최신 정본을 확인하는 writer만 수행한다.
 pub struct PreparedXmpSync {
+    preparation_ms: f64,
     input: XmpSyncInput,
     generated: std::result::Result<Vec<u8>, Failure>,
+}
+
+impl PreparedXmpSync {
+    /// DB 대기·파일 공개와 구분하는 입력 읽기·병합의 벽시계 경과다.
+    pub fn preparation_ms(&self) -> f64 {
+        self.preparation_ms
+    }
 }
 
 impl XmpSyncInput {
     /// 파일 준비 중 새 저장을 허용하며 원본·동명·외부 원문 충돌을 미리 검사한다.
     pub fn prepare(self) -> PreparedXmpSync {
+        let started = std::time::Instant::now();
         let generated = (|| {
             source_unchanged(&self.photo.path, self.size, &self.stamp)?;
             check_name_collision(&self.photo.path)?;
@@ -90,6 +99,7 @@ impl XmpSyncInput {
             Ok(generated)
         })();
         PreparedXmpSync {
+            preparation_ms: started.elapsed().as_secs_f64() * 1000.,
             input: self,
             generated,
         }
@@ -557,10 +567,18 @@ impl Catalog {
 
     /// 재시작 후 미완료 동기화만 소량 재개하며 충돌/실패를 무한 재시도하지 않는다.
     pub fn pending_xmp(&self, limit: u32) -> Result<Vec<Photo>> {
+        self.pending_xmp_after(None, limit)
+    }
+
+    /// 안정 ID 커서로 반복 저장 사진이 다른 pending 사진의 준비를 굶기지 않게 한다.
+    pub fn pending_xmp_after(&self, after: Option<&PhotoId>, limit: u32) -> Result<Vec<Photo>> {
         let mut statement = self.connection.prepare(&format!(
-            "{PHOTO_QUERY} WHERE x.state='pending' AND e.revision>0 ORDER BY p.id LIMIT ?1"
+            "{PHOTO_QUERY} WHERE x.state='pending' AND e.revision>0 AND (?2 IS NULL OR p.id>?2) ORDER BY p.id LIMIT ?1"
         ))?;
-        let rows = statement.query_map([limit.min(16)], read_photo)?;
+        let rows = statement.query_map(
+            params![limit.min(16), after.map(PhotoId::as_str)],
+            read_photo,
+        )?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 }

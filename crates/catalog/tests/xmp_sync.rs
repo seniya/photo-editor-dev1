@@ -402,3 +402,64 @@ fn prepared_sync_rechecks_source_stamp() {
     );
     assert!(!photo.path.with_extension("xmp").exists());
 }
+
+/// 유한 ID 커서는 반복 저장 사진 이후의 pending을 먼저 제공하고 끝에서 호출자가 순환한다.
+#[test]
+fn pending_cursor_visits_other_photos_before_wrapping() {
+    let (dir, _db, first, mut catalog) = fixture(false);
+    let path = dir.path().join("second.raw");
+    fs::write(&path, b"other raw").unwrap();
+    let second = catalog.register(&path, &PhotoMetadata::default()).unwrap();
+    save(&mut catalog, &first);
+    save(&mut catalog, &second);
+    let pending = catalog.pending_xmp(16).unwrap();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(
+        catalog.pending_xmp_after(Some(&pending[0].id), 1).unwrap()[0].id,
+        pending[1].id
+    );
+    assert!(
+        catalog
+            .pending_xmp_after(Some(&pending[1].id), 1)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// 큰 외부 문서의 충돌과 정상 사진 동기화는 독립적이며 명시적 재시도만 실패를 다시 연다.
+#[test]
+fn oversized_conflict_does_not_block_other_photo_and_explicit_retry_recovers() {
+    let (dir, _db, photo, mut catalog) = fixture(false);
+    let failed = save(&mut catalog, &photo);
+    fs::write(
+        photo.path.with_extension("xmp"),
+        vec![b'x'; xmp::MAX_BYTES + 1],
+    )
+    .unwrap();
+    let prepared = catalog
+        .xmp_sync_input(&failed.id, failed.revision)
+        .unwrap()
+        .prepare();
+    let path = dir.path().join("good.raw");
+    fs::write(&path, b"good raw").unwrap();
+    let other = catalog.register(&path, &PhotoMetadata::default()).unwrap();
+    let other = save(&mut catalog, &other);
+    assert_eq!(
+        catalog.finish_xmp_sync(prepared).unwrap().status,
+        SyncStatus::Conflict
+    );
+    assert_eq!(catalog.pending_xmp(16).unwrap().len(), 1);
+    assert_eq!(
+        catalog.sync_xmp(&other.id, other.revision).unwrap().status,
+        SyncStatus::Synced
+    );
+    fs::remove_file(photo.path.with_extension("xmp")).unwrap();
+    catalog.retry_xmp(&failed.id, failed.revision).unwrap();
+    assert_eq!(
+        catalog
+            .sync_xmp(&failed.id, failed.revision)
+            .unwrap()
+            .status,
+        SyncStatus::Synced
+    );
+}

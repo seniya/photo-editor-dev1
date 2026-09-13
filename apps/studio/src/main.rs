@@ -1323,8 +1323,17 @@ impl App {
                 revision,
                 message,
             } => {
-                self.fail(format!("XMP 완료 기록 실패 · DB 편집은 보존됨: {message}"));
-                let _ = (id, revision);
+                let mut relevant = false;
+                for photo in self.current.iter_mut().chain(self.grid.photos.iter_mut()) {
+                    if photo.id == id && photo.revision == revision {
+                        photo.sync_state = "failed".into();
+                        photo.sync_error = Some(message.clone());
+                        relevant = true;
+                    }
+                }
+                if relevant {
+                    self.fail(format!("XMP 동기화 실패 · DB 편집은 보존됨: {message}"));
+                }
             }
             library::Event::Saved(photo) => {
                 self.source_navigation.saved();

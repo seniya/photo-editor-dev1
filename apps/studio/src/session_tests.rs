@@ -112,9 +112,9 @@ fn render_dirty_does_not_mean_unsaved_edit() {
     assert!(app.pending_edit().is_none());
 }
 
-/// 미저장 선별 값도 편집처럼 종료 시 커밋하고 XMP가 완성된 뒤 작업 스레드를 닫는다.
+/// 미저장 선별도 종료 시 커밋하고 남은 XMP는 새 작업자가 재시작에서 완성한다.
 #[test]
-fn close_flushes_selection_and_xmp_before_worker_stops() {
+fn close_commits_selection_and_resumes_pending_xmp_after_restart() {
     let (_dir, db, mut app) = fixture();
     app.selection = Selection {
         rating: 5,
@@ -127,8 +127,20 @@ fn close_flushes_selection_and_xmp_before_worker_stops() {
     assert!(app.close_ready);
     let id = &app.current.as_ref().unwrap().id;
     let stored = Catalog::open(&db).unwrap().load(id).unwrap();
-    assert_eq!(stored.sync_state, "synced");
+    assert_eq!(stored.sync_state, "pending");
     assert_eq!(stored.selection, app.selection);
+    let restarted = library::Worker::start(db.clone(), Arc::new(|| {}));
+    loop {
+        if let library::Event::Synced(report) = restarted
+            .events
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+        {
+            assert_eq!(report.id, *id);
+            assert_eq!(report.status, photo_catalog::SyncStatus::Synced);
+            break;
+        }
+    }
     assert_eq!(
         photo_catalog::xmp::parse(&std::fs::read(path).unwrap())
             .unwrap()
@@ -1050,4 +1062,33 @@ fn folder_input_progress_distinguishes_pending_registration() {
     assert!(app.grid.progress.contains("등록/재확인 0장"));
     assert!(app.grid.progress.contains("등록 대기 8장"));
     assert!(app.grid.progress.contains("남음 39장"));
+}
+
+/// 과거 revision의 XMP 실패는 최신 사진의 저장 상태와 안내를 바꾸지 않는다.
+#[test]
+fn stale_xmp_failure_does_not_replace_current_status() {
+    let (_dir, _db, mut app) = fixture();
+    let photo = app.current.as_mut().unwrap();
+    photo.revision = 2;
+    photo.sync_state = "pending".into();
+    let id = photo.id.clone();
+    app.info("최신 편집 저장 완료".into());
+    app.receive(library::Event::SyncFailed {
+        id: id.clone(),
+        revision: 1,
+        message: "late".into(),
+    });
+    assert!(!app.status_is_error);
+    assert_eq!(app.current.as_ref().unwrap().sync_state, "pending");
+    app.receive(library::Event::SyncFailed {
+        id,
+        revision: 2,
+        message: "offline".into(),
+    });
+    assert!(app.status_is_error);
+    assert_eq!(app.current.as_ref().unwrap().sync_state, "failed");
+    assert_eq!(
+        app.current.as_ref().unwrap().sync_error.as_deref(),
+        Some("offline")
+    );
 }
