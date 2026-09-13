@@ -104,3 +104,19 @@ RAW/GPU 수학·출력 형식·대형 폴더 입력은 바꾸지 않아60MP 픽�
 경과를 경로 없이 고정 슬롯에 남긴다. 마지막 공개 경과는 정합 DB 선택 또는 최종 파일
 공개 writer 단계이며 누적 시간/입력 지연이 아니다. 단일 OS 호출은 강제로 취소하지 않는다.
 검토/적용 모달은 유지하며 비모달 배경 편집은 [61](../roadmaps/roadmap_61.md)의 계획이다.
+
+
+제품 `cargo build --release -p studio --features libraw`는40.92초에 통과했다.
+`studio 0.0.0 (5834e611375a; linux-x86_64; libraw=true)` 버전을 확인했다.
+이후 저장 계약/기존 Windows 안내/인계 문서만 변경해 코드 검사·빌드를 반복하지 않았다.
+
+Linux 개발 재현 명령은 다음과 같다. 오너의 Windows 실행은 별도 안내를 따른다.
+
+```bash
+PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --release -p studio --features libraw ten_thousand_incremental_xmp_probe -- --ignored --nocapture
+PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --release -p studio --features libraw actual_raw_incremental_xmp_probe -- --ignored --nocapture
+PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --release -p studio --features libraw mixed_edit_export_cancel_restart_probe -- --ignored --nocapture
+```
+
+화면은 새 빈 폴더의 절대 경로를 `PHOTO_UI_CAPTURE_DIR`에 지정하고 같은 LibRaw 구성의
+`capture_incremental_xmp -- --ignored --nocapture`로 기록한다. 기본 피처에는 이 모듈이 없다.

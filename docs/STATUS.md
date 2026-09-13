@@ -26,6 +26,7 @@ DB 선택을 롤백하지 않으며 미공개 pending은 재시작에서 복구�
 재구축40.399s(이전 기준선38.157s)는 총시간 단축 근거가 아니다. 내부 명령 진행을
 검증했으며 모달 UI는 유지한다. [검증·한계](validation/xmp-application.md),
 [Windows 안내](guides/xmp-application.md), 오너54는 미검증 대기다.
+제품 release `5834e611375a`의 LibRaw 빌드40.92초·버전 표시를 확인했다.
 다음은 [61 비모달 XMP 검토](roadmaps/roadmap_61.md)이며 계획·미착수다.
 
 2026-09-13: [51](roadmaps/roadmap_51.md)~[55](roadmaps/roadmap_55.md)의 A~J 개발·Linux 검증을 완료했다.
