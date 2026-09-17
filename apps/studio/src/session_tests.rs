@@ -1365,3 +1365,20 @@ fn nonmodal_xmp_notice_preserves_save_failure_and_foreground_status() {
     assert!(app.busy);
     assert_eq!(app.xmp_rebuild.error.as_deref(), Some("file error"));
 }
+
+/// 공유 파일 취소 세대를 쓰는 가져오기/관리 작업은 XMP와 겹치지 않되 배경 보정은 허용한다.
+#[test]
+fn nonmodal_xmp_keeps_shared_file_cancellation_isolated() {
+    let (_dir, _db, mut app) = fixture();
+    app.batch_xmp.pending = true;
+    app.handle(Action::Prepare);
+    assert!(app.status_is_error);
+    assert!(!app.grid.preparing);
+    app.handle(Action::Changed);
+    assert!(app.dirty);
+    app.batch_xmp.pending = false;
+    app.grid.importing = true;
+    app.handle(Action::BatchXmpInventory(batch_xmp::Scope::AllConflicts));
+    assert!(!app.batch_xmp.pending);
+    assert!(app.status.contains("가져오기"));
+}

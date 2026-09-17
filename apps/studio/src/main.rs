@@ -457,6 +457,8 @@ impl App {
     fn xmp_request_allowed(&mut self, applying: bool) -> bool {
         let error = if self.batch_xmp.pending || self.xmp_rebuild.pending {
             Some("진행 중인 XMP 작업을 마치거나 취소한 뒤 다시 요청하세요.")
+        } else if self.grid.importing || self.grid.preparing || self.exporting {
+            Some("진행 중인 가져오기·전체 준비·출력을 마친 뒤 XMP 작업을 요청하세요.")
         } else if applying
             && (self.pending_edit().is_some()
                 || self.presets.draft.is_some()
@@ -2266,6 +2268,26 @@ impl App {
     fn handle(&mut self, action: Action) {
         if !matches!(action, Action::None) {
             self.workspace_restore_allowed = false;
+        }
+        // 파일 취소 세대를 공유하는 별도 작업은 겹치지 않게 하고 편집·탐색·출력은 허용한다.
+        if (self.batch_xmp.pending || self.xmp_rebuild.pending)
+            && matches!(
+                action,
+                Action::Import
+                    | Action::ResumeImport(_)
+                    | Action::Prepare
+                    | Action::VerifySources
+                    | Action::Relink(_)
+                    | Action::BatchRelinkOpen
+                    | Action::IntegrityOpen
+                    | Action::BundleBackupOpen
+                    | Action::BundleRestoreOpen
+            )
+        {
+            self.fail(
+                "진행 중인 XMP 작업을 마치거나 취소한 뒤 파일 관리 작업을 시작하세요.".into(),
+            );
+            return;
         }
         let source_navigation = self.source_can_navigate()
             && matches!(
