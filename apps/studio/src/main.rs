@@ -452,6 +452,50 @@ impl App {
             })
     }
 
+    /// 두 XMP 창이 한 작업만 소유하며 미저장 값은 명시 저장·재검토 뒤 적용한다.
+    fn xmp_request_allowed(&mut self, applying: bool) -> bool {
+        let error = if self.batch_xmp.pending || self.xmp_rebuild.pending {
+            Some("진행 중인 XMP 작업을 마치거나 취소한 뒤 다시 요청하세요.")
+        } else if applying
+            && (self.pending_edit().is_some()
+                || self.presets.draft.is_some()
+                || self.presets.precision.is_some())
+        {
+            Some(
+                "미저장 편집 또는 보정 초안이 있습니다. 편집을 확정·저장한 뒤 최신 기준으로 재검토하세요.",
+            )
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            self.fail(error.into());
+            false
+        } else {
+            true
+        }
+    }
+
+    /// 늦은 결과는 최신 사진만 갱신하고 후속 화면 편집·선별·초안을 유지한다.
+    fn accept_xmp_photo(&mut self, photo: photo_catalog::Photo) {
+        let Some(current) = self.current.as_ref() else {
+            return;
+        };
+        if current.id != photo.id || current.revision > photo.revision {
+            return;
+        }
+        let preserve = self.pending_edit().is_some()
+            || self.presets.draft.is_some()
+            || self.presets.precision.is_some();
+        if !preserve {
+            self.history.observe(&photo.id, self.spec, false);
+            self.history.observe(&photo.id, photo.spec, false);
+            self.spec = photo.spec;
+            self.selection = photo.selection.clone();
+            self.dirty = true;
+        }
+        self.current = Some(photo);
+    }
+
     /// 요청 큐 포화를 UI 오류로 알리고 현재 사진과 입력 값을 유지한다.
     fn request(&mut self, command: library::Command) -> bool {
         let result = self
@@ -629,7 +673,9 @@ impl App {
                 self.integrity.verified(result);
             }
             library::Event::XmpRebuildInventory(result) => {
-                self.busy = false;
+                if !self.xmp_rebuild.pending {
+                    return;
+                }
                 if let Ok(review) = &result {
                     self.diagnostics.record(
                         "XMP 재구축 인벤토리",
@@ -645,14 +691,16 @@ impl App {
                 self.xmp_rebuild.inventoried(result);
             }
             library::Event::XmpApplyProgress(progress) => {
-                if progress.rebuild {
+                if progress.rebuild && self.xmp_rebuild.pending {
                     self.xmp_rebuild.progress = Some(progress);
-                } else {
+                } else if !progress.rebuild && self.batch_xmp.pending {
                     self.batch_xmp.progress = Some(progress);
                 }
             }
             library::Event::XmpRebuildApplied(result) => {
-                self.busy = false;
+                if !self.xmp_rebuild.pending {
+                    return;
+                }
                 match result {
                     Ok(outcome) => {
                         let summary = outcome.review.summary();
@@ -660,11 +708,7 @@ impl App {
                         self.diagnostics.record("XMP 재구축 결과", &summary);
                         self.info(format!("XMP 재구축 완료 · {summary}"));
                         for photo in photos {
-                            if self.current.as_ref().is_some_and(|current| {
-                                current.id == photo.id && current.revision <= photo.revision
-                            }) {
-                                self.current = Some(photo);
-                            }
+                            self.accept_xmp_photo(photo);
                         }
                     }
                     Err(error) => {
@@ -674,7 +718,9 @@ impl App {
                 }
             }
             library::Event::BatchXmpInventory(result) => {
-                self.busy = false;
+                if !self.batch_xmp.pending {
+                    return;
+                }
                 if let Ok(review) = &result {
                     self.diagnostics.record(
                         "XMP 일괄 인벤토리",
@@ -690,21 +736,16 @@ impl App {
                 self.batch_xmp.inventoried(result);
             }
             library::Event::BatchXmpApplied(result) => {
-                self.busy = false;
+                if !self.batch_xmp.pending {
+                    return;
+                }
                 match result {
                     Ok(outcome) => {
                         let summary = outcome.review.summary();
                         let photos = self.batch_xmp.finished(Ok(outcome)).unwrap_or_default();
                         self.grid.invalidate_sources(&photos);
                         for photo in &photos {
-                            if self.current.as_ref().is_some_and(|current| {
-                                current.id == photo.id && current.revision <= photo.revision
-                            }) {
-                                self.current = Some(photo.clone());
-                                self.spec = photo.spec;
-                                self.selection = photo.selection.clone();
-                                self.dirty = true;
-                            }
+                            self.accept_xmp_photo(photo.clone());
                         }
                         self.diagnostics.record(
                             "XMP 일괄 반영",
@@ -1159,6 +1200,8 @@ impl App {
                 self.batch_undo.clear();
                 self.batch_history = Default::default();
                 self.batch_review = Default::default();
+                self.batch_xmp = Default::default();
+                self.xmp_rebuild = Default::default();
                 self.camera_analysis.clear();
                 self.histogram_pending = false;
                 self.histogram_error = None;
@@ -2013,12 +2056,13 @@ impl App {
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
             source_navigation.ui(ui_ctx, *busy);
-            let dialog_open = batch_review.modal() || batch_relink.modal() || batch_xmp.modal() || xmp_rebuild.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             if dialog_open { ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("source-navigation"), false)); }
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
                 *preview_pending || *dirty || (preview_worker.is_none() && photo.as_ref().is_some_and(|p| p.rendered_spec != Some(*spec))));
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("workspace-activity"), progress.to_owned()));
+            let xmp_status = [batch_xmp.summary().map(|s| format!("XMP 검토: {s}")), xmp_rebuild.summary().map(|s| format!("XMP 재구축: {s}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             ui_ctx.data_mut(|d| {
                 d.insert_temp(egui::Id::new("preview-recovery-enabled"), !*busy && !*preview_pending && (photo.is_some() || current.is_some()));
@@ -2029,7 +2073,7 @@ impl App {
                 spec,
                 path_input,
                 photo.as_ref(),
-                &format!("{}   ·   {}",theme::save_state(current.as_ref(),spec,selection),format_args!("{status}  {applied}")),
+                &format!("{}   ·   {}",theme::save_state(current.as_ref(),spec,selection),format_args!("{status}  {applied}  {xmp_status}")),
                 *status_is_error,
                 hsl_band,
                 *busy || dialog_open,
@@ -2289,31 +2333,6 @@ impl App {
                     | Action::BatchRelinkApply(_)
                     | Action::BatchRelinkCancel
                     | Action::BatchRelinkClose
-            )
-        {
-            return;
-        }
-        if self.batch_xmp.modal()
-            && !matches!(
-                action,
-                Action::None
-                    | Action::BatchXmpInventory(_)
-                    | Action::BatchXmpApply(_)
-                    | Action::BatchXmpCancel
-                    | Action::BatchXmpClose
-            )
-        {
-            return;
-        }
-        if self.xmp_rebuild.modal()
-            && !matches!(
-                action,
-                Action::None
-                    | Action::XmpRebuildInventory(_)
-                    | Action::XmpRebuildApply(_)
-                    | Action::XmpRebuildReviewConflicts(_)
-                    | Action::XmpRebuildCancel
-                    | Action::XmpRebuildClose
             )
         {
             return;
@@ -2728,61 +2747,77 @@ impl App {
                 .xmp_rebuild
                 .open(self.grid.selected.iter().cloned().collect()),
             Action::XmpRebuildInventory(scope) => {
+                if !self.xmp_request_allowed(false) {
+                    return;
+                }
                 if self.request(library::Command::XmpRebuildInventory(scope)) {
-                    self.busy = true;
                     self.xmp_rebuild.pending = true;
                     self.info("RAW·DB·XMP 재구축 기준을 제한 검사하고 있습니다…".into());
                 }
             }
             Action::XmpRebuildApply(review) => {
+                if !self.xmp_request_allowed(true) {
+                    return;
+                }
                 if self.request(library::Command::XmpRebuildApply(review)) {
-                    self.busy = true;
                     self.xmp_rebuild.pending = true;
                     self.info("선택한 XMP를 재검사·원자 공개·재파싱하고 있습니다…".into());
                 }
             }
             Action::XmpRebuildReviewConflicts(ids) => {
+                if !self.xmp_request_allowed(false) {
+                    return;
+                }
                 self.xmp_rebuild = Default::default();
                 self.batch_xmp.open(ids.clone());
                 if self.request(library::Command::BatchXmpInventory(
                     batch_xmp::Scope::Selected(ids),
                 )) {
-                    self.busy = true;
                     self.batch_xmp.pending = true;
                     self.info("충돌 사진의 XMP 원문과 카탈로그 정본을 읽고 있습니다…".into());
                 }
             }
             Action::XmpRebuildCancel => {
+                if !self.xmp_rebuild.pending {
+                    return;
+                }
                 if let Some(worker) = &self.worker {
                     worker.cancel_file_operation();
                 }
                 self.info("XMP 재구축 취소를 요청했습니다.".into());
             }
-            Action::XmpRebuildClose => self.xmp_rebuild = Default::default(),
+            Action::XmpRebuildClose => self.xmp_rebuild.hide(),
             Action::BatchXmpOpen => self
                 .batch_xmp
                 .open(self.grid.selected.iter().cloned().collect()),
             Action::BatchXmpInventory(scope) => {
+                if !self.xmp_request_allowed(false) {
+                    return;
+                }
                 if self.request(library::Command::BatchXmpInventory(scope)) {
-                    self.busy = true;
                     self.batch_xmp.pending = true;
                     self.info("XMP sidecar를 제한 병렬로 읽고 있습니다…".into());
                 }
             }
             Action::BatchXmpApply(review) => {
+                if !self.xmp_request_allowed(true) {
+                    return;
+                }
                 if self.request(library::Command::BatchXmpApply(review)) {
-                    self.busy = true;
                     self.batch_xmp.pending = true;
                     self.info("XMP 선택을 재검사하고 카탈로그 정본부터 반영합니다…".into());
                 }
             }
             Action::BatchXmpCancel => {
+                if !self.batch_xmp.pending {
+                    return;
+                }
                 if let Some(worker) = &self.worker {
                     worker.cancel_file_operation();
                 }
                 self.info("XMP 일괄 작업 취소를 요청했습니다.".into());
             }
-            Action::BatchXmpClose => self.batch_xmp = Default::default(),
+            Action::BatchXmpClose => self.batch_xmp.hide(),
             Action::ResolveXmp(choice) => {
                 if let Some((photo, reviewed)) = self.xmp_review.clone()
                     && self.request(library::Command::ResolveXmp {

@@ -1164,3 +1164,127 @@ fn histogram_error_row_has_stable_height() {
     assert_eq!(positions[0], positions[1]);
     assert_eq!(positions[1], positions[2]);
 }
+
+/// 검토 창은 배경 보정을 막지 않고 숨겨진 준비도 전역 저장 잠금을 해제하지 않는다.
+#[test]
+fn nonmodal_xmp_preserves_foreground_lock_and_background_edit() {
+    let (_dir, _db, mut app) = fixture();
+    app.batch_xmp.open(Vec::new());
+    app.handle(Action::Changed);
+    assert!(app.dirty);
+    app.batch_xmp.pending = true;
+    app.handle(Action::BatchXmpClose);
+    assert!(app.batch_xmp.pending);
+    app.busy = true;
+    app.receive(library::Event::BatchXmpInventory(Ok(batch_xmp::Review {
+        rows: Vec::new(),
+    })));
+    assert!(app.busy);
+    assert!(!app.batch_xmp.pending);
+    app.xmp_rebuild.pending = true;
+    app.receive(library::Event::XmpRebuildInventory(Err(
+        "input failed".into()
+    )));
+    assert!(app.busy);
+}
+
+/// 미저장 값과 다른 XMP 작업이 있으면 명령을 보내지 않고 값을 보존한다.
+#[test]
+fn nonmodal_xmp_rejects_unsaved_apply_and_duplicate_requests() {
+    let (_dir, _db, mut app) = fixture();
+    app.spec.set_exposure_ev(1.25);
+    app.handle(Action::BatchXmpApply(batch_xmp::Review {
+        rows: Vec::new(),
+    }));
+    assert!(!app.batch_xmp.pending);
+    assert!(app.status_is_error);
+    assert_eq!(app.spec.exposure_ev(), 1.25);
+    app.handle(Action::XmpRebuildApply(xmp_rebuild::Review {
+        rows: Vec::new(),
+    }));
+    assert!(!app.xmp_rebuild.pending);
+    app.batch_xmp.pending = true;
+    app.handle(Action::XmpRebuildInventory(xmp_rebuild::Scope::All));
+    assert!(!app.xmp_rebuild.pending);
+    assert!(app.batch_xmp.pending);
+}
+
+/// 외부 선택 완료는 새 저장 기준선을 제공하되 후속 명세와 선별을 덮지 않는다.
+#[test]
+fn nonmodal_xmp_result_preserves_later_edit_and_selection() {
+    let (_dir, _db, mut app) = fixture();
+    let mut updated = app.current.clone().unwrap();
+    updated.revision += 1;
+    updated.spec.set_exposure_ev(2.0);
+    app.spec.set_exposure_ev(-1.5);
+    app.selection.rating = 5;
+    app.batch_xmp.pending = true;
+    app.receive(library::Event::BatchXmpApplied(Ok(batch_xmp::Outcome {
+        review: batch_xmp::Review { rows: Vec::new() },
+        photos: vec![updated.clone()],
+    })));
+    assert_eq!(app.current.unwrap().revision, updated.revision);
+    assert_eq!(app.spec.exposure_ev(), -1.5);
+    assert_eq!(app.selection.rating, 5);
+}
+
+/// 정합으로 공개한 편집은 undo/redo에 연결하며 이전 revision 결과는 무시한다.
+#[test]
+fn nonmodal_xmp_acceptance_has_undo_and_rejects_older_revision() {
+    let (_dir, _db, mut app) = fixture();
+    let original = app.current.clone().unwrap();
+    let mut updated = original.clone();
+    updated.revision += 1;
+    updated.spec.set_exposure_ev(2.0);
+    app.accept_xmp_photo(updated.clone());
+    assert_eq!(app.history.undo(&original.id), Some(original.spec));
+    assert_eq!(app.history.redo(&original.id), Some(updated.spec));
+    app.accept_xmp_photo(original);
+    assert_eq!(app.spec, updated.spec);
+    assert_eq!(app.current.unwrap().revision, updated.revision);
+}
+
+/// 카탈로그 복원은 두 검토 수명을 끝내고 이전 완료 결과를 화면에 공개하지 않는다.
+#[test]
+fn nonmodal_xmp_restore_discards_both_sessions_and_late_results() {
+    let (_dir, db, mut app) = fixture();
+    let photo = app.current.clone().unwrap();
+    app.batch_xmp.pending = true;
+    app.xmp_rebuild.open(Vec::new());
+    app.receive(library::Event::Restored(db));
+    assert!(!app.batch_xmp.pending);
+    assert!(app.batch_xmp.summary().is_none());
+    assert!(app.xmp_rebuild.summary().is_none());
+    app.receive(library::Event::BatchXmpApplied(Ok(batch_xmp::Outcome {
+        review: batch_xmp::Review { rows: Vec::new() },
+        photos: vec![photo],
+    })));
+    assert!(app.current.is_none());
+    assert!(app.batch_xmp.summary().is_none());
+}
+
+/// 실제 writer의 비모달 인벤토리 중 별도 저장을 끝내도 검토가 저장을 덮지 않는다.
+#[test]
+fn nonmodal_xmp_worker_inventory_allows_durable_save() {
+    let (_dir, db, mut app) = fixture();
+    let id = app.current.as_ref().unwrap().id.clone();
+    app.handle(Action::BatchXmpInventory(batch_xmp::Scope::Selected(vec![
+        id.clone(),
+    ])));
+    assert!(app.batch_xmp.pending);
+    assert!(!app.busy);
+    app.spec.set_exposure_ev(0.75);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.batch_xmp.pending && Instant::now() < deadline {
+        app.poll_worker();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!app.batch_xmp.pending);
+    assert_eq!(
+        Catalog::open(&db).unwrap().load(&id).unwrap().spec,
+        app.spec
+    );
+    assert_eq!(app.spec.exposure_ev(), 0.75);
+}

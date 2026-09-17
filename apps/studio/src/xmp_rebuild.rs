@@ -350,10 +350,11 @@ enum Screen {
     Review(Review),
 }
 
-/// 범위·포함 선택·부분 결과를 앱 실행 중에만 유지하는 모달 상태다.
+/// 범위·포함 선택·부분 결과를 앱 실행 중에만 유지하는 비모달 상태다.
 #[derive(Default)]
 pub struct State {
     screen: Option<Screen>,
+    hidden: bool,
     selected: Vec<PhotoId>,
     selected_only: bool,
     pub pending: bool,
@@ -364,6 +365,10 @@ pub struct State {
 impl State {
     /// 현재 페이지 체크 ID를 복사하고 범위 선택 화면을 연다.
     pub fn open(&mut self, selected: Vec<PhotoId>) {
+        self.hidden = false;
+        if self.screen.is_some() || self.pending {
+            return;
+        }
         self.screen = Some(Screen::Scope);
         self.selected = selected;
         self.selected_only = false;
@@ -402,14 +407,29 @@ impl State {
         }
     }
 
-    /// 다른 편집 행동을 막아야 하는 모달 수명인지 반환한다.
-    pub fn modal(&self) -> bool {
-        self.screen.is_some() || self.pending || self.error.is_some()
+    /// 창을 숨겨도 작업과 검토 결과는 유지한다.
+    pub fn hide(&mut self) {
+        self.hidden = true;
+    }
+
+    /// 사진 경로 없이 재열기 가능한 검토 상태를 반환한다.
+    pub fn summary(&self) -> Option<String> {
+        if self.pending {
+            Some(
+                self.progress
+                    .as_ref()
+                    .map_or_else(|| "준비 중".into(), |p| p.label()),
+            )
+        } else if let Some(Screen::Review(review)) = &self.screen {
+            Some(review.summary())
+        } else {
+            self.error.as_ref().map(|_| "검토 오류".into())
+        }
     }
 
     /// 최소 창에서 긴 계획은 스크롤하고 적용·재계획·충돌 검토 행동은 아래에 고정한다.
     pub fn ui(&mut self, ctx: &egui::Context) -> Action {
-        if !self.modal() {
+        if self.hidden || (self.screen.is_none() && !self.pending && self.error.is_none()) {
             return Action::None;
         }
         let mut action = Action::None;
@@ -417,7 +437,7 @@ impl State {
         egui::Window::new("카탈로그 정본 XMP 재구축")
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .default_pos(egui::pos2(20.0, 70.0))
             .default_width((rect.width() - 40.0).min(780.0))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
@@ -526,19 +546,12 @@ impl State {
                             }
                             None => {}
                         }
-                        if ui.button("닫기").clicked() {
-                            action = Action::XmpRebuildClose;
-                        }
+                    }
+                    if ui.button("닫기").on_hover_text("작업과 결과를 보존하고 창만 숨깁니다.").clicked() {
+                        action = Action::XmpRebuildClose;
                     }
                 });
             });
-        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            action = if self.pending {
-                Action::XmpRebuildCancel
-            } else {
-                Action::XmpRebuildClose
-            };
-        }
         action
     }
 }
