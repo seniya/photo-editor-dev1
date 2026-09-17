@@ -214,6 +214,8 @@ impl Catalog {
             {
                 continue;
             }
+            crate::review_budget::check_rows(sources.len() + 1)
+                .map_err(CatalogError::InvalidData)?;
             sources.push(XmpReviewSource { photo });
         }
         if requested

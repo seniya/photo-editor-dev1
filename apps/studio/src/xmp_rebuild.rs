@@ -5,7 +5,7 @@ use photo_catalog::{Catalog, SyncStatus};
 use photo_catalog::{Photo, PhotoId, XmpRebuildSource, preflight_xmp_rebuild, read_sidecar};
 use std::sync::{
     Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 const READ_WORKERS: usize = 4;
@@ -161,6 +161,27 @@ pub fn inventory(
     sources: Vec<XmpRebuildSource>,
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<Review, String> {
+    inventory_with_budget(
+        sources,
+        cancelled,
+        photo_catalog::review_budget::MAX_REVIEW_BYTES,
+    )
+}
+
+/// 동일 조사 경로에 테스트 가능한 바이트 한도를 주입한다.
+fn inventory_with_budget(
+    sources: Vec<XmpRebuildSource>,
+    cancelled: &(impl Fn() -> bool + Sync),
+    limit: usize,
+) -> Result<Review, String> {
+    use photo_catalog::review_budget::{ByteBudget, LIMIT_MESSAGE, MAX_REVIEW_BYTES, check_rows};
+    check_rows(sources.len())?;
+    let baselines = ByteBudget::new(MAX_REVIEW_BYTES);
+    for source in &sources {
+        baselines.reserve(source.baseline.as_ref().map_or(0, |bytes| bytes.len()))?;
+    }
+    let budget = ByteBudget::new(limit);
+    let exceeded = AtomicBool::new(false);
     if sources.is_empty() {
         return Ok(Review { rows: Vec::new() });
     }
@@ -170,22 +191,31 @@ pub fn inventory(
         for _ in 0..READ_WORKERS.min(sources.len()) {
             scope.spawn(|| {
                 loop {
-                    if cancelled() {
+                    if cancelled() || exceeded.load(Ordering::Relaxed) {
                         break;
                     }
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(source) = sources.get(index) else {
                         break;
                     };
-                    rows.lock()
-                        .expect("XMP rebuild result mutex")
-                        .push(inspect(source));
+                    let row = inspect(source);
+                    if budget
+                        .reserve(row.reviewed.as_ref().map_or(0, |bytes| bytes.len()))
+                        .is_err()
+                    {
+                        exceeded.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    rows.lock().expect("XMP result mutex").push(row);
                 }
             });
         }
     });
     if cancelled() {
         return Err("XMP 재구축 인벤토리를 취소했습니다.".into());
+    }
+    if exceeded.load(Ordering::Relaxed) {
+        return Err(LIMIT_MESSAGE.into());
     }
     let mut rows = rows.into_inner().expect("XMP rebuild result mutex");
     rows.sort_by(|left, right| {
@@ -598,6 +628,55 @@ mod tests {
     use photo_catalog::{PhotoMetadata, Selection};
     use photo_core::edit::EditSpec;
     use std::fs;
+
+    /// 실제 파일 누적 바이트의 정확한 경계와 초과 거절, 원본 보존을 확인한다.
+    #[test]
+    fn review_budget_counts_all_file_bytes() {
+        let (_dir, catalog, photos) = fixture(3);
+        let ids = photos.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        let mut sources = catalog.xmp_rebuild_sources(Some(&ids)).unwrap();
+        let mut total = 0;
+        for source in &mut sources {
+            let bytes =
+                photo_catalog::xmp::merge(None, &source.photo.spec, &source.photo.selection)
+                    .unwrap();
+            total += bytes.len();
+            fs::write(source.photo.path.with_extension("xmp"), &bytes).unwrap();
+            source.baseline = Some(bytes);
+        }
+        let review = inventory_with_budget(sources.clone(), &|| false, total).unwrap();
+        assert_eq!(
+            review
+                .rows
+                .iter()
+                .map(|r| r.reviewed.as_ref().map_or(0, |b| b.len()))
+                .sum::<usize>(),
+            total
+        );
+        assert!(
+            inventory_with_budget(sources, &|| false, total - 1)
+                .unwrap_err()
+                .contains("32 MiB")
+        );
+        assert_eq!(fs::read(&photos[0].path).unwrap(), b"raw-0");
+    }
+
+    /// 행 상한 거절은 기존 검토·선택을 보존하고 빈/취소 입력을 부분 성공으로 만들지 않는다.
+    #[test]
+    fn review_budget_rejection_keeps_previous_review() {
+        let (_dir, catalog, photos) = fixture(1);
+        let ids = vec![photos[0].id.clone()];
+        let sources = catalog.xmp_rebuild_sources(Some(&ids)).unwrap();
+        let review = inventory(sources.clone(), &|| false).unwrap();
+        let mut state = State::default();
+        state.inventoried(Ok(review));
+        state.pending = true;
+        state.inventoried(inventory(vec![sources[0].clone(); 10_001], &|| false));
+        assert!(state.error.as_ref().unwrap().contains("10,000"));
+        assert!(matches!(&state.screen, Some(Screen::Review(review)) if review.rows.len() == 1));
+        assert!(!state.pending);
+        assert!(inventory(sources, &|| true).is_err());
+    }
 
     /// 숨김·재열기는 준비와 결과를 보존하고 오류도 경로 없는 진단으로만 집계한다.
     #[test]

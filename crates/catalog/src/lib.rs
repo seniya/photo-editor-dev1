@@ -7,6 +7,7 @@ mod codec;
 mod integrity;
 pub use integrity::{DatabaseCheck, DatabaseIntegrity};
 mod recovery;
+pub mod review_budget;
 pub use recovery::{
     RelinkProof, RelinkSource, SourceStatus, XmpChoice, XmpResolution, XmpReviewSource,
     verify_relink_candidate,
@@ -1082,6 +1083,42 @@ fn read_photo(row: &rusqlite::Row<'_>) -> rusqlite::Result<Photo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DB 원문은 복사 전에 누적 제한되며 거절은 정본과 원문을 수정하지 않는다.
+    #[test]
+    fn review_budget_rejects_large_baseline_without_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        let path = dir.path().join("test.dng");
+        std::fs::write(&path, b"raw").unwrap();
+        let photo = catalog.register(&path, &PhotoMetadata::default()).unwrap();
+        catalog
+            .connection
+            .execute(
+                "UPDATE xmp_sync SET baseline=zeroblob(?1) WHERE photo_id=?2",
+                params![
+                    review_budget::MAX_REVIEW_BYTES as i64 + 1,
+                    photo.id.as_str()
+                ],
+            )
+            .unwrap();
+        assert!(
+            catalog
+                .xmp_rebuild_sources(None)
+                .unwrap_err()
+                .to_string()
+                .contains("32 MiB")
+        );
+        assert_eq!(catalog.load(&photo.id).unwrap().revision, photo.revision);
+        let size: i64 = catalog
+            .connection
+            .query_row("SELECT length(baseline) FROM xmp_sync", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(size, review_budget::MAX_REVIEW_BYTES as i64 + 1);
+        assert_eq!(std::fs::read(path).unwrap(), b"raw");
+    }
 
     /// 실제 카탈로그 연결에서 FULL·외래 키·제한된 SQLite 캐시가 켜져 있다.
     #[test]
