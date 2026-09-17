@@ -1177,6 +1177,7 @@ fn nonmodal_xmp_preserves_foreground_lock_and_background_edit() {
     assert!(app.batch_xmp.pending);
     app.busy = true;
     app.receive(library::Event::BatchXmpInventory(Ok(batch_xmp::Review {
+        page: None,
         rows: Vec::new(),
     })));
     assert!(app.busy);
@@ -1194,12 +1195,14 @@ fn nonmodal_xmp_rejects_unsaved_apply_and_duplicate_requests() {
     let (_dir, _db, mut app) = fixture();
     app.spec.set_exposure_ev(1.25);
     app.handle(Action::BatchXmpApply(batch_xmp::Review {
+        page: None,
         rows: Vec::new(),
     }));
     assert!(!app.batch_xmp.pending);
     assert!(app.status_is_error);
     assert_eq!(app.spec.exposure_ev(), 1.25);
     app.handle(Action::XmpRebuildApply(xmp_rebuild::Review {
+        page: None,
         rows: Vec::new(),
     }));
     assert!(!app.xmp_rebuild.pending);
@@ -1220,7 +1223,10 @@ fn nonmodal_xmp_result_preserves_later_edit_and_selection() {
     app.selection.rating = 5;
     app.batch_xmp.pending = true;
     app.receive(library::Event::BatchXmpApplied(Ok(batch_xmp::Outcome {
-        review: batch_xmp::Review { rows: Vec::new() },
+        review: batch_xmp::Review {
+            page: None,
+            rows: Vec::new(),
+        },
         photos: vec![updated.clone()],
     })));
     assert_eq!(app.current.unwrap().revision, updated.revision);
@@ -1256,7 +1262,10 @@ fn nonmodal_xmp_restore_discards_both_sessions_and_late_results() {
     assert!(app.batch_xmp.summary().is_none());
     assert!(app.xmp_rebuild.summary().is_none());
     app.receive(library::Event::BatchXmpApplied(Ok(batch_xmp::Outcome {
-        review: batch_xmp::Review { rows: Vec::new() },
+        review: batch_xmp::Review {
+            page: None,
+            rows: Vec::new(),
+        },
         photos: vec![photo],
     })));
     assert!(app.current.is_none());
@@ -1353,6 +1362,7 @@ fn nonmodal_xmp_notice_preserves_save_failure_and_foreground_status() {
     app.fail("저장 실패: 입력은 보존됩니다.".into());
     app.batch_xmp.pending = true;
     app.receive(library::Event::BatchXmpInventory(Ok(batch_xmp::Review {
+        page: None,
         rows: Vec::new(),
     })));
     assert!(app.status_is_error);

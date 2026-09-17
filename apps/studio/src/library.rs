@@ -903,24 +903,33 @@ fn run(
                         )));
                         continue;
                     }
-                    let ids = match &scope {
-                        super::xmp_rebuild::Scope::All => None,
-                        super::xmp_rebuild::Scope::Selected(ids) => Some(ids.as_slice()),
+                    let snapshot = match &scope {
+                        super::xmp_rebuild::Scope::All => catalog
+                            .xmp_rebuild_batch(None, 100)
+                            .map(|(sources, page)| (sources, Some(page))),
+                        super::xmp_rebuild::Scope::Batch { after, limit } => catalog
+                            .xmp_rebuild_batch(after.as_ref(), *limit)
+                            .map(|(sources, page)| (sources, Some(page))),
+                        super::xmp_rebuild::Scope::Selected(ids) => catalog
+                            .xmp_rebuild_sources(Some(ids))
+                            .map(|sources| (sources, None)),
                     };
-                    match catalog
-                        .xmp_rebuild_sources(ids)
-                        .map_err(|error| error.to_string())
-                    {
-                        Ok(sources) => xmp_inventory.start(
+                    match snapshot.map_err(|error| error.to_string()) {
+                        Ok((sources, page)) => xmp_inventory.start(
                             xmp_inventory::Kind::Rebuild,
                             epochs,
                             file_generation,
                             stop.clone(),
                             output.wake.clone(),
                             move |cancelled| {
-                                Event::XmpRebuildInventory(super::xmp_rebuild::inventory(
-                                    sources, &cancelled,
-                                ))
+                                Event::XmpRebuildInventory(
+                                    super::xmp_rebuild::inventory(sources, &cancelled).map(
+                                        |mut review| {
+                                            review.page = page;
+                                            review
+                                        },
+                                    ),
+                                )
                             },
                         ),
                         Err(error) => {
@@ -962,24 +971,33 @@ fn run(
                         )));
                         continue;
                     }
-                    let ids = match &scope {
-                        super::batch_xmp::Scope::AllConflicts => None,
-                        super::batch_xmp::Scope::Selected(ids) => Some(ids.as_slice()),
+                    let snapshot = match &scope {
+                        super::batch_xmp::Scope::AllConflicts => catalog
+                            .xmp_review_batch(None, 100)
+                            .map(|(sources, page)| (sources, Some(page))),
+                        super::batch_xmp::Scope::Batch { after, limit } => catalog
+                            .xmp_review_batch(after.as_ref(), *limit)
+                            .map(|(sources, page)| (sources, Some(page))),
+                        super::batch_xmp::Scope::Selected(ids) => catalog
+                            .xmp_review_sources(Some(ids))
+                            .map(|sources| (sources, None)),
                     };
-                    match catalog
-                        .xmp_review_sources(ids)
-                        .map_err(|error| error.to_string())
-                    {
-                        Ok(sources) => xmp_inventory.start(
+                    match snapshot.map_err(|error| error.to_string()) {
+                        Ok((sources, page)) => xmp_inventory.start(
                             xmp_inventory::Kind::Reconcile,
                             epochs,
                             file_generation,
                             stop.clone(),
                             output.wake.clone(),
                             move |cancelled| {
-                                Event::BatchXmpInventory(super::batch_xmp::inventory(
-                                    sources, &cancelled,
-                                ))
+                                Event::BatchXmpInventory(
+                                    super::batch_xmp::inventory(sources, &cancelled).map(
+                                        |mut review| {
+                                            review.page = page;
+                                            review
+                                        },
+                                    ),
+                                )
                             },
                         ),
                         Err(error) => {

@@ -2,7 +2,6 @@
 use super::{Catalog, CatalogError, PHOTO_QUERY, Photo, PhotoId, Result, read_photo, xmp};
 use rusqlite::params;
 use std::{
-    collections::HashSet,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -357,33 +356,14 @@ fn write_generated(
 impl Catalog {
     /// 전체 또는 지정 ID의 재구축 정본·baseline·RAW stamp를 안정 ID 순서로 읽는다.
     pub fn xmp_rebuild_sources(&self, ids: Option<&[PhotoId]>) -> Result<Vec<XmpRebuildSource>> {
-        if let Some(ids) = ids {
-            crate::review_budget::check_rows(ids.len()).map_err(CatalogError::InvalidData)?;
-        }
-        let requested = ids.map(|ids| ids.iter().cloned().collect::<HashSet<_>>());
-        if ids.is_some_and(|ids| ids.len() != requested.as_ref().map_or(0, HashSet::len)) {
-            return Err(CatalogError::InvalidData("중복 사진 ID가 있습니다.".into()));
-        }
-        let mut statement = self
-            .connection
-            .prepare(&format!("{PHOTO_QUERY} ORDER BY p.id"))?;
-        let rows = statement.query_map([], read_photo)?;
+        let photos = self.review_photos(ids, false)?;
         let mut details = self.connection.prepare(
             "SELECT x.baseline,x.synced_revision,l.byte_size,l.modified_stamp \
              FROM xmp_sync x JOIN locations l ON l.photo_id=x.photo_id WHERE x.photo_id=?1",
         )?;
         let mut sources = Vec::new();
         let budget = crate::review_budget::ByteBudget::new(crate::review_budget::MAX_REVIEW_BYTES);
-        for row in rows {
-            let photo = row?;
-            if requested
-                .as_ref()
-                .is_some_and(|ids| !ids.contains(&photo.id))
-            {
-                continue;
-            }
-            crate::review_budget::check_rows(sources.len() + 1)
-                .map_err(CatalogError::InvalidData)?;
+        for photo in photos {
             // BLOB 복사 전에 SQLite 길이로 예산을 승인한다. 이 메서드는 읽기만 한다.
             let bytes: i64 = self.connection.query_row(
                 "SELECT COALESCE(length(baseline),0) FROM xmp_sync WHERE photo_id=?1",
@@ -409,12 +389,6 @@ impl Catalog {
                 raw_byte_size,
                 raw_modified_stamp,
             });
-        }
-        if requested
-            .as_ref()
-            .is_some_and(|ids| ids.len() != sources.len())
-        {
-            return Err(CatalogError::NotFound);
         }
         Ok(sources)
     }

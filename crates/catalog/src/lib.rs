@@ -8,6 +8,8 @@ mod integrity;
 pub use integrity::{DatabaseCheck, DatabaseIntegrity};
 mod recovery;
 pub mod review_budget;
+mod review_scope;
+pub use review_scope::XmpReviewPage;
 
 /// 불변 검토 원문을 UI·사진별 작업 간 바이트 복사 없이 공유한다.
 pub type XmpBytes = std::sync::Arc<[u8]>;

@@ -14,6 +14,10 @@ const READ_WORKERS: usize = 4;
 #[derive(Clone, Debug)]
 pub enum Scope {
     All,
+    Batch {
+        after: Option<PhotoId>,
+        limit: usize,
+    },
     Selected(Vec<PhotoId>),
 }
 
@@ -97,6 +101,7 @@ impl Row {
 /// 한 번의 제한 조사로 만든 사진별 쓰기 계획과 경로 없는 집계다.
 #[derive(Clone, Debug)]
 pub struct Review {
+    pub page: Option<photo_catalog::XmpReviewPage>,
     pub rows: Vec<Row>,
 }
 
@@ -191,7 +196,10 @@ fn inventory_with_budget(
     let budget = ByteBudget::new(limit);
     let exceeded = AtomicBool::new(false);
     if sources.is_empty() {
-        return Ok(Review { rows: Vec::new() });
+        return Ok(Review {
+            rows: Vec::new(),
+            page: None,
+        });
     }
     let next = AtomicUsize::new(0);
     let rows = Mutex::new(Vec::with_capacity(sources.len()));
@@ -233,7 +241,7 @@ fn inventory_with_budget(
             .as_str()
             .cmp(right.source.photo.id.as_str())
     });
-    Ok(Review { rows })
+    Ok(Review { rows, page: None })
 }
 
 /// 한 DB 스냅숏의 RAW·sidecar·baseline을 제한 검사해 쓰기 계획 하나를 만든다.
@@ -398,6 +406,7 @@ pub struct State {
     view: crate::xmp_review_view::View,
     selected: Vec<PhotoId>,
     selected_only: bool,
+    batch_size: usize,
     pub pending: bool,
     pub progress: Option<crate::library::XmpApplyProgress>,
     pub error: Option<String>,
@@ -449,6 +458,7 @@ impl State {
             return;
         }
         self.screen = Some(Screen::Scope);
+        self.batch_size = 100;
         self.selected_only = false;
         self.pending = false;
         self.progress = None;
@@ -535,6 +545,18 @@ impl State {
             .default_pos(egui::pos2(20.0, 70.0))
             .default_width((rect.width() - 40.0).min(780.0))
             .show(ctx, |ui| {
+                self.batch_size = self.batch_size.clamp(1, 100);
+                ui.add_enabled_ui(!self.pending, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("검토 묶음 크기");
+                        ui.add(egui::DragValue::new(&mut self.batch_size).range(1..=100).suffix("장"));
+                    });
+                });
+                ui.weak("전체 범위를 ID 순으로 나눠 읽습니다. 다음 묶음은 자동 적용하지 않습니다.");
+                if let Some(Screen::Review(review)) = &self.screen && let Some(page) = &review.page {
+                    ui.label(format!("요청 시점 전체 {}장 · 이번 {}장 · 커서 뒤 남은 {}장", page.total, review.rows.len(), page.remaining));
+                    ui.weak("묶음 사이 변경은 최신 DB 기준입니다. 커서 이전 추가·충돌은 새 범위에서 다시 확인하세요.");
+                }
                 let mut visible = Vec::new();
                 if !self.pending && let Some(Screen::Review(review)) = &self.screen {
                     self.view.controls(ui);
@@ -618,12 +640,20 @@ impl State {
                                     action = Action::XmpRebuildInventory(if self.selected_only {
                                         Scope::Selected(self.selected.clone())
                                     } else {
-                                        Scope::All
+                                        Scope::Batch { after: None, limit: self.batch_size }
                                     });
                                 }
                             }
                             Some(Screen::Review(review)) => {
-                                if ui.button("전체 최신 재검토").clicked() {
+                                if let Some(page) = &review.page {
+                                    if ui.add_enabled(page.next.is_some(), egui::Button::new("다음 검토 묶음")).on_hover_text("현재 묶음의 미적용 선택을 넘기고 다음 범위를 읽습니다. 실패·취소 시 현재 검토를 유지합니다.").clicked() {
+                                        action = Action::XmpRebuildInventory(Scope::Batch { after: page.next.clone(), limit: self.batch_size });
+                                    }
+                                    if ui.button("현재 묶음 다시 읽기").clicked() {
+                                        action = Action::XmpRebuildInventory(Scope::Batch { after: page.after.clone(), limit: self.batch_size });
+                                    }
+                                }
+                                if review.page.is_none() && ui.button("전체 최신 재검토").clicked() {
                                     action = Action::XmpRebuildInventory(Scope::Selected(review.rows.iter().map(|row| row.source.photo.id.clone()).collect()));
                                 }
                                 if ui.button("새 범위 · 검토 비우기").on_hover_text("현재 검토와 선택을 비웁니다. 저장된 편집과 XMP 파일은 바꾸지 않습니다.").clicked() {
@@ -899,7 +929,10 @@ mod tests {
         assert!(state.pending);
         assert!(!state.hidden);
         state.hide();
-        state.inventoried(Ok(Review { rows: Vec::new() }));
+        state.inventoried(Ok(Review {
+            rows: Vec::new(),
+            page: None,
+        }));
         assert!(state.hidden);
         assert!(!state.pending);
         state.open(Vec::new());
@@ -1175,7 +1208,7 @@ mod tests {
                 })
                 .collect();
             let mut state = State::default();
-            state.inventoried(Ok(Review { rows }));
+            state.inventoried(Ok(Review { rows, page: None }));
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(scale);
             let input = || egui::RawInput {
@@ -1402,6 +1435,81 @@ mod tests {
                 |ctx| action = state.ui(ctx),
             );
             assert!(matches!(action, crate::Action::XmpRebuildCancel));
+        }
+    }
+    /// 다음 묶음은 명시 클릭으로만 요청하고 실패·취소는 현재 커서와 선택을 보존한다.
+    #[test]
+    fn next_batch_action_and_cancel_preserve_review_cursor() {
+        let (_dir, catalog, photos) = fixture(100);
+        let ids: Vec<_> = photos.iter().map(|p| p.id.clone()).collect();
+        let mut review =
+            inventory(catalog.xmp_rebuild_sources(Some(&ids)).unwrap(), &|| false).unwrap();
+        let cursor = review.rows.last().unwrap().source.photo.id.clone();
+        review.page = Some(photo_catalog::XmpReviewPage {
+            after: None,
+            next: Some(cursor.clone()),
+            total: 300,
+            remaining: 200,
+            limit: 100,
+        });
+        for scale in [1.0, 1.5, 2.0] {
+            let mut state = State::default();
+            state.open(Vec::new());
+            state.inventoried(Ok(review.clone()));
+            state.batch_size = 10;
+            state.pending = true;
+            state.inventoried(Err("취소 또는 예산 초과".into()));
+            let Some(Screen::Review(retained)) = &state.screen else {
+                panic!("기존 검토 보존");
+            };
+            assert_eq!(retained.page.as_ref().unwrap().next, Some(cursor.clone()));
+            assert_eq!(retained.chosen_count(), review.chosen_count());
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+            let mut output = None;
+            for _ in 0..3 {
+                output = Some(ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        assert!(matches!(state.ui(ctx), Action::None));
+                    },
+                ));
+            }
+            let point = output
+                .unwrap()
+                .shapes
+                .iter()
+                .find_map(|shape| shape_text_center(&shape.shape, "다음 검토 묶음"))
+                .expect("다음 묶음 버튼");
+            assert!(rect.contains(point), "화면 안 버튼 {point:?}");
+            let mut action = Action::None;
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| action = state.ui(ctx),
+                );
+            }
+            assert!(
+                matches!(action, Action::XmpRebuildInventory(Scope::Batch { after: Some(id), limit: 10 }) if id == cursor)
+            );
+            state.pending = true;
+            assert!(!state.clear_review());
         }
     }
 }

@@ -167,6 +167,7 @@ mod tests {
             |_| {
                 Event::XmpRebuildInventory(Ok(super::super::super::xmp_rebuild::Review {
                     rows: vec![],
+                    page: None,
                 }))
             },
         );
@@ -181,6 +182,7 @@ mod tests {
             |_| {
                 Event::BatchXmpInventory(Ok(super::super::super::batch_xmp::Review {
                     rows: vec![],
+                    page: None,
                 }))
             },
         );

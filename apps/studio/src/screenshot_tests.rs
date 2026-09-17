@@ -536,7 +536,7 @@ fn capture_workspaces() {
                         }
                     })
                     .collect();
-                xmp_state.inventoried(Ok(crate::batch_xmp::Review { rows }));
+                xmp_state.inventoried(Ok(crate::batch_xmp::Review { page: None, rows }));
             }
             let mut rebuild_state = crate::xmp_rebuild::State::default();
             if workspace.starts_with("xmp-rebuild-") {
@@ -591,7 +591,7 @@ fn capture_workspaces() {
                         }
                     })
                     .collect();
-                rebuild_state.inventoried(Ok(crate::xmp_rebuild::Review { rows }));
+                rebuild_state.inventoried(Ok(crate::xmp_rebuild::Review { page: None, rows }));
             }
             let mut integrity_state = crate::integrity::State::default();
             if workspace == "integrity-review" {
