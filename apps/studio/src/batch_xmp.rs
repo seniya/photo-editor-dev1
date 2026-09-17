@@ -373,6 +373,7 @@ enum Screen {
 pub struct State {
     screen: Option<Screen>,
     hidden: bool,
+    view: crate::xmp_review_view::View,
     selected: Vec<PhotoId>,
     selected_only: bool,
     pub pending: bool,
@@ -384,11 +385,11 @@ impl State {
     /// 현재 페이지 체크 ID를 복사하고 범위 선택 화면을 연다.
     pub fn open(&mut self, selected: Vec<PhotoId>) {
         self.hidden = false;
+        self.selected = selected;
         if self.screen.is_some() || self.pending {
             return;
         }
         self.screen = Some(Screen::Scope);
-        self.selected = selected;
         self.selected_only = false;
         self.pending = false;
         self.progress = None;
@@ -402,6 +403,7 @@ impl State {
         match result {
             Ok(review) => {
                 self.screen = Some(Screen::Review(review));
+                self.view = Default::default();
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
@@ -415,6 +417,7 @@ impl State {
         match result {
             Ok(outcome) => {
                 self.screen = Some(Screen::Review(outcome.review));
+                self.view = Default::default();
                 self.error = None;
                 Some(outcome.photos)
             }
@@ -428,6 +431,21 @@ impl State {
     /// 창을 숨겨도 작업과 검토 결과는 유지한다.
     pub fn hide(&mut self) {
         self.hidden = true;
+    }
+
+    /// 지원 기록에 원문·경로 없이 창 수명과 행 수만 공개한다.
+    pub fn diagnostic(&self) -> String {
+        let rows = match &self.screen {
+            Some(Screen::Review(review)) => review.rows.len(),
+            _ => 0,
+        };
+        format!(
+            "pending={} hidden={} rows={} error={}",
+            self.pending,
+            self.hidden,
+            rows,
+            self.error.is_some()
+        )
     }
 
     /// 사진 경로 없이 재열기 가능한 검토 상태를 반환한다.
@@ -458,8 +476,16 @@ impl State {
             .default_pos(egui::pos2(20.0, 70.0))
             .default_width((rect.width() - 40.0).min(760.0))
             .show(ctx, |ui| {
+                let mut visible = Vec::new();
+                if !self.pending && let Some(Screen::Review(review)) = &self.screen {
+                    self.view.controls(ui);
+                    let indices = self.view.matching(review.rows.iter().enumerate().map(|(index, row)| (
+                        index, row.source.photo.path.as_path(), matches!(row.status, RowStatus::Damaged | RowStatus::Failed | RowStatus::Cancelled | RowStatus::Different), row.choice != Choice::Skip
+                    )));
+                    visible = self.view.page(ui, &indices).to_vec();
+                }
                 egui::ScrollArea::vertical()
-                    .max_height((rect.height() - 160.0).max(170.0))
+                    .max_height((rect.height() - 300.0).max(90.0))
                     .show(ui, |ui| {
                         if let Some(error) = &self.error {
                             ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -490,7 +516,8 @@ impl State {
                                 ui.label(review.summary());
                                 ui.weak("비소유 속성은 승패 비교에서 제외하고, 카탈로그 유지 시 기존 원문 범위를 보존합니다.");
                                 ui.separator();
-                                for row in &mut review.rows {
+                                for index in &visible {
+                                    let row = &mut review.rows[*index];
                                     ui.label(format!(
                                         "{} · {} · revision {}",
                                         row.status.label(),
@@ -545,6 +572,15 @@ impl State {
                                 }
                             }
                             Some(Screen::Review(review)) => {
+                                if ui.button("전체 최신 재검토").clicked() {
+                                    action = Action::BatchXmpInventory(Scope::Selected(review.rows.iter().map(|row| row.source.photo.id.clone()).collect()));
+                                }
+                                if ui.button("새 범위").clicked() {
+                                    self.screen = Some(Screen::Scope);
+                                    self.error = None;
+                                    self.view = Default::default();
+                                    return;
+                                }
                                 if ui
                                     .add_enabled(
                                         review.chosen_count() > 0,
@@ -582,6 +618,27 @@ mod tests {
     use photo_catalog::{PhotoMetadata, Selection};
     use photo_core::edit::EditSpec;
     use std::fs;
+
+    /// 숨김·재열기는 준비와 결과를 보존하고 오류도 경로 없는 진단으로만 집계한다.
+    #[test]
+    fn nonmodal_hide_reopen_keeps_pending_result_and_error() {
+        let mut state = State::default();
+        state.open(Vec::new());
+        state.pending = true;
+        state.hide();
+        state.open(Vec::new());
+        assert!(state.pending);
+        assert!(!state.hidden);
+        state.hide();
+        state.inventoried(Ok(Review { rows: Vec::new() }));
+        assert!(state.hidden);
+        assert!(!state.pending);
+        state.open(Vec::new());
+        assert!(matches!(state.screen, Some(Screen::Review(_))));
+        state.inventoried(Err("D:/private/photo.xmp".into()));
+        assert!(!state.diagnostic().contains("private"));
+        assert!(state.diagnostic().contains("error=true"));
+    }
 
     /// 실제 파일을 가진 사진을 등록하고 선택적 카탈로그 보정을 저장한다.
     fn fixture(count: usize) -> (tempfile::TempDir, Catalog, Vec<Photo>) {
@@ -909,6 +966,91 @@ mod tests {
                 .find_map(|shape| shape_text_center(shape, label)),
             _ => None,
         }
+    }
+
+    /// 실제 egui 클릭으로 다음 페이지와 창 밖 배경 입력을 확인하고 숨겨진 선택을 보존한다.
+    #[test]
+    fn nonmodal_paged_review_accepts_background_pointer_and_keeps_choices() {
+        let (_dir, catalog, photos) = fixture(1);
+        let template = inspect(
+            &catalog
+                .xmp_review_sources(Some(&[photos[0].id.clone()]))
+                .unwrap()[0],
+        );
+        let rows = (0..205)
+            .map(|index| {
+                let mut row = template.clone();
+                row.source.photo.path = std::path::PathBuf::from(format!("D:/IMG_{index:05}.DNG"));
+                row.choice = Choice::Catalog;
+                row
+            })
+            .collect();
+        let mut state = State::default();
+        state.inventoried(Ok(Review { rows }));
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., 900.));
+        let mut background_clicked = false;
+        let mut render = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        background_clicked |= ui
+                            .put(
+                                egui::Rect::from_min_size(
+                                    egui::pos2(1000., 800.),
+                                    egui::vec2(160., 40.),
+                                ),
+                                egui::Button::new("배경 사진 편집"),
+                            )
+                            .clicked();
+                    });
+                    state.ui(ctx);
+                },
+            )
+        };
+        let mut output = render(Vec::new());
+        for _ in 0..2 {
+            output = render(Vec::new());
+        }
+        let next = output
+            .shapes
+            .iter()
+            .find_map(|s| shape_text_center(&s.shape, "다음 100장"))
+            .unwrap();
+        for point in [next, egui::pos2(1080., 820.)] {
+            for pressed in [true, false] {
+                render(vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+        }
+        let output = render(Vec::new());
+        assert!(
+            output.shapes.iter().any(|s| shape_text_center(
+                &s.shape,
+                "2 / 3 페이지 · 표시 대상 205장"
+            )
+            .is_some())
+        );
+        assert!(background_clicked);
+        let Some(Screen::Review(review)) = &state.screen else {
+            panic!("review retained");
+        };
+        assert_eq!(review.chosen_count(), 205);
+        let diagnostic = state.diagnostic();
+        assert!(diagnostic.contains("rows=205"));
+        assert!(!diagnostic.contains("IMG_"));
     }
 
     /// 100행과 세 DPI에서 실패 재검토 행동이 스크롤 밖 고정 영역에 남는다.

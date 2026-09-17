@@ -1288,3 +1288,80 @@ fn nonmodal_xmp_worker_inventory_allows_durable_save() {
     );
     assert_eq!(app.spec.exposure_ev(), 0.75);
 }
+
+/// 실제 외부 정합 적용 중 만든 편집은 완료 뒤에도 남고 다음 저장으로 영속화된다.
+#[test]
+fn nonmodal_xmp_apply_then_later_edit_saves_against_new_revision() {
+    let (_dir, db, mut app) = fixture();
+    let original = app.current.clone().unwrap();
+    let mut external = original.spec;
+    external.set_exposure_ev(2.0);
+    std::fs::write(
+        original.path.with_extension("xmp"),
+        photo_catalog::xmp::merge(None, &external, &Selection::default()).unwrap(),
+    )
+    .unwrap();
+    let catalog = Catalog::open(&db).unwrap();
+    let mut review = batch_xmp::inventory(
+        catalog
+            .xmp_review_sources(Some(std::slice::from_ref(&original.id)))
+            .unwrap(),
+        &|| false,
+    )
+    .unwrap();
+    review.rows[0].choice = batch_xmp::Choice::External;
+    app.handle(Action::BatchXmpApply(review));
+    assert!(app.batch_xmp.pending);
+    assert!(!app.busy);
+    app.spec.set_exposure_ev(-1.25);
+    app.selection.rating = 4;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.batch_xmp.pending && Instant::now() < deadline {
+        app.poll_worker();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!app.batch_xmp.pending);
+    assert_eq!(catalog.load(&original.id).unwrap().spec, external);
+    assert_eq!(app.spec.exposure_ev(), -1.25);
+    assert_eq!(app.selection.rating, 4);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    assert!(!app.status_is_error);
+    assert_eq!(catalog.load(&original.id).unwrap().spec, app.spec);
+    assert_eq!(catalog.load(&original.id).unwrap().selection, app.selection);
+}
+
+/// 다른 사진의 완료는 현재 명세·선별·undo 이력을 바꾸지 않는다.
+#[test]
+fn nonmodal_xmp_other_photo_result_is_isolated() {
+    let (_dir, _db, mut app) = fixture();
+    let current = app.current.clone().unwrap();
+    let mut other = current.clone();
+    other.id = photo_catalog::PhotoId::parse("1234567890abcdef1234567890abcdef").unwrap();
+    other.revision += 10;
+    other.spec.set_exposure_ev(3.0);
+    app.accept_xmp_photo(other);
+    assert_eq!(app.spec, current.spec);
+    assert_eq!(app.current.unwrap().id, current.id);
+    assert!(app.history.undo(&current.id).is_none());
+}
+
+/// 늦은 준비·적용 알림이 저장 실패 또는 전경 진행 문구를 가리지 않는다.
+#[test]
+fn nonmodal_xmp_notice_preserves_save_failure_and_foreground_status() {
+    let (_dir, _db, mut app) = fixture();
+    app.fail("저장 실패: 입력은 보존됩니다.".into());
+    app.batch_xmp.pending = true;
+    app.receive(library::Event::BatchXmpInventory(Ok(batch_xmp::Review {
+        rows: Vec::new(),
+    })));
+    assert!(app.status_is_error);
+    assert!(app.status.contains("저장 실패"));
+    app.info("사진을 여는 중".into());
+    app.busy = true;
+    app.xmp_rebuild.pending = true;
+    app.receive(library::Event::XmpRebuildApplied(Err("file error".into())));
+    assert_eq!(app.status, "사진을 여는 중");
+    assert!(app.busy);
+    assert_eq!(app.xmp_rebuild.error.as_deref(), Some("file error"));
+}

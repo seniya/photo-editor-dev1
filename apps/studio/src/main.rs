@@ -92,6 +92,7 @@ mod workflow;
 mod workspace;
 mod workspace_ui;
 mod xmp_rebuild;
+mod xmp_review_view;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -475,6 +476,17 @@ impl App {
         }
     }
 
+    /// 배경 XMP 알림은 전경 작업·저장 실패·미저장 편집의 상태 문구를 덮지 않는다.
+    fn xmp_notice(&mut self, message: String, error: bool) {
+        if !self.busy && !self.status_is_error && self.pending_edit().is_none() {
+            if error {
+                self.fail(message);
+            } else {
+                self.info(message);
+            }
+        }
+    }
+
     /// 늦은 결과는 최신 사진만 갱신하고 후속 화면 편집·선별·초안을 유지한다.
     fn accept_xmp_photo(&mut self, photo: photo_catalog::Photo) {
         let Some(current) = self.current.as_ref() else {
@@ -632,6 +644,12 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.worker = None;
+                    if self.batch_xmp.pending {
+                        self.batch_xmp.inventoried(Err("카탈로그 작업자 연결이 끊겼습니다. 재시작 후 최신 기준으로 검토하세요.".into()));
+                    }
+                    if self.xmp_rebuild.pending {
+                        self.xmp_rebuild.inventoried(Err("카탈로그 작업자 연결이 끊겼습니다. 재시작 후 최신 기준으로 검토하세요.".into()));
+                    }
                     self.busy = false;
                     self.grid.importing = false;
                     self.grid.preparing = false;
@@ -681,12 +699,12 @@ impl App {
                         "XMP 재구축 인벤토리",
                         &format!("범위 {} · {}", review.rows.len(), review.summary()),
                     );
-                    self.info(format!(
-                        "XMP 재구축 계획 준비 완료 · {}장",
-                        review.rows.len()
-                    ));
+                    self.xmp_notice(
+                        format!("XMP 재구축 계획 준비 완료 · {}장", review.rows.len()),
+                        false,
+                    );
                 } else if let Err(error) = &result {
-                    self.fail(error.clone());
+                    self.xmp_notice(error.clone(), true);
                 }
                 self.xmp_rebuild.inventoried(result);
             }
@@ -706,14 +724,14 @@ impl App {
                         let summary = outcome.review.summary();
                         let photos = self.xmp_rebuild.finished(Ok(outcome)).unwrap_or_default();
                         self.diagnostics.record("XMP 재구축 결과", &summary);
-                        self.info(format!("XMP 재구축 완료 · {summary}"));
+                        self.xmp_notice(format!("XMP 재구축 완료 · {summary}"), false);
                         for photo in photos {
                             self.accept_xmp_photo(photo);
                         }
                     }
                     Err(error) => {
                         let _ = self.xmp_rebuild.finished(Err(error.clone()));
-                        self.fail(error);
+                        self.xmp_notice(error, true);
                     }
                 }
             }
@@ -726,12 +744,12 @@ impl App {
                         "XMP 일괄 인벤토리",
                         &format!("범위 {} · {}", review.rows.len(), review.summary()),
                     );
-                    self.info(format!(
-                        "XMP sidecar 검토 준비 완료 · {}장",
-                        review.rows.len()
-                    ));
+                    self.xmp_notice(
+                        format!("XMP sidecar 검토 준비 완료 · {}장", review.rows.len()),
+                        false,
+                    );
                 } else if let Err(error) = &result {
-                    self.fail(error.clone());
+                    self.xmp_notice(error.clone(), true);
                 }
                 self.batch_xmp.inventoried(result);
             }
@@ -751,11 +769,11 @@ impl App {
                             "XMP 일괄 반영",
                             &format!("범위 {} · {summary}", photos.len()),
                         );
-                        self.info(format!("XMP 일괄 반영 완료 · {summary}"));
+                        self.xmp_notice(format!("XMP 일괄 반영 완료 · {summary}"), false);
                     }
                     Err(error) => {
                         let _ = self.batch_xmp.finished(Err(error.clone()));
-                        self.fail(error);
+                        self.xmp_notice(error, true);
                     }
                 }
             }
@@ -2786,7 +2804,11 @@ impl App {
                 }
                 self.info("XMP 재구축 취소를 요청했습니다.".into());
             }
-            Action::XmpRebuildClose => self.xmp_rebuild.hide(),
+            Action::XmpRebuildClose => {
+                self.xmp_rebuild.hide();
+                self.diagnostics
+                    .record("XMP 재구축 수명", &self.xmp_rebuild.diagnostic());
+            }
             Action::BatchXmpOpen => self
                 .batch_xmp
                 .open(self.grid.selected.iter().cloned().collect()),
@@ -2817,7 +2839,11 @@ impl App {
                 }
                 self.info("XMP 일괄 작업 취소를 요청했습니다.".into());
             }
-            Action::BatchXmpClose => self.batch_xmp.hide(),
+            Action::BatchXmpClose => {
+                self.batch_xmp.hide();
+                self.diagnostics
+                    .record("XMP 검토 수명", &self.batch_xmp.diagnostic());
+            }
             Action::ResolveXmp(choice) => {
                 if let Some((photo, reviewed)) = self.xmp_review.clone()
                     && self.request(library::Command::ResolveXmp {
