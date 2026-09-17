@@ -299,7 +299,7 @@ mod tests {
         );
         let id = &found[100];
         let before = catalog.load(id).unwrap();
-        let mut edit = before.spec.clone();
+        let mut edit = before.spec;
         edit.set_exposure_ev(1.5);
         catalog
             .save(id, before.revision, &edit, &before.selection)

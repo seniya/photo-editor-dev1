@@ -904,9 +904,6 @@ fn run(
                         continue;
                     }
                     let snapshot = match &scope {
-                        super::xmp_rebuild::Scope::All => catalog
-                            .xmp_rebuild_batch(None, 100)
-                            .map(|(sources, page)| (sources, Some(page))),
                         super::xmp_rebuild::Scope::Batch { after, limit } => catalog
                             .xmp_rebuild_batch(after.as_ref(), *limit)
                             .map(|(sources, page)| (sources, Some(page))),
@@ -972,9 +969,6 @@ fn run(
                         continue;
                     }
                     let snapshot = match &scope {
-                        super::batch_xmp::Scope::AllConflicts => catalog
-                            .xmp_review_batch(None, 100)
-                            .map(|(sources, page)| (sources, Some(page))),
                         super::batch_xmp::Scope::Batch { after, limit } => catalog
                             .xmp_review_batch(after.as_ref(), *limit)
                             .map(|(sources, page)| (sources, Some(page))),
@@ -3762,6 +3756,63 @@ mod tests {
         let stored = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
         assert_eq!(stored.path, fs::canonicalize(candidate).unwrap());
         assert_eq!(stored.sync_state, "conflict");
+    }
+
+    /// 실제 writer/파일 작업자 경계에서 묶음 메타데이터와 안정 ID 순서를 전달한다.
+    #[test]
+    fn worker_xmp_batch_traverses_all_ids() {
+        let (dir, db, _) = fixture();
+        let mut catalog = Catalog::open(&db).unwrap();
+        for index in 0..4 {
+            let raw = dir.path().join(format!("batch-{index}.dng"));
+            fs::write(&raw, b"raw").unwrap();
+            catalog.register(&raw, &Default::default()).unwrap();
+        }
+        let expected: Vec<_> = catalog
+            .xmp_rebuild_sources(None)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.photo.id)
+            .collect();
+        drop(catalog);
+        let worker = Worker::start(db, Arc::new(|| {}));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        let mut cursor = None;
+        let mut found = Vec::new();
+        loop {
+            worker
+                .request(Command::XmpRebuildInventory(
+                    super::super::xmp_rebuild::Scope::Batch {
+                        after: cursor.clone(),
+                        limit: 2,
+                    },
+                ))
+                .unwrap();
+            let Event::XmpRebuildInventory(Ok(review)) =
+                worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+            else {
+                panic!("묶음 검토 결과");
+            };
+            let page = review.page.unwrap();
+            assert_eq!(page.after, cursor);
+            assert_eq!(page.total, 5);
+            assert!(review.rows.len() <= 2);
+            found.extend(review.rows.into_iter().map(|row| row.source.photo.id));
+            assert_eq!(page.remaining, 5 - found.len());
+            cursor = page.next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(found, expected);
+        worker.request(Command::Shutdown(None)).unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Stopped
+        ));
     }
 
     /// 작업 스레드의 재구축 계획·적용 이벤트가 XMP 재파싱과 DB 불변 결과로 이어진다.

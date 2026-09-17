@@ -1145,6 +1145,14 @@ fn capture_incremental_xmp() {
                     ][i]
                         .into();
                 }
+                review.page = Some(photo_catalog::XmpReviewPage {
+                    after: None,
+                    next: review.rows.last().map(|row| row.source.photo.id.clone()),
+                    total: 103,
+                    remaining: 100,
+                    limit: 100,
+                });
+                rebuild.open(Vec::new());
                 rebuild.inventoried(Ok(review));
                 rebuild.pending = pending;
                 rebuild.progress = pending.then_some(library::XmpApplyProgress {
@@ -1175,6 +1183,14 @@ fn capture_incremental_xmp() {
                     ][i]
                         .into();
                 }
+                review.page = Some(photo_catalog::XmpReviewPage {
+                    after: None,
+                    next: review.rows.last().map(|row| row.source.photo.id.clone()),
+                    total: 103,
+                    remaining: 100,
+                    limit: 100,
+                });
+                reconcile.open(Vec::new());
                 reconcile.inventoried(Ok(review));
                 reconcile.pending = pending;
                 reconcile.progress = pending.then_some(library::XmpApplyProgress {

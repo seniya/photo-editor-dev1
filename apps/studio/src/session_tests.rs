@@ -1207,7 +1207,10 @@ fn nonmodal_xmp_rejects_unsaved_apply_and_duplicate_requests() {
     }));
     assert!(!app.xmp_rebuild.pending);
     app.batch_xmp.pending = true;
-    app.handle(Action::XmpRebuildInventory(xmp_rebuild::Scope::All));
+    app.handle(Action::XmpRebuildInventory(xmp_rebuild::Scope::Batch {
+        after: None,
+        limit: 100,
+    }));
     assert!(!app.xmp_rebuild.pending);
     assert!(app.batch_xmp.pending);
 }
@@ -1388,7 +1391,10 @@ fn nonmodal_xmp_keeps_shared_file_cancellation_isolated() {
     assert!(app.dirty);
     app.batch_xmp.pending = false;
     app.grid.importing = true;
-    app.handle(Action::BatchXmpInventory(batch_xmp::Scope::AllConflicts));
+    app.handle(Action::BatchXmpInventory(batch_xmp::Scope::Batch {
+        after: None,
+        limit: 100,
+    }));
     assert!(!app.batch_xmp.pending);
     assert!(app.status.contains("가져오기"));
 }

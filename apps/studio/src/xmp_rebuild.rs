@@ -13,7 +13,6 @@ const READ_WORKERS: usize = 4;
 /// 전체 카탈로그와 현재 페이지 체크 사진 중 재구축 조사 범위를 고른다.
 #[derive(Clone, Debug)]
 pub enum Scope {
-    All,
     Batch {
         after: Option<PhotoId>,
         limit: usize,
@@ -545,7 +544,7 @@ impl State {
             .default_pos(egui::pos2(20.0, 70.0))
             .default_width((rect.width() - 40.0).min(780.0))
             .show(ctx, |ui| {
-                self.batch_size = self.batch_size.clamp(1, 100);
+                self.batch_size = if self.batch_size == 0 { 100 } else { self.batch_size.clamp(1, 100) };
                 ui.add_enabled_ui(!self.pending, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("검토 묶음 크기");

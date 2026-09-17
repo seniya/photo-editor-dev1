@@ -290,3 +290,7 @@ Phase 3에서는 WB 조절·확대/팬·히스토그램·자르기/수평·undo/
 66~70은 검토당1만 행·baseline/파일 각각32MiB 예산과 불변 원문 공유, 검색/요약 재사용,
 완료 행 해제·유휴 검토 비우기를 제공한다. 전체 RSS 예약과 검토 선택 재시작 복원은 제공하지 않는다.
 [66~70 Linux 검증](../validation/xmp-review-resources.md), [Windows 안내](../guides/xmp-review-resources.md).
+
+71은 선택 ID 직접 조회와 안정 ID의1~100장 검토 묶음을 제공한다. 다음 묶음은 명시 읽기이며
+자동 적용하지 않는다. 묶음 간 최신 DB를 읽고 커서 앞 추가/충돌은 새 범위에서 재탐색한다.
+[71 Linux 검증](../validation/xmp-review-batches.md), [Windows 안내](../guides/xmp-review-batches.md).

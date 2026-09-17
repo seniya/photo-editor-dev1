@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const MAX_REVIEW_ROWS: usize = 10_000;
 pub const MAX_REVIEW_BYTES: usize = 32 * 1024 * 1024;
-pub const LIMIT_MESSAGE: &str = "XMP 검토 자원 한도(10,000장, 기준 원문/파일 원문 각각 32 MiB)를 넘었습니다. 체크 사진 범위를 줄여 다시 검토하세요. 기존 검토는 유지됩니다.";
+pub const LIMIT_MESSAGE: &str = "XMP 검토 자원 한도(10,000장, 기준 원문/파일 원문 각각 32 MiB)를 넘었습니다. 묶음 크기나 체크 사진 범위를 줄여 다시 검토하세요. 기존 검토는 유지됩니다.";
 
 /// 병렬 파일 조사에서 승인한 원문만 누적하며 실패 시 카운터를 바꾸지 않는다.
 pub struct ByteBudget {
