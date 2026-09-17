@@ -483,7 +483,7 @@ fn xmp_batch_atomically_applies_mixed_choices_before_file_sync() {
             let first_source = source.photo.id == first.id;
             XmpResolution {
                 source,
-                reviewed: first_source.then(|| external.clone()),
+                reviewed: first_source.then(|| external.clone().into()),
                 choice: if first_source {
                     XmpChoice::External
                 } else {

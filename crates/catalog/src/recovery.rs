@@ -60,7 +60,7 @@ pub struct XmpReviewSource {
 #[derive(Clone, Debug)]
 pub struct XmpResolution {
     pub source: XmpReviewSource,
-    pub reviewed: Option<Vec<u8>>,
+    pub reviewed: Option<crate::XmpBytes>,
     pub choice: XmpChoice,
 }
 
@@ -349,7 +349,8 @@ impl Catalog {
             if stamp(&resolution.source.photo.path)? != *expected
                 || crate::read_sidecar(&resolution.source.photo.path.with_extension("xmp"))
                     .map_err(CatalogError::InvalidData)?
-                    != resolution.reviewed
+                    .as_deref()
+                    != resolution.reviewed.as_deref()
             {
                 return Err(CatalogError::Conflict);
             }

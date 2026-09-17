@@ -59,7 +59,7 @@ impl RowStatus {
 #[derive(Clone, Debug)]
 pub struct Row {
     pub source: XmpReviewSource,
-    pub bytes: Option<Vec<u8>>,
+    pub bytes: Option<photo_catalog::XmpBytes>,
     pub external: Option<photo_catalog::xmp::State>,
     pub status: RowStatus,
     pub differences: Vec<&'static str>,
@@ -259,7 +259,7 @@ fn inspect(source: &XmpReviewSource) -> Row {
                 };
                 Row {
                     source: source.clone(),
-                    bytes: Some(bytes),
+                    bytes: Some(bytes.into()),
                     external: Some(external),
                     status,
                     differences,
@@ -274,7 +274,7 @@ fn inspect(source: &XmpReviewSource) -> Row {
             }
             Err(error) => Row {
                 source: source.clone(),
-                bytes: Some(bytes),
+                bytes: Some(bytes.into()),
                 external: None,
                 status: RowStatus::Damaged,
                 differences: Vec::new(),
@@ -646,6 +646,25 @@ mod tests {
     use photo_catalog::{PhotoMetadata, Selection};
     use photo_core::edit::EditSpec;
     use std::fs;
+
+    /// 적용용 복제는 원문 할당을 공유하되 사용자 선택은 원본과 독립적으로 유지한다.
+    #[test]
+    fn cloned_review_shares_bytes_but_not_selection() {
+        let (_dir, catalog, photos) = fixture(1);
+        let ids = vec![photos[0].id.clone()];
+        let mut sources = catalog.xmp_review_sources(Some(&ids)).unwrap();
+        let bytes = photo_catalog::xmp::merge(None, &photos[0].spec, &photos[0].selection).unwrap();
+        fs::write(photos[0].path.with_extension("xmp"), &bytes).unwrap();
+        sources[0].photo.online = true;
+        let review = inventory(sources, &|| false).unwrap();
+        let mut copy = review.clone();
+        assert!(std::sync::Arc::ptr_eq(
+            review.rows[0].bytes.as_ref().unwrap(),
+            copy.rows[0].bytes.as_ref().unwrap()
+        ));
+        copy.rows[0].choice = Choice::External;
+        assert_eq!(review.rows[0].choice, Choice::Skip);
+    }
 
     /// 실제 파일 누적 바이트의 정확한 경계와 초과 거절, 원본 보존을 확인한다.
     #[test]

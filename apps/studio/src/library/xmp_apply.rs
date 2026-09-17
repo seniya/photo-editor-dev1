@@ -299,7 +299,10 @@ impl Worker {
 }
 
 enum Input {
-    Rebuild(photo_catalog::XmpRebuildSource, Option<Vec<u8>>),
+    Rebuild(
+        photo_catalog::XmpRebuildSource,
+        Option<photo_catalog::XmpBytes>,
+    ),
     Sync(photo_catalog::XmpSyncInput),
 }
 
@@ -561,7 +564,7 @@ mod tests {
         spec.set_exposure_ev(-1.25);
         let bytes = photo_core::xmp::to_xmp(&spec).into_bytes();
         fs::write(first.source.photo.path.with_extension("xmp"), &bytes).unwrap();
-        first.bytes = Some(bytes.clone());
+        first.bytes = Some(bytes.clone().into());
         first.external = Some(photo_catalog::xmp::parse(&bytes).unwrap());
         first.choice = batch_xmp::Choice::External;
         let external_id = first.source.photo.id.clone();

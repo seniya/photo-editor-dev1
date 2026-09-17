@@ -47,7 +47,7 @@ pub struct SyncReport {
 #[derive(Clone, Debug)]
 pub struct XmpRebuildSource {
     pub photo: Photo,
-    pub baseline: Option<Vec<u8>>,
+    pub baseline: Option<crate::XmpBytes>,
     pub synced_revision: Option<i64>,
     pub raw_byte_size: i64,
     pub raw_modified_stamp: String,
@@ -56,13 +56,13 @@ pub struct XmpRebuildSource {
 /// 재구축 병합 결과와 검토 원문을 소유하며 DB/파일 공개는 하지 않는다.
 pub struct PreparedXmpRebuild {
     source: XmpRebuildSource,
-    reviewed: Option<Vec<u8>>,
+    reviewed: Option<crate::XmpBytes>,
     generated: std::result::Result<Vec<u8>, Failure>,
 }
 
 impl XmpRebuildSource {
     /// 검토 입력을 DB 없는 작업자에서 검사·병합하고 공개 직전 재검사할 근거를 보존한다.
-    pub fn prepare_rebuild(self, reviewed: Option<Vec<u8>>) -> PreparedXmpRebuild {
+    pub fn prepare_rebuild(self, reviewed: Option<crate::XmpBytes>) -> PreparedXmpRebuild {
         let generated = (|| {
             source_unchanged(
                 &self.photo.path,
@@ -70,7 +70,7 @@ impl XmpRebuildSource {
                 &self.raw_modified_stamp,
             )?;
             check_name_collision(&self.photo.path)?;
-            if read(&self.photo.path.with_extension("xmp"))? != reviewed {
+            if read(&self.photo.path.with_extension("xmp"))?.as_deref() != reviewed.as_deref() {
                 return Err(conflict("검토 뒤 외부 XMP가 바뀌었습니다."));
             }
             xmp::merge(
@@ -392,7 +392,12 @@ impl Catalog {
                 .map_err(CatalogError::InvalidData)?;
             let (baseline, synced_revision, raw_byte_size, raw_modified_stamp) = details
                 .query_row([photo.id.as_str()], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    Ok((
+                        row.get::<_, Option<Vec<u8>>>(0)?.map(crate::XmpBytes::from),
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                    ))
                 })?;
             sources.push(XmpRebuildSource {
                 photo,
@@ -417,7 +422,11 @@ impl Catalog {
         source: &XmpRebuildSource,
         reviewed: Option<&[u8]>,
     ) -> Result<SyncReport> {
-        self.finish_xmp_rebuild(source.clone().prepare_rebuild(reviewed.map(<[u8]>::to_vec)))
+        self.finish_xmp_rebuild(
+            source
+                .clone()
+                .prepare_rebuild(reviewed.map(crate::XmpBytes::from)),
+        )
     }
 
     /// 준비 이후 최신 DB·RAW·검토 원문을 다시 대조하고 writer에서만 파일을 공개한다.
@@ -451,7 +460,7 @@ impl Catalog {
             || photo.spec != source.photo.spec
             || photo.selection != source.photo.selection
             || photo.sync_state != source.photo.sync_state
-            || baseline != source.baseline
+            || baseline.as_deref() != source.baseline.as_deref()
             || synced_revision != source.synced_revision
             || byte_size != source.raw_byte_size
             || modified_stamp != source.raw_modified_stamp
