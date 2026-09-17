@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-13 · 브랜치 `dev`
+> 기준일: 2026-09-17 · 브랜치 `dev`
 > 상위: [project.md](product/project.md) · 결정 기록: [docs/adr/](adr) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 오너 사용 카메라는 **Sony α7 IV(소니 알파7 M4, ILCE-7M4)**다. 2026-09-12 오너가 직접 확인했다.
@@ -16,6 +16,10 @@
 ---
 
 ## 0. 한 문단 요약
+
+2026-09-17: 로드맵 [61](roadmaps/roadmap_61.md)~[65](roadmaps/roadmap_65.md)를 계획하고 개발에 착수했다.
+비모달 정합·재구축, 후속 편집 보호, 제한 페이지 검토와 수명·통합 검증을 진행한다.
+완료 판정은 아직 하지 않았다. [ADR0078](adr/ADR-0078-비모달-XMP-검토와-편집-보호.md).
 
 2026-09-13: [56](roadmaps/roadmap_56.md)~[60](roadmaps/roadmap_60.md)의 A~J 개발·Linux 검증을 완료했다.
 재구축 준비1·사진별 writer 공개, 정합의 사진별 DB 선택·준비/공개와 실패 격리,
