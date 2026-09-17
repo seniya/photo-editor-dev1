@@ -194,6 +194,9 @@ impl Catalog {
 
     /// 전체 충돌 또는 지정 ID의 XMP 검토 정본을 안정 ID 순서로 읽고 파일은 열지 않는다.
     pub fn xmp_review_sources(&self, ids: Option<&[PhotoId]>) -> Result<Vec<XmpReviewSource>> {
+        if let Some(ids) = ids {
+            crate::review_budget::check_rows(ids.len()).map_err(CatalogError::InvalidData)?;
+        }
         let requested = ids.map(|ids| ids.iter().cloned().collect::<HashSet<_>>());
         if ids.is_some_and(|ids| ids.len() != requested.as_ref().map_or(0, HashSet::len)) {
             return Err(CatalogError::InvalidData("중복 사진 ID가 있습니다.".into()));

@@ -109,6 +109,64 @@ impl View {
 mod tests {
     use super::*;
 
+    /// 같은 1만 경로·검색어로 기존 매프레임 변환과 캐시 경로를 비교한다. 창 지연 측정은 아니다.
+    #[test]
+    #[ignore = "release 1만 경로 반복 검색 측정"]
+    fn repeated_search_resources_probe() {
+        let paths = (0..10_000)
+            .map(|i| {
+                std::path::PathBuf::from(format!(
+                    "D:/사진/아주 긴 여행 사진 보관 경로/2026/IMG_{i:05}.ARW"
+                ))
+            })
+            .collect::<Vec<_>>();
+        let mut view = View {
+            query: "IMG_000".into(),
+            ..Default::default()
+        };
+        let rows = || {
+            paths
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (i, p.as_path(), false, false))
+        };
+        let started = std::time::Instant::now();
+        let first = view.matching(rows());
+        let cold = started.elapsed();
+        let mut legacy = Vec::new();
+        let mut cached = Vec::new();
+        for _ in 0..100 {
+            let started = std::time::Instant::now();
+            let query = view.query.trim().to_lowercase();
+            let result = paths
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    p.to_string_lossy()
+                        .to_lowercase()
+                        .contains(&query)
+                        .then_some(i)
+                })
+                .collect::<Vec<_>>();
+            legacy.push(started.elapsed().as_secs_f64() * 1000.);
+            assert_eq!(result, first.as_ref());
+            let started = std::time::Instant::now();
+            let result = view.matching(rows());
+            cached.push(started.elapsed().as_secs_f64() * 1000.);
+            assert!(std::sync::Arc::ptr_eq(&first, &result));
+        }
+        legacy.sort_by(f64::total_cmp);
+        cached.sort_by(f64::total_cmp);
+        let path_bytes: usize = view.paths.iter().map(|p| p.capacity()).sum();
+        println!(
+            "xmp_search_10k cold_ms={:.3} legacy_p95_ms={:.3} cached_p95_ms={:.3} path_capacity_bytes={path_bytes} matches={}",
+            cold.as_secs_f64() * 1000.,
+            legacy[94],
+            cached[94],
+            first.len()
+        );
+    }
+
     /// 1만 행의 반복 검색은 같은 결과 할당을 재사용하고 선택 변경은 즉시 반영한다.
     #[test]
     fn cached_search_reuses_result_and_tracks_selection_changes() {

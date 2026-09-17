@@ -1,6 +1,6 @@
 # 프로젝트 마스터 개요 — 사진 이미지 편집기 (라이트룸형)
 
-> 작성일: 2026-09-02 · 갱신: 2026-09-13 · 버전: v31 · 상태: **로드맵 56~60 개발·Linux 검증 완료 / 비모달 XMP 검토 계획**
+> 작성일: 2026-09-02 · 갱신: 2026-09-17 · 버전: v32 · 상태: **로드맵66~70 개발·Linux 검증 완료 / Windows 오너 실기 대기**
 > 본 문서는 기존 5개 문서(00~04)와 이후 진행한 라이선스·RAW 디코더 조사 내용을 종합한 **최상위 개요**입니다. 세부 사항은 각 하위 문서에서 별도로 다룹니다.
 >
 > 📌 **오너가 직접 처리해야 할 작업은 [docs/OWNER-ACTIONS.md](../OWNER-ACTIONS.md)에 모아 두었습니다.**
@@ -224,7 +224,8 @@ RAW 파일 → LibRaw(추출기 역할만) → RawFrame(중립 데이터 모델)
 | [roadmap_55](../roadmaps/roadmap_55.md) | 분석 진단·실파일 혼합 | 개발·Linux 검증 완료 |
 | [roadmap_56~60](../roadmaps/roadmap_60.md) | XMP 사진별 적용·진행·복구 | 개발·Linux 검증 완료 |
 | [roadmap_61~65](../roadmaps/roadmap_65.md) | 비모달 XMP 검토·편집 보호·페이지·수명 | 개발·Linux 검증 완료 |
-| [roadmap_66](../roadmaps/roadmap_66.md) | XMP 원문·검토 자원 제한 | 계획 · 미착수 |
+| [roadmap_66~70](../roadmaps/roadmap_70.md) | XMP 입력 예산·원문 공유·검색/요약·자원 회수 | 개발·Linux 검증 완료 |
+| [roadmap_71](../roadmaps/roadmap_71.md) | 검토 묶음·소량 DB 스냅숏 | 계획 · 미착수 |
 
 초기 6+10+8+10+10주(약 44주)는 기획 추정이며 확정 납기가 아니다. 다음 단계만 상세화하고
 팀 규모·실측 작업량·Windows 오너 테스트 결과로 일정을 갱신한다. 5만 장 검증은 베타의
@@ -285,3 +286,7 @@ Phase 3에서는 WB 조절·확대/팬·히스토그램·자르기/수평·undo/
 | [연구 과제](../research/research-agenda.md) | 실패·보류·미검증 과제 |
 | [오너 조치](../OWNER-ACTIONS.md) | Windows 테스트·하드웨어·외부 결정 |
 | [실행 안내](../guides/run-studio.md) | Windows 오너 테스트와 Linux 개발 명령 |
+
+66~70은 검토당1만 행·baseline/파일 각각32MiB 예산과 불변 원문 공유, 검색/요약 재사용,
+완료 행 해제·유휴 검토 비우기를 제공한다. 전체 RSS 예약과 검토 선택 재시작 복원은 제공하지 않는다.
+[66~70 Linux 검증](../validation/xmp-review-resources.md), [Windows 안내](../guides/xmp-review-resources.md).

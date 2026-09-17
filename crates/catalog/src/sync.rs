@@ -357,6 +357,9 @@ fn write_generated(
 impl Catalog {
     /// 전체 또는 지정 ID의 재구축 정본·baseline·RAW stamp를 안정 ID 순서로 읽는다.
     pub fn xmp_rebuild_sources(&self, ids: Option<&[PhotoId]>) -> Result<Vec<XmpRebuildSource>> {
+        if let Some(ids) = ids {
+            crate::review_budget::check_rows(ids.len()).map_err(CatalogError::InvalidData)?;
+        }
         let requested = ids.map(|ids| ids.iter().cloned().collect::<HashSet<_>>());
         if ids.is_some_and(|ids| ids.len() != requested.as_ref().map_or(0, HashSet::len)) {
             return Err(CatalogError::InvalidData("중복 사진 ID가 있습니다.".into()));

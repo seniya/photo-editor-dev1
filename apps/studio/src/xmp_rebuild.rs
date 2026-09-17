@@ -674,6 +674,66 @@ mod tests {
     use photo_core::edit::EditSpec;
     use std::fs;
 
+    /// 최소 창 세 배율에서 실제 포인터로 검토를 비워 저장값을 유지한다.
+    #[test]
+    fn clear_review_button_releases_at_minimum_scales() {
+        let (_dir, catalog, photos) = fixture(1);
+        for scale in [1.0, 1.5, 2.0] {
+            let ids = vec![photos[0].id.clone()];
+            let review =
+                inventory(catalog.xmp_rebuild_sources(Some(&ids)).unwrap(), &|| false).unwrap();
+            let mut state = State::default();
+            state.inventoried(Ok(review));
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
+            let mut output = None;
+            for _ in 0..3 {
+                output = Some(ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        state.ui(ctx);
+                    },
+                ));
+            }
+            let point = output
+                .unwrap()
+                .shapes
+                .iter()
+                .find_map(|shape| shape_text_center(&shape.shape, "새 범위 · 검토 비우기"))
+                .expect("검토 비우기 버튼");
+            assert!(rect.contains(point));
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        state.ui(ctx);
+                    },
+                );
+            }
+            assert!(matches!(state.screen, Some(Screen::Scope)));
+            assert_eq!(
+                catalog.load(&photos[0].id).unwrap().revision,
+                photos[0].revision
+            );
+        }
+    }
+
     /// 숨김과 실패는 원문을 보존하고 pending 비우기는 거절하며 유휴 비우기는 실제 참조를 해제한다.
     #[test]
     fn retained_resource_lifetime_and_explicit_clear() {

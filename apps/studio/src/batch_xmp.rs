@@ -689,6 +689,66 @@ mod tests {
     use photo_core::edit::EditSpec;
     use std::fs;
 
+    /// 최소 창 세 배율에서 실제 포인터로 검토를 비워 저장값을 유지한다.
+    #[test]
+    fn clear_review_button_releases_at_minimum_scales() {
+        let (_dir, catalog, photos) = fixture(1);
+        for scale in [1.0, 1.5, 2.0] {
+            let ids = vec![photos[0].id.clone()];
+            let review =
+                inventory(catalog.xmp_review_sources(Some(&ids)).unwrap(), &|| false).unwrap();
+            let mut state = State::default();
+            state.inventoried(Ok(review));
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
+            let mut output = None;
+            for _ in 0..3 {
+                output = Some(ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        state.ui(ctx);
+                    },
+                ));
+            }
+            let point = output
+                .unwrap()
+                .shapes
+                .iter()
+                .find_map(|shape| shape_text_center(&shape.shape, "새 범위 · 검토 비우기"))
+                .expect("검토 비우기 버튼");
+            assert!(rect.contains(point));
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        state.ui(ctx);
+                    },
+                );
+            }
+            assert!(matches!(state.screen, Some(Screen::Scope)));
+            assert_eq!(
+                catalog.load(&photos[0].id).unwrap().revision,
+                photos[0].revision
+            );
+        }
+    }
+
     /// 숨김과 실패는 원문을 보존하고 pending 비우기는 거절하며 유휴 비우기는 실제 참조를 해제한다.
     #[test]
     fn retained_resource_lifetime_and_explicit_clear() {
@@ -1342,6 +1402,111 @@ mod tests {
                 Action::BatchXmpInventory(Scope::Selected(ids)) if ids.len() == 100
             ));
         }
+    }
+
+    /// Linux에서 32MiB 실제 파일 경계·공유·거절 후 복귀의 논리 바이트와 RSS를 구분해 잰다.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "실제 65개 대형 XMP 자원 측정: 명시적으로 실행"]
+    fn retained_xmp_resources_probe() {
+        /// 테스트 프로세스의 현재 RSS와 관측 최고치를 KiB로 읽는다.
+        fn rss() -> String {
+            fs::read_to_string("/proc/self/status")
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("VmRSS:") || line.starts_with("VmHWM:"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+        let initial = rss();
+        let (_dir, catalog, photos) = fixture(65);
+        for photo in &photos {
+            let text = String::from_utf8(
+                photo_catalog::xmp::merge(None, &photo.spec, &photo.selection).unwrap(),
+            )
+            .unwrap();
+            let padding = "x".repeat(512 * 1024 - text.len() - 7);
+            let text = text.replace("</rdf:RDF>", &format!("<!--{padding}--></rdf:RDF>"));
+            assert_eq!(text.len(), 512 * 1024);
+            photo_catalog::xmp::parse(text.as_bytes()).unwrap();
+            fs::write(photo.path.with_extension("xmp"), text).unwrap();
+        }
+        let ids = photos.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        let sources = catalog.xmp_review_sources(Some(&ids[..64])).unwrap();
+        let started = std::time::Instant::now();
+        let review = inventory(sources, &|| false).unwrap();
+        let elapsed = started.elapsed();
+        let bytes: usize = review
+            .rows
+            .iter()
+            .map(|r| r.bytes.as_ref().unwrap().len())
+            .sum();
+        assert_eq!(bytes, photo_catalog::review_budget::MAX_REVIEW_BYTES);
+        let weak = std::sync::Arc::downgrade(review.rows[0].bytes.as_ref().unwrap());
+        let loaded = rss();
+        let copies = (0..8).map(|_| review.clone()).collect::<Vec<_>>();
+        for copy in &copies {
+            assert!(std::sync::Arc::ptr_eq(
+                copy.rows[0].bytes.as_ref().unwrap(),
+                review.rows[0].bytes.as_ref().unwrap()
+            ));
+        }
+        let cloned = rss();
+        drop(copies);
+        let mut state = State::default();
+        state.inventoried(Ok(review));
+        state.inventoried(inventory(
+            catalog.xmp_review_sources(Some(&ids)).unwrap(),
+            &|| false,
+        ));
+        assert!(state.error.as_ref().unwrap().contains("32 MiB"));
+        assert_eq!(state.retained.1, bytes);
+        assert!(weak.upgrade().is_some());
+        state.inventoried(inventory(
+            catalog.xmp_review_sources(Some(&ids[..1])).unwrap(),
+            &|| false,
+        ));
+        assert!(state.error.is_none());
+        assert!(weak.upgrade().is_none());
+        assert_eq!(state.retained.1, 512 * 1024);
+        state.clear_review();
+        assert_eq!(state.retained.1, 0);
+        println!(
+            "xmp_resources bytes={bytes} inventory_ms={:.3} initial=[{initial}] loaded=[{loaded}] clones8=[{cloned}] cleared=[{}]",
+            elapsed.as_secs_f64() * 1000.,
+            rss()
+        );
+        let mut sources = catalog.xmp_rebuild_sources(Some(&ids)).unwrap();
+        for source in &mut sources {
+            source.baseline = Some(
+                fs::read(source.photo.path.with_extension("xmp"))
+                    .unwrap()
+                    .into(),
+            );
+        }
+        let extra = sources.pop().unwrap();
+        let review = crate::xmp_rebuild::inventory(sources.clone(), &|| false).unwrap();
+        assert_eq!(review.rows.len(), 64);
+        assert!(review.rows.iter().all(|r| std::sync::Arc::ptr_eq(
+            r.reviewed.as_ref().unwrap(),
+            r.source.baseline.as_ref().unwrap()
+        )));
+        sources.push(extra);
+        assert!(
+            crate::xmp_rebuild::inventory(sources, &|| false)
+                .unwrap_err()
+                .contains("32 MiB")
+        );
+        for photo in &photos {
+            assert_eq!(
+                fs::metadata(photo.path.with_extension("xmp"))
+                    .unwrap()
+                    .len(),
+                512 * 1024
+            );
+            assert_eq!(catalog.load(&photo.id).unwrap().revision, photo.revision);
+        }
+        assert_eq!(fs::read(&photos[0].path).unwrap(), b"raw 0");
     }
 
     /// 1만 사진의 제한 병렬 인벤토리와 원자 외부 선택 비용을 release에서 잰다.

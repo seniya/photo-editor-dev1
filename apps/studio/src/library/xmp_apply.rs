@@ -1082,5 +1082,34 @@ mod integration_tests {
             started.elapsed().as_secs_f64(),
             worker.report()
         );
+        // 전체 1만 장은 성공하지만 한 장 추가 후에는 부분 검토를 반환하지 않는다.
+        let extra = dir.path().join("extra.DNG");
+        fs::write(&extra, b"extra raw").unwrap();
+        let extra = catalog.register(&extra, &PhotoMetadata::default()).unwrap();
+        assert!(
+            catalog
+                .xmp_rebuild_sources(None)
+                .unwrap_err()
+                .to_string()
+                .contains("10,000")
+        );
+        let mut too_many = ids.clone();
+        too_many.push(extra.id);
+        assert!(
+            catalog
+                .xmp_review_sources(Some(&too_many))
+                .unwrap_err()
+                .to_string()
+                .contains("10,000")
+        );
+        // 범위 축소 뒤 정상 재검토와 기존 편집을 다시 확인한다.
+        assert_eq!(
+            catalog
+                .xmp_rebuild_sources(Some(&ids[..100]))
+                .unwrap()
+                .len(),
+            100
+        );
+        assert!(ids.iter().all(|id| catalog.load(id).unwrap().revision == 1));
     }
 }

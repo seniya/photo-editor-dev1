@@ -503,7 +503,7 @@ fn capture_workspaces() {
                         let result = workspace == "xmp-result";
                         crate::batch_xmp::Row {
                             source: photo_catalog::XmpReviewSource { photo },
-                            bytes: (index != 1).then(|| b"reviewed XMP".to_vec()),
+                            bytes: (index != 1).then(|| b"reviewed XMP".as_slice().into()),
                             external: (index == 0).then(|| external.clone()),
                             status: if result {
                                 match index {
