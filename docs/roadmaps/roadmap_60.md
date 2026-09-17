@@ -24,4 +24,5 @@ Windows 오너 실기를 Linux 검증과 구분하며 CI/대체 러너는 실행
 
 완료 근거: [통합 검증](../validation/xmp-application.md), [Windows 안내](../guides/xmp-application.md),
 [ADR0077](../adr/ADR-0077-일괄-XMP의-사진별-적용과-준비-분리.md).
-다음 개발은 [61 비모달 XMP 검토](roadmap_61.md)이며 계획·미착수다.
+후속 [61](roadmap_61.md)~[65](roadmap_65.md)의 비모달 검토도 개발·Linux 검증을 완료했다.
+다음은 [66 원문·검토 자원](roadmap_66.md) 계획·미착수다.
