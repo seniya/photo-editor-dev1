@@ -33,6 +33,7 @@ Windows/NTFS/Dx12는 [오너56](../OWNER-ACTIONS.md#56-로드맵6670-windows-xmp
 | workspace clippy 기본/LibRaw |경고 없음 |3.00/2.97s |
 | core wasm32 |통과 |0.12s |
 | 실제 포인터 검토 비우기 |두 창800×600·100/150/200% 통과 |5.81s |
+| 최종 제품 release |28db5985ce2b·Linux x86_64·LibRaw 버전 확인 |41.42s |
 
 기본 전체 검사 후 추가한 검색 계측 하네스는 명시 실행 대상으로 별도 검증한다.
 LibRaw 전용 화면 fixture의 Arc 변환 누락으로 첫 빌드가 실패(2.54s)했고 수정 후 전체 검사를
