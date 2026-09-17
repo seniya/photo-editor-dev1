@@ -9,6 +9,11 @@ pub struct View {
     problems_only: bool,
     selected_only: bool,
     page: usize,
+    paths: Vec<String>,
+    searched_query: Option<String>,
+    query_matches: Vec<bool>,
+    scratch: Vec<usize>,
+    indices: std::sync::Arc<[usize]>,
 }
 
 impl View {
@@ -27,19 +32,39 @@ impl View {
         });
     }
 
-    /// 경로·문제·선택의 교집합으로 원래 행 인덱스를 수집한다.
+    /// 검토 교체 때 View도 교체한다. 경로 정규화와 검색은 조건 변경 때만 수행한다.
+    /// 선택/문제 상태는 매 프레임 읽어 페이지 밖 선택 변경도 즉시 반영한다.
     pub fn matching<'a>(
-        &self,
+        &mut self,
         rows: impl Iterator<Item = (usize, &'a std::path::Path, bool, bool)>,
-    ) -> Vec<usize> {
+    ) -> std::sync::Arc<[usize]> {
         let query = self.query.trim().to_lowercase();
-        rows.filter_map(|(index, path, problem, selected)| {
-            ((!self.problems_only || problem)
-                && (!self.selected_only || selected)
-                && (query.is_empty() || path.to_string_lossy().to_lowercase().contains(&query)))
-            .then_some(index)
-        })
-        .collect()
+        let changed = self.searched_query.as_ref() != Some(&query);
+        if changed {
+            self.page = 0;
+        }
+        self.scratch.clear();
+        for (slot, (index, path, problem, selected)) in rows.enumerate() {
+            let matches = if query.is_empty() {
+                true
+            } else {
+                if self.paths.len() <= slot {
+                    self.paths.push(path.to_string_lossy().to_lowercase());
+                    self.query_matches.push(self.paths[slot].contains(&query));
+                } else if changed {
+                    self.query_matches[slot] = self.paths[slot].contains(&query);
+                }
+                self.query_matches[slot]
+            };
+            if matches && (!self.problems_only || problem) && (!self.selected_only || selected) {
+                self.scratch.push(index);
+            }
+        }
+        self.searched_query = Some(query);
+        if self.indices.as_ref() != self.scratch.as_slice() {
+            self.indices = self.scratch.as_slice().into();
+        }
+        self.indices.clone()
     }
 
     /// 필터 결과가 줄어도 페이지를 유효 범위로 제한하고 최대 100행만 반환한다.
@@ -84,6 +109,50 @@ impl View {
 mod tests {
     use super::*;
 
+    /// 1만 행의 반복 검색은 같은 결과 할당을 재사용하고 선택 변경은 즉시 반영한다.
+    #[test]
+    fn cached_search_reuses_result_and_tracks_selection_changes() {
+        let paths = (0..10_000)
+            .map(|i| std::path::PathBuf::from(format!("D:/사진/IMG_{i:05}.ARW")))
+            .collect::<Vec<_>>();
+        let mut view = View {
+            query: "img_000".into(),
+            ..Default::default()
+        };
+        let rows = |selected: usize| {
+            paths
+                .iter()
+                .enumerate()
+                .map(move |(i, path)| (i, path.as_path(), i % 2 == 0, i == selected))
+        };
+        let first = view.matching(rows(0));
+        assert_eq!(first.len(), 100);
+        assert!(std::sync::Arc::ptr_eq(&first, &view.matching(rows(0))));
+        assert_eq!(view.paths.len(), 10_000);
+        view.selected_only = true;
+        assert_eq!(view.matching(rows(2)).as_ref(), &[2]);
+        assert_eq!(view.matching(rows(4)).as_ref(), &[4]);
+        view.problems_only = true;
+        assert!(view.matching(rows(3)).is_empty());
+        view.selected_only = false;
+        view.query = "9999".into();
+        assert!(view.matching(rows(0)).is_empty());
+        view.problems_only = false;
+        assert_eq!(view.matching(rows(0)).as_ref(), &[9999]);
+        view.query.clear();
+        assert_eq!(view.matching(rows(0)).len(), 10_000);
+        // 새 검토는 같은 행 수라도 경로 색인을 새로 만든다.
+        view = View {
+            query: "replacement".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            view.matching([(0, std::path::Path::new("replacement.ARW"), false, false)].into_iter())
+                .as_ref(),
+            &[0]
+        );
+    }
+
     /// 1만 행과 빈 결과·끝 페이지 축소에서도 표시 상한과 정확한 범위를 보존한다.
     #[test]
     fn ten_thousand_rows_are_bounded_and_shrink_safely() {
@@ -112,10 +181,10 @@ mod tests {
             ]
             .into_iter()
         };
-        assert_eq!(view.matching(rows()), vec![0, 1, 2]);
+        assert_eq!(view.matching(rows()).as_ref(), &[0, 1, 2]);
         view.problems_only = true;
-        assert_eq!(view.matching(rows()), vec![0, 2]);
+        assert_eq!(view.matching(rows()).as_ref(), &[0, 2]);
         view.selected_only = true;
-        assert_eq!(view.matching(rows()), vec![0]);
+        assert_eq!(view.matching(rows()).as_ref(), &[0]);
     }
 }

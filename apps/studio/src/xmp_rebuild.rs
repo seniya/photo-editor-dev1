@@ -384,6 +384,7 @@ enum Screen {
 #[derive(Default)]
 pub struct State {
     screen: Option<Screen>,
+    cached_summary: String,
     hidden: bool,
     view: crate::xmp_review_view::View,
     selected: Vec<PhotoId>,
@@ -414,6 +415,7 @@ impl State {
         self.progress = None;
         match result {
             Ok(review) => {
+                self.cached_summary = review.summary();
                 self.screen = Some(Screen::Review(review));
                 self.view = Default::default();
                 self.error = None;
@@ -428,6 +430,7 @@ impl State {
         self.progress = None;
         match result {
             Ok(outcome) => {
+                self.cached_summary = outcome.review.summary();
                 self.screen = Some(Screen::Review(outcome.review));
                 self.view = Default::default();
                 self.error = None;
@@ -468,8 +471,8 @@ impl State {
                     .as_ref()
                     .map_or_else(|| "준비 중".into(), |p| p.label()),
             )
-        } else if let Some(Screen::Review(review)) = &self.screen {
-            Some(review.summary())
+        } else if matches!(&self.screen, Some(Screen::Review(_))) {
+            Some(self.cached_summary.clone())
         } else {
             self.error.as_ref().map(|_| "검토 오류".into())
         }
@@ -524,7 +527,7 @@ impl State {
                             }
                             Some(Screen::Review(review)) => {
                                 ui.heading("사진별 XMP 쓰기 계획");
-                                ui.label(review.summary());
+                                ui.label(&self.cached_summary);
                                 ui.horizontal(|ui| {
                                     if ui.button("재구축 가능 전체 선택").clicked() {
                                         review.select_eligible(true);
@@ -628,6 +631,26 @@ mod tests {
     use photo_catalog::{PhotoMetadata, Selection};
     use photo_core::edit::EditSpec;
     use std::fs;
+
+    /// 새 결과의 요약은 교체되고 실패한 재검토는 기존 요약과 검토를 보존한다.
+    #[test]
+    fn cached_summary_updates_on_results_and_survives_errors() {
+        let (_dir, catalog, photos) = fixture(1);
+        let ids = vec![photos[0].id.clone()];
+        let mut review =
+            inventory(catalog.xmp_rebuild_sources(Some(&ids)).unwrap(), &|| false).unwrap();
+        let mut state = State::default();
+        state.inventoried(Ok(review.clone()));
+        assert_eq!(state.summary(), Some(review.summary()));
+        review.rows[0].status = RowStatus::Rebuilt;
+        state.finished(Ok(Outcome {
+            review: review.clone(),
+            photos: Vec::new(),
+        }));
+        assert_eq!(state.summary(), Some(review.summary()));
+        state.inventoried(Err("budget".into()));
+        assert_eq!(state.summary(), Some(review.summary()));
+    }
 
     /// 적용용 복제는 원문 할당을 공유하되 사용자 선택은 원본과 독립적으로 유지한다.
     #[test]
