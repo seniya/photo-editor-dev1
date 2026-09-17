@@ -339,6 +339,7 @@ impl Job {
                 };
                 row.detail = detail;
                 row.backup = backup;
+                row.release_unused();
                 row.source.photo.id.clone()
             }
             Review::Reconcile(review) => {
@@ -352,6 +353,7 @@ impl Job {
                 };
                 row.detail = detail;
                 row.backup = backup;
+                row.release_unused();
                 row.source.photo.id.clone()
             }
         };

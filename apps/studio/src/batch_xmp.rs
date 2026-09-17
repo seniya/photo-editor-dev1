@@ -69,6 +69,14 @@ pub struct Row {
 }
 
 impl Row {
+    /// 다시 적용할 수 없는 행은 ID·결과를 남기고 원문 참조를 해제한다.
+    pub(crate) fn release_unused(&mut self) {
+        if !self.can_catalog() && !self.can_external() {
+            self.bytes = None;
+            self.external = None;
+        }
+    }
+
     /// 현재 파일 상태에서 카탈로그 유지 선택을 제공해도 되는지 반환한다.
     pub(crate) fn can_catalog(&self) -> bool {
         !matches!(
@@ -401,6 +409,7 @@ enum Screen {
 pub struct State {
     screen: Option<Screen>,
     cached_summary: String,
+    retained: (usize, usize),
     hidden: bool,
     view: crate::xmp_review_view::View,
     selected: Vec<PhotoId>,
@@ -411,6 +420,39 @@ pub struct State {
 }
 
 impl State {
+    /// 검토 교체 경계에서 불필요한 원문을 회수하고 표시용 집계를 한 번 만든다.
+    fn install_review(&mut self, mut review: Review) {
+        for row in &mut review.rows {
+            row.release_unused();
+        }
+        self.retained = (
+            0,
+            review
+                .rows
+                .iter()
+                .map(|row| row.bytes.as_ref().map_or(0, |bytes| bytes.len()))
+                .sum(),
+        );
+        self.cached_summary = review.summary();
+        self.screen = Some(Screen::Review(review));
+        self.view = Default::default();
+        self.error = None;
+    }
+
+    /// 실행 중인 작업은 보존하며 유휴 검토와 검색 색인만 명시적으로 비운다.
+    fn clear_review(&mut self) -> bool {
+        if self.pending {
+            return false;
+        }
+        self.screen = Some(Screen::Scope);
+        self.cached_summary.clear();
+        self.retained = (0, 0);
+        self.view = Default::default();
+        self.error = None;
+        self.progress = None;
+        true
+    }
+
     /// 현재 페이지 체크 ID를 복사하고 범위 선택 화면을 연다.
     pub fn open(&mut self, selected: Vec<PhotoId>) {
         self.hidden = false;
@@ -431,10 +473,7 @@ impl State {
         self.progress = None;
         match result {
             Ok(review) => {
-                self.cached_summary = review.summary();
-                self.screen = Some(Screen::Review(review));
-                self.view = Default::default();
-                self.error = None;
+                self.install_review(review);
             }
             Err(error) => self.error = Some(error),
         }
@@ -446,10 +485,7 @@ impl State {
         self.progress = None;
         match result {
             Ok(outcome) => {
-                self.cached_summary = outcome.review.summary();
-                self.screen = Some(Screen::Review(outcome.review));
-                self.view = Default::default();
-                self.error = None;
+                self.install_review(outcome.review);
                 Some(outcome.photos)
             }
             Err(error) => {
@@ -471,11 +507,15 @@ impl State {
             _ => 0,
         };
         format!(
-            "pending={} hidden={} rows={} error={}",
+            "pending={} hidden={} rows={} error={} baseline_bytes={} file_bytes={} row_limit={} byte_limit={}",
             self.pending,
             self.hidden,
             rows,
-            self.error.is_some()
+            self.error.is_some(),
+            self.retained.0,
+            self.retained.1,
+            photo_catalog::review_budget::MAX_REVIEW_ROWS,
+            photo_catalog::review_budget::MAX_REVIEW_BYTES,
         )
     }
 
@@ -531,6 +571,7 @@ impl State {
                         match &mut self.screen {
                             Some(Screen::Scope) => {
                                 ui.heading("검토 범위");
+                                ui.weak("최대 10,000장 · 원문 한도 초과 시 체크 사진 범위를 줄여 다시 검토하세요.");
                                 ui.radio_value(&mut self.selected_only, false, "전체 XMP 충돌 사진");
                                 ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
                                     ui.radio_value(
@@ -606,10 +647,8 @@ impl State {
                                 if ui.button("전체 최신 재검토").clicked() {
                                     action = Action::BatchXmpInventory(Scope::Selected(review.rows.iter().map(|row| row.source.photo.id.clone()).collect()));
                                 }
-                                if ui.button("새 범위").clicked() {
-                                    self.screen = Some(Screen::Scope);
-                                    self.error = None;
-                                    self.view = Default::default();
+                                if ui.button("새 범위 · 검토 비우기").on_hover_text("현재 검토와 선택을 비웁니다. 저장된 편집과 XMP 파일은 바꾸지 않습니다.").clicked() {
+                                    self.clear_review();
                                     return;
                                 }
                                 if ui
@@ -649,6 +688,67 @@ mod tests {
     use photo_catalog::{PhotoMetadata, Selection};
     use photo_core::edit::EditSpec;
     use std::fs;
+
+    /// 숨김과 실패는 원문을 보존하고 pending 비우기는 거절하며 유휴 비우기는 실제 참조를 해제한다.
+    #[test]
+    fn retained_resource_lifetime_and_explicit_clear() {
+        let (_dir, catalog, photos) = fixture(1);
+        let ids = vec![photos[0].id.clone()];
+        let mut review =
+            inventory(catalog.xmp_review_sources(Some(&ids)).unwrap(), &|| false).unwrap();
+        let bytes: photo_catalog::XmpBytes =
+            photo_catalog::xmp::merge(None, &photos[0].spec, &photos[0].selection)
+                .unwrap()
+                .into();
+        let weak = std::sync::Arc::downgrade(&bytes);
+        let size = bytes.len();
+        review.rows[0].bytes = Some(bytes);
+        let mut state = State::default();
+        state.inventoried(Ok(review));
+        assert!(state.diagnostic().contains(&format!("file_bytes={size}")));
+        assert!(
+            !state
+                .diagnostic()
+                .contains(&photos[0].path.display().to_string())
+        );
+        state.hide();
+        state.open(Vec::new());
+        state.inventoried(Err("budget".into()));
+        assert!(weak.upgrade().is_some());
+        state.pending = true;
+        assert!(!state.clear_review());
+        assert!(weak.upgrade().is_some());
+        state.pending = false;
+        assert!(state.clear_review());
+        assert!(weak.upgrade().is_none());
+        assert!(state.diagnostic().contains("file_bytes=0"));
+        assert!(state.cached_summary.is_empty());
+        assert!(matches!(state.screen, Some(Screen::Scope)));
+    }
+
+    /// 결과와 재시도 ID는 보존하면서 실패·완료·취소 행의 원문 참조를 해제한다.
+    #[test]
+    fn terminal_rows_release_bytes_and_keep_retry_identity() {
+        let (_dir, catalog, photos) = fixture(1);
+        let ids = vec![photos[0].id.clone()];
+        let mut review =
+            inventory(catalog.xmp_review_sources(Some(&ids)).unwrap(), &|| false).unwrap();
+        let bytes: photo_catalog::XmpBytes = vec![1, 2, 3].into();
+        let weak = std::sync::Arc::downgrade(&bytes);
+        review.rows[0].bytes = Some(bytes);
+        review.rows[0].status = RowStatus::Failed;
+        let mut state = State::default();
+        state.finished(Ok(Outcome {
+            review,
+            photos: Vec::new(),
+        }));
+        assert!(weak.upgrade().is_none());
+        let Some(Screen::Review(review)) = &state.screen else {
+            panic!("review retained")
+        };
+        assert_eq!(review.retry_ids(), ids);
+        assert_eq!(state.retained, (0, 0));
+    }
 
     /// 새 결과의 요약은 교체되고 실패한 재검토는 기존 요약과 검토를 보존한다.
     #[test]
