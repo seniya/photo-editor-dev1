@@ -422,7 +422,7 @@ pub struct State {
     selected: Vec<PhotoId>,
     selected_only: bool,
     batch_size: usize,
-    range_notice: crate::xmp_review_view::RangeNotice,
+    pub(crate) range_notice: crate::xmp_review_view::RangeNotice,
     pub pending: bool,
     pub progress: Option<crate::library::XmpApplyProgress>,
     pub error: Option<String>,
@@ -571,6 +571,9 @@ impl State {
                 if let Some(Screen::Review(review)) = &self.screen && let Some(page) = &review.page {
                     ui.label(format!("요청 시점 전체 {}장 · 이번 {}장 · 커서 뒤 남은 {}장", page.total, review.rows.len(), page.remaining));
                     ui.weak(self.range_notice.label());
+                    if self.range_notice.controls(ui, !self.pending) {
+                        action = Action::XmpScopeCheck { rebuild: false };
+                    }
                 }
                 let mut visible = Vec::new();
                 if !self.pending && let Some(Screen::Review(review)) = &self.screen {
@@ -1906,6 +1909,100 @@ mod tests {
             state.inventoried(Ok(review.clone()));
             assert_ne!(state.range_notice.label(), notice);
             assert!(state.clear_review());
+        }
+    }
+    /// 범위 확인 버튼은 최소 창/배율에서 접근 가능하고 선택·커서·원문을 보존한다.
+    #[test]
+    fn scope_check_action_preserves_review_at_all_scales() {
+        let (_dir, catalog, photos) = fixture(100);
+        let ids: Vec<_> = photos.iter().map(|p| p.id.clone()).collect();
+        let mut review =
+            inventory(catalog.xmp_review_sources(Some(&ids)).unwrap(), &|| false).unwrap();
+        let cursor = review.rows.last().unwrap().source.photo.id.clone();
+        review.page = Some(photo_catalog::XmpReviewPage {
+            change_token: [0, 0],
+            after: None,
+            next: Some(cursor.clone()),
+            total: 300,
+            remaining: 200,
+            limit: 100,
+        });
+        for scale in [1.0, 1.5, 2.0] {
+            let mut state = State::default();
+            state.open(Vec::new());
+            state.inventoried(Ok(review.clone()));
+            state.batch_size = 10;
+            state.finished(Ok(Outcome {
+                review: review.clone(),
+                photos: Vec::new(),
+            }));
+            let notice = state.range_notice.label();
+            state.pending = true;
+            state.inventoried(Err("취소 또는 예산 초과".into()));
+            assert_eq!(state.range_notice.label(), notice);
+            let Some(Screen::Review(retained)) = &state.screen else {
+                panic!("기존 검토 보존");
+            };
+            assert_eq!(retained.page.as_ref().unwrap().next, Some(cursor.clone()));
+            assert_eq!(retained.chosen_count(), review.chosen_count());
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+            let mut output = None;
+            for _ in 0..3 {
+                output = Some(ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        assert!(matches!(state.ui(ctx), Action::None));
+                    },
+                ));
+            }
+            let point = output
+                .unwrap()
+                .shapes
+                .iter()
+                .find_map(|shape| shape_text_center(&shape.shape, "범위 상태 확인"))
+                .expect("묶음 탐색 버튼");
+            assert!(rect.contains(point), "화면 안 버튼 {point:?}");
+            let mut action = Action::None;
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| action = state.ui(ctx),
+                );
+            }
+            assert!(matches!(action, Action::XmpScopeCheck { rebuild: false }));
+            let request = state.range_notice.begin_check().unwrap();
+            state.range_notice.checked(request, Ok([99, 99]));
+            let Some(Screen::Review(retained)) = &state.screen else {
+                panic!("검토 보존")
+            };
+            assert_eq!(retained.chosen_count(), review.chosen_count());
+            assert_eq!(retained.page.as_ref().unwrap().next, Some(cursor.clone()));
+            assert_eq!(retained.rows.len(), review.rows.len());
+            let late = state.range_notice.begin_check().unwrap();
+            state.inventoried(Ok(review.clone()));
+            let label = state.range_notice.label();
+            state.range_notice.checked(late, Ok([99, 99]));
+            assert_eq!(state.range_notice.label(), label);
+            assert!(state.clear_review());
+            state.range_notice.checked(late, Ok([99, 99]));
+            assert!(state.range_notice.begin_check().is_none());
         }
     }
 }

@@ -252,11 +252,79 @@ mod tests {
 pub struct RangeNotice {
     token: Option<[u64; 2]>,
     changed: bool,
+    checking: Option<u64>,
+    checked: Option<std::time::SystemTime>,
+    check_error: Option<String>,
 }
 
 impl RangeNotice {
+    /// 요청 번호는 검토/카탈로그가 초기화되어도 재사용하지 않는다.
+    pub fn begin_check(&mut self) -> Option<u64> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        if self.token.is_none() || self.checking.is_some() {
+            return None;
+        }
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.checking = Some(id);
+        self.check_error = None;
+        Some(id)
+    }
+
+    /// 적용/재조사 시작과 취소는 진행 중 확인 응답을 무효화한다.
+    pub fn invalidate_check(&mut self) {
+        self.checking = None;
+    }
+
+    /// 해당 요청의 결과만 반영하며 실패는 기존 변경 안내와 성공 시점을 보존한다.
+    pub fn checked(&mut self, id: u64, result: Result<[u64; 2], String>) {
+        if self.checking != Some(id) {
+            return;
+        }
+        self.checking = None;
+        match result {
+            Ok(token) => {
+                self.changed |= self.token.is_some_and(|previous| previous != token);
+                self.checked = Some(std::time::SystemTime::now());
+                self.check_error = None;
+            }
+            Err(error) => self.check_error = Some(error),
+        }
+    }
+
+    /// 명시 확인과 로컬 취소를 제공하며 프레임마다 DB를 읽지 않는다.
+    pub fn controls(&mut self, ui: &mut egui::Ui, enabled: bool) -> bool {
+        let mut request = false;
+        ui.horizontal_wrapped(|ui| {
+            if self.checking.is_some() {
+                ui.label("범위 상태 확인 중…");
+                if ui.button("상태 확인 취소").clicked() {
+                    self.invalidate_check();
+                }
+            } else {
+                request = ui
+                    .add_enabled(enabled, egui::Button::new("범위 상태 확인"))
+                    .clicked();
+            }
+            if let Some(at) = self.checked {
+                ui.weak(format!(
+                    "마지막 확인 {}초 전 · DB 표식만 확인",
+                    at.elapsed().unwrap_or_default().as_secs()
+                ));
+            }
+        });
+        if let Some(error) = &self.check_error {
+            ui.label(format!(
+                "범위 확인 실패: {error} · 다시 확인할 수 있습니다."
+            ));
+        }
+        request
+    }
+
     /// 성공한 처음 요청은 기준을 바꾸고 후속 요청은 같은 건수의 변경도 감지한다.
     pub fn inventoried(&mut self, page: Option<&photo_catalog::XmpReviewPage>) {
+        self.invalidate_check();
+        self.checked = None;
+        self.check_error = None;
         let Some(page) = page else {
             *self = Self::default();
             return;
@@ -271,6 +339,7 @@ impl RangeNotice {
 
     /// 부분 적용·취소·오류도 DB를 바꿀 수 있어 전체 범위를 다시 조사하도록 안내한다.
     pub fn applied(&mut self) {
+        self.invalidate_check();
         self.changed |= self.token.is_some();
     }
 
@@ -279,7 +348,7 @@ impl RangeNotice {
         if self.changed {
             "DB 변경 또는 적용 시도 이후입니다. 커서 앞 누락 확인을 위해 처음부터 다시 조사하세요."
         } else {
-            "변경 확인은 묶음 읽기 시점입니다. 사진 추가·삭제·외부 XMP 변경 후 처음부터 다시 조사하세요."
+            "DB 표식은 묶음 읽기·명시 확인 시점의 관찰입니다. 사진 추가·삭제·외부 XMP 변경 후 처음부터 다시 조사하세요."
         }
     }
 }
@@ -287,6 +356,52 @@ impl RangeNotice {
 #[cfg(test)]
 mod range_tests {
     use super::*;
+
+    /// 실패/취소/적용/새 검토와 카탈로그 교체 뒤 늦은 응답은 안내를 되돌리지 않는다.
+    #[test]
+    fn explicit_scope_check_rejects_stale_and_preserves_failure_baseline() {
+        let mut notice = RangeNotice {
+            token: Some([1, 2]),
+            ..Default::default()
+        };
+        let first = notice.begin_check().unwrap();
+        assert!(notice.begin_check().is_none());
+        notice.checked(first, Ok([1, 2]));
+        assert!(!notice.changed);
+        let checked = notice.checked;
+        let failed = notice.begin_check().unwrap();
+        notice.checked(failed, Err("DB unavailable".into()));
+        assert_eq!(notice.checked, checked);
+        assert!(notice.check_error.is_some());
+        assert_eq!(notice.token, Some([1, 2]));
+        let cancelled = notice.begin_check().unwrap();
+        notice.invalidate_check();
+        let current = notice.begin_check().unwrap();
+        notice.checked(cancelled, Ok([9, 9]));
+        assert_eq!(notice.checking, Some(current));
+        assert!(!notice.changed);
+        notice.checked(current, Ok([1, 3]));
+        assert!(notice.changed);
+        let unchanged = notice.begin_check().unwrap();
+        notice.checked(unchanged, Ok([1, 2]));
+        assert!(notice.changed);
+        let applying = notice.begin_check().unwrap();
+        notice.applied();
+        notice.checked(applying, Err("late".into()));
+        assert!(notice.check_error.is_none());
+        let old_catalog = notice.begin_check().unwrap();
+        notice = RangeNotice {
+            token: Some([1, 2]),
+            ..Default::default()
+        };
+        let new_catalog = notice.begin_check().unwrap();
+        assert_ne!(old_catalog, new_catalog);
+        notice.checked(old_catalog, Ok([5, 5]));
+        assert!(!notice.changed);
+        assert!(notice.checked.is_none());
+        notice.checked(new_catalog, Ok([1, 2]));
+        assert!(notice.checked.is_some());
+    }
 
     /// 후속 범위의 변경 안내는 다음 읽기에도 유지하고 첫 재탐색·선택 범위에서만 초기화한다.
     #[test]

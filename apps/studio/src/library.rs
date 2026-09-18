@@ -64,6 +64,10 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    XmpScopeCheck {
+        rebuild: bool,
+        request: u64,
+    },
     ClearSourceCache,
     IntegrityInspect {
         scope: super::integrity::Scope,
@@ -171,6 +175,11 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    XmpScopeChecked {
+        rebuild: bool,
+        request: u64,
+        result: Result<[u64; 2], String>,
+    },
     OpenCancelled(u64),
     SourceProgress(super::source_worker::Progress),
     SourceTarget {
@@ -868,6 +877,17 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::XmpScopeCheck { rebuild, request } => {
+                    let result = catalog
+                        .review_change_token()
+                        .map_err(|error| error.to_string());
+                    output.send(Event::XmpScopeChecked {
+                        rebuild,
+                        request,
+                        result,
+                    });
+                    Ok(())
+                }
                 Command::IntegrityInspect { scope, full } => {
                     // 파생 캐시 점검의 여러 읽기 사이에 이미지 작업이 쓰지 않도록 한다.
                     if scan.is_some() || preparation.is_some() || exports.is_some() || images.busy()
@@ -3756,6 +3776,46 @@ mod tests {
         let stored = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
         assert_eq!(stored.path, fs::canonicalize(candidate).unwrap());
         assert_eq!(stored.sync_state, "conflict");
+    }
+
+    /// 명시 표식 요청은 같은 연결의 읽기이며 외부 커밋 변경을 두 창에 전달한다.
+    #[test]
+    fn worker_xmp_scope_check_observes_external_write_without_inventory() {
+        let (_dir, db, photo) = fixture();
+        let worker = Worker::start(db.clone(), Arc::new(|| {}));
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Page { .. }
+        ));
+        let mut previous = None;
+        for (request, rebuild) in [(1, true), (2, false), (3, true)] {
+            if request == 3 {
+                let mut catalog = Catalog::open(&db).unwrap();
+                catalog
+                    .save(&photo.id, photo.revision, &photo.spec, &photo.selection)
+                    .unwrap();
+            }
+            worker
+                .request(Command::XmpScopeCheck { rebuild, request })
+                .unwrap();
+            let Event::XmpScopeChecked {
+                rebuild: actual,
+                request: id,
+                result: Ok(token),
+            } = worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+            else {
+                panic!("상태 응답")
+            };
+            assert_eq!(actual, rebuild);
+            assert_eq!(id, request);
+            if request == 2 {
+                assert_eq!(previous, Some(token));
+            }
+            if request == 3 {
+                assert_ne!(previous, Some(token));
+            }
+            previous = Some(token);
+        }
     }
 
     /// 실제 writer/파일 작업자 경계에서 묶음 메타데이터와 안정 ID 순서를 전달한다.

@@ -692,6 +692,18 @@ impl App {
                 }
                 self.integrity.verified(result);
             }
+            library::Event::XmpScopeChecked {
+                rebuild,
+                request,
+                result,
+            } => {
+                let notice = if rebuild {
+                    &mut self.xmp_rebuild.range_notice
+                } else {
+                    &mut self.batch_xmp.range_notice
+                };
+                notice.checked(request, result);
+            }
             library::Event::XmpRebuildInventory(result) => {
                 if !self.xmp_rebuild.pending {
                     return;
@@ -2786,11 +2798,38 @@ impl App {
             Action::XmpRebuildOpen => self
                 .xmp_rebuild
                 .open(self.grid.selected.iter().cloned().collect()),
+            Action::XmpScopeCheck { rebuild } => {
+                let state_pending = if rebuild {
+                    self.xmp_rebuild.pending
+                } else {
+                    self.batch_xmp.pending
+                };
+                if state_pending {
+                    return;
+                }
+                let notice = if rebuild {
+                    &mut self.xmp_rebuild.range_notice
+                } else {
+                    &mut self.batch_xmp.range_notice
+                };
+                if let Some(request) = notice.begin_check() {
+                    let sent = self.request(library::Command::XmpScopeCheck { rebuild, request });
+                    if !sent {
+                        let notice = if rebuild {
+                            &mut self.xmp_rebuild.range_notice
+                        } else {
+                            &mut self.batch_xmp.range_notice
+                        };
+                        notice.checked(request, Err("요청을 보내지 못했습니다.".into()));
+                    }
+                }
+            }
             Action::XmpRebuildInventory(scope) => {
                 if !self.xmp_request_allowed(false) {
                     return;
                 }
                 if self.request(library::Command::XmpRebuildInventory(scope)) {
+                    self.xmp_rebuild.range_notice.invalidate_check();
                     self.xmp_rebuild.pending = true;
                     self.info("RAW·DB·XMP 재구축 기준을 제한 검사하고 있습니다…".into());
                 }
@@ -2800,6 +2839,7 @@ impl App {
                     return;
                 }
                 if self.request(library::Command::XmpRebuildApply(review)) {
+                    self.xmp_rebuild.range_notice.invalidate_check();
                     self.xmp_rebuild.pending = true;
                     self.info("선택한 XMP를 재검사·원자 공개·재파싱하고 있습니다…".into());
                 }
@@ -2813,6 +2853,7 @@ impl App {
                 if self.request(library::Command::BatchXmpInventory(
                     batch_xmp::Scope::Selected(ids),
                 )) {
+                    self.batch_xmp.range_notice.invalidate_check();
                     self.batch_xmp.pending = true;
                     self.info("충돌 사진의 XMP 원문과 카탈로그 정본을 읽고 있습니다…".into());
                 }
@@ -2839,6 +2880,7 @@ impl App {
                     return;
                 }
                 if self.request(library::Command::BatchXmpInventory(scope)) {
+                    self.batch_xmp.range_notice.invalidate_check();
                     self.batch_xmp.pending = true;
                     self.info("XMP sidecar를 제한 병렬로 읽고 있습니다…".into());
                 }
@@ -2848,6 +2890,7 @@ impl App {
                     return;
                 }
                 if self.request(library::Command::BatchXmpApply(review)) {
+                    self.batch_xmp.range_notice.invalidate_check();
                     self.batch_xmp.pending = true;
                     self.info("XMP 선택을 재검사하고 카탈로그 정본부터 반영합니다…".into());
                 }
@@ -3709,6 +3752,9 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    XmpScopeCheck {
+        rebuild: bool,
+    },
     BatchRelinkOpen,
     BatchRelinkInventory(batch_relink::Scope),
     BatchRelinkChooseRoot,

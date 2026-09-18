@@ -15,7 +15,8 @@ pub struct XmpReviewPage {
 
 impl Catalog {
     /// 행 순회 없이 자체 쓰기와 다른 연결의 커밋을 관찰한다. 롤백도 재탐색을 권할 수 있다.
-    fn review_change_token(&self) -> Result<[u64; 2]> {
+    /// 같은 Catalog 연결 수명에서만 비교하며 외부 XMP 파일 변경은 포함하지 않는다.
+    pub fn review_change_token(&self) -> Result<[u64; 2]> {
         let external: i64 = self
             .connection
             .query_row("PRAGMA data_version", [], |row| row.get(0))?;
