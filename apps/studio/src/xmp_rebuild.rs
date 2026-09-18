@@ -584,7 +584,12 @@ impl State {
                     let indices = self.view.matching(review.rows.iter().enumerate().map(|(index, row)| (
                         index, row.source.photo.path.as_path(), matches!(row.status, RowStatus::Conflict | RowStatus::Damaged | RowStatus::Failed | RowStatus::Cancelled), row.included
                     )));
-                    visible = self.view.page(ui, &indices).to_vec();
+                    visible = self.view.page(ui, &indices, true).to_vec();
+                }
+                if !self.pending && let Some((index, key)) = self.view.take_command()
+                    && let Some(Screen::Review(review)) = &mut self.screen
+                    && let Some(row) = review.rows.get_mut(index) {
+                    if key == egui::Key::Space && row.eligible() { row.included = !row.included; }
                 }
                 egui::ScrollArea::vertical()
                     .max_height(crate::xmp_review_view::body_height(ui, rect.height()))
@@ -631,7 +636,7 @@ impl State {
                                         ui.add_enabled_ui(row.eligible(), |ui| {
                                             ui.checkbox(&mut row.included, "포함");
                                         });
-                                        ui.label(format!(
+                                        self.view.row(ui, *index, format!(
                                             "{} · {} · revision {}",
                                             row.status.label(),
                                             row.source.photo.path.display(),
@@ -1762,5 +1767,60 @@ mod tests {
                     .contains("invalidated=2 discarded=3")
             );
         }
+    }
+    /// 실제 검토 창의 키는 현재 행 선택만 바꾸며 진행 중에는 실행되지 않는다.
+    #[test]
+    fn keyboard_review_changes_choice_without_applying_files() {
+        let (_dir, catalog, photos) = fixture(3);
+        let ids: Vec<_> = photos.iter().map(|p| p.id.clone()).collect();
+        let mut review =
+            inventory(catalog.xmp_rebuild_sources(Some(&ids)).unwrap(), &|| false).unwrap();
+
+        // 첫 행은 키 조작 전 명시적으로 선택해 전환 결과를 확인한다.
+        review.rows[0].included = true;
+        let mut state = State::default();
+        state.open(Vec::new());
+        state.inventoried(Ok(review));
+        let ctx = egui::Context::default();
+        for step in 0..5 {
+            if step == 1 {
+                state.view.focus_rows();
+            }
+            let events = if step == 4 {
+                [true, false]
+                    .into_iter()
+                    .map(|pressed| egui::Event::Key {
+                        key: egui::Key::Space,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 800.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(matches!(state.ui(ctx), Action::None));
+                },
+            );
+        }
+        let Some(Screen::Review(review)) = &state.screen else {
+            panic!("review");
+        };
+        assert!(!review.rows[0].included);
+        state.pending = true;
+        let _ = ctx.run(Default::default(), |ctx| {
+            assert!(matches!(state.ui(ctx), Action::None));
+        });
     }
 }

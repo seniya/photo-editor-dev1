@@ -104,8 +104,15 @@ pub fn entry(response: &Response, name: &str) {
         .data(|d| d.get_temp::<Surface>(id))
         .unwrap_or_default();
     state.layer = Some(response.layer_id);
+    let focused = response.ctx.memory(|m| m.focused());
+    let chosen_inside = focused != state.back
+        && focused
+            .and_then(|id| response.ctx.read_response(id))
+            .is_some_and(|r| r.layer_id == response.layer_id);
     if state.entering && response.enabled() {
-        response.request_focus();
+        if !chosen_inside {
+            response.request_focus();
+        }
         state.entering = false;
     }
     response.ctx.data_mut(|d| d.insert_temp(id, state));

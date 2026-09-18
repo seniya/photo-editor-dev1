@@ -12,6 +12,11 @@ pub fn body_height(ui: &egui::Ui, screen_height: f32) -> f32 {
 #[derive(Default)]
 pub struct View {
     query: String,
+    current: Option<usize>,
+    navigation_id: Option<egui::Id>,
+    enter: bool,
+    reveal: bool,
+    command: Option<(usize, egui::Key)>,
     problems_only: bool,
     selected_only: bool,
     page: usize,
@@ -23,6 +28,12 @@ pub struct View {
 }
 
 impl View {
+    /// 명시적인 결과 진입은 검색어와 선택을 보존하고 다음 가시 탐색 컨트롤로 옮긴다.
+    pub fn focus_rows(&mut self) {
+        self.enter = true;
+        self.reveal = true;
+    }
+
     /// 검색·필터 변경 시 첫 페이지로 돌아가 표시 범위를 예측 가능하게 유지한다.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
@@ -30,14 +41,19 @@ impl View {
             let mut changed = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.query)
+                        .id(ui.make_persistent_id("review-search"))
                         .desired_width(160.0)
                         .hint_text("파일명 · 경로"),
                 )
                 .changed();
+            if ui.button("검토 행으로 이동").clicked() {
+                self.focus_rows();
+            }
             changed |= ui.checkbox(&mut self.problems_only, "문제만").changed();
             changed |= ui.checkbox(&mut self.selected_only, "선택만").changed();
             if changed {
                 self.page = 0;
+                self.current = None;
             }
         });
     }
@@ -74,6 +90,13 @@ impl View {
         if self.indices.as_ref() != self.scratch.as_slice() {
             self.indices = self.scratch.as_slice().into();
         }
+        if changed
+            || !self
+                .current
+                .is_some_and(|index| self.indices.contains(&index))
+        {
+            self.current = self.indices.first().copied();
+        }
         self.indices.clone()
     }
 
@@ -85,14 +108,58 @@ impl View {
     }
 
     /// 페이지 이동 버튼은 행 스크롤 밖에 두고 필터 밖 선택이 유지됨을 알린다.
-    pub fn page<'a>(&mut self, ui: &mut egui::Ui, indices: &'a [usize]) -> &'a [usize] {
+    pub fn page<'a>(
+        &mut self,
+        ui: &mut egui::Ui,
+        indices: &'a [usize],
+        rebuild: bool,
+    ) -> &'a [usize] {
         self.range(indices.len());
+        self.command = None;
+        let focused = self
+            .navigation_id
+            .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
+        if focused && !indices.is_empty() {
+            let position = self
+                .current
+                .and_then(|index| indices.iter().position(|i| *i == index))
+                .unwrap_or(0);
+            let last = indices.len() - 1;
+            for (key, next) in [
+                (egui::Key::ArrowUp, position.saturating_sub(1)),
+                (egui::Key::ArrowDown, (position + 1).min(last)),
+                (egui::Key::Home, 0),
+                (egui::Key::End, last),
+                (egui::Key::PageUp, position.saturating_sub(PAGE_SIZE)),
+                (egui::Key::PageDown, (position + PAGE_SIZE).min(last)),
+            ] {
+                if crate::workspace_keyboard::pressed(ui.ctx(), key, egui::Modifiers::NONE) {
+                    self.current = Some(indices[next]);
+                    self.page = next / PAGE_SIZE;
+                    self.reveal = true;
+                    break;
+                }
+            }
+            let keys: &[egui::Key] = if rebuild {
+                &[egui::Key::Space]
+            } else {
+                &[egui::Key::C, egui::Key::E, egui::Key::S]
+            };
+            for &key in keys {
+                if crate::workspace_keyboard::pressed(ui.ctx(), key, egui::Modifiers::NONE) {
+                    self.command = self.current.map(|index| (index, key));
+                    break;
+                }
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(self.page > 0, egui::Button::new("이전 100장"))
                 .clicked()
             {
                 self.page -= 1;
+                self.current = indices.get(self.page * PAGE_SIZE).copied();
+                self.reveal = true;
             }
             ui.label(format!(
                 "{} / {} 페이지 · 표시 대상 {}장",
@@ -108,10 +175,52 @@ impl View {
                 .clicked()
             {
                 self.page += 1;
+                self.current = indices.get(self.page * PAGE_SIZE).copied();
+                self.reveal = true;
             }
         });
-        ui.weak("검색·페이지 밖 선택도 적용 대상에 포함됩니다.");
+        let position = self
+            .current
+            .and_then(|index| indices.iter().position(|i| *i == index))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let response = ui.add_enabled(
+            !indices.is_empty(),
+            egui::Button::new(format!("검토 키보드 탐색 · {position} / {}", indices.len())),
+        );
+        self.navigation_id = Some(response.id);
+        if (self.enter || response.clicked()) && response.enabled() {
+            response.request_focus();
+            self.enter = false;
+        }
+        crate::workspace_keyboard::lock_arrows(&response);
+        ui.weak(if rebuild {
+            "↑↓ · Home/End · PageUp/Down: 탐색 · Space: 현재 행 포함 전환"
+        } else {
+            "↑↓ · Home/End · PageUp/Down: 탐색 · C/E/S: 카탈로그/외부/건너뛰기"
+        });
+        ui.weak(
+            "검색·페이지 밖 선택도 적용 대상에 포함됩니다. 실제 반영은 아래 버튼으로 실행합니다.",
+        );
         &indices[self.range(indices.len())]
+    }
+
+    /// 현재 행만 강조하고 명시 이동 때만 스크롤한다. 행 클릭은 파일 변경 없이 탐색만 한다.
+    pub fn row(&mut self, ui: &mut egui::Ui, index: usize, label: String) {
+        let response = ui.selectable_label(self.current == Some(index), label);
+        if response.clicked() {
+            self.current = Some(index);
+            self.enter = true;
+        }
+        if self.reveal && self.current == Some(index) {
+            response.scroll_to_me(Some(egui::Align::Center));
+            self.reveal = false;
+        }
+    }
+
+    /// 키는 검토 선택만 바꾸며 실행 가능 여부는 각 행의 기존 계약으로 다시 확인한다.
+    pub fn take_command(&mut self) -> Option<(usize, egui::Key)> {
+        self.command.take()
     }
 }
 
@@ -561,5 +670,94 @@ mod range_tests {
         notice.inventoried(None);
         notice.applied();
         assert!(!notice.changed);
+    }
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::*;
+
+    /// 실제 입력으로 필터·페이지·탐색 컨트롤과 행 표시를 함께 그린다.
+    fn frame(
+        ctx: &egui::Context,
+        view: &mut View,
+        key: Option<egui::Key>,
+        query_focus: bool,
+    ) -> Vec<usize> {
+        let events = key
+            .map(|key| {
+                [true, false]
+                    .into_iter()
+                    .map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut visible = Vec::new();
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    view.controls(ui);
+                    if query_focus {
+                        ui.memory_mut(|m| m.request_focus(ui.make_persistent_id("review-search")));
+                    }
+                    let paths: Vec<_> = (0..205)
+                        .map(|i| std::path::PathBuf::from(format!("사진_{i:03}.ARW")))
+                        .collect();
+                    let indices = view.matching(
+                        paths
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| (i, p.as_path(), false, false)),
+                    );
+                    visible = view.page(ui, &indices, true).to_vec();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for &index in &visible {
+                            view.row(ui, index, format!("사진 {index}"));
+                        }
+                    });
+                });
+            },
+        );
+        visible
+    }
+
+    /// 현재 행은 페이지 경계를 넘어 노출되며 Space는 반영이 아닌 행 선택 의도만 만든다.
+    #[test]
+    fn review_keyboard_crosses_pages_and_preserves_search() {
+        let ctx = egui::Context::default();
+        let mut view = View::default();
+        view.focus_rows();
+        frame(&ctx, &mut view, None, false);
+        frame(&ctx, &mut view, None, false);
+        let visible = frame(&ctx, &mut view, Some(egui::Key::PageDown), false);
+        assert_eq!(view.current, Some(100));
+        assert_eq!(visible, (100..200).collect::<Vec<_>>());
+        frame(&ctx, &mut view, Some(egui::Key::End), false);
+        assert_eq!(view.current, Some(204));
+        frame(&ctx, &mut view, Some(egui::Key::Space), false);
+        assert_eq!(view.take_command(), Some((204, egui::Key::Space)));
+        frame(&ctx, &mut view, None, true);
+        frame(&ctx, &mut view, Some(egui::Key::Space), false);
+        assert!(view.take_command().is_none());
+        view.query = "사진_001".into();
+        frame(&ctx, &mut view, None, false);
+        assert_eq!(view.current, Some(1));
+        assert_eq!(view.page, 0);
+        view.focus_rows();
+        frame(&ctx, &mut view, None, false);
+        assert_eq!(view.query, "사진_001");
+        view.query = "missing".into();
+        assert!(frame(&ctx, &mut view, None, false).is_empty());
+        assert_eq!(view.current, None);
     }
 }
