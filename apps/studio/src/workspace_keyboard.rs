@@ -40,7 +40,7 @@ pub fn pressed(ctx: &Context, key: Key, modifiers: Modifiers) -> bool {
         let found = i.events.iter().any(|e| {
             matches!(e, egui::Event::Key {
             key: k, pressed: true, repeat: false, modifiers: m, ..
-        } if *k == key && *m == modifiers)
+        } if *k == key && m.matches_exact(modifiers))
         });
         if found {
             i.consume_key(modifiers, key);
@@ -143,6 +143,9 @@ pub fn help(ctx: &Context, library: bool) {
             ui.label("검색 결과로 이동: 검색을 유지하고 목록 탐색에 진입");
             ui.label("목록: 화살표 이동 · Home/End 처음/끝 · PageUp/PageDown 페이지");
             ui.label("Enter: 현재 위치 사진 열기 · Space: 현재 위치 체크");
+            ui.label("Shift+화살표/Home/End: 현재 페이지 범위 체크");
+            ui.label("Ctrl+A: 페이지 체크 · Ctrl+Shift+A: 해제 · Ctrl+I: 반전");
+            ui.label("0~5: 현재 위치 별점 · P/X/U: 선택/거부/미지정");
         } else {
             ui.label("← / →: 이전 / 다음 사진 (입력칸 밖)");
             ui.label("Ctrl+S: 저장 · Ctrl+E: 출력 · Ctrl+Z/Y: 실행 취소/다시 실행");

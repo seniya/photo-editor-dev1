@@ -478,6 +478,7 @@ impl Grid {
                 }
                 ui.add_space(8.0);
                 let columns = ((ui.available_width() + 8.0) / 224.0).floor().max(1.0) as usize;
+                self.selection_tools(ui, busy);
                 let next = self.keyboard_control(ui, busy, columns);
                 if !matches!(next, Action::None) {
                     action = next;

@@ -8,11 +8,22 @@ pub struct Cursor {
     pub id: Option<PhotoId>,
     pub reveal: bool,
     pub landing: Option<(u32, bool)>,
+    anchor: Option<PhotoId>,
+    range_base: Option<std::collections::HashSet<PhotoId>>,
+    range_result: std::collections::HashSet<PhotoId>,
 }
 
 impl Grid {
     /// 새 페이지에서는 요청한 경계를, 같은 페이지 갱신에서는 살아 있는 ID를 보존한다.
     pub(crate) fn reconcile_cursor(&mut self) {
+        if !self
+            .photos
+            .iter()
+            .any(|p| Some(&p.id) == self.keyboard.anchor.as_ref())
+        {
+            self.keyboard.anchor = None;
+            self.keyboard.range_base = None;
+        }
         let landing = self
             .keyboard
             .landing
@@ -66,7 +77,39 @@ impl Grid {
             (Key::End, last),
         ] {
             if keys::pressed(ctx, key, Modifiers::NONE) {
+                self.keyboard.range_base = None;
+                self.keyboard.anchor = self.photos.get(next).map(|p| p.id.clone());
                 self.move_cursor(next);
+                return Action::None;
+            }
+        }
+        for (key, next) in [
+            (Key::ArrowLeft, index.saturating_sub(1)),
+            (Key::ArrowRight, (index + 1).min(last)),
+            (Key::ArrowUp, index.saturating_sub(columns)),
+            (Key::ArrowDown, (index + columns).min(last)),
+            (Key::Home, 0),
+            (Key::End, last),
+        ] {
+            if keys::pressed(ctx, key, Modifiers::SHIFT) {
+                self.extend_range(index, next);
+                return Action::None;
+            }
+        }
+        for (key, modifiers, mode) in [
+            (Key::A, Modifiers::COMMAND, 0),
+            (
+                Key::A,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::COMMAND
+                },
+                1,
+            ),
+            (Key::I, Modifiers::COMMAND, 2),
+        ] {
+            if keys::pressed(ctx, key, modifiers) {
+                self.select_page(mode);
                 return Action::None;
             }
         }
@@ -90,13 +133,126 @@ impl Grid {
             }
         }
         let photo = &self.photos[index];
+        let mut selection = photo.selection.clone();
+        let mut changed = false;
+        for (rating, key) in [
+            Key::Num0,
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if keys::pressed(ctx, key, Modifiers::NONE) {
+                selection.rating = rating as u8;
+                changed = true;
+                break;
+            }
+        }
+        for (key, flag) in [(Key::P, 1), (Key::X, -1), (Key::U, 0)] {
+            if keys::pressed(ctx, key, Modifiers::NONE) {
+                selection.flag = flag;
+                changed = true;
+                break;
+            }
+        }
+        if changed && selection != photo.selection {
+            return Action::Select(Box::new(crate::library::Save {
+                photo: photo.clone(),
+                spec: photo.spec,
+                selection,
+            }));
+        }
+
         if keys::pressed(ctx, Key::Enter, Modifiers::NONE) {
             return Action::OpenPath(photo.path.clone());
         }
-        if keys::pressed(ctx, Key::Space, Modifiers::NONE) && !self.selected.remove(&photo.id) {
-            self.selected.insert(photo.id.clone());
+        if keys::pressed(ctx, Key::Space, Modifiers::NONE) {
+            self.keyboard.anchor = Some(photo.id.clone());
+            self.keyboard.range_base = None;
+            if !self.selected.remove(&photo.id) {
+                self.selected.insert(photo.id.clone());
+            }
         }
         Action::None
+    }
+
+    /// Shift 범위는 시작 전 체크 집합에 합쳐지며 반대 방향 이동 때 이전 범위를 제거한다.
+    fn extend_range(&mut self, current: usize, next: usize) {
+        if self.keyboard.range_base.is_some() && self.selected != self.keyboard.range_result {
+            self.keyboard.range_base = None;
+            self.keyboard.anchor = self.keyboard.id.clone();
+        }
+        let anchor = self
+            .keyboard
+            .anchor
+            .as_ref()
+            .and_then(|id| self.photos.iter().position(|p| &p.id == id))
+            .unwrap_or(current);
+        self.keyboard.anchor = Some(self.photos[anchor].id.clone());
+        let base = self
+            .keyboard
+            .range_base
+            .get_or_insert_with(|| self.selected.clone());
+        self.selected = base.clone();
+        for photo in &self.photos[anchor.min(next)..=anchor.max(next)] {
+            self.selected.insert(photo.id.clone());
+        }
+        self.keyboard.range_result = self.selected.clone();
+        self.move_cursor(next);
+    }
+
+    /// 전체 카탈로그를 읽지 않고 현재 페이지 체크만 전체/해제/반전한다.
+    fn select_page(&mut self, mode: u8) {
+        self.keyboard.range_base = None;
+        self.keyboard.anchor = self.keyboard.id.clone();
+        for photo in &self.photos {
+            match mode {
+                0 => {
+                    self.selected.insert(photo.id.clone());
+                }
+                1 => {
+                    self.selected.remove(&photo.id);
+                }
+                _ => {
+                    if !self.selected.remove(&photo.id) {
+                        self.selected.insert(photo.id.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// 키보드와 같은 범위를 사용하는 마우스 체크 도구와 현재 기준점을 보여준다.
+    pub(crate) fn selection_tools(&mut self, ui: &mut egui::Ui, busy: bool) {
+        ui.horizontal_wrapped(|ui| {
+            for (mode, label) in [
+                (0, "페이지 모두 체크"),
+                (1, "페이지 체크 해제"),
+                (2, "페이지 체크 반전"),
+            ] {
+                if ui
+                    .add_enabled(
+                        !busy && !self.query_pending && !self.photos.is_empty(),
+                        egui::Button::new(label),
+                    )
+                    .clicked()
+                {
+                    self.select_page(mode);
+                }
+            }
+            if let Some(index) = self
+                .keyboard
+                .anchor
+                .as_ref()
+                .and_then(|id| self.photos.iter().position(|p| &p.id == id))
+            {
+                ui.weak(format!("범위 기준 {}번째 · Shift+화살표", index + 1));
+            }
+        });
     }
 
     /// 포커스를 가진 목록만 키를 소비하고 현재 절대 위치를 사용자에게 표시한다.
@@ -261,5 +417,102 @@ mod tests {
         grid.page(0, 0, vec![]);
         assert!(grid.keyboard.id.is_none());
         assert!(grid.selected.is_empty());
+    }
+    /// 범위 축소는 기존 체크를 지키고 마우스로 바꾼 체크는 다음 범위의 기준이 된다.
+    #[test]
+    fn shift_range_shrinks_and_preserves_independent_checks() {
+        let (_dir, mut grid) = fixture();
+        let ctx = egui::Context::default();
+        grid.selected.insert(grid.photos[8].id.clone());
+        keys::request(&ctx, "library-list");
+        frame(&mut grid, &ctx, None, false);
+        frame(&mut grid, &ctx, None, false);
+        frame(
+            &mut grid,
+            &ctx,
+            Some((Key::ArrowRight, Modifiers::SHIFT)),
+            false,
+        );
+        frame(
+            &mut grid,
+            &ctx,
+            Some((Key::ArrowRight, Modifiers::SHIFT)),
+            false,
+        );
+        assert_eq!(grid.selected.len(), 4);
+        frame(
+            &mut grid,
+            &ctx,
+            Some((Key::ArrowLeft, Modifiers::SHIFT)),
+            false,
+        );
+        assert_eq!(grid.selected.len(), 3);
+        assert!(!grid.selected.contains(&grid.photos[2].id));
+        grid.selected.insert(grid.photos[9].id.clone());
+        frame(
+            &mut grid,
+            &ctx,
+            Some((Key::ArrowRight, Modifiers::SHIFT)),
+            false,
+        );
+        assert!(grid.selected.contains(&grid.photos[9].id));
+    }
+
+    /// 실제 Windows 수정키 형태에서도 현재 페이지 체크와 선별 스냅숏만 실행한다.
+    #[test]
+    fn page_selection_and_culling_use_current_id_and_windows_modifiers() {
+        let (_dir, mut grid) = fixture();
+        let ctx = egui::Context::default();
+        keys::request(&ctx, "library-list");
+        frame(&mut grid, &ctx, None, false);
+        frame(&mut grid, &ctx, None, false);
+        let command = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        frame(&mut grid, &ctx, Some((Key::A, command)), false);
+        assert_eq!(grid.selected.len(), 100);
+        frame(&mut grid, &ctx, Some((Key::I, command)), false);
+        assert!(grid.selected.is_empty());
+        frame(&mut grid, &ctx, Some((Key::A, command)), false);
+        frame(
+            &mut grid,
+            &ctx,
+            Some((
+                Key::A,
+                Modifiers {
+                    shift: true,
+                    ..command
+                },
+            )),
+            false,
+        );
+        assert!(grid.selected.is_empty());
+        frame(
+            &mut grid,
+            &ctx,
+            Some((Key::ArrowRight, Modifiers::NONE)),
+            false,
+        );
+        let Action::Select(save) =
+            frame(&mut grid, &ctx, Some((Key::Num4, Modifiers::NONE)), false)
+        else {
+            panic!("rating request");
+        };
+        assert_eq!(save.photo.id, grid.photos[1].id);
+        assert_eq!(save.selection.rating, 4);
+        assert_eq!(save.spec, grid.photos[1].spec);
+        assert_eq!(grid.photos[1].selection.rating, 0);
+        let Action::Select(save) = frame(&mut grid, &ctx, Some((Key::X, Modifiers::NONE)), false)
+        else {
+            panic!("flag request");
+        };
+        assert_eq!(save.selection.flag, -1);
+        grid.query_pending = true;
+        assert!(matches!(
+            frame(&mut grid, &ctx, Some((Key::P, Modifiers::NONE)), false),
+            Action::None
+        ));
     }
 }
