@@ -217,7 +217,7 @@ impl Grid {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("사진 보관함");
+                    crate::theme::section(ui, "사진 보관함", "");
                     ui.weak(format!("검색 결과 {}장", self.total));
                     if self.query_pending {
                         ui.spinner();
@@ -452,8 +452,8 @@ impl Grid {
                     ui.add_space(48.0);
                     ui.vertical_centered(|ui| {
                         let (heading, hint) = self.empty_guidance();
-                        ui.heading(heading);
-                        ui.weak(hint);
+                        crate::theme::section(ui, heading, hint);
+                        ui.add_space(12.0);
                         if !has_search(&self.filter)
                             && crate::theme::primary(ui, "폴더 가져오기…", !busy && !self.importing)
                                 .clicked()
@@ -490,10 +490,10 @@ impl Grid {
                                                             if selected {
                                                                 crate::theme::ACCENT
                                                             } else {
-                                                                egui::Color32::from_gray(52)
+                                                                crate::theme::BORDER
                                                             },
                                                         ))
-                                                        .corner_radius(6)
+                                                        .corner_radius(crate::theme::RADIUS)
                                                         .inner_margin(8)
                                                         .show(ui, |ui| {
                                                             ui.set_width(198.0);
@@ -851,51 +851,82 @@ impl Grid {
                             for photo in &self.photos {
                                 let response = ui
                                     .push_id(&photo.id, |ui| {
-                                        let mut checked = self.selected.contains(&photo.id);
-                                        if ui
-                                            .add_enabled(
-                                                !busy,
-                                                egui::Checkbox::new(&mut checked, "일괄 대상"),
-                                            )
-                                            .changed()
-                                        {
-                                            if checked {
-                                                self.selected.insert(photo.id.clone());
-                                            } else {
-                                                self.selected.remove(&photo.id);
-                                            }
-                                        }
-                                        let button =
-                                            match self.textures.get(&photo.id).map(|t| &t.pixels) {
+                                        ui.vertical(|ui| {
+                                            ui.set_width(112.0);
+                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                            ui.spacing_mut().interact_size.y = 18.0;
+                                            let mut checked = self.selected.contains(&photo.id);
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .add_enabled(
+                                                        !busy,
+                                                        egui::Checkbox::without_text(&mut checked),
+                                                    )
+                                                    .on_hover_text("일괄 출력/보정 대상 선택")
+                                                    .changed()
+                                                {
+                                                    if checked {
+                                                        self.selected.insert(photo.id.clone());
+                                                    } else {
+                                                        self.selected.remove(&photo.id);
+                                                    }
+                                                }
+                                                ui.add(
+                                                    egui::Label::new(format!(
+                                                        "★ {} · {}",
+                                                        photo.selection.rating,
+                                                        match photo.selection.flag {
+                                                            1 => "선택",
+                                                            -1 => "거부",
+                                                            _ => "미지정",
+                                                        }
+                                                    ))
+                                                    .truncate(),
+                                                );
+                                            });
+                                            let button = match self
+                                                .textures
+                                                .get(&photo.id)
+                                                .map(|t| &t.pixels)
+                                            {
                                                 Some(Ok((texture, _))) => egui::Button::image(
                                                     egui::Image::from_texture(texture)
-                                                        .max_size(egui::vec2(82.0, 52.0)),
+                                                        .max_size(egui::vec2(100.0, 44.0)),
                                                 ),
-                                                _ => egui::Button::new(
+                                                Some(Err(_)) => egui::Button::new("프리뷰 실패"),
+                                                None => egui::Button::new("준비 중"),
+                                            };
+                                            let current = current == Some(&photo.id);
+                                            let response = ui
+                                                .add_enabled(
+                                                    navigating,
+                                                    button
+                                                        .min_size(egui::vec2(112.0, 50.0))
+                                                        .selected(current)
+                                                        .stroke(egui::Stroke::new(
+                                                            if current { 2.0_f32 } else { 1.0_f32 },
+                                                            if current {
+                                                                crate::theme::ACCENT
+                                                            } else {
+                                                                crate::theme::BORDER
+                                                            },
+                                                        )),
+                                                )
+                                                .on_hover_text(photo.path.display().to_string());
+                                            ui.add(
+                                                egui::Label::new(
                                                     photo
                                                         .path
                                                         .file_name()
                                                         .unwrap_or_default()
                                                         .to_string_lossy(),
-                                                ),
-                                            };
-                                        ui.add_enabled(
-                                            navigating,
-                                            button
-                                                .min_size(egui::vec2(92.0, 60.0))
-                                                .selected(current == Some(&photo.id)),
-                                        )
-                                        .on_hover_text(
-                                            format!(
-                                                "{} · ★ {}",
-                                                photo
-                                                    .path
-                                                    .file_name()
-                                                    .unwrap_or_default()
-                                                    .to_string_lossy(),
-                                                photo.selection.rating
-                                            ),
-                                        )
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(photo.path.display().to_string());
+                                            response
+                                        })
+                                        .inner
                                     })
                                     .inner;
                                 if response.rect.intersects(ui.clip_rect()) {
@@ -1403,6 +1434,136 @@ mod tests {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+    /// 긴 한글 이름·로딩/실패가 타일 폭을 바꾸지 않고 실제 클릭은 해당 사진을 연다.
+    #[test]
+    fn filmstrip_long_names_keep_tiles_aligned_and_clickable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let mut grid = Grid::default();
+        for i in 0..6 {
+            let path = dir.path().join(format!(
+                "여행_아주_긴_사진_파일명_{}_{i}.raw",
+                "한글".repeat(20)
+            ));
+            std::fs::write(&path, b"raw").unwrap();
+            grid.photos
+                .push(catalog.register(&path, &Default::default()).unwrap());
+        }
+        for ppp in [1.0, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            ctx.set_pixels_per_point(ppp);
+            let mut positions = Vec::new();
+            for _ in 0..3 {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        grid.filmstrip(ctx, None, false, None);
+                    },
+                );
+                for shape in &output.shapes {
+                    if let egui::Shape::Text(text) = &shape.shape
+                        && text.galley.text().starts_with("여행_")
+                    {
+                        assert!(
+                            text.pos.y + text.galley.size().y <= shape.clip_rect.bottom(),
+                            "파일명이 필름스트립 아래에서 잘림"
+                        );
+                    }
+                }
+                positions = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == "준비 중" => {
+                            Some(t.pos + t.galley.size() / 2.0)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            assert_eq!(positions.len(), 6);
+            assert!(positions.windows(2).all(|p| (p[1].x - p[0].x - 120.0).abs() < 2.0 && (p[1].y-p[0].y).abs() < 1.0), "{positions:?}");
+            assert!(positions.iter().all(|p| p.y > 460.0 && p.y < 580.0));
+            for pressed in [true, false] {
+                let mut action = Action::None;
+                let pos = positions[1];
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 600.0),
+                        )),
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        action = grid.filmstrip(ctx, None, false, None);
+                    },
+                );
+                if !pressed {
+                    assert!(
+                        matches!(action, Action::OpenPath(path) if path == grid.photos[1].path)
+                    );
+                }
+            }
+            let id = grid.photos[1].id.clone();
+            grid.thumbnail(&ctx, id, grid.photos[1].revision, Err("읽기 실패".into()));
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    grid.filmstrip(ctx, None, false, None);
+                },
+            );
+            let failed = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "프리뷰 실패" => {
+                        Some(t.pos + t.galley.size() / 2.0)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!((failed.y - positions[1].y).abs() < 1.0);
+            let loading: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "준비 중" => {
+                        Some(t.pos + t.galley.size() / 2.0)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                (loading[1].x - positions[2].x).abs() < 1.0,
+                "실패 타일 뒤의 사진이 이동함: {loading:?}"
+            );
+            grid.textures.clear();
+        }
+    }
+
     /// 목록 순서와 경계를 검증하고 실제 사진 이동 영역의 다음 버튼으로 같은 경로를 연다.
     #[test]
     fn filmstrip_follows_current_page_and_emits_open_action() {
@@ -1482,7 +1643,13 @@ mod card_layout_tests {
         }
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
-        for _ in 0..3 {
+        let mut previous_positions = None;
+        for selected in [false, true, false] {
+            if selected {
+                grid.selected.insert(grid.photos[0].id.clone());
+            } else {
+                grid.selected.clear();
+            }
             let out = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -1505,6 +1672,10 @@ mod card_layout_tests {
                     _ => None,
                 })
                 .collect();
+            if let Some(previous) = previous_positions.as_ref() {
+                assert_eq!(previous, &positions, "체크 선택이 카드 배치를 이동함");
+            }
+            previous_positions = Some(positions.clone());
             assert!(positions.len() >= 3);
             assert!((positions[0].y - positions[2].y).abs() < 1.0);
             assert!(

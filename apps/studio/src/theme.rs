@@ -52,14 +52,14 @@ pub fn install(ctx: &egui::Context) {
     style.visuals.selection.stroke = egui::Stroke::new(1.5_f32, ACCENT);
     style.visuals.widgets.inactive.bg_fill = CARD;
     style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
-    style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.hovered.bg_fill = HOVER;
     style.visuals.widgets.hovered.weak_bg_fill = HOVER;
     style.visuals.widgets.active.bg_fill = SELECTED;
     style.visuals.widgets.active.weak_bg_fill = SELECTED;
     style.visuals.widgets.open.bg_fill = SELECTED;
     style.visuals.widgets.open.weak_bg_fill = SELECTED;
-    style.visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    style.visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
     for widget in [
         &mut style.visuals.widgets.inactive,
         &mut style.visuals.widgets.hovered,
@@ -68,7 +68,7 @@ pub fn install(ctx: &egui::Context) {
     ] {
         widget.corner_radius = egui::CornerRadius::same(RADIUS);
     }
-    style.visuals.window_stroke = egui::Stroke::new(1.0, BORDER);
+    style.visuals.window_stroke = egui::Stroke::new(1.0_f32, BORDER);
     style.visuals.error_fg_color = ERROR;
     style.visuals.striped = true;
     style.animation_time = 0.0;
@@ -204,8 +204,7 @@ pub fn export_dialog(
             egui::ScrollArea::vertical().id_salt("export-options")
                 .max_height((ctx.content_rect().height()-150.0).max(180.0)).show(ui,|ui| {
             ui.spacing_mut().item_spacing.y=6.0;
-            ui.heading(format!("{}장의 사진 내보내기",photos.len()));
-            ui.weak("저장된 보정 · 새 파일 · sRGB");
+            section(ui, &format!("{}장의 사진 내보내기", photos.len()), "저장된 보정 · 새 파일 · sRGB");
             if let Some(photo)=photos.first() {
                 ui.add(egui::Label::new(photo.path.file_name().unwrap_or_default().to_string_lossy()).truncate());
             }

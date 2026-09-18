@@ -585,7 +585,7 @@ impl State {
                     .max_height((rect.height() - 300.0).max(90.0))
                     .show(ui, |ui| {
                         if let Some(error) = &self.error {
-                            ui.colored_label(egui::Color32::LIGHT_RED, error);
+                            ui.colored_label(crate::theme::ERROR, error);
                         }
                         if self.pending {
                             let progress = self.progress.as_ref().map(|p| p.label()).unwrap_or_else(|| "적용 요청을 준비하고 있습니다…".into());
@@ -596,7 +596,7 @@ impl State {
                         }
                         match &mut self.screen {
                             Some(Screen::Scope) => {
-                                ui.heading("재구축 범위");
+                                crate::theme::section(ui, "재구축 범위", "");
                                 ui.radio_value(&mut self.selected_only, false, "전체 카탈로그");
                                 ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
                                     ui.radio_value(
@@ -608,7 +608,7 @@ impl State {
                                 ui.label("조사만으로 DB와 파일은 바뀌지 않습니다. 충돌·손상은 자동 선택하지 않습니다.");
                             }
                             Some(Screen::Review(review)) => {
-                                ui.heading("사진별 XMP 쓰기 계획");
+                                crate::theme::section(ui, "사진별 XMP 쓰기 계획", "");
                                 ui.label(&self.cached_summary);
                                 ui.horizontal(|ui| {
                                     if ui.button("재구축 가능 전체 선택").clicked() {
@@ -679,14 +679,9 @@ impl State {
                                     self.clear_review();
                                     return;
                                 }
-                                if ui
-                                    .add_enabled(
-                                        review.chosen_count() > 0,
-                                        egui::Button::new(format!(
-                                            "선택한 {}장 재구축",
-                                            review.chosen_count()
-                                        )),
-                                    )
+                                if crate::theme::primary(ui,
+                                        &format!("선택한 {}장 재구축", review.chosen_count()),
+                                        review.chosen_count() > 0)
                                     .clicked()
                                 {
                                     action = Action::XmpRebuildApply(review.clone());

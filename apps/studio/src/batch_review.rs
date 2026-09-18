@@ -256,10 +256,10 @@ impl State {
             .default_width((rect.width()-40.0).min(560.0)).max_width((rect.width()-40.0).min(560.0))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().id_salt("batch-review-items").max_height((rect.height()-210.0).max(100.0)).show(ui, |ui| {
-                    if let Some(error) = &self.error { ui.colored_label(egui::Color32::LIGHT_RED, error); }
+                    if let Some(error) = &self.error { ui.colored_label(crate::theme::ERROR, error); }
                     if self.pending { ui.label("선택한 사진의 최신 보정을 읽는 중…"); }
                     if let Some(review) = self.review.as_ref().or(self.active.as_ref()) {
-                        ui.label(review.source.label());
+                        crate::theme::section(ui, &review.source.label(), "");
                         ui.strong(format!("대상 {}장 · {}", review.saves.len(), if self.active.is_some() { "저장 중" } else { "아직 저장하지 않은 검토" }));
                         ui.label(review.source.preservation_label());
                         if matches!(review.source, Source::BuiltIn { .. }) { ui.weak("기본 제공 사전 설정은 노출도 유지합니다."); }
@@ -302,7 +302,7 @@ impl State {
                 if self.active.is_some() || self.undoing { ui.label("사진별 저장 결과를 기다리는 중…"); }
                 else if self.review.is_some() {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(!busy && self.error.is_none(), egui::Button::new("검토한 사진에 적용")).clicked() { action=Action::BatchConfirm; }
+                        if crate::theme::primary(ui, "검토한 사진에 적용", !busy && self.error.is_none()).clicked() { action=Action::BatchConfirm; }
                         if ui.add_enabled(!busy, egui::Button::new("기준 다시 읽기")).clicked() { action=Action::BatchRecheck; }
                         if ui.button("검토 취소").clicked() { action=Action::BatchClose; }
                     });

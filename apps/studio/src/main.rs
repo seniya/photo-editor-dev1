@@ -2237,12 +2237,12 @@ impl App {
                 egui::Window::new("앱 정보 · 진단 기록")
                     .open(support_open).default_width(560.0).vscroll(true)
                     .show(ui_ctx, |ui| {
-                        ui.label(diagnostics::version());
-                        ui.label(environment.as_str());
+                        theme::section(ui, "앱 정보", &diagnostics::version());
+                        ui.collapsing("실행 환경", |ui| { ui.label(environment.as_str()); });
                         ui.separator();
                         ui.label("최근 200건 · 경로/파일명/카메라 정보가 포함될 수 있습니다. 저장 전 아래 내용을 확인하세요. 자동 전송하지 않습니다.");
                         if ui.button("탐색 측정만 새 파일로 저장…").clicked() { action = Action::SaveExplorationMetrics; }
-                        if ui.button("진단 기록을 새 파일로 저장…").clicked() { action = Action::SaveDiagnostics; }
+                        if theme::primary(ui, "진단 기록을 새 파일로 저장…", true).clicked() { action = Action::SaveDiagnostics; }
                         ui.collapsing("탐색 응답성", |ui| { ui.label(metrics.report()); });
                         ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(format!("{}\n\n{}\n{}\n{}", diagnostics.report(environment), metrics.report(), batch_xmp.range_notice.report(false), xmp_rebuild.range_notice.report(true))); });
                         ui.collapsing("서드파티 고지 (초안)", |ui| { ui.label(diagnostics::NOTICES); });
@@ -4002,6 +4002,9 @@ fn ui(
                     ("사전 설정", "기본 제공 색감 비교", Action::Presets),
                     ("정밀 값", "실제 보정 숫자와 재현 기록", Action::Precision),
                 ] {
+                    if matches!(label, "저장" | "맞춤" | "사전 설정") {
+                        ui.separator();
+                    }
                     let response = if label == "↶" || label == "↷" {
                         theme::history_button(ui, label == "↷")
                     } else {
@@ -4048,7 +4051,7 @@ fn ui(
                 .id_salt(("develop-controls", category))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    theme::section(ui, "현상", "빛과 색을 조절하세요");
+                    theme::section(ui, "현상", "");
                     let histogram = photo
                         .filter(|p| p.rendered_spec == Some(*spec))
                         .and_then(|p| p.histogram.as_ref())
@@ -4402,11 +4405,19 @@ fn histogram_status_ui(ui: &mut egui::Ui, error: Option<&str>) -> bool {
 
 /// 비동기 갱신 중에도 제목·그래프 높이를 유지해 아래 보정 컨트롤이 움직이지 않게 한다.
 fn histogram_ui(ui: &mut egui::Ui, histogram: Option<&photo_core::histogram::Histogram>) {
-    let title = histogram.map_or_else(
-        || "히스토그램 갱신 중…".to_owned(),
-        |histogram| format!("히스토그램 · sRGB 표본 {}픽셀", histogram.samples),
-    );
-    ui.add(egui::Label::new(title).truncate());
+    let title = if histogram.is_some() {
+        "히스토그램"
+    } else {
+        "히스토그램 갱신 중…"
+    };
+    ui.add(egui::Label::new(title).truncate())
+        .on_hover_ui(|ui| {
+            if let Some(histogram) = histogram {
+                ui.label(format!("sRGB 표본 {}픽셀", histogram.samples));
+            } else {
+                ui.label("마지막 보정값의 분석 결과를 기다리는 중입니다.");
+            }
+        });
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 70.0), egui::Sense::hover());
     let Some(histogram) = histogram else {

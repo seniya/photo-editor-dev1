@@ -597,7 +597,7 @@ impl State {
                     .max_height((rect.height() - 300.0).max(90.0))
                     .show(ui, |ui| {
                         if let Some(error) = &self.error {
-                            ui.colored_label(egui::Color32::LIGHT_RED, error);
+                            ui.colored_label(crate::theme::ERROR, error);
                         }
                         if self.pending {
                             let progress = self.progress.as_ref().map(|p| p.label()).unwrap_or_else(|| "적용 요청을 준비하고 있습니다…".into());
@@ -608,7 +608,7 @@ impl State {
                         }
                         match &mut self.screen {
                             Some(Screen::Scope) => {
-                                ui.heading("검토 범위");
+                                crate::theme::section(ui, "검토 범위", "");
                                 ui.weak("묶음별 원문 한도 32 MiB · 초과하면 묶음 크기를 줄여 다시 읽으세요.");
                                 ui.radio_value(&mut self.selected_only, false, "전체 XMP 충돌 사진");
                                 ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
@@ -621,7 +621,7 @@ impl State {
                                 ui.label("원문을 자동 병합하지 않고 사진마다 카탈로그 유지·외부 가져오기·건너뛰기를 선택합니다.");
                             }
                             Some(Screen::Review(review)) => {
-                                ui.heading("사진별 XMP 선택");
+                                crate::theme::section(ui, "사진별 XMP 선택", "");
                                 ui.weak("사진별로 적용하며 실패/취소해도 이미 완료한 사진은 유지됩니다.");
                                 ui.label(&self.cached_summary);
                                 ui.weak("비소유 속성은 승패 비교에서 제외하고, 카탈로그 유지 시 기존 원문 범위를 보존합니다.");
@@ -700,14 +700,9 @@ impl State {
                                     self.clear_review();
                                     return;
                                 }
-                                if ui
-                                    .add_enabled(
-                                        review.chosen_count() > 0,
-                                        egui::Button::new(format!(
-                                            "선택한 {}장 반영",
-                                            review.chosen_count()
-                                        )),
-                                    )
+                                if crate::theme::primary(ui,
+                                        &format!("선택한 {}장 반영", review.chosen_count()),
+                                        review.chosen_count() > 0)
                                     .clicked()
                                 {
                                     action = Action::BatchXmpApply(review.clone());

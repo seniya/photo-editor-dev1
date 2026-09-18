@@ -22,7 +22,11 @@ impl View {
         ui.horizontal_wrapped(|ui| {
             ui.label("사진 검색");
             let mut changed = ui
-                .add(egui::TextEdit::singleline(&mut self.query).desired_width(160.0))
+                .add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .desired_width(160.0)
+                        .hint_text("파일명 · 경로"),
+                )
                 .changed();
             changed |= ui.checkbox(&mut self.problems_only, "문제만").changed();
             changed |= ui.checkbox(&mut self.selected_only, "선택만").changed();
