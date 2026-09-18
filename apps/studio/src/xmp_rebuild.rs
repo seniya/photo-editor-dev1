@@ -582,7 +582,7 @@ impl State {
                     visible = self.view.page(ui, &indices).to_vec();
                 }
                 egui::ScrollArea::vertical()
-                    .max_height((rect.height() - 300.0).max(90.0))
+                    .max_height(crate::xmp_review_view::body_height(ui, rect.height()))
                     .show(ui, |ui| {
                         if let Some(error) = &self.error {
                             ui.colored_label(crate::theme::ERROR, error);
@@ -1651,6 +1651,8 @@ mod tests {
             assert_eq!(retained.page.as_ref().unwrap().next, Some(cursor.clone()));
             assert_eq!(retained.chosen_count(), review.chosen_count());
             let ctx = egui::Context::default();
+            crate::fonts::install_korean(&ctx).unwrap();
+            crate::theme::install(&ctx);
             ctx.set_pixels_per_point(scale);
             let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
             let mut output = None;
@@ -1665,8 +1667,19 @@ mod tests {
                     },
                 ));
             }
+            let output = output.unwrap();
+            for label in ["다음 검토 묶음", "닫기"] {
+                let point = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| shape_text_center(&shape.shape, label))
+                    .unwrap_or_else(|| panic!("후속 행동 누락: {label}"));
+                assert!(
+                    rect.shrink(4.0).contains(point),
+                    "잘린 행동: {label} {point:?}"
+                );
+            }
             let point = output
-                .unwrap()
                 .shapes
                 .iter()
                 .find_map(|shape| shape_text_center(&shape.shape, "범위 상태 확인"))

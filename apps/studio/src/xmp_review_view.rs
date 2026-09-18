@@ -2,6 +2,12 @@
 
 const PAGE_SIZE: usize = 100;
 
+/// 실제 머리글 높이를 제외하고 제목/여백과 최대 세 줄 후속 행동 공간을 확보한다.
+pub fn body_height(ui: &egui::Ui, screen_height: f32) -> f32 {
+    let header = ui.cursor().top() - ui.min_rect().top();
+    (screen_height - header - 200.0).max(60.0)
+}
+
 /// 검색과 필터는 표시만 바꾸며 사진별 적용 선택에는 영향을 주지 않는다.
 #[derive(Default)]
 pub struct View {

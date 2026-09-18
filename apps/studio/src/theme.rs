@@ -57,9 +57,9 @@ pub fn install(ctx: &egui::Context) {
     style.visuals.widgets.hovered.weak_bg_fill = HOVER;
     style.visuals.widgets.active.bg_fill = SELECTED;
     style.visuals.widgets.active.weak_bg_fill = SELECTED;
-    style.visuals.widgets.open.bg_fill = SELECTED;
-    style.visuals.widgets.open.weak_bg_fill = SELECTED;
-    style.visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    style.visuals.widgets.open.bg_fill = CARD;
+    style.visuals.widgets.open.weak_bg_fill = CARD;
+    style.visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     for widget in [
         &mut style.visuals.widgets.inactive,
         &mut style.visuals.widgets.hovered,

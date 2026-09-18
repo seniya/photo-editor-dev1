@@ -232,7 +232,10 @@ fn capture_workspaces() {
             "replay",
             "replay-before",
         ] {
-            if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE").is_ok_and(|name| name != workspace) {
+            // 같은 RAW·명세를 사용하는 화면 목록은 쉼표로 묶어 GPU 준비를 재사용한다.
+            if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE")
+                .is_ok_and(|names| !names.split(',').any(|name| name.trim() == workspace))
+            {
                 continue;
             }
             let strength = if workspace == "preset-user-recent" {
@@ -1123,6 +1126,7 @@ fn capture_incremental_xmp() {
         ] {
             let ctx = egui::Context::default();
             fonts::install_korean(&ctx).unwrap();
+            theme::install(&ctx);
             ctx.set_pixels_per_point(ppp);
             let pending = mode.ends_with("pending");
             let rebuilding = mode.starts_with("rebuild");
