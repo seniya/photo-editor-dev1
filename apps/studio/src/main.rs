@@ -2095,6 +2095,7 @@ impl App {
             let blocking_tools = batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
             command_palette::begin(ui_ctx, blocking_tools || workspace_keyboard::help_open(ui_ctx));
             workspace_keyboard::begin(ui_ctx, blocking_tools || command_palette::is_open(ui_ctx));
+            ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("keyboard-tools-blocked"), blocking_tools || command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx)));
             workspace_keyboard::surface(ui_ctx, "presets", presets.draft.is_some());
             source_navigation.ui(ui_ctx, *busy);
             let dialog_open = command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
@@ -3903,6 +3904,14 @@ enum Action {
     Export,
 }
 
+/// 기존 검토를 덮는 명령/도움말을 중첩해 열지 않는다. 작업 중 읽기 안내는 허용한다.
+fn keyboard_tools_enabled(ctx: &egui::Context) -> bool {
+    !ctx.data(|d| {
+        d.get_temp::<bool>(egui::Id::new("keyboard-tools-blocked"))
+            .unwrap_or(false)
+    })
+}
+
 /// 공통 탐색·고정 작업 도구·오른쪽 보정 패널을 구성한다. 저장/파일 작업은 Action으로 넘긴다.
 #[allow(clippy::too_many_arguments)]
 fn ui(
@@ -3959,14 +3968,14 @@ fn ui(
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .add_enabled(!busy, egui::Button::new("명령"))
+                        .add_enabled(keyboard_tools_enabled(ctx), egui::Button::new("명령"))
                         .on_hover_text("작업 명령 검색 · Ctrl+K")
                         .clicked()
                     {
                         command_palette::open(ctx);
                     }
                     if ui
-                        .button("키보드")
+                        .add_enabled(keyboard_tools_enabled(ctx), egui::Button::new("키보드"))
                         .on_hover_text("작업별 키보드 안내 · F1")
                         .clicked()
                     {

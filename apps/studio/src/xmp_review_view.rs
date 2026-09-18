@@ -95,7 +95,9 @@ impl View {
                 .current
                 .is_some_and(|index| self.indices.contains(&index))
         {
+            self.reveal |= self.current.is_some();
             self.current = self.indices.first().copied();
+            self.page = 0;
         }
         self.indices.clone()
     }
@@ -119,7 +121,12 @@ impl View {
         let focused = self
             .navigation_id
             .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
-        if focused && !indices.is_empty() {
+        if focused
+            && ui.is_enabled()
+            && !crate::command_palette::is_open(ui.ctx())
+            && !crate::workspace_keyboard::help_open(ui.ctx())
+            && !indices.is_empty()
+        {
             let position = self
                 .current
                 .and_then(|index| indices.iter().position(|i| *i == index))
@@ -759,5 +766,53 @@ mod keyboard_tests {
         view.query = "missing".into();
         assert!(frame(&ctx, &mut view, None, false).is_empty());
         assert_eq!(view.current, None);
+    }
+    /// 새 모달의 크기 계산 첫 프레임에도 배경 검토의 선택 키가 새지 않는다.
+    #[test]
+    fn opening_overlay_blocks_background_review_keys_immediately() {
+        for commands in [false, true] {
+            let ctx = egui::Context::default();
+            let mut view = View::default();
+            view.focus_rows();
+            frame(&ctx, &mut view, None, false);
+            frame(&ctx, &mut view, None, false);
+            if commands {
+                crate::command_palette::open(&ctx);
+            } else {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("keyboard-help"), true));
+            }
+            frame(&ctx, &mut view, Some(egui::Key::Space), false);
+            assert!(view.take_command().is_none());
+            frame(&ctx, &mut view, Some(egui::Key::End), false);
+            assert_eq!(view.current, Some(0));
+        }
+    }
+    /// 선택만 필터에서 현재 행이 빠지면 현재 위치와 표시 페이지가 함께 유효 범위로 이동한다.
+    #[test]
+    fn filtered_current_disappearing_resets_visible_page() {
+        let paths: Vec<_> = (0..205)
+            .map(|i| std::path::PathBuf::from(format!("{i}.ARW")))
+            .collect();
+        let mut view = View {
+            selected_only: true,
+            ..Default::default()
+        };
+        view.matching(
+            paths
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (i, p.as_path(), false, true)),
+        );
+        view.current = Some(204);
+        view.page = 2;
+        let rows = view.matching(
+            paths
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (i, p.as_path(), false, i != 204)),
+        );
+        assert_eq!(view.current, Some(0));
+        assert_eq!(view.range(rows.len()), 0..100);
+        assert!(view.reveal);
     }
 }

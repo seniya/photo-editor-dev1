@@ -588,8 +588,9 @@ impl State {
                 }
                 if !self.pending && let Some((index, key)) = self.view.take_command()
                     && let Some(Screen::Review(review)) = &mut self.screen
-                    && let Some(row) = review.rows.get_mut(index) {
-                    if key == egui::Key::Space && row.eligible() { row.included = !row.included; }
+                    && let Some(row) = review.rows.get_mut(index)
+                    && key == egui::Key::Space && row.eligible() {
+                    row.included = !row.included;
                 }
                 egui::ScrollArea::vertical()
                     .max_height(crate::xmp_review_view::body_height(ui, rect.height()))

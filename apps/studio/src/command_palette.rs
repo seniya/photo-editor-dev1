@@ -320,6 +320,20 @@ mod tests {
         for _ in 0..3 {
             frame(&ctx, vec![], Availability::default());
         }
+        frame(&ctx, key(Key::ArrowDown), Availability::default());
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<State>(Id::new("command-palette")))
+                .unwrap()
+                .selected,
+            1
+        );
+        frame(&ctx, key(Key::ArrowUp), Availability::default());
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<State>(Id::new("command-palette")))
+                .unwrap()
+                .selected,
+            0
+        );
         frame(
             &ctx,
             vec![egui::Event::Text("저장".into())],
