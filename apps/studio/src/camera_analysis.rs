@@ -103,6 +103,7 @@ impl State {
     /// 비모달 검토에서 계산 중 취소와 완료 후 명시적 적용·폐기를 제공한다.
     pub fn ui(&self, ctx: &egui::Context) -> Action {
         let mut action = Action::None;
+        crate::workspace_keyboard::surface(ctx, "camera-review", self.target.is_some());
         if self.target.is_none() {
             return action;
         }
@@ -127,14 +128,13 @@ impl State {
                 if let Some(error) = &self.error {
                     ui.label(error);
                 }
-                if ui
-                    .button(if self.pending {
-                        "비교 취소"
-                    } else {
-                        "닫기 · 적용 안 함"
-                    })
-                    .clicked()
-                {
+                let close = ui.button(if self.pending {
+                    "비교 취소"
+                } else {
+                    "닫기 · 적용 안 함"
+                });
+                crate::workspace_keyboard::entry(&close, "camera-review");
+                if close.clicked() {
                     action = Action::CancelCamera;
                 }
             });

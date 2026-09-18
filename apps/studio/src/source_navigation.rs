@@ -34,6 +34,7 @@ impl State {
 
     /// 작은 창에서도 재시도·닫기를 긴 오류 메시지보다 먼저 배치한다.
     pub fn ui(&mut self, ctx: &egui::Context, busy: bool) {
+        crate::workspace_keyboard::surface(ctx, "source-error", self.failure.is_some());
         let Some(message) = &self.failure else {
             return;
         };
@@ -49,7 +50,9 @@ impl State {
                     {
                         ctx.data_mut(|data| data.insert_temp(egui::Id::new("source-retry"), true));
                     }
-                    dismiss = ui.button("닫기").clicked();
+                    let close = ui.button("닫기");
+                    crate::workspace_keyboard::entry(&close, "source-error");
+                    dismiss = close.clicked();
                 });
                 ui.weak("기존 사진과 보정은 유지됩니다. 원본 연결을 확인한 뒤 다시 여세요.");
                 if let Some(path) = &self.path {

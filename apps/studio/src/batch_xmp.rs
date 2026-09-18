@@ -559,6 +559,11 @@ impl State {
 
     /// 최소 창에서 긴 차이 목록은 스크롤하고 적용·재검토·닫기 행동은 아래에 고정한다.
     pub fn ui(&mut self, ctx: &egui::Context) -> Action {
+        crate::workspace_keyboard::surface(
+            ctx,
+            "xmp-review",
+            !self.hidden && (self.screen.is_some() || self.pending || self.error.is_some()),
+        );
         if self.hidden || (self.screen.is_none() && !self.pending && self.error.is_none()) {
             return Action::None;
         }
@@ -717,7 +722,9 @@ impl State {
                             None => {}
                         }
                     }
-                    if ui.button("닫기").on_hover_text("작업과 결과를 보존하고 창만 숨깁니다.").clicked() {
+                    let close = ui.button("닫기").on_hover_text("작업과 결과를 보존하고 창만 숨깁니다.");
+                    crate::workspace_keyboard::entry(&close, "xmp-review");
+                    if close.clicked() {
                         action = Action::BatchXmpClose;
                     }
                 });

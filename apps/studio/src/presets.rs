@@ -149,7 +149,7 @@ impl State {
                     });
                     ui.horizontal(|ui| {
                         if theme::primary(ui,"적용",draft.choice.is_some() || draft.user.is_some()).clicked() {action=Action::PresetApply;}
-                        if ui.button("취소").clicked() {action=Action::PresetCancel;}
+                        if { let response = ui.button("취소"); crate::workspace_keyboard::entry(&response, "presets"); response.clicked() } {action=Action::PresetCancel;}
                     });
                     if ui.add_enabled((draft.choice.is_some() || draft.user.is_some()) && selected>0,egui::Button::new(format!("선택 {selected}장에 적용"))).clicked() {action=Action::PresetBatch;}
                 });

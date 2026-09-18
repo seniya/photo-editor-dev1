@@ -22,6 +22,7 @@ struct Preview {
 }
 
 pub struct Grid {
+    pub(crate) keyboard: crate::grid_keyboard::Cursor,
     pub selected: std::collections::HashSet<PhotoId>,
     pub shown: bool,
     pub photos: Vec<Photo>,
@@ -47,6 +48,7 @@ impl Default for Grid {
     /// 시작 화면은 DB 목록이며 사진은 선택했을 때만 센서 디코딩한다.
     fn default() -> Self {
         Self {
+            keyboard: Default::default(),
             selected: Default::default(),
             shown: true,
             photos: Vec::new(),
@@ -109,6 +111,7 @@ impl Grid {
             .retain(|id, revision| ids.get(id) == Some(revision));
         self.selected.retain(|id| ids.contains_key(id));
         self.photos = photos;
+        self.reconcile_cursor();
     }
 
     /// 제한 탐색에 들어가기 전 페이지를 기억하고 조건 해제 때 그 위치로 돌아간다.
@@ -259,6 +262,17 @@ impl Grid {
                             .desired_width(220.0)
                             .hint_text("이름 · 카메라 · 라벨 검색"),
                     );
+                    crate::workspace_keyboard::apply(&input, "library-search");
+                    if ui
+                        .add_enabled(
+                            !busy && !self.query_pending && !self.photos.is_empty(),
+                            egui::Button::new("검색 결과로 이동"),
+                        )
+                        .clicked()
+                    {
+                        crate::workspace_keyboard::request(ctx, "library-list");
+                        self.keyboard.reveal = true;
+                    }
                     ui.add(egui::Slider::new(&mut self.query.rating_min, 0..=5).text("★ 이상"));
                     egui::ComboBox::from_id_salt("flag-filter")
                         .width(110.0)
@@ -464,85 +478,96 @@ impl Grid {
                 }
                 ui.add_space(8.0);
                 let columns = ((ui.available_width() + 8.0) / 224.0).floor().max(1.0) as usize;
-                egui::ScrollArea::vertical()
-                    .id_salt("library-grid")
-                    .show_rows(
-                        ui,
-                        264.0,
-                        self.photos.len().div_ceil(columns),
-                        |ui, rows| {
-                            for row in rows {
-                                ui.horizontal(|ui| {
-                                    for photo in
-                                        self.photos.iter().skip(row * columns).take(columns)
-                                    {
-                                        visible.push((photo.id.clone(), photo.revision));
-                                        ui.push_id(&photo.id, |ui| {
-                                            ui.with_layout(
-                                                egui::Layout::top_down(egui::Align::LEFT),
-                                                |ui| {
-                                                    let selected =
-                                                        self.selected.contains(&photo.id);
-                                                    egui::Frame::new()
-                                                        .fill(crate::theme::CARD)
-                                                        .stroke(egui::Stroke::new(
-                                                            1.0_f32,
-                                                            if selected {
-                                                                crate::theme::ACCENT
-                                                            } else {
-                                                                crate::theme::BORDER
-                                                            },
-                                                        ))
-                                                        .corner_radius(crate::theme::RADIUS)
-                                                        .inner_margin(8)
-                                                        .show(ui, |ui| {
-                                                            ui.set_width(198.0);
-                                                            ui.set_min_height(238.0);
-                                                            ui.horizontal(|ui| {
-                                                                let mut checked = selected;
-                                                                if ui
-                                                            .add_enabled(
-                                                                !busy,
-                                                                egui::Checkbox::without_text(
-                                                                    &mut checked,
-                                                                ),
-                                                            )
-                                                            .on_hover_text(
-                                                                "일괄 출력/보정 대상 선택",
-                                                            )
-                                                            .changed()
+                let next = self.keyboard_control(ui, busy, columns);
+                if !matches!(next, Action::None) {
+                    action = next;
+                }
+                let mut scroll = egui::ScrollArea::vertical().id_salt("library-grid");
+                if self.keyboard.reveal
+                    && let Some(index) = self
+                        .photos
+                        .iter()
+                        .position(|p| Some(&p.id) == self.keyboard.id.as_ref())
+                {
+                    scroll = scroll.vertical_scroll_offset(
+                        (index / columns) as f32 * (264.0 + ui.spacing().item_spacing.y),
+                    );
+                    self.keyboard.reveal = false;
+                }
+                scroll.show_rows(
+                    ui,
+                    264.0,
+                    self.photos.len().div_ceil(columns),
+                    |ui, rows| {
+                        for row in rows {
+                            ui.horizontal(|ui| {
+                                for photo in self.photos.iter().skip(row * columns).take(columns) {
+                                    visible.push((photo.id.clone(), photo.revision));
+                                    ui.push_id(&photo.id, |ui| {
+                                        ui.with_layout(
+                                            egui::Layout::top_down(egui::Align::LEFT),
+                                            |ui| {
+                                                let selected = self.selected.contains(&photo.id);
+                                                egui::Frame::new()
+                                                    .fill(crate::theme::CARD)
+                                                    .stroke(egui::Stroke::new(
+                                                        1.0_f32,
+                                                        if selected
+                                                            || self.keyboard.id.as_ref()
+                                                                == Some(&photo.id)
                                                         {
-                                                            if checked {
-                                                                self.selected
-                                                                    .insert(photo.id.clone());
-                                                            } else {
-                                                                self.selected.remove(&photo.id);
-                                                            }
-                                                        }
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        photo
-                                                                            .path
-                                                                            .file_name()
-                                                                            .unwrap_or_default()
-                                                                            .to_string_lossy(),
-                                                                    )
-                                                                    .truncate(),
+                                                            crate::theme::ACCENT
+                                                        } else {
+                                                            crate::theme::BORDER
+                                                        },
+                                                    ))
+                                                    .corner_radius(crate::theme::RADIUS)
+                                                    .inner_margin(8)
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(198.0);
+                                                        ui.set_min_height(238.0);
+                                                        ui.horizontal(|ui| {
+                                                            let mut checked = selected;
+                                                            if ui
+                                                                .add_enabled(
+                                                                    !busy,
+                                                                    egui::Checkbox::without_text(
+                                                                        &mut checked,
+                                                                    ),
                                                                 )
                                                                 .on_hover_text(
+                                                                    "일괄 출력/보정 대상 선택",
+                                                                )
+                                                                .changed()
+                                                            {
+                                                                if checked {
+                                                                    self.selected
+                                                                        .insert(photo.id.clone());
+                                                                } else {
+                                                                    self.selected.remove(&photo.id);
+                                                                }
+                                                            }
+                                                            ui.add(
+                                                                egui::Label::new(
                                                                     photo
                                                                         .path
-                                                                        .display()
-                                                                        .to_string(),
-                                                                );
-                                                            });
-                                                            let response = match self
-                                                                .textures
-                                                                .get(&photo.id)
-                                                                .map(|t| &t.pixels)
-                                                            {
-                                                                Some(Ok((texture, _))) => ui
-                                                                    .add_enabled(
+                                                                        .file_name()
+                                                                        .unwrap_or_default()
+                                                                        .to_string_lossy(),
+                                                                )
+                                                                .truncate(),
+                                                            )
+                                                            .on_hover_text(
+                                                                photo.path.display().to_string(),
+                                                            );
+                                                        });
+                                                        let response = match self
+                                                            .textures
+                                                            .get(&photo.id)
+                                                            .map(|t| &t.pixels)
+                                                        {
+                                                            Some(Ok((texture, _))) => ui
+                                                                .add_enabled(
                                                                     navigating,
                                                                     egui::Button::image(
                                                                         egui::Image::from_texture(
@@ -557,187 +582,179 @@ impl Grid {
                                                                     ))
                                                                     .frame(false),
                                                                 ),
-                                                                other => ui.add_enabled(
-                                                                    navigating,
-                                                                    egui::Button::new(
-                                                                        if other.is_some() {
-                                                                            "프리뷰 실패 · 열기"
-                                                                        } else {
-                                                                            "준비 중 · 열기"
-                                                                        },
-                                                                    )
-                                                                    .min_size(egui::vec2(
-                                                                        198.0, 146.0,
+                                                            other => ui.add_enabled(
+                                                                navigating,
+                                                                egui::Button::new(
+                                                                    if other.is_some() {
+                                                                        "프리뷰 실패 · 열기"
+                                                                    } else {
+                                                                        "준비 중 · 열기"
+                                                                    },
+                                                                )
+                                                                .min_size(egui::vec2(198.0, 146.0)),
+                                                            ),
+                                                        };
+                                                        if response.has_focus() {
+                                                            self.keyboard.id =
+                                                                Some(photo.id.clone());
+                                                            response.scroll_to_me(None);
+                                                        }
+                                                        if response.clicked() {
+                                                            action = Action::OpenPath(
+                                                                photo.path.clone(),
+                                                            );
+                                                        }
+                                                        ui.horizontal(|ui| {
+                                                            if ui
+                                                                .add_enabled(
+                                                                    !busy,
+                                                                    egui::Button::new(format!(
+                                                                        "★ {}",
+                                                                        photo.selection.rating
                                                                     )),
-                                                                ),
-                                                            };
-                                                            if response.clicked() {
-                                                                action = Action::OpenPath(
-                                                                    photo.path.clone(),
-                                                                );
+                                                                )
+                                                                .on_hover_text("별점 변경")
+                                                                .clicked()
+                                                            {
+                                                                let mut selection =
+                                                                    photo.selection.clone();
+                                                                selection.rating =
+                                                                    (selection.rating + 1) % 6;
+                                                                action = Action::Select(Box::new(
+                                                                    library_save(photo, selection),
+                                                                ));
                                                             }
-                                                            ui.horizontal(|ui| {
+                                                            if ui
+                                                                .add_enabled(
+                                                                    !busy,
+                                                                    egui::Button::new(match photo
+                                                                        .selection
+                                                                        .flag
+                                                                    {
+                                                                        -1 => "거부",
+                                                                        1 => "선택",
+                                                                        _ => "미지정",
+                                                                    }),
+                                                                )
+                                                                .on_hover_text("플래그 변경")
+                                                                .clicked()
+                                                            {
+                                                                let mut selection =
+                                                                    photo.selection.clone();
+                                                                selection.flag =
+                                                                    match selection.flag {
+                                                                        0 => 1,
+                                                                        1 => -1,
+                                                                        _ => 0,
+                                                                    };
+                                                                action = Action::Select(Box::new(
+                                                                    library_save(photo, selection),
+                                                                ));
+                                                            }
+                                                            ui.menu_button("···", |ui| {
+                                                                ui.label(super::capture_text(
+                                                                    photo.metadata.capture.as_ref(),
+                                                                ));
+                                                                ui.weak(format!(
+                                                                    "{} · {}×{}",
+                                                                    photo.metadata.model,
+                                                                    photo.metadata.width,
+                                                                    photo.metadata.height
+                                                                ));
                                                                 if ui
                                                                     .add_enabled(
                                                                         !busy,
-                                                                        egui::Button::new(format!(
-                                                                            "★ {}",
-                                                                            photo.selection.rating
-                                                                        )),
+                                                                        egui::Button::new(
+                                                                            "미리보기",
+                                                                        ),
                                                                     )
-                                                                    .on_hover_text("별점 변경")
                                                                     .clicked()
                                                                 {
-                                                                    let mut selection =
-                                                                        photo.selection.clone();
-                                                                    selection.rating =
-                                                                        (selection.rating + 1) % 6;
-                                                                    action = Action::Select(
-                                                                        Box::new(library_save(
-                                                                            photo, selection,
-                                                                        )),
+                                                                    preview_photo =
+                                                                        Some(photo.clone());
+                                                                    ui.close();
+                                                                }
+                                                                if ui
+                                                                    .add_enabled(
+                                                                        !busy
+                                                                            && !self.importing
+                                                                            && !self.preparing,
+                                                                        egui::Button::new(
+                                                                            "재연결…",
+                                                                        ),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    action = Action::Relink(
+                                                                        Box::new(photo.clone()),
                                                                     );
+                                                                    ui.close();
                                                                 }
                                                                 if ui
                                                                     .add_enabled(
                                                                         !busy,
                                                                         egui::Button::new(
-                                                                            match photo
-                                                                                .selection
-                                                                                .flag
-                                                                            {
-                                                                                -1 => "거부",
-                                                                                1 => "선택",
-                                                                                _ => "미지정",
-                                                                            },
+                                                                            "XMP 검토",
                                                                         ),
                                                                     )
-                                                                    .on_hover_text("플래그 변경")
                                                                     .clicked()
                                                                 {
-                                                                    let mut selection =
-                                                                        photo.selection.clone();
-                                                                    selection.flag =
-                                                                        match selection.flag {
-                                                                            0 => 1,
-                                                                            1 => -1,
-                                                                            _ => 0,
-                                                                        };
-                                                                    action = Action::Select(
-                                                                        Box::new(library_save(
-                                                                            photo, selection,
-                                                                        )),
+                                                                    action = Action::ReviewXmp(
+                                                                        photo.id.clone(),
                                                                     );
+                                                                    ui.close();
                                                                 }
-                                                                ui.menu_button("···", |ui| {
-                                                                    ui.label(super::capture_text(
-                                                                        photo
-                                                                            .metadata
-                                                                            .capture
-                                                                            .as_ref(),
-                                                                    ));
-                                                                    ui.weak(format!(
-                                                                        "{} · {}×{}",
-                                                                        photo.metadata.model,
-                                                                        photo.metadata.width,
-                                                                        photo.metadata.height
-                                                                    ));
-                                                                    if ui
-                                                                        .add_enabled(
-                                                                            !busy,
-                                                                            egui::Button::new(
-                                                                                "미리보기",
-                                                                            ),
-                                                                        )
-                                                                        .clicked()
-                                                                    {
-                                                                        preview_photo =
-                                                                            Some(photo.clone());
-                                                                        ui.close();
-                                                                    }
-                                                                    if ui
-                                                                        .add_enabled(
-                                                                            !busy
-                                                                                && !self.importing
-                                                                                && !self.preparing,
-                                                                            egui::Button::new(
-                                                                                "재연결…",
-                                                                            ),
-                                                                        )
-                                                                        .clicked()
-                                                                    {
-                                                                        action = Action::Relink(
-                                                                            Box::new(photo.clone()),
-                                                                        );
-                                                                        ui.close();
-                                                                    }
-                                                                    if ui
-                                                                        .add_enabled(
-                                                                            !busy,
-                                                                            egui::Button::new(
-                                                                                "XMP 검토",
-                                                                            ),
-                                                                        )
-                                                                        .clicked()
-                                                                    {
-                                                                        action = Action::ReviewXmp(
-                                                                            photo.id.clone(),
-                                                                        );
-                                                                        ui.close();
-                                                                    }
-                                                                });
                                                             });
-                                                            if !photo.online {
-                                                                ui.colored_label(
-                                                                    crate::theme::ERROR,
-                                                                    "원본 미연결/변경",
-                                                                );
-                                                            } else if matches!(
-                                                                photo.sync_state.as_str(),
-                                                                "failed" | "conflict"
-                                                            ) {
-                                                                ui.colored_label(
-                                                                    crate::theme::ERROR,
-                                                                    "XMP 확인 필요",
-                                                                )
-                                                                .on_hover_text(
-                                                                    photo
-                                                                        .sync_error
-                                                                        .as_deref()
-                                                                        .unwrap_or(""),
-                                                                );
-                                                            } else {
-                                                                let camera = self
-                                                                    .textures
-                                                                    .get(&photo.id)
-                                                                    .and_then(|t| {
-                                                                        t.pixels.as_ref().ok()
-                                                                    })
-                                                                    .map(|(_, camera)| *camera);
-                                                                ui.weak(match camera {
-                                                                    Some(true) => "카메라 프리뷰",
-                                                                    Some(false)
-                                                                        if photo
-                                                                            .spec
-                                                                            .is_neutral() =>
-                                                                    {
-                                                                        "중립 RAW 현상"
-                                                                    }
-                                                                    Some(false) => {
-                                                                        "현재 현상 · 보정 저장됨"
-                                                                    }
-                                                                    None => "프리뷰 준비/실패 확인",
-                                                                });
-                                                            }
                                                         });
-                                                },
-                                            );
-                                        });
-                                    }
-                                });
-                            }
-                        },
-                    );
+                                                        if !photo.online {
+                                                            ui.colored_label(
+                                                                crate::theme::ERROR,
+                                                                "원본 미연결/변경",
+                                                            );
+                                                        } else if matches!(
+                                                            photo.sync_state.as_str(),
+                                                            "failed" | "conflict"
+                                                        ) {
+                                                            ui.colored_label(
+                                                                crate::theme::ERROR,
+                                                                "XMP 확인 필요",
+                                                            )
+                                                            .on_hover_text(
+                                                                photo
+                                                                    .sync_error
+                                                                    .as_deref()
+                                                                    .unwrap_or(""),
+                                                            );
+                                                        } else {
+                                                            let camera = self
+                                                                .textures
+                                                                .get(&photo.id)
+                                                                .and_then(|t| {
+                                                                    t.pixels.as_ref().ok()
+                                                                })
+                                                                .map(|(_, camera)| *camera);
+                                                            ui.weak(match camera {
+                                                                Some(true) => "카메라 프리뷰",
+                                                                Some(false)
+                                                                    if photo.spec.is_neutral() =>
+                                                                {
+                                                                    "중립 RAW 현상"
+                                                                }
+                                                                Some(false) => {
+                                                                    "현재 현상 · 보정 저장됨"
+                                                                }
+                                                                None => "프리뷰 준비/실패 확인",
+                                                            });
+                                                        }
+                                                    });
+                                            },
+                                        );
+                                    });
+                                }
+                            });
+                        }
+                    },
+                );
             });
         self.set_visible(visible, worker);
         self.request_visible(worker);
@@ -831,7 +848,26 @@ impl Grid {
                             action = Action::OpenPath(path.unwrap());
                         }
                     }
-                    ui.weak(format!("현재 페이지 · {}장", self.photos.len()));
+                    let focused = crate::workspace_keyboard::target(ctx, "filmstrip-list")
+                        .is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+                    if focused && navigating {
+                        for (key, delta) in [(egui::Key::ArrowLeft, -1), (egui::Key::ArrowRight, 1)]
+                        {
+                            if crate::workspace_keyboard::pressed(ctx, key, egui::Modifiers::NONE) {
+                                action = Action::Navigate(delta);
+                            }
+                        }
+                    }
+                    let control = ui.add_enabled(
+                        navigating && current.is_some(),
+                        egui::Button::new(format!("목록 탐색 · {}장", self.photos.len())),
+                    );
+                    crate::workspace_keyboard::apply(&control, "filmstrip-list");
+                    crate::workspace_keyboard::lock_arrows(&control);
+                    if control.clicked() {
+                        control.request_focus();
+                    }
+
                     for (delta, label) in [(-1, "이전 선택"), (1, "다음 선택")] {
                         let path = current.and_then(|id| self.adjacent_selected_path(id, delta));
                         if ui
@@ -931,6 +967,9 @@ impl Grid {
                                     .inner;
                                 if response.rect.intersects(ui.clip_rect()) {
                                     visible.push((photo.id.clone(), photo.revision));
+                                }
+                                if response.has_focus() {
+                                    response.scroll_to_me(None);
                                 }
                                 if response.clicked() {
                                     action = Action::OpenPath(photo.path.clone());

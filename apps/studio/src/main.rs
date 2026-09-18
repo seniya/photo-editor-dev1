@@ -51,6 +51,7 @@ mod export_tests;
 mod fonts;
 mod gpu_check;
 mod grid;
+mod grid_keyboard;
 mod history;
 mod integrity;
 mod lens_editor;
@@ -90,6 +91,7 @@ mod user_presets;
 mod view;
 mod workflow;
 mod workspace;
+mod workspace_keyboard;
 mod workspace_ui;
 mod xmp_rebuild;
 mod xmp_review_view;
@@ -1568,6 +1570,7 @@ impl App {
                 }
                 if operation == library::Operation::Page {
                     self.grid.query_pending = false;
+                    self.grid.keyboard.landing = None;
                 }
                 if operation == library::Operation::Fatal {
                     self.replay.abort();
@@ -2087,8 +2090,10 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
+            workspace_keyboard::begin(ui_ctx, false);
+            workspace_keyboard::surface(ui_ctx, "presets", presets.draft.is_some());
             source_navigation.ui(ui_ctx, *busy);
-            let dialog_open = batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             if dialog_open { ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("source-navigation"), false)); }
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
@@ -2267,6 +2272,7 @@ impl App {
             if !matches!(next,Action::None) {action=next;}
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
+            workspace_keyboard::help(ui_ctx, grid.shown);
             if matches!(action, Action::None) {
                 action = shortcuts::action(ui_ctx, *busy && !source_navigation::enabled(ui_ctx), dialog_open || presets.draft.is_some(), !grid.shown && photo.is_some());
             }
@@ -2987,6 +2993,7 @@ impl App {
                 }
             }
             Action::Search(filter) => {
+                self.grid.keyboard.landing = None;
                 let offset = self.grid.search_offset(&filter);
                 if self.request_page(offset, filter.clone()) {
                     self.grid.filter = filter;
@@ -3940,6 +3947,14 @@ fn ui(
                     action = Action::Develop;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button("키보드")
+                        .on_hover_text("작업별 키보드 안내 · F1")
+                        .clicked()
+                    {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(egui::Id::new("keyboard-help"), true));
+                    }
                     if ui
                         .button("정보")
                         .on_hover_text("앱 정보 · 진단 기록")
