@@ -1299,6 +1299,7 @@ fn capture_snapshots() {
     app.photo = Some(OpenPhoto::build(&gpu, &pipeline, source, frame.clone(), 800).unwrap());
     app.handle(Action::SnapshotCapture);
     app.spec.set_exposure_ev(0.75);
+    app.handle(Action::SnapshotReview);
     for baseline in [false, true] {
         if baseline {
             app.handle(Action::SnapshotToggle);

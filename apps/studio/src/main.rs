@@ -2458,6 +2458,7 @@ impl App {
             Action::SnapshotCapture
                 | Action::SnapshotToggle
                 | Action::SnapshotRestore
+                | Action::SnapshotReview
                 | Action::SnapshotClear
         ) {
             self.snapshot_action(action);
@@ -3185,6 +3186,7 @@ impl App {
             Action::SnapshotCapture
             | Action::SnapshotToggle
             | Action::SnapshotRestore
+            | Action::SnapshotReview
             | Action::SnapshotClear => {}
             Action::None => {}
             Action::Changed => self.dirty = true,
@@ -3819,6 +3821,7 @@ enum Action {
     SnapshotToggle,
     SnapshotRestore,
     SnapshotClear,
+    SnapshotReview,
     XmpScopeCheck {
         rebuild: bool,
     },

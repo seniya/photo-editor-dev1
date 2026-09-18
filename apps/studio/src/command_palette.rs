@@ -38,6 +38,7 @@ enum Command {
     SnapshotToggle,
     SnapshotRestore,
     SnapshotClear,
+    SnapshotReview,
 }
 
 const COMMANDS: &[(Command, &str, &str)] = &[
@@ -83,6 +84,11 @@ const COMMANDS: &[(Command, &str, &str)] = &[
         "보정 기준 비우기",
         "snapshot clear A/B",
     ),
+    (
+        Command::SnapshotReview,
+        "보정 차이 검토 열기·닫기",
+        "snapshot difference 변경 기준 현재",
+    ),
 ];
 
 impl Command {
@@ -99,9 +105,10 @@ impl Command {
         }
         match self {
             Self::SnapshotCapture => state.photo && state.developing,
-            Self::SnapshotToggle | Self::SnapshotRestore | Self::SnapshotClear => {
-                state.photo && state.developing && state.snapshot
-            }
+            Self::SnapshotToggle
+            | Self::SnapshotRestore
+            | Self::SnapshotClear
+            | Self::SnapshotReview => state.photo && state.developing && state.snapshot,
             Self::Import => !state.importing,
             Self::Develop => state.photo,
             Self::ExportBatch => state.selected,
@@ -144,6 +151,7 @@ impl Command {
             Self::SnapshotToggle => Action::SnapshotToggle,
             Self::SnapshotRestore => Action::SnapshotRestore,
             Self::SnapshotClear => Action::SnapshotClear,
+            Self::SnapshotReview => Action::SnapshotReview,
         }
     }
 }
@@ -341,7 +349,7 @@ mod tests {
                 }));
             }
         }
-        assert_eq!(matching("snapshot").len(), 4);
+        assert_eq!(matching("snapshot").len(), 5);
         assert!(!Command::SnapshotToggle.enabled(Availability {
             photo: true,
             developing: true,
@@ -396,6 +404,40 @@ mod tests {
         };
         assert!(matches!(frame(&ctx, key(Key::Enter), state), Action::Save));
         assert!(!is_open(&ctx));
+    }
+
+    /// 차이 검토 검색은 기준이 있을 때만 키보드로 실행되고 기존 호출 위치로 복귀한다.
+    #[test]
+    fn snapshot_review_search_enter_and_focus_return() {
+        let ctx = Context::default();
+        let back = Id::new("snapshot-review-opener");
+        ctx.memory_mut(|m| m.request_focus(back));
+        open(&ctx);
+        let state = Availability {
+            photo: true,
+            developing: true,
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            frame(&ctx, vec![], state);
+        }
+        frame(&ctx, vec![egui::Event::Text("보정 차이".into())], state);
+        assert!(matches!(frame(&ctx, key(Key::Enter), state), Action::None));
+        assert!(matches!(
+            frame(
+                &ctx,
+                key(Key::Enter),
+                Availability {
+                    snapshot: true,
+                    ..state
+                }
+            ),
+            Action::SnapshotReview
+        ));
+        assert!(!is_open(&ctx));
+        frame(&ctx, vec![], state);
+        // 실제 복귀 처리는 다음 begin에서 수행하며 검색 입력을 더 이상 소유하지 않는다.
+        assert_ne!(ctx.memory(|m| m.focused()), Some(Id::new("command-search")));
     }
 
     /// 검색 결과가 없거나 Escape로 취소해도 명령이 실행되지 않는다.

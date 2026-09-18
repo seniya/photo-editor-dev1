@@ -1528,3 +1528,34 @@ fn snapshot_async_latest_view_and_save() {
         app.spec
     );
 }
+
+/// 검토 열기/닫기는 표시 세대·저장값·undo를 건드리지 않으며 기존 전체 복원을 유지한다.
+#[test]
+fn snapshot_review_is_read_only_across_edit_restore_and_clear() {
+    let (_dir, db, mut app) = fixture();
+    app.handle(Action::SnapshotCapture);
+    let base = app.spec;
+    app.spec.set_exposure_ev(1.25);
+    let current = app.spec;
+    app.handle(Action::SnapshotToggle);
+    let generation = app.preview_generation;
+    for _ in 0..3 {
+        app.handle(Action::SnapshotReview);
+    }
+    assert_eq!(app.preview_generation, generation);
+    assert_eq!(app.display_spec(), base);
+    assert_eq!(app.pending_edit().unwrap().spec, current);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    let id = app.current.as_ref().unwrap().id.clone();
+    assert_eq!(Catalog::open(&db).unwrap().load(&id).unwrap().spec, current);
+    app.handle(Action::SnapshotRestore);
+    assert_eq!(app.spec, base);
+    app.handle(Action::Undo);
+    assert_eq!(app.spec, current);
+    app.handle(Action::SnapshotClear);
+    let generation = app.preview_generation;
+    app.handle(Action::SnapshotReview);
+    assert_eq!(app.preview_generation, generation);
+    assert!(app.snapshot.baseline(Some(&id)).is_none());
+}

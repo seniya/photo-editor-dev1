@@ -1,12 +1,14 @@
 //! 일반 현상의 세션 기준 한 개. 픽셀/파일/영속 이력은 보관하지 않는다.
 use crate::{Action, App};
 use photo_catalog::PhotoId;
-use photo_core::edit::EditSpec;
+use photo_core::{edit::EditSpec, preset::Field};
 
 #[derive(Default)]
 pub struct State {
     baseline: Option<(PhotoId, EditSpec)>,
     viewing_from: Option<EditSpec>,
+    review_open: bool,
+    group: Option<Group>,
 }
 
 impl State {
@@ -29,7 +31,7 @@ impl State {
 
     /// 선택한 보기와 실제 공개 명세를 구분해 준비 중 이전 사진을 기준으로 오인하지 않게 한다.
     pub fn bar(
-        &self,
+        &mut self,
         ctx: &egui::Context,
         id: Option<&PhotoId>,
         current: EditSpec,
@@ -85,11 +87,169 @@ impl State {
                         action = Action::SnapshotClear;
                     }
                 });
+                if let Some(base) = baseline {
+                    ui.label(if base == current {
+                        "기준과 현재 명세가 같습니다"
+                    } else {
+                        "기준과 현재 명세에 변경이 있습니다"
+                    });
+                    if ui
+                        .add_enabled(
+                            !blocked,
+                            egui::Button::new("보정 차이 검토").selected(self.review_open),
+                        )
+                        .clicked()
+                    {
+                        action = Action::SnapshotReview;
+                    }
+                } else {
+                    ui.weak("기준 없음 · 현재 보정을 캡처하세요");
+                }
                 ui.weak("저장·출력: 현재 보정 · 편집하면 현재 보기");
             });
+            if self.review_open
+                && let Some(base) = baseline
+            {
+                ui.add_enabled_ui(!blocked, |ui| self.review(ui, base, current));
+            }
         });
         action
     }
+    /// 읽기 전용 차이는 매 프레임 최신 두 명세에서 계산하며 필터는 편집 범위를 바꾸지 않는다.
+    fn review(&mut self, ui: &mut egui::Ui, base: EditSpec, current: EditSpec) {
+        let rows = differences(base, current);
+        ui.separator();
+        ui.label("기준 → 현재 · 읽기 전용 · 곡선은 1항목으로 집계");
+        ui.horizontal_wrapped(|ui| {
+            let all = ui.selectable_value(&mut self.group, None, format!("전체 {}", rows.len()));
+            if all.clicked() {
+                all.request_focus();
+            }
+            for group in Group::ALL {
+                let count = rows.iter().filter(|r| r.group == group).count();
+                let filter = ui.selectable_value(
+                    &mut self.group,
+                    Some(group),
+                    format!("{} {count}", group.label()),
+                );
+                if filter.clicked() {
+                    filter.request_focus();
+                }
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("snapshot-differences").max_height(150.).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            let mut count = 0;
+            for row in rows.iter().filter(|r| self.group.is_none_or(|g| r.group == g)) {
+                count += 1;
+                ui.label(format!("{}: {} → {}", row.label, row.before, row.after));
+            }
+            if count == 0 {
+                ui.label(if base == current { "변경된 보정이 없습니다." } else { "이 그룹에는 변경된 보정이 없습니다." });
+            }
+            if self.group.is_none_or(|g| g == Group::Color) && base.camera_look() != current.camera_look() {
+                ui.weak("곡선 RGB 고정점 0…65535 · 점 번호 0…32 · 없음은 비활성");
+                for index in 0..photo_core::camera_look::LOOK_POINTS {
+                    let before = base.camera_look().map(|c| c.samples()[index]);
+                    let after = current.camera_look().map(|c| c.samples()[index]);
+                    if before != after {
+                        ui.label(format!("점 {index}: {} → {}", sample_text(before), sample_text(after)));
+                    }
+                }
+            }
+            ui.weak(format!("실제 효과 활성(기준 → 현재): 렌즈 {} → {} · 노이즈 감소 {} → {} · 선명화 {} → {}",
+                active(!base.lens().is_identity()), active(!current.lens().is_identity()),
+                active(!base.denoise().is_identity()), active(!current.denoise().is_identity()),
+                active(!base.sharpen().is_identity()), active(!current.sharpen().is_identity())));
+            ui.weak("비활성 효과의 설정값도 포함합니다. 명세 차이는 사진 픽셀 차이와 다를 수 있습니다.");
+        });
+    }
+}
+
+/// 공개 필드를 사용자 작업 그룹에 전부 배정한다. 곡선은 색상에 포함한다.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Basic,
+    Color,
+    Detail,
+    Composition,
+}
+impl Group {
+    const ALL: [Self; 4] = [Self::Basic, Self::Color, Self::Detail, Self::Composition];
+    /// 필드 열거형으로 분류하여 정밀 입력의 순서 변경에 의존하지 않는다.
+    fn field(field: Field) -> Self {
+        match field {
+            Field::Warmth | Field::Tint | Field::Hsl(..) => Self::Color,
+            Field::Denoise(_) | Field::Sharpen(_) => Self::Detail,
+            Field::Left
+            | Field::Top
+            | Field::Right
+            | Field::Bottom
+            | Field::Angle
+            | Field::Lens(_) => Self::Composition,
+            Field::Exposure
+            | Field::Contrast
+            | Field::Shadows
+            | Field::Highlights
+            | Field::Headroom
+            | Field::Black
+            | Field::White => Self::Basic,
+        }
+    }
+    /// 필터와 변경 건수의 동일한 그룹 이름을 제공한다.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Basic => "기본",
+            Self::Color => "색상",
+            Self::Detail => "디테일",
+            Self::Composition => "구도·렌즈",
+        }
+    }
+}
+struct Difference {
+    group: Group,
+    label: String,
+    before: String,
+    after: String,
+}
+
+/// 허용 오차나 표시 반올림 없이 실제 저장 스칼라와 곡선 유무/값을 비교한다.
+fn differences(base: EditSpec, current: EditSpec) -> Vec<Difference> {
+    let mut rows: Vec<_> = Field::all()
+        .filter_map(|field| {
+            let before = field.value(&base).expect("공개 필드");
+            let after = field.value(&current).expect("공개 필드");
+            (before != after).then(|| Difference {
+                group: Group::field(field),
+                label: field.label(),
+                before: before.to_string(),
+                after: after.to_string(),
+            })
+        })
+        .collect();
+    if base.camera_look() != current.camera_look() {
+        rows.push(Difference {
+            group: Group::Color,
+            label: "카메라 정밀 곡선".into(),
+            before: active(base.camera_look().is_some()).into(),
+            after: active(current.camera_look().is_some()).into(),
+        });
+    }
+    rows
+}
+
+/// 실제 효과 및 선택 곡선의 활성 여부를 명시적 텍스트로 전달한다.
+fn active(value: bool) -> &'static str {
+    if value { "활성" } else { "비활성" }
+}
+
+/// 곡선 해제를 영점 곡선으로 오인하지 않게 고정점 RGB와 없음을 구분한다.
+fn sample_text(sample: Option<[u16; 3]>) -> String {
+    sample.map_or_else(
+        || "없음".into(),
+        |s| format!("R {} / G {} / B {}", s[0], s[1], s[2]),
+    )
 }
 
 impl App {
@@ -115,6 +275,12 @@ impl App {
         };
         let id = photo.id.clone();
         match action {
+            Action::SnapshotReview => {
+                if self.snapshot.baseline(Some(&id)).is_some() {
+                    self.snapshot.review_open = !self.snapshot.review_open;
+                }
+                return;
+            }
             Action::SnapshotCapture => {
                 self.snapshot.baseline = Some((id, self.spec));
                 self.snapshot.viewing_from = None;
@@ -194,9 +360,10 @@ mod tests {
             let base = EditSpec::neutral();
             let mut current = base;
             current.set_exposure_ev(1.);
-            let state = State {
+            let mut state = State {
                 baseline: Some((id.clone(), base)),
                 viewing_from: Some(current),
+                ..Default::default()
             };
             let mut point = None;
             for _ in 0..3 {
@@ -253,6 +420,221 @@ mod tests {
             }
             assert!(matches!(action, Action::SnapshotRestore));
         }
+    }
+
+    /// 모든 공개 스칼라를 하나씩 바꿔 누락·중복 집계와 반올림 손실을 막는다.
+    #[test]
+    fn snapshot_differences_cover_every_field_exactly() {
+        let base = EditSpec::neutral();
+        assert!(differences(base, base).is_empty());
+        for (index, field) in Field::all().enumerate() {
+            let mut values: Vec<_> = Field::all().map(|f| f.value(&base).unwrap()).collect();
+            values[index] = match field {
+                Field::White | Field::Right | Field::Bottom => 0.9,
+                Field::Sharpen(1) => 2.,
+                Field::Contrast | Field::Headroom | Field::Lens(4) => 1.1,
+                _ => values[index] + 0.01,
+            };
+            let current = photo_core::preset::from_values(&base, &values).unwrap();
+            let rows = differences(base, current);
+            assert_eq!(rows.len(), 1, "{}", field.label());
+            assert_eq!(rows[0].label, field.label());
+            assert_eq!(rows[0].after.parse::<f32>().unwrap(), values[index]);
+        }
+        let mut tiny = base;
+        tiny.set_exposure_ev(f32::from_bits(1));
+        assert_eq!(differences(base, tiny).len(), 1);
+        let counts: Vec<_> = Group::ALL
+            .iter()
+            .map(|g| Field::all().filter(|f| Group::field(*f) == *g).count())
+            .collect();
+        assert_eq!(counts, [7, 20, 6, 11]);
+    }
+
+    /// 항등 곡선의 활성/해제와 활성 곡선 내부 변화도 별도 차이이며 비활성 디테일을 숨기지 않는다.
+    #[test]
+    fn snapshot_curve_and_inactive_settings_are_not_pixel_equality() {
+        let base = EditSpec::neutral();
+        let samples = std::array::from_fn(|i| [((i as u32 * 65535) / 32) as u16; 3]);
+        let mut current = base;
+        current.set_camera_look(photo_core::camera_look::CameraLook::new(samples));
+        let row = differences(base, current).pop().unwrap();
+        assert_eq!(
+            (row.before.as_str(), row.after.as_str()),
+            ("비활성", "활성")
+        );
+        let mut changed = samples;
+        changed[16][1] += 1;
+        let mut second = current;
+        second.set_camera_look(photo_core::camera_look::CameraLook::new(changed));
+        assert_eq!(differences(current, second).len(), 1);
+        assert_eq!(differences(second, base).len(), 1);
+        current = base;
+        current.set_sharpen(photo_core::sharpen::Sharpen::new([0., 3., 0.2]).unwrap());
+        current.set_denoise(photo_core::denoise::Denoise::new([0., 0., 0.9]).unwrap());
+        current.set_lens(photo_core::lens::Lens::new([0., 0.6, 0.5, 0., 1., 0.5]).unwrap());
+        assert!(
+            current.sharpen().is_identity()
+                && current.denoise().is_identity()
+                && current.lens().is_identity()
+        );
+        assert_eq!(differences(base, current).len(), 4);
+    }
+
+    /// 최소 폭·세 배율에서 필터와 긴 곡선이 읽기 전용으로 갱신되고 내용 폭을 넘지 않는다.
+    #[test]
+    fn snapshot_review_filters_curves_and_live_values() {
+        for scale in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            crate::fonts::install_korean(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
+            let base = EditSpec::neutral();
+            let mut current = base;
+            current.set_exposure_ev(0.12345679);
+            current.set_camera_look(photo_core::camera_look::CameraLook::new(
+                std::array::from_fn(|i| [((i as u32 * 65535) / 32) as u16; 3]),
+            ));
+            let mut state = State {
+                baseline: Some((id.clone(), base)),
+                review_open: true,
+                ..Default::default()
+            };
+            for group in [
+                None,
+                Some(Group::Detail),
+                Some(Group::Basic),
+                Some(Group::Color),
+            ] {
+                state.group = group;
+                for pass in 0..3 {
+                    let output = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(480., 600.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            assert!(matches!(
+                                state.bar(ctx, Some(&id), current, Some(base), false),
+                                Action::None
+                            ));
+                            egui::CentralPanel::default().show(ctx, |_| {});
+                        },
+                    );
+                    if pass < 2 {
+                        continue;
+                    }
+                    let label = match group {
+                        Some(Group::Detail) => "이 그룹에는 변경된 보정이 없습니다.",
+                        Some(Group::Color) => "카메라 정밀 곡선: 비활성 → 활성",
+                        _ => "노출 EV: 0 → 0.12345679",
+                    };
+                    assert!(
+                        output
+                            .shapes
+                            .iter()
+                            .any(|s| center(&s.shape, label).is_some()),
+                        "{label}"
+                    );
+                    for shape in &output.shapes {
+                        if let egui::epaint::Shape::Text(text) = &shape.shape {
+                            assert!(text.pos.x + text.galley.size().x <= 480.5);
+                        }
+                    }
+                }
+            }
+            state.baseline = Some((id.clone(), current));
+            let output = ctx.run(Default::default(), |ctx| {
+                state.bar(ctx, Some(&id), current, Some(current), false);
+            });
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| center(&s.shape, "변경된 보정이 없습니다.").is_some())
+            );
+            assert_eq!(state.visible(Some(&id), current), current);
+        }
+    }
+
+    /// 실제 포인터로 필터를 선택한 뒤 키보드 Space로 전체로 돌아가도 편집과 보기를 보존한다.
+    #[test]
+    fn snapshot_review_pointer_and_keyboard_filters() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_korean(&ctx);
+        let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
+        let base = EditSpec::neutral();
+        let mut current = base;
+        current.set_exposure_ev(1.);
+        let mut state = State {
+            baseline: Some((id.clone(), base)),
+            viewing_from: Some(current),
+            review_open: true,
+            ..Default::default()
+        };
+        let mut detail = None;
+        let mut all = None;
+        for _ in 0..3 {
+            let output = ctx.run(Default::default(), |ctx| {
+                state.bar(ctx, Some(&id), current, Some(base), false);
+            });
+            detail = output
+                .shapes
+                .iter()
+                .find_map(|s| center(&s.shape, "디테일 0"));
+            all = output
+                .shapes
+                .iter()
+                .find_map(|s| center(&s.shape, "전체 1"));
+        }
+        for point in [detail.unwrap(), all.unwrap()] {
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        state.bar(ctx, Some(&id), current, Some(base), false);
+                    },
+                );
+            }
+            if point == detail.unwrap() {
+                assert!(state.group == Some(Group::Detail));
+            }
+        }
+        assert!(state.group.is_none());
+        // 클릭으로 얻은 전체 필터 포커스를 유지한 채 필터를 바꾸고 Space로 재선택한다.
+        state.group = Some(Group::Color);
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Space,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                state.bar(ctx, Some(&id), current, Some(base), false);
+            },
+        );
+        assert!(state.group.is_none());
+        assert_eq!(state.visible(Some(&id), current), base);
+        assert_eq!(state.baseline(Some(&id)), Some(base));
     }
 
     /// 실제 출력 도형에서 버튼/상태 텍스트의 중심을 찾는다.
