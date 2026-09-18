@@ -688,3 +688,55 @@ fn real_corpus_manual_replay_and_repeat_probe() {
         start.elapsed().as_secs_f64()
     );
 }
+
+/// 실제 Sony/DJI RAW에서 일반 A/B의 화면 픽셀 왕복과 정밀 명세 복원을 확인한다.
+#[test]
+#[ignore = "LibRaw와 실제 RAW 및 Vulkan GPU로 명시 실행"]
+fn snapshot_real_raw_pixels() {
+    let gpu = GpuContext::for_tests().expect("GPU 필수");
+    let pipeline = DevelopPipeline::new(&gpu);
+    let blit = BlitPipeline::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+    for name in ["DJI_FC6310.DNG", "Sony_A4_owner_sample.ARW"] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/test-raw")
+            .join(name);
+        let frame = Arc::new(decode(&path).unwrap());
+        let current = catalog.register(&path, &Default::default()).unwrap();
+        let mut app = App::new(None);
+        app.current = Some(current);
+        app.spec = BUILT_INS[3].apply(&EditSpec::neutral(), 70).unwrap();
+        let base = app.spec;
+        app.handle(Action::SnapshotCapture);
+        app.spec.set_exposure_ev(1.25);
+        let changed = app.spec;
+        let mut photo = OpenPhoto::build(&gpu, &pipeline, path, frame, 320).unwrap();
+        photo.render(&gpu, &pipeline, &base).unwrap();
+        let baseline = displayed_pixels(&gpu, &blit, &photo);
+        photo.render(&gpu, &pipeline, &changed).unwrap();
+        let edited = displayed_pixels(&gpu, &blit, &photo);
+        assert_ne!(baseline, edited);
+        for index in 0..6 {
+            app.handle(Action::SnapshotToggle);
+            photo.render(&gpu, &pipeline, &app.display_spec()).unwrap();
+            assert_eq!(
+                displayed_pixels(&gpu, &blit, &photo),
+                if index % 2 == 0 {
+                    baseline.clone()
+                } else {
+                    edited.clone()
+                }
+            );
+            assert_eq!(app.spec, changed);
+        }
+        app.handle(Action::SnapshotRestore);
+        assert_eq!(app.spec, base);
+        app.handle(Action::Undo);
+        assert_eq!(app.spec, changed);
+        println!(
+            "snapshot RAW={name} six GPU display roundtrips exact; {}",
+            gpu.summary()
+        );
+    }
+}

@@ -20,6 +20,7 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
             };
             if developing && modifiers.is_none() {
                 match key {
+                    egui::Key::B => return Action::SnapshotToggle,
                     egui::Key::ArrowLeft => return Action::Navigate(-1),
                     egui::Key::ArrowRight => return Action::Navigate(1),
                     _ => {}
@@ -212,6 +213,61 @@ mod copy_tests {
                     assert!(matches!(next, Action::Paste));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    /// B 전환은 새 무수정 현상 키에만 반응하고 입력칸/모달/잠금을 보호한다.
+    #[test]
+    fn snapshot_key_guards() {
+        for (busy, dialog, developing, repeat, allowed) in [
+            (false, false, true, false, true),
+            (true, false, true, false, false),
+            (false, true, true, false, false),
+            (false, false, false, false, false),
+            (false, false, true, true, false),
+        ] {
+            let ctx = egui::Context::default();
+            if repeat {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::B,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    },
+                    |_| {},
+                );
+            }
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::B,
+                        physical_key: None,
+                        pressed: true,
+                        repeat,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert_eq!(
+                        matches!(
+                            action(ctx, busy, dialog, developing),
+                            Action::SnapshotToggle
+                        ),
+                        allowed
+                    );
+                },
+            );
         }
     }
 }

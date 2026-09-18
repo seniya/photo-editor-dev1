@@ -11,6 +11,7 @@ pub struct Availability {
     pub selected: bool,
     pub clipboard: bool,
     pub importing: bool,
+    pub snapshot: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +34,10 @@ enum Command {
     Fit,
     Native,
     Support,
+    SnapshotCapture,
+    SnapshotToggle,
+    SnapshotRestore,
+    SnapshotClear,
 }
 
 const COMMANDS: &[(Command, &str, &str)] = &[
@@ -58,6 +63,26 @@ const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::Fit, "사진 화면에 맞추기", "fit 확대"),
     (Command::Native, "사진 100% 보기", "native 원본 확대"),
     (Command::Support, "앱 정보와 진단 기록", "support 도움말"),
+    (
+        Command::SnapshotCapture,
+        "현재 보정 기준 캡처·교체",
+        "snapshot A/B",
+    ),
+    (
+        Command::SnapshotToggle,
+        "기준/현재 보기 전환",
+        "snapshot A/B 비교",
+    ),
+    (
+        Command::SnapshotRestore,
+        "기준 보정을 현재로 복원",
+        "snapshot restore A/B",
+    ),
+    (
+        Command::SnapshotClear,
+        "보정 기준 비우기",
+        "snapshot clear A/B",
+    ),
 ];
 
 impl Command {
@@ -73,6 +98,10 @@ impl Command {
             return false;
         }
         match self {
+            Self::SnapshotCapture => state.photo && state.developing,
+            Self::SnapshotToggle | Self::SnapshotRestore | Self::SnapshotClear => {
+                state.photo && state.developing && state.snapshot
+            }
             Self::Import => !state.importing,
             Self::Develop => state.photo,
             Self::ExportBatch => state.selected,
@@ -111,6 +140,10 @@ impl Command {
             Self::Fit => Action::Fit,
             Self::Native => Action::Native,
             Self::Support => Action::Support,
+            Self::SnapshotCapture => Action::SnapshotCapture,
+            Self::SnapshotToggle => Action::SnapshotToggle,
+            Self::SnapshotRestore => Action::SnapshotRestore,
+            Self::SnapshotClear => Action::SnapshotClear,
         }
     }
 }
@@ -308,6 +341,18 @@ mod tests {
                 }));
             }
         }
+        assert_eq!(matching("snapshot").len(), 4);
+        assert!(!Command::SnapshotToggle.enabled(Availability {
+            photo: true,
+            developing: true,
+            ..empty
+        }));
+        assert!(Command::SnapshotToggle.enabled(Availability {
+            photo: true,
+            developing: true,
+            snapshot: true,
+            ..empty
+        }));
         assert!(matches!(Command::ExportBatch.action(), Action::ExportBatch));
         assert!(matches!(Command::Xmp.action(), Action::BatchXmpOpen));
     }

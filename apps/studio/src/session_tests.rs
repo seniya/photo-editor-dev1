@@ -615,7 +615,10 @@ fn selected_export_saves_current_before_snapshot() {
     app.grid.page(0, 1, vec![photo.clone()]);
     app.grid.selected.insert(photo.id);
     app.grid.shown = false;
+    app.handle(Action::SnapshotCapture);
     app.spec.set_exposure_ev(0.75);
+    app.handle(Action::SnapshotToggle);
+    assert_ne!(app.display_spec(), app.spec);
     app.handle(Action::ExportBatch);
     wait_for_edit(&mut app);
     assert_eq!(app.export_selection.as_ref().unwrap()[0].spec, app.spec);
@@ -1397,4 +1400,131 @@ fn nonmodal_xmp_keeps_shared_file_cancellation_isolated() {
     }));
     assert!(!app.batch_xmp.pending);
     assert!(app.status.contains("가져오기"));
+}
+
+/// 일반 A/B 캡처·교체·복원은 현재 저장과 분리하고 복원만 undo/redo에 추가한다.
+#[test]
+fn snapshot_save_restore_undo_and_session_isolation() {
+    let (_dir, db, mut app) = fixture();
+    app.spec.set_exposure_ev(0.5);
+    let baseline = app.spec;
+    app.handle(Action::SnapshotCapture);
+    app.spec.set_exposure_ev(1.75);
+    let current = app.spec;
+    let selection = app.selection.clone();
+    app.handle(Action::SnapshotToggle);
+    assert_eq!(app.display_spec(), baseline);
+    assert_eq!(app.pending_edit().unwrap().spec, current);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    let id = app.current.as_ref().unwrap().id.clone();
+    assert_eq!(Catalog::open(&db).unwrap().load(&id).unwrap().spec, current);
+    assert_eq!(app.display_spec(), baseline);
+    app.handle(Action::SnapshotRestore);
+    assert_eq!(app.spec, baseline);
+    assert_eq!(app.selection, selection);
+    app.handle(Action::Undo);
+    assert_eq!(app.spec, current);
+    app.handle(Action::Redo);
+    assert_eq!(app.spec, baseline);
+    app.handle(Action::SnapshotToggle);
+    app.spec.set_exposure_ev(-1.);
+    app.snapshot_edit_changed();
+    assert_eq!(app.display_spec(), app.spec);
+    app.spec = baseline;
+    app.handle(Action::SnapshotCapture);
+    app.handle(Action::SnapshotClear);
+    assert!(app.snapshot.baseline(Some(&id)).is_none());
+    app.handle(Action::SnapshotCapture);
+    let photo = app.current.clone().unwrap();
+    app.accept_opened(photo, None);
+    assert!(app.snapshot.baseline(Some(&id)).is_none());
+    app.handle(Action::SnapshotCapture);
+    app.receive(library::Event::Restored(db));
+    assert!(app.snapshot.baseline(Some(&id)).is_none());
+}
+
+/// 초안/잠금·다른 ID·오류와 비동기 저장 실패가 기준으로 현재 값을 덮지 않는다.
+#[test]
+fn snapshot_guards_drafts_identity_and_errors() {
+    let (_dir, db, mut app) = fixture();
+    let photo = app.current.clone().unwrap();
+    app.handle(Action::SnapshotCapture);
+    let baseline = app.spec;
+    app.spec.set_exposure_ev(2.);
+    let current = app.spec;
+    app.presets.open(photo.id.clone(), current);
+    app.handle(Action::SnapshotCapture);
+    assert_eq!(app.snapshot.baseline(Some(&photo.id)), Some(baseline));
+    app.handle(Action::PresetCancel);
+    app.busy = true;
+    app.handle(Action::SnapshotRestore);
+    assert_eq!(app.spec, current);
+    app.busy = false;
+    app.handle(Action::SnapshotToggle);
+    assert_eq!(app.display_spec(), baseline);
+    let other = photo_catalog::PhotoId::parse("00000000000000000000000000000000").unwrap();
+    assert_eq!(app.snapshot.visible(Some(&other), current), current);
+    Catalog::open(&db)
+        .unwrap()
+        .save(&photo.id, photo.revision, &baseline, &photo.selection)
+        .unwrap();
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    assert!(app.status_is_error);
+    assert_eq!(app.display_spec(), current);
+    assert_eq!(app.spec, current);
+    assert_eq!(app.snapshot.baseline(Some(&photo.id)), Some(baseline));
+}
+
+/// A/B 연속 전환의 늦은 GPU 응답을 폐기하고 마지막 보기와 저장 명세를 확인한다.
+#[test]
+fn snapshot_async_latest_view_and_save() {
+    let Some(gpu) = GpuContext::for_tests() else {
+        return;
+    };
+    let (_dir, db, mut app) = fixture();
+    let photo = app.current.clone().unwrap();
+    app.preview_worker = Some(preview_worker::Worker::start(gpu, Arc::new(|| {})));
+    app.receive(library::Event::Opened {
+        generation: 0,
+        photo,
+        frame: detail_tests::frame(96, 64),
+    });
+    app.handle(Action::SnapshotCapture);
+    let baseline = app.spec;
+    app.spec.set_exposure_ev(1.5);
+    app.handle(Action::SnapshotToggle);
+    app.render_if_dirty();
+    let old = app.preview_generation;
+    app.handle(Action::SnapshotToggle);
+    assert!(app.preview_generation > old);
+    app.render_if_dirty();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.preview_pending || app.dirty {
+        app.poll_preview();
+        app.render_if_dirty();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(app.photo.as_ref().unwrap().rendered_spec, Some(app.spec));
+    app.handle(Action::SnapshotToggle);
+    app.render_if_dirty();
+    while app.preview_pending || app.dirty {
+        app.poll_preview();
+        app.render_if_dirty();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(app.photo.as_ref().unwrap().rendered_spec, Some(baseline));
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    assert_eq!(
+        Catalog::open(&db)
+            .unwrap()
+            .load(&app.current.as_ref().unwrap().id)
+            .unwrap()
+            .spec,
+        app.spec
+    );
 }

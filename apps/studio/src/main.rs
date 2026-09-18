@@ -80,6 +80,7 @@ mod sharpen_editor;
 #[cfg(test)]
 mod sharpen_tests;
 mod shortcuts;
+mod snapshot;
 mod source_cache;
 mod source_navigation;
 mod source_worker;
@@ -242,6 +243,7 @@ struct App {
     history: history::History,
     clipboard: Option<EditSpec>,
     copy_groups: photo_core::copy_edits::CopyGroups,
+    snapshot: snapshot::State,
     presets: presets::State,
     replay: replay::State,
     batch_undo: Vec<library::Save>,
@@ -336,6 +338,7 @@ impl App {
             history: Default::default(),
             clipboard: None,
             copy_groups: Default::default(),
+            snapshot: Default::default(),
             presets: Default::default(),
             replay: Default::default(),
             batch_undo: Vec::new(),
@@ -401,6 +404,7 @@ impl App {
 
     /// 오류 상태 메시지를 설정한다.
     fn fail(&mut self, msg: String) {
+        self.suspend_snapshot();
         self.diagnostics.record("오류", &msg);
         self.status = msg;
         self.status_is_error = true;
@@ -428,6 +432,7 @@ impl App {
             path: path.clone(),
             save,
         }) {
+            self.snapshot = Default::default();
             self.source_navigation.begin(path.clone(), awaiting_save);
             self.busy = true;
             self.after_save = AfterSave::Opening;
@@ -852,6 +857,8 @@ impl App {
                                 .as_ref()
                                 .is_some_and(|current| current.id == photo.id)
                             {
+                                self.suspend_snapshot();
+                                self.snapshot = Default::default();
                                 self.current = Some(photo.clone());
                             }
                         }
@@ -1232,6 +1239,7 @@ impl App {
                 self.clipboard_source.clear();
                 self.history = Default::default();
                 self.presets = Default::default();
+                self.snapshot = Default::default();
                 self.batch_undo.clear();
                 self.batch_history = Default::default();
                 self.batch_review = Default::default();
@@ -1975,6 +1983,7 @@ impl App {
         let Some((action, output)) = self.run_ui() else {
             return;
         };
+        self.snapshot_edit_changed();
         self.handle_preview_controls();
         self.handle(action);
         if let Some(photo) = &self.current {
@@ -2075,6 +2084,7 @@ impl App {
             integrity,
             catalog_bundle,
             copy_groups,
+            snapshot,
             presets,
             replay,
             view,
@@ -2102,7 +2112,7 @@ impl App {
             if dialog_open { ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("source-navigation"), false)); }
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
-                *preview_pending || *dirty || (preview_worker.is_none() && photo.as_ref().is_some_and(|p| p.rendered_spec != Some(*spec))));
+                *preview_pending || *dirty || (preview_worker.is_none() && photo.as_ref().is_some_and(|p| p.rendered_spec != Some(if presets.draft.is_none() && presets.precision.is_none() { snapshot.visible(current.as_ref().map(|p| &p.id), *spec) } else { presets.visible(current.as_ref().map(|p| &p.id), *spec) }))));
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("workspace-activity"), progress.to_owned()));
             let xmp_status = [batch_xmp.summary().map(|s| format!("XMP 검토: {s}")), xmp_rebuild.summary().map(|s| format!("XMP 재구축: {s}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
@@ -2123,6 +2133,11 @@ impl App {
                 selection,
                 current.as_ref().and_then(|p| p.metadata.capture.as_ref()),
             );
+            if !grid.shown && photo.is_some() {
+                let next = snapshot.bar(ui_ctx, current.as_ref().map(|p| &p.id), *spec,
+                    photo.as_ref().and_then(|p| p.rendered_spec), *busy || dialog_open || presets.draft.is_some());
+                if !matches!(next, Action::None) { action = next; }
+            }
             if presets.draft.is_some() {
                 let next = presets.panel(ui_ctx,grid.selected.len(),*busy || dialog_open);
                 if !matches!(next,Action::None) {action=next;}
@@ -2282,6 +2297,7 @@ impl App {
                 busy: *busy, blocked: blocking_tools || workspace_keyboard::help_open(ui_ctx),
                 developing: !grid.shown, photo: photo.is_some(), selected: !grid.selected.is_empty(),
                 clipboard: clipboard.is_some(), importing: grid.importing,
+                snapshot: snapshot.baseline(current.as_ref().map(|p| &p.id)).is_some(),
             });
             if !matches!(command, Action::None) { action = command; }
             workspace_keyboard::cycle(ui_ctx, dialog_open || presets.draft.is_some());
@@ -2436,6 +2452,27 @@ impl App {
             )
         {
             return;
+        }
+        if matches!(
+            action,
+            Action::SnapshotCapture
+                | Action::SnapshotToggle
+                | Action::SnapshotRestore
+                | Action::SnapshotClear
+        ) {
+            self.snapshot_action(action);
+            return;
+        }
+        if matches!(
+            action,
+            Action::Presets
+                | Action::Precision
+                | Action::ReplayRead
+                | Action::Undo
+                | Action::Redo
+                | Action::Paste
+        ) {
+            self.suspend_snapshot();
         }
         if !matches!(
             action,
@@ -3145,6 +3182,10 @@ impl App {
                     ..Default::default()
                 }
             }
+            Action::SnapshotCapture
+            | Action::SnapshotToggle
+            | Action::SnapshotRestore
+            | Action::SnapshotClear => {}
             Action::None => {}
             Action::Changed => self.dirty = true,
             Action::Reset => {
@@ -3323,6 +3364,7 @@ impl App {
 
     /// RAW 판독 결과의 저장 명세를 먼저 확정하고 GPU 준비는 별도 요청으로 이어간다.
     fn accept_opened(&mut self, photo: photo_catalog::Photo, opened: Option<OpenPhoto>) {
+        self.snapshot = Default::default();
         self.source_navigation.clear();
         self.view = view::ViewState::default();
         self.busy = false;
@@ -3773,6 +3815,10 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    SnapshotCapture,
+    SnapshotToggle,
+    SnapshotRestore,
+    SnapshotClear,
     XmpScopeCheck {
         rebuild: bool,
     },

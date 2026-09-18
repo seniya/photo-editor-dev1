@@ -1276,3 +1276,112 @@ fn capture_incremental_xmp() {
         }
     }
 }
+
+/// 일반 현상 A/B를 실제 UI 패널·RAW 픽셀과 세 배율로 기록한다.
+#[test]
+#[ignore = "PHOTO_UI_CAPTURE_DIR와 실제 LibRaw/Vulkan으로 실행"]
+fn capture_snapshots() {
+    let directory =
+        PathBuf::from(std::env::var("PHOTO_UI_CAPTURE_DIR").expect("화면 출력 폴더 필요"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let gpu = GpuContext::for_tests().expect("실제 GPU 필요");
+    let pipeline = DevelopPipeline::new(&gpu);
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/test-raw/DJI_FC6310.DNG");
+    let frame = Arc::new(decode(&source).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let current = photo_catalog::Catalog::open(&dir.path().join("db"))
+        .unwrap()
+        .register(&source, &Default::default())
+        .unwrap();
+    let mut app = App::new(None);
+    app.current = Some(current);
+    app.photo = Some(OpenPhoto::build(&gpu, &pipeline, source, frame.clone(), 800).unwrap());
+    app.handle(Action::SnapshotCapture);
+    app.spec.set_exposure_ev(0.75);
+    for baseline in [false, true] {
+        if baseline {
+            app.handle(Action::SnapshotToggle);
+        }
+        let visible = app.display_spec();
+        app.photo
+            .as_mut()
+            .unwrap()
+            .render(&gpu, &pipeline, &visible)
+            .unwrap();
+        let pixels = render::preview(&gpu, &pipeline, &frame, &visible, 1600).unwrap();
+        for (width, height) in [(800, 600), (1440, 900)] {
+            for ppp in [1., 1.5, 2.] {
+                let ctx = egui::Context::default();
+                fonts::install_korean(&ctx);
+                ctx.set_pixels_per_point(ppp);
+                let texture = ctx.load_texture(
+                    "snapshot-photo",
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [pixels.width as usize, pixels.height as usize],
+                        &pixels.rgba,
+                    ),
+                    Default::default(),
+                );
+                let mut renderer = egui_wgpu::Renderer::new(
+                    gpu.device(),
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    Default::default(),
+                );
+                for pass in 0..3 {
+                    let output = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width as f32, height as f32),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            ui(
+                                ctx,
+                                &mut app.spec,
+                                &mut app.path_input,
+                                app.photo.as_ref(),
+                                "저장·출력은 현재 보정",
+                                false,
+                                &mut app.hsl_band,
+                                false,
+                                true,
+                                &mut app.selection,
+                                None,
+                            );
+                            app.snapshot.bar(
+                                ctx,
+                                app.current.as_ref().map(|p| &p.id),
+                                app.spec,
+                                Some(visible),
+                                false,
+                            );
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                ui.add(egui::Image::new(&texture).max_size(ui.available_size()));
+                            });
+                        },
+                    );
+                    let name = format!(
+                        "snapshot-{}-{width}x{height}-{ppp}.png",
+                        if baseline { "A" } else { "B" }
+                    );
+                    save_screen(
+                        &gpu,
+                        &ctx,
+                        &mut renderer,
+                        output,
+                        [(width as f32 * ppp) as u32, (height as f32 * ppp) as u32],
+                        &if pass == 2 {
+                            directory.join(name)
+                        } else {
+                            dir.path()
+                                .join(format!("warm-{baseline}-{width}-{height}-{ppp}-{pass}.png"))
+                        },
+                    );
+                }
+            }
+        }
+    }
+}

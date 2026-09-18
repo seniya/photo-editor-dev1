@@ -263,8 +263,12 @@ impl App {
         {
             return self.spec;
         }
-        self.presets
-            .visible(self.current.as_ref().map(|p| &p.id), self.spec)
+        let id = self.current.as_ref().map(|p| &p.id);
+        if self.presets.draft.is_none() && self.presets.precision.is_none() {
+            self.snapshot.visible(id, self.spec)
+        } else {
+            self.presets.visible(id, self.spec)
+        }
     }
 
     /// 사진 이동·저장·수동 작업으로 나가면 임시 보기를 폐기하고 실제 편집을 다시 그린다.

@@ -165,7 +165,7 @@ pub fn help(ctx: &Context, library: bool) {
         } else {
             ui.label("← / →: 이전 / 다음 사진 (입력칸 밖)");
             ui.label("Ctrl+S: 저장 · Ctrl+E: 출력 · Ctrl+Z/Y: 실행 취소/다시 실행");
-            ui.label("Ctrl+Shift+C/V: 보정 복사/붙여넣기");
+            ui.label("Ctrl+Shift+C/V: 보정 복사/붙여넣기 · B: 기준/현재 보기");
         }
         ui.weak("입력칸·대화상자·작업 잠금에서는 배경 명령을 실행하지 않습니다. 체크와 열린 사진은 별개입니다.");
     });
@@ -212,6 +212,7 @@ pub fn cycle(ctx: &Context, blocked: bool) {
         "library-search",
         "library-list",
         "develop-controls",
+        "snapshot-tools",
         "filmstrip-list",
     ]
     .into_iter()
