@@ -1611,7 +1611,10 @@ fn snapshot_group_restore_save_undo_and_stale_guards() {
         Catalog::open(&db).unwrap().load(&id).unwrap().spec,
         restored
     );
-    for reason in 0..5 {
+    for reason in 0..7 {
+        app.spec = EditSpec::neutral();
+        app.handle(Action::SnapshotCapture);
+        app.spec = restored;
         app.handle(Action::SnapshotRestoreReview);
         app.snapshot.select_restore_groups([true; 4]);
         match reason {
@@ -1625,6 +1628,10 @@ fn snapshot_group_restore_save_undo_and_stale_guards() {
             3 => {
                 app.busy = true;
             }
+            5 => {
+                app.spec.set_exposure_ev(3.);
+            }
+            6 => app.handle(Action::SnapshotClear),
             _ => {
                 let photo = app.current.clone().unwrap();
                 app.accept_opened(photo, None);
