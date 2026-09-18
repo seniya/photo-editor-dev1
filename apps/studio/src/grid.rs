@@ -478,6 +478,19 @@ impl Grid {
                 }
                 ui.add_space(8.0);
                 let columns = ((ui.available_width() + 8.0) / 224.0).floor().max(1.0) as usize;
+                crate::workspace_keyboard::region(
+                    ui,
+                    "library-search",
+                    egui::Rect::from_min_max(
+                        ui.min_rect().min,
+                        egui::pos2(ui.max_rect().right(), ui.cursor().top()),
+                    ),
+                );
+                crate::workspace_keyboard::region(
+                    ui,
+                    "library-list",
+                    egui::Rect::from_min_max(ui.cursor().min, ui.max_rect().max),
+                );
                 self.selection_tools(ui, busy);
                 let next = self.keyboard_control(ui, busy, columns);
                 if !matches!(next, Action::None) {
@@ -834,6 +847,7 @@ impl Grid {
         egui::TopBottomPanel::bottom("filmstrip")
             .exact_height(140.0)
             .show(ctx, |ui| {
+                crate::workspace_keyboard::region(ui, "filmstrip-list", ui.max_rect());
                 ui.horizontal(|ui| {
                     for (delta, label) in [(-1, "‹"), (1, "›")] {
                         let path = current.and_then(|id| self.adjacent_path(id, delta));

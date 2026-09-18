@@ -96,6 +96,7 @@ pub fn filmstrip_toggle(ui: &mut egui::Ui) {
 
 /// 분류별로 같은 보정값을 보여 주고 각 분류의 스크롤 위치를 독립적으로 보존한다.
 pub fn categories(ui: &mut egui::Ui) -> usize {
+    crate::workspace_keyboard::region(ui, "develop-controls", ui.max_rect());
     let id = Id::new("adjustment-category");
     let mut category = ui
         .ctx()
@@ -106,7 +107,10 @@ pub fn categories(ui: &mut egui::Ui) -> usize {
             .iter()
             .enumerate()
         {
-            ui.selectable_value(&mut category, index, *label);
+            let response = ui.selectable_value(&mut category, index, *label);
+            if index == 0 {
+                crate::workspace_keyboard::apply(&response, "develop-controls");
+            }
         }
     });
     ui.separator();
@@ -155,6 +159,10 @@ pub fn status_bar(ctx: &Context, status: &str, error: bool) {
                 };
                 crate::theme::status_badge(ui, if error { "확인 필요" } else { &activity }, error);
                 ui.separator();
+                ui.weak(format!(
+                    "{} · F6",
+                    crate::workspace_keyboard::region_label(ctx)
+                ));
                 if ctx.data(|data| {
                     data.get_temp::<bool>(Id::new("source-preparing"))
                         .unwrap_or(false)

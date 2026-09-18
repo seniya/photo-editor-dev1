@@ -515,4 +515,75 @@ mod tests {
             Action::None
         ));
     }
+    /// 제품 상단·검색·사진 영역에서 F6을 실제로 순환하고 숨김/대화상자 경계를 검사한다.
+    #[test]
+    fn f6_cycles_actual_regions_at_all_scales() {
+        let (_dir, mut grid) = fixture();
+        for scale in [1.0, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            keys::request(&ctx, "library-search");
+            for step in 0..8 {
+                let key = match step {
+                    2 | 6 => Some((Key::F6, Modifiers::NONE)),
+                    4 => Some((Key::F6, Modifiers::SHIFT)),
+                    _ => None,
+                };
+                let events = key
+                    .map(|(key, modifiers)| {
+                        [true, false]
+                            .into_iter()
+                            .map(|pressed| egui::Event::Key {
+                                key,
+                                physical_key: None,
+                                pressed,
+                                repeat: false,
+                                modifiers,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let _ = ctx.run(
+                    egui::RawInput {
+                        events,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800., 600.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        keys::start_regions(ctx);
+                        crate::ui(
+                            ctx,
+                            &mut Default::default(),
+                            &mut String::new(),
+                            None,
+                            "",
+                            false,
+                            &mut 0,
+                            false,
+                            false,
+                            &mut Default::default(),
+                            None,
+                        );
+                        grid.ui(ctx, None, false);
+                        keys::cycle(ctx, step >= 6);
+                    },
+                );
+                let expected = if (3..5).contains(&step) {
+                    "library-list"
+                } else {
+                    "library-search"
+                };
+                if step == 3 || step == 5 || step == 7 {
+                    assert_eq!(
+                        ctx.memory(|m| m.focused()),
+                        keys::target(&ctx, expected),
+                        "step {step}, scale {scale}"
+                    );
+                }
+            }
+        }
+    }
 }

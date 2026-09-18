@@ -126,6 +126,12 @@ pub fn help_open(ctx: &Context) -> bool {
     })
 }
 
+/// 텍스트 편집 상태가 있는 포커스만 구별해 버튼에서의 명령 검색은 허용한다.
+pub fn text_input_active(ctx: &Context) -> bool {
+    ctx.memory(|m| m.focused())
+        .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+}
+
 /// F1은 도움말만 열며 잠긴 작업을 실행하지 않는다.
 pub fn begin(ctx: &Context, blocked: bool) {
     if !blocked && pressed(ctx, Key::F1, Modifiers::NONE) {
@@ -140,12 +146,15 @@ pub fn help(ctx: &Context, library: bool) {
         return;
     }
     let mut close = pressed(ctx, Key::Escape, Modifiers::NONE);
-    egui::Window::new("키보드 작업 안내").collapsible(false).default_width(440.).show(ctx, |ui| {
+    egui::Modal::new(Id::new("keyboard-help-modal")).show(ctx, |ui| {
+        ui.set_width((ctx.content_rect().width() - 80.).clamp(260., 440.));
+        ui.heading("키보드 작업 안내");
         let response = ui.button("안내 닫기");
         entry(&response, "help");
         close |= response.clicked();
         ui.label("Tab / Shift+Tab: 컨트롤 이동 · Enter / Space: 버튼 실행");
-        ui.label("F1: 이 안내 · Ctrl+Shift+L: 라이브러리");
+        ui.label("F1: 이 안내 · Ctrl+K: 명령 검색 · Ctrl+Shift+L: 라이브러리");
+        ui.label("F6 / Shift+F6: 다음 / 이전 작업 영역 (숨김 영역 제외)");
         if library {
             ui.label("검색 결과로 이동: 검색을 유지하고 목록 탐색에 진입");
             ui.label("목록: 화살표 이동 · Home/End 처음/끝 · PageUp/PageDown 페이지");
@@ -162,6 +171,104 @@ pub fn help(ctx: &Context, library: bool) {
     });
     if close {
         ctx.data_mut(|d| d.insert_temp(Id::new("keyboard-help"), false));
+    }
+}
+
+/// 현재 프레임에서 그린 작업 영역만 순환 대상으로 삼는다.
+#[derive(Clone)]
+struct Region {
+    name: String,
+    rect: egui::Rect,
+    layer: egui::LayerId,
+}
+
+/// 프레임 시작에 이전 영역을 지워 숨김 패널과 다른 화면으로 포커스가 가지 않게 한다.
+pub fn start_regions(ctx: &Context) {
+    ctx.data_mut(|d| d.insert_temp(Id::new("keyboard-regions"), Vec::<Region>::new()));
+}
+
+/// 영역의 실제 경계를 기록해 그 안의 입력칸에서 F6을 눌러도 다음 영역으로 간다.
+pub fn region(ui: &egui::Ui, name: &str, rect: egui::Rect) {
+    ui.ctx().data_mut(|d| {
+        let rows = d.get_temp_mut_or_default::<Vec<Region>>(Id::new("keyboard-regions"));
+        rows.push(Region {
+            name: name.into(),
+            rect,
+            layer: ui.layer_id(),
+        });
+    });
+}
+
+/// 실제 표시·활성 컨트롤만 F6으로 순환하고 검토 창 내부 키는 배경으로 보내지 않는다.
+pub fn cycle(ctx: &Context, blocked: bool) {
+    if blocked {
+        return;
+    }
+    let regions = ctx
+        .data(|d| d.get_temp::<Vec<Region>>(Id::new("keyboard-regions")))
+        .unwrap_or_default();
+    let ordered: Vec<_> = [
+        "workspace-tools",
+        "library-search",
+        "library-list",
+        "develop-controls",
+        "filmstrip-list",
+    ]
+    .into_iter()
+    .filter_map(|name| regions.iter().find(|r| r.name == name))
+    .filter(|r| {
+        target(ctx, &r.name)
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|r| r.enabled())
+    })
+    .collect();
+    if ordered.is_empty() {
+        return;
+    }
+    let focused = ctx
+        .memory(|m| m.focused())
+        .and_then(|id| ctx.read_response(id));
+    if focused
+        .as_ref()
+        .is_some_and(|r| !ordered.iter().any(|region| region.layer == r.layer_id))
+    {
+        return;
+    }
+    let current = focused.as_ref().and_then(|r| {
+        ordered.iter().position(|region| {
+            target(ctx, &region.name) == Some(r.id)
+                || (region.layer == r.layer_id && region.rect.contains(r.rect.center()))
+        })
+    });
+    let reverse = pressed(ctx, Key::F6, Modifiers::SHIFT);
+    if reverse || pressed(ctx, Key::F6, Modifiers::NONE) {
+        let next = match (current, reverse) {
+            (Some(i), true) => (i + ordered.len() - 1) % ordered.len(),
+            (Some(i), false) => (i + 1) % ordered.len(),
+            (None, true) => ordered.len() - 1,
+            (None, false) => 0,
+        };
+        request(ctx, &ordered[next].name);
+    }
+    if let Some(i) = current {
+        ctx.data_mut(|d| {
+            d.insert_temp(Id::new("keyboard-current-region"), ordered[i].name.clone())
+        });
+    } else {
+        ctx.data_mut(|d| d.remove::<String>(Id::new("keyboard-current-region")));
+    }
+}
+
+/// 영역 표시에는 파일명·경로·편집 값을 포함하지 않는다.
+pub fn region_label(ctx: &Context) -> &'static str {
+    let name = ctx.data(|d| d.get_temp::<String>(Id::new("keyboard-current-region")));
+    match name.as_deref() {
+        Some("workspace-tools") => "상단 도구",
+        Some("library-search") => "검색·필터",
+        Some("library-list") => "사진 목록",
+        Some("develop-controls") => "보정 도구",
+        Some("filmstrip-list") => "필름스트립",
+        _ => "작업 영역",
     }
 }
 
@@ -208,5 +315,54 @@ mod tests {
                 });
             });
         }
+    }
+    /// F6은 숨긴 영역과 검토 레이어를 건너뛰며 프레임 밖 상태를 사용하지 않는다.
+    #[test]
+    fn cycle_excludes_hidden_regions_and_review_focus() {
+        let ctx = Context::default();
+        let mut review_id = None;
+        for step in 0..6 {
+            let events = if step == 4 {
+                vec![egui::Event::Key {
+                    key: Key::F6,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]
+            } else {
+                vec![]
+            };
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    start_regions(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        region(ui, "workspace-tools", ui.max_rect());
+                        apply(&ui.button("tools"), "workspace-tools");
+                        if step == 0 {
+                            region(ui, "library-list", ui.max_rect());
+                            apply(&ui.button("list"), "library-list");
+                        }
+                    });
+                    egui::Window::new("review").show(ctx, |ui| {
+                        let r = ui.button("review action");
+                        if step == 2 {
+                            r.request_focus();
+                        }
+                        review_id = Some(r.id);
+                    });
+                    cycle(ctx, false);
+                    let regions = ctx
+                        .data(|d| d.get_temp::<Vec<Region>>(Id::new("keyboard-regions")))
+                        .unwrap();
+                    assert_eq!(regions.len(), if step == 0 { 2 } else { 1 });
+                },
+            );
+        }
+        assert_eq!(ctx.memory(|m| m.focused()), review_id);
     }
 }

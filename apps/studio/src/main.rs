@@ -37,6 +37,7 @@ mod batch_tests;
 mod batch_xmp;
 mod camera_analysis;
 mod catalog_bundle;
+mod command_palette;
 mod curve_editor;
 mod denoise_editor;
 #[cfg(test)]
@@ -2090,10 +2091,13 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            workspace_keyboard::begin(ui_ctx, false);
+            workspace_keyboard::start_regions(ui_ctx);
+            let blocking_tools = batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
+            command_palette::begin(ui_ctx, blocking_tools || workspace_keyboard::help_open(ui_ctx));
+            workspace_keyboard::begin(ui_ctx, blocking_tools || command_palette::is_open(ui_ctx));
             workspace_keyboard::surface(ui_ctx, "presets", presets.draft.is_some());
             source_navigation.ui(ui_ctx, *busy);
-            let dialog_open = workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             if dialog_open { ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("source-navigation"), false)); }
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
@@ -2273,6 +2277,13 @@ impl App {
             let next = replay.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
             workspace_keyboard::help(ui_ctx, grid.shown);
+            let command = command_palette::ui(ui_ctx, command_palette::Availability {
+                busy: *busy, blocked: blocking_tools || workspace_keyboard::help_open(ui_ctx),
+                developing: !grid.shown, photo: photo.is_some(), selected: !grid.selected.is_empty(),
+                clipboard: clipboard.is_some(), importing: grid.importing,
+            });
+            if !matches!(command, Action::None) { action = command; }
+            workspace_keyboard::cycle(ui_ctx, dialog_open || presets.draft.is_some());
             if matches!(action, Action::None) {
                 action = shortcuts::action(ui_ctx, *busy && !source_navigation::enabled(ui_ctx), dialog_open || presets.draft.is_some(), !grid.shown && photo.is_some());
             }
@@ -3928,13 +3939,13 @@ fn ui(
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("studio").size(22.0).strong());
                 ui.add_space(24.0);
-                if ui
-                    .add_enabled(
-                        !busy || source_navigation::enabled(ctx),
-                        egui::Button::new("라이브러리").selected(!developing),
-                    )
-                    .clicked()
-                {
+                workspace_keyboard::region(ui, "workspace-tools", ui.max_rect());
+                let library_button = ui.add_enabled(
+                    !busy || source_navigation::enabled(ctx),
+                    egui::Button::new("라이브러리").selected(!developing),
+                );
+                workspace_keyboard::apply(&library_button, "workspace-tools");
+                if library_button.clicked() {
                     action = Action::Library;
                 }
                 if ui
@@ -3947,6 +3958,13 @@ fn ui(
                     action = Action::Develop;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("명령"))
+                        .on_hover_text("작업 명령 검색 · Ctrl+K")
+                        .clicked()
+                    {
+                        command_palette::open(ctx);
+                    }
                     if ui
                         .button("키보드")
                         .on_hover_text("작업별 키보드 안내 · F1")

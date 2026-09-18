@@ -188,6 +188,8 @@ fn capture_workspaces() {
     ] {
         for workspace in [
             "library",
+            "keyboard-help",
+            "commands",
             "library-empty",
             "library-search",
             "library-importing",
@@ -935,6 +937,15 @@ fn capture_workspaces() {
                                     );
                                 },
                             );
+                        }
+                        if workspace == "keyboard-help" {
+                            ctx.data_mut(|d| d.insert_temp(egui::Id::new("keyboard-help"), true));
+                            workspace_keyboard::begin(ctx, false);
+                            workspace_keyboard::help(ctx, true);
+                        }
+                        if workspace == "commands" {
+                            command_palette::open(ctx);
+                            command_palette::ui(ctx, command_palette::Availability { photo: true, developing: true, selected: true, ..Default::default() });
                         }
                         batch_state.ui(ctx, false, 1);
                         history_state.ui(ctx, false);
