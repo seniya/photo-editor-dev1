@@ -39,6 +39,7 @@ enum Command {
     SnapshotRestore,
     SnapshotClear,
     SnapshotReview,
+    SnapshotRestoreReview,
 }
 
 const COMMANDS: &[(Command, &str, &str)] = &[
@@ -89,6 +90,11 @@ const COMMANDS: &[(Command, &str, &str)] = &[
         "보정 차이 검토 열기·닫기",
         "snapshot difference 변경 기준 현재",
     ),
+    (
+        Command::SnapshotRestoreReview,
+        "기준 그룹 선택 복원 검토…",
+        "snapshot restore group",
+    ),
 ];
 
 impl Command {
@@ -108,6 +114,7 @@ impl Command {
             Self::SnapshotToggle
             | Self::SnapshotRestore
             | Self::SnapshotClear
+            | Self::SnapshotRestoreReview
             | Self::SnapshotReview => state.photo && state.developing && state.snapshot,
             Self::Import => !state.importing,
             Self::Develop => state.photo,
@@ -152,6 +159,7 @@ impl Command {
             Self::SnapshotRestore => Action::SnapshotRestore,
             Self::SnapshotClear => Action::SnapshotClear,
             Self::SnapshotReview => Action::SnapshotReview,
+            Self::SnapshotRestoreReview => Action::SnapshotRestoreReview,
         }
     }
 }
@@ -349,7 +357,7 @@ mod tests {
                 }));
             }
         }
-        assert_eq!(matching("snapshot").len(), 5);
+        assert_eq!(matching("snapshot").len(), 6);
         assert!(!Command::SnapshotToggle.enabled(Availability {
             photo: true,
             developing: true,
@@ -404,6 +412,22 @@ mod tests {
         };
         assert!(matches!(frame(&ctx, key(Key::Enter), state), Action::Save));
         assert!(!is_open(&ctx));
+    }
+
+    /// 그룹 복원 검색은 검토만 열고 기준이 없으면 실행하지 않는다.
+    #[test]
+    fn snapshot_group_restore_search() {
+        let found = matching("그룹 선택 복원");
+        assert_eq!(found.len(), 1);
+        let command = COMMANDS[found[0]].0;
+        assert!(!command.enabled(Availability::default()));
+        assert!(command.enabled(Availability {
+            photo: true,
+            developing: true,
+            snapshot: true,
+            ..Default::default()
+        }));
+        assert!(matches!(command.action(), Action::SnapshotRestoreReview));
     }
 
     /// 차이 검토 검색은 기준이 있을 때만 키보드로 실행되고 기존 호출 위치로 복귀한다.

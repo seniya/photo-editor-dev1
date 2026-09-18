@@ -1517,6 +1517,23 @@ fn snapshot_async_latest_view_and_save() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(app.photo.as_ref().unwrap().rendered_spec, Some(baseline));
+    app.handle(Action::SnapshotRestoreReview);
+    app.snapshot
+        .select_restore_groups([true, false, false, false]);
+    app.handle(Action::SnapshotToggle);
+    app.render_if_dirty();
+    let generation = app.preview_generation;
+    app.handle(Action::SnapshotRestoreApply);
+    assert!(app.preview_generation > generation);
+    app.render_if_dirty();
+    while app.preview_pending || app.dirty {
+        app.poll_preview();
+        app.render_if_dirty();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(app.spec, baseline);
+    assert_eq!(app.photo.as_ref().unwrap().rendered_spec, Some(baseline));
     app.save(AfterSave::None);
     wait_for_edit(&mut app);
     assert_eq!(
@@ -1558,4 +1575,82 @@ fn snapshot_review_is_read_only_across_edit_restore_and_clear() {
     app.handle(Action::SnapshotReview);
     assert_eq!(app.preview_generation, generation);
     assert!(app.snapshot.baseline(Some(&id)).is_none());
+}
+
+/// 그룹 검토는 저장/표시를 바꾸지 않고 명시 적용만 한 번의 undo와 최종 저장을 만든다.
+#[test]
+fn snapshot_group_restore_save_undo_and_stale_guards() {
+    let (_dir, db, mut app) = fixture();
+    app.handle(Action::SnapshotCapture);
+    app.spec.set_exposure_ev(1.5);
+    app.spec.set_wb(0.3, 0.2);
+    let before = app.spec;
+    let selection = app.selection.clone();
+    app.handle(Action::SnapshotToggle);
+    let generation = app.preview_generation;
+    app.handle(Action::SnapshotRestoreReview);
+    app.snapshot
+        .select_restore_groups([true, false, false, false]);
+    assert_eq!(app.preview_generation, generation);
+    assert_eq!(app.pending_edit().unwrap().spec, before);
+    app.handle(Action::SnapshotRestoreApply);
+    let restored = app.spec;
+    assert_eq!(restored.exposure_ev(), 0.);
+    assert_eq!(restored.adjustments(), before.adjustments());
+    assert_eq!(app.selection, selection);
+    assert_eq!(app.display_spec(), restored);
+    assert!(app.preview_generation > generation);
+    app.handle(Action::Undo);
+    assert_eq!(app.spec, before);
+    app.handle(Action::Redo);
+    assert_eq!(app.spec, restored);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    let id = app.current.as_ref().unwrap().id.clone();
+    assert_eq!(
+        Catalog::open(&db).unwrap().load(&id).unwrap().spec,
+        restored
+    );
+    for reason in 0..5 {
+        app.handle(Action::SnapshotRestoreReview);
+        app.snapshot.select_restore_groups([true; 4]);
+        match reason {
+            0 => {
+                app.spec.set_exposure_ev(2.);
+                app.snapshot_edit_changed();
+                app.spec = restored;
+            }
+            1 => app.handle(Action::SnapshotCapture),
+            2 => app.handle(Action::SnapshotRestoreCancel),
+            3 => {
+                app.busy = true;
+            }
+            _ => {
+                let photo = app.current.clone().unwrap();
+                app.accept_opened(photo, None);
+            }
+        }
+        let expected = app.spec;
+        let generation = app.preview_generation;
+        app.handle(Action::SnapshotRestoreApply);
+        assert_eq!(app.spec, expected);
+        assert_eq!(app.preview_generation, generation);
+        app.busy = false;
+    }
+}
+
+/// 선택 없음·같은 값은 편집과 GPU 요청을 만들지 않는다.
+#[test]
+fn snapshot_group_restore_noop_and_empty() {
+    let (_dir, _db, mut app) = fixture();
+    app.handle(Action::SnapshotCapture);
+    for selected in [[false; 4], [true; 4]] {
+        app.handle(Action::SnapshotRestoreReview);
+        app.snapshot.select_restore_groups(selected);
+        let spec = app.spec;
+        let generation = app.preview_generation;
+        app.handle(Action::SnapshotRestoreApply);
+        assert_eq!(app.spec, spec);
+        assert_eq!(app.preview_generation, generation);
+    }
 }

@@ -1299,7 +1299,13 @@ fn capture_snapshots() {
     app.photo = Some(OpenPhoto::build(&gpu, &pipeline, source, frame.clone(), 800).unwrap());
     app.handle(Action::SnapshotCapture);
     app.spec.set_exposure_ev(0.75);
-    app.handle(Action::SnapshotReview);
+    if std::env::var_os("PHOTO_SNAPSHOT_RESTORE_CAPTURE").is_some() {
+        app.handle(Action::SnapshotRestoreReview);
+        app.snapshot
+            .select_restore_groups([true, false, false, false]);
+    } else {
+        app.handle(Action::SnapshotReview);
+    }
     for baseline in [false, true] {
         if baseline {
             app.handle(Action::SnapshotToggle);

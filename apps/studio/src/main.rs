@@ -2458,6 +2458,9 @@ impl App {
             Action::SnapshotCapture
                 | Action::SnapshotToggle
                 | Action::SnapshotRestore
+                | Action::SnapshotRestoreReview
+                | Action::SnapshotRestoreApply
+                | Action::SnapshotRestoreCancel
                 | Action::SnapshotReview
                 | Action::SnapshotClear
         ) {
@@ -3186,6 +3189,9 @@ impl App {
             Action::SnapshotCapture
             | Action::SnapshotToggle
             | Action::SnapshotRestore
+            | Action::SnapshotRestoreReview
+            | Action::SnapshotRestoreApply
+            | Action::SnapshotRestoreCancel
             | Action::SnapshotReview
             | Action::SnapshotClear => {}
             Action::None => {}
@@ -3822,6 +3828,9 @@ enum Action {
     SnapshotRestore,
     SnapshotClear,
     SnapshotReview,
+    SnapshotRestoreReview,
+    SnapshotRestoreApply,
+    SnapshotRestoreCancel,
     XmpScopeCheck {
         rebuild: bool,
     },
