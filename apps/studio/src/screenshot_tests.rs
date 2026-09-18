@@ -1146,6 +1146,7 @@ fn capture_incremental_xmp() {
                         .into();
                 }
                 review.page = Some(photo_catalog::XmpReviewPage {
+                    change_token: [0, 0],
                     after: None,
                     next: review.rows.last().map(|row| row.source.photo.id.clone()),
                     total: 103,
@@ -1153,7 +1154,13 @@ fn capture_incremental_xmp() {
                     limit: 100,
                 });
                 rebuild.open(Vec::new());
-                rebuild.inventoried(Ok(review));
+                rebuild.inventoried(Ok(review.clone()));
+                if !pending {
+                    rebuild.finished(Ok(xmp_rebuild::Outcome {
+                        review,
+                        photos: Vec::new(),
+                    }));
+                }
                 rebuild.pending = pending;
                 rebuild.progress = pending.then_some(library::XmpApplyProgress {
                     rebuild: true,
@@ -1184,6 +1191,7 @@ fn capture_incremental_xmp() {
                         .into();
                 }
                 review.page = Some(photo_catalog::XmpReviewPage {
+                    change_token: [0, 0],
                     after: None,
                     next: review.rows.last().map(|row| row.source.photo.id.clone()),
                     total: 103,
@@ -1191,7 +1199,13 @@ fn capture_incremental_xmp() {
                     limit: 100,
                 });
                 reconcile.open(Vec::new());
-                reconcile.inventoried(Ok(review));
+                reconcile.inventoried(Ok(review.clone()));
+                if !pending {
+                    reconcile.finished(Ok(batch_xmp::Outcome {
+                        review,
+                        photos: Vec::new(),
+                    }));
+                }
                 reconcile.pending = pending;
                 reconcile.progress = pending.then_some(library::XmpApplyProgress {
                     rebuild: false,

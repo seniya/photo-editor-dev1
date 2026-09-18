@@ -246,3 +246,77 @@ mod tests {
         assert_eq!(view.matching(rows()).as_ref(), &[0]);
     }
 }
+
+/// 성공한 재탐색까지 보존하는 전체 범위의 보수적 재조사 안내.
+#[derive(Default)]
+pub struct RangeNotice {
+    token: Option<[u64; 2]>,
+    changed: bool,
+}
+
+impl RangeNotice {
+    /// 성공한 처음 요청은 기준을 바꾸고 후속 요청은 같은 건수의 변경도 감지한다.
+    pub fn inventoried(&mut self, page: Option<&photo_catalog::XmpReviewPage>) {
+        let Some(page) = page else {
+            *self = Self::default();
+            return;
+        };
+        if page.after.is_none() {
+            self.changed = false;
+        } else {
+            self.changed |= self.token.is_some_and(|token| token != page.change_token);
+        }
+        self.token = Some(page.change_token);
+    }
+
+    /// 부분 적용·취소·오류도 DB를 바꿀 수 있어 전체 범위를 다시 조사하도록 안내한다.
+    pub fn applied(&mut self) {
+        self.changed |= self.token.is_some();
+    }
+
+    /// 실시간 파일 감시가 아니라 요청 시점의 보수적 DB 변경 관찰임을 명시한다.
+    pub fn label(&self) -> &'static str {
+        if self.changed {
+            "DB 변경 또는 적용 시도 이후입니다. 커서 앞 누락 확인을 위해 처음부터 다시 조사하세요."
+        } else {
+            "변경 확인은 묶음 읽기 시점입니다. 사진 추가·삭제·외부 XMP 변경 후 처음부터 다시 조사하세요."
+        }
+    }
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+
+    /// 후속 범위의 변경 안내는 다음 읽기에도 유지하고 첫 재탐색·선택 범위에서만 초기화한다.
+    #[test]
+    fn range_notice_survives_later_batches_and_application() {
+        let mut notice = RangeNotice::default();
+        let mut page = photo_catalog::XmpReviewPage {
+            change_token: [1, 1],
+            after: None,
+            next: None,
+            total: 3,
+            remaining: 2,
+            limit: 1,
+        };
+        notice.inventoried(Some(&page));
+        assert!(!notice.changed);
+        page.after = Some(photo_catalog::PhotoId::parse(&"1".repeat(32)).unwrap());
+        notice.inventoried(Some(&page));
+        assert!(!notice.changed);
+        page.change_token[0] += 1;
+        notice.inventoried(Some(&page));
+        assert!(notice.changed);
+        notice.inventoried(Some(&page));
+        assert!(notice.changed);
+        page.after = None;
+        notice.inventoried(Some(&page));
+        assert!(!notice.changed);
+        notice.applied();
+        assert!(notice.changed);
+        notice.inventoried(None);
+        notice.applied();
+        assert!(!notice.changed);
+    }
+}

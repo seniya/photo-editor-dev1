@@ -4,6 +4,8 @@ use super::*;
 /// 성공한 묶음의 범위 정보. 전체 건수는 해당 요청 시점의 값이다.
 #[derive(Clone, Debug)]
 pub struct XmpReviewPage {
+    /// 같은 Catalog 연결에서만 비교하는 보수적 DB 변경 표식이다. 파일 변경은 포함하지 않는다.
+    pub change_token: [u64; 2],
     pub after: Option<PhotoId>,
     pub next: Option<PhotoId>,
     pub total: usize,
@@ -12,6 +14,14 @@ pub struct XmpReviewPage {
 }
 
 impl Catalog {
+    /// 행 순회 없이 자체 쓰기와 다른 연결의 커밋을 관찰한다. 롤백도 재탐색을 권할 수 있다.
+    fn review_change_token(&self) -> Result<[u64; 2]> {
+        let external: i64 = self
+            .connection
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        Ok([self.connection.total_changes(), external as u64])
+    }
+
     /// 선택 ID는 PK로 직접 조회하고 전체 조회도 행 상한까지만 물질화한다.
     pub(crate) fn review_photos(
         &self,
@@ -103,6 +113,7 @@ impl Catalog {
         Ok((
             ids,
             XmpReviewPage {
+                change_token: self.review_change_token()?,
                 after: after.cloned(),
                 next,
                 total: total as usize,
@@ -334,6 +345,120 @@ mod tests {
         assert_ne!(first[0].photo.id, second[0].photo.id);
         assert!(page.next.is_none());
         assert_eq!(second[0].photo.revision, 0);
+    }
+
+    /// 같은 건수의 충돌 교체·자체 변경·다른 연결 커밋도 표식이 바뀌며 읽기만은 유지한다.
+    #[test]
+    fn change_token_detects_same_count_and_external_commits() {
+        let (dir, catalog) = fixture(3);
+        let (_, initial) = catalog.xmp_review_batch(None, 1).unwrap();
+        let (_, unchanged) = catalog.xmp_review_batch(initial.next.as_ref(), 1).unwrap();
+        assert_eq!(initial.change_token, unchanged.change_token);
+        catalog.connection.execute("UPDATE xmp_sync SET state='synced' WHERE photo_id='00000000000000000000000000000001'", []).unwrap();
+        let (_, reduced) = catalog.xmp_review_batch(initial.next.as_ref(), 1).unwrap();
+        catalog.connection.execute("UPDATE xmp_sync SET state=CASE WHEN photo_id='00000000000000000000000000000001' THEN 'conflict' ELSE 'synced' END WHERE photo_id<='00000000000000000000000000000002'", []).unwrap();
+        let (_, swapped) = catalog.xmp_review_batch(initial.next.as_ref(), 1).unwrap();
+        assert_eq!(reduced.total, swapped.total);
+        assert_ne!(reduced.change_token, swapped.change_token);
+        let external = rusqlite::Connection::open(dir.path().join("catalog.sqlite")).unwrap();
+        external
+            .execute("UPDATE xmp_sync SET state='conflict'", [])
+            .unwrap();
+        let (_, changed) = catalog.xmp_review_batch(None, 1).unwrap();
+        assert_ne!(swapped.change_token, changed.change_token);
+        assert_eq!(changed.total, 3);
+        assert_eq!(
+            catalog.xmp_review_batch(None, 1).unwrap().1.change_token,
+            changed.change_token
+        );
+    }
+
+    /// 커서 앞·뒤 추가와 삭제는 표식을 바꾸고 재탐색에서 최신 전체 범위를 복구한다.
+    #[test]
+    fn change_token_tracks_insert_and_delete_around_cursor() {
+        let (dir, mut catalog) = fixture(3);
+        let (_, initial) = catalog.xmp_rebuild_batch(None, 2).unwrap();
+        let path = dir.path().join("new.dng");
+        std::fs::write(&path, b"new").unwrap();
+        let photo = catalog.register(&path, &PhotoMetadata::default()).unwrap();
+        let (_, inserted) = catalog.xmp_rebuild_batch(initial.next.as_ref(), 2).unwrap();
+        assert_ne!(initial.change_token, inserted.change_token);
+        assert_eq!(inserted.total, 4);
+        // 기존 첫 행은 커서 앞, 신규 무작위 ID는 통상 커서 뒤다. 둘 다 삭제한다.
+        for id in ["00000000000000000000000000000001", photo.id.as_str()] {
+            for table in ["xmp_sync", "selections", "edits", "locations"] {
+                catalog
+                    .connection
+                    .execute(&format!("DELETE FROM {table} WHERE photo_id=?1"), [id])
+                    .unwrap();
+            }
+            catalog
+                .connection
+                .execute("DELETE FROM photos WHERE id=?1", [id])
+                .unwrap();
+        }
+        let (rows, restarted) = catalog.xmp_rebuild_batch(None, 100).unwrap();
+        assert_ne!(inserted.change_token, restarted.change_token);
+        assert_eq!((rows.len(), restarted.total), (2, 2));
+        assert_eq!(
+            rows[0].photo.id.as_str(),
+            "00000000000000000000000000000002"
+        );
+    }
+
+    /// 5만 행의 전체/남은 COUNT와 O(1) 표식·전체 revision 집계 후보를 같은 캐시에서 잰다.
+    #[test]
+    #[ignore = "수동 범위 변경 비용 측정"]
+    fn scope_change_benchmark() {
+        let (_dir, catalog) = fixture(50_000);
+        for conflicts in [false, true] {
+            let mut counts = Vec::new();
+            let mut token = Vec::new();
+            let mut aggregate = Vec::new();
+            let filter = if conflicts {
+                " AND state='conflict'"
+            } else {
+                ""
+            };
+            for _ in 0..21 {
+                let start = std::time::Instant::now();
+                let total: i64 = catalog
+                    .connection
+                    .query_row(
+                        &format!("SELECT count(*) FROM xmp_sync WHERE 1=1{filter}"),
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let remaining: i64 = catalog
+                    .connection
+                    .query_row(
+                        &format!("SELECT count(*) FROM xmp_sync WHERE photo_id>?1{filter}"),
+                        [format!("{:032x}", 25_000)],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!((total, remaining), (50_000, 25_000));
+                counts.push(start.elapsed().as_secs_f64() * 1000.0);
+                let start = std::time::Instant::now();
+                std::hint::black_box(catalog.review_change_token().unwrap());
+                token.push(start.elapsed().as_secs_f64() * 1000.0);
+                let start = std::time::Instant::now();
+                let revision: i64 = catalog
+                    .connection
+                    .query_row("SELECT sum(revision) FROM edits", [], |r| r.get(0))
+                    .unwrap();
+                std::hint::black_box(revision);
+                aggregate.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            counts.sort_by(f64::total_cmp);
+            token.sort_by(f64::total_cmp);
+            aggregate.sort_by(f64::total_cmp);
+            eprintln!(
+                "scope conflicts={conflicts} rows=50000 samples=21 median_ms counts={:.6} token={:.6} revision_sum={:.6}",
+                counts[10], token[10], aggregate[10]
+            );
+        }
     }
 
     /// 과거 전체 순회와 선택 PK 조회를 같은 5만 행·100 ID·따뜻한 캐시에서 비교한다.
