@@ -24,7 +24,8 @@
 기본 XMP78개·LibRaw82개·두 clippy 통과. [검증](validation/xmp-scope-diagnostics.md),
 [ADR0083](adr/ADR-0083-XMP-범위-확인-세션-진단.md), [Windows 안내](guides/xmp-scope-diagnostics.md).
 오너60 실기는 대기다. 다음은 [75](roadmaps/roadmap_75.md)의 세련되고 미려한 사진 중심 UI다.
-75는 계획 반영·미착수이며 외관 구현 완료로 해석하지 않는다.
+75 개발 중: 공통 표면/상태 토큰·주 행동·보정 숫자 정렬을 구현했다.
+전체 화면 회귀·Linux 검증은 진행 중이며 완료 판정은 아직 하지 않는다.
 
 2026-09-18: [로드맵73](roadmaps/roadmap_73.md)의 A~E 개발·Linux 검증 완료.
 두 검토 창의 **범위 상태 확인**은 선택·커서·원문·검색을 보존하고 DB 표식만 읽는다.

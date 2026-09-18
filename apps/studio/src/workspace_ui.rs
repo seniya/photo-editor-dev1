@@ -153,7 +153,7 @@ pub fn status_bar(ctx: &Context, status: &str, error: bool) {
                 } else {
                     crate::theme::MUTED
                 };
-                ui.colored_label(color, if error { "확인 필요" } else { &activity });
+                crate::theme::status_badge(ui, if error { "확인 필요" } else { &activity }, error);
                 ui.separator();
                 if ctx.data(|data| {
                     data.get_temp::<bool>(Id::new("source-preparing"))

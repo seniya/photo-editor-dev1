@@ -3914,13 +3914,13 @@ fn ui(
         .exact_height(52.0)
         .frame(
             egui::Frame::new()
-                .fill(theme::PANEL)
+                .fill(theme::CANVAS)
                 .inner_margin(egui::Margin::symmetric(16, 8)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("studio").size(24.0).strong());
-                ui.add_space(16.0);
+                ui.label(egui::RichText::new("studio").size(22.0).strong());
+                ui.add_space(24.0);
                 if ui
                     .add_enabled(
                         !busy || source_navigation::enabled(ctx),
@@ -4048,7 +4048,7 @@ fn ui(
                 .id_salt(("develop-controls", category))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.heading("현상");
+                    theme::section(ui, "현상", "빛과 색을 조절하세요");
                     let histogram = photo
                         .filter(|p| p.rendered_spec == Some(*spec))
                         .and_then(|p| p.histogram.as_ref())
