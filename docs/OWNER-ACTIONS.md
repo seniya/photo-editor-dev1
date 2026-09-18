@@ -1313,3 +1313,13 @@ Linux 결과나 기존 Windows 기본 사용 확인을 이 항목의 성공으�
 - [ ] 작은 창·100/150/200%·NTFS 오류·Dx12 실제 입력 반응.
 
 외부 XMP만의 변경은 표식 확인으로 감지하지 않는다. Linux 결과로 Windows 성공을 대신하지 않는다.
+
+## 60. 로드맵74 Windows XMP 범위 확인 지원 진단
+
+2026-09-18 Linux 개발·관련 검증 완료. Windows 실기 결과 대기.
+[PowerShell 실행·점검 안내](guides/xmp-scope-diagnostics.md), [Linux 근거](validation/xmp-scope-diagnostics.md).
+
+- [ ] 두 검토 창 확인 후 지원 미리보기·저장 파일의 창별 요청/성공/실패 집계.
+- [ ] 숨김/재열기·명시 취소·검토 비우기·카탈로그 복원 뒤 누적과 늦은 응답 격리.
+- [ ] 두 진단 행의 경로/원문/오류 미포함, UI 경과와 writer 시간 구분.
+- [ ] 최소 창·100/150/200%·NTFS 실패 후 재시도·Dx12 실제 조작.

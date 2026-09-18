@@ -429,6 +429,16 @@ pub struct State {
 }
 
 impl State {
+    /// 카탈로그/검토 수명은 새로 시작하고 지원 진단은 세션 끝까지 유지한다.
+    pub fn reset(&mut self) {
+        let mut notice = std::mem::take(&mut self.range_notice);
+        notice.reset();
+        *self = Self {
+            range_notice: notice,
+            ..Default::default()
+        };
+    }
+
     /// 검토 교체 경계에서 불필요한 원문을 회수하고 표시용 집계를 한 번 만든다.
     fn install_review(&mut self, mut review: Review) {
         for row in &mut review.rows {
@@ -454,7 +464,7 @@ impl State {
             return false;
         }
         self.screen = Some(Screen::Scope);
-        self.range_notice = Default::default();
+        self.range_notice.reset();
         self.cached_summary.clear();
         self.retained = (0, 0);
         self.view = Default::default();
@@ -1988,6 +1998,9 @@ mod tests {
             }
             assert!(matches!(action, Action::XmpScopeCheck { rebuild: false }));
             let request = state.range_notice.begin_check().unwrap();
+            state.hide();
+            state.open(Vec::new());
+            assert!(state.range_notice.report(false).contains("active=true"));
             state.range_notice.checked(request, Ok([99, 99]));
             let Some(Screen::Review(retained)) = &state.screen else {
                 panic!("검토 보존")
@@ -2003,6 +2016,36 @@ mod tests {
             assert!(state.clear_review());
             state.range_notice.checked(late, Ok([99, 99]));
             assert!(state.range_notice.begin_check().is_none());
+            assert!(
+                state
+                    .range_notice
+                    .report(false)
+                    .contains("requested=2 succeeded=1")
+            );
+            assert!(
+                state
+                    .range_notice
+                    .report(false)
+                    .contains("invalidated=1 discarded=2")
+            );
+            state.inventoried(Ok(review.clone()));
+            let replaced = state.range_notice.begin_check().unwrap();
+            state.reset();
+            state
+                .range_notice
+                .checked(replaced, Err("private late error".into()));
+            assert!(
+                state
+                    .range_notice
+                    .report(false)
+                    .contains("requested=3 succeeded=1")
+            );
+            assert!(
+                state
+                    .range_notice
+                    .report(false)
+                    .contains("invalidated=2 discarded=3")
+            );
         }
     }
 }

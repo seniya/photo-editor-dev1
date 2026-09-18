@@ -247,9 +247,30 @@ mod tests {
     }
 }
 
+/// 세션 동안 두 창이 각각 보존하는 고정 크기 진단. 원문·경로·오류 문자열은 없다.
+#[derive(Default)]
+struct CheckMetrics {
+    requested: u64,
+    succeeded: u64,
+    failed: u64,
+    cancelled: u64,
+    invalidated: u64,
+    discarded: u64,
+    started: Option<std::time::Instant>,
+    last_elapsed: Option<std::time::Duration>,
+}
+
+impl CheckMetrics {
+    /// 수락한 요청의 UI 처리 경과만 기록하며 writer 실행 시간과 구분한다.
+    fn finish(&mut self) {
+        self.last_elapsed = self.started.take().map(|at| at.elapsed());
+    }
+}
+
 /// 성공한 재탐색까지 보존하는 전체 범위의 보수적 재조사 안내.
 #[derive(Default)]
 pub struct RangeNotice {
+    metrics: CheckMetrics,
     token: Option<[u64; 2]>,
     changed: bool,
     checking: Option<u64>,
@@ -258,6 +279,45 @@ pub struct RangeNotice {
 }
 
 impl RangeNotice {
+    /// 검토/카탈로그 상태만 비우고 세션 진단과 진행 중 무효화 횟수는 보존한다.
+    pub fn reset(&mut self) {
+        self.invalidate_check();
+        let metrics = std::mem::take(&mut self.metrics);
+        *self = Self {
+            metrics,
+            ..Default::default()
+        };
+    }
+
+    /// 지원 보고서 미리보기와 저장이 같은 경로 없는 두 창 요약을 사용한다.
+    pub fn report(&self, rebuild: bool) -> String {
+        let m = &self.metrics;
+        let elapsed = m.last_elapsed.map_or_else(
+            || "none".into(),
+            |d| format!("{:.3}", d.as_secs_f64() * 1000.),
+        );
+        format!(
+            "xmp_scope_check kind={} requested={} succeeded={} failed={} cancelled={} invalidated={} discarded={} active={} last_ui_elapsed_ms={} (session; DB marker only; not writer time/file watching)",
+            if rebuild { "rebuild" } else { "reconcile" },
+            m.requested,
+            m.succeeded,
+            m.failed,
+            m.cancelled,
+            m.invalidated,
+            m.discarded,
+            self.checking.is_some(),
+            elapsed
+        )
+    }
+
+    /// 명시 취소는 수명 무효화와 따로 세며 이미 큐에 보낸 DB 명령은 중단하지 않는다.
+    fn cancel_check(&mut self) {
+        if self.checking.take().is_some() {
+            self.metrics.cancelled = self.metrics.cancelled.saturating_add(1);
+            self.metrics.finish();
+        }
+    }
+
     /// 요청 번호는 검토/카탈로그가 초기화되어도 재사용하지 않는다.
     pub fn begin_check(&mut self) -> Option<u64> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -266,28 +326,39 @@ impl RangeNotice {
         }
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.checking = Some(id);
+        self.metrics.requested = self.metrics.requested.saturating_add(1);
+        self.metrics.started = Some(std::time::Instant::now());
         self.check_error = None;
         Some(id)
     }
 
     /// 적용/재조사 시작과 취소는 진행 중 확인 응답을 무효화한다.
     pub fn invalidate_check(&mut self) {
-        self.checking = None;
+        if self.checking.take().is_some() {
+            self.metrics.invalidated = self.metrics.invalidated.saturating_add(1);
+            self.metrics.finish();
+        }
     }
 
     /// 해당 요청의 결과만 반영하며 실패는 기존 변경 안내와 성공 시점을 보존한다.
     pub fn checked(&mut self, id: u64, result: Result<[u64; 2], String>) {
         if self.checking != Some(id) {
+            self.metrics.discarded = self.metrics.discarded.saturating_add(1);
             return;
         }
         self.checking = None;
+        self.metrics.finish();
         match result {
             Ok(token) => {
+                self.metrics.succeeded = self.metrics.succeeded.saturating_add(1);
                 self.changed |= self.token.is_some_and(|previous| previous != token);
                 self.checked = Some(std::time::SystemTime::now());
                 self.check_error = None;
             }
-            Err(error) => self.check_error = Some(error),
+            Err(error) => {
+                self.metrics.failed = self.metrics.failed.saturating_add(1);
+                self.check_error = Some(error);
+            }
         }
     }
 
@@ -298,7 +369,7 @@ impl RangeNotice {
             if self.checking.is_some() {
                 ui.label("범위 상태 확인 중…");
                 if ui.button("상태 확인 취소").clicked() {
-                    self.invalidate_check();
+                    self.cancel_check();
                 }
             } else {
                 request = ui
@@ -326,7 +397,7 @@ impl RangeNotice {
         self.checked = None;
         self.check_error = None;
         let Some(page) = page else {
-            *self = Self::default();
+            self.reset();
             return;
         };
         if page.after.is_none() {
@@ -356,6 +427,53 @@ impl RangeNotice {
 #[cfg(test)]
 mod range_tests {
     use super::*;
+
+    /// 요청 종결·중복·늦은 실패는 서로 구분하며 민감한 오류와 표식은 보고하지 않는다.
+    #[test]
+    fn xmp_scope_metrics_count_terminals_and_preserve_session() {
+        let mut notice = RangeNotice::default();
+        assert!(notice.begin_check().is_none());
+        notice.token = Some([123456789, 987654321]);
+        let success = notice.begin_check().unwrap();
+        assert!(notice.begin_check().is_none());
+        notice.checked(success, Ok([123456789, 987654321]));
+        let failure = notice.begin_check().unwrap();
+        notice.checked(
+            failure,
+            Err("D:/private/secret.ARW <xmp>private</xmp>".into()),
+        );
+        let cancelled = notice.begin_check().unwrap();
+        notice.cancel_check();
+        notice.cancel_check();
+        notice.checked(cancelled, Err("late private".into()));
+        let invalidated = notice.begin_check().unwrap();
+        notice.reset();
+        notice.reset();
+        notice.checked(invalidated, Ok([0, 0]));
+        let report = notice.report(false);
+        for expected in [
+            "kind=reconcile",
+            "requested=4",
+            "succeeded=1",
+            "failed=1",
+            "cancelled=1",
+            "invalidated=1",
+            "discarded=2",
+            "active=false",
+        ] {
+            assert!(report.contains(expected), "{report}");
+        }
+        for secret in ["private", "secret", "ARW", "xmp>", "123456789", "987654321"] {
+            assert!(!report.contains(secret));
+        }
+        assert!(notice.metrics.last_elapsed.is_some());
+        assert!(notice.metrics.started.is_none());
+        assert!(notice.check_error.is_none());
+        notice.metrics.discarded = u64::MAX;
+        notice.checked(invalidated, Ok([0, 0]));
+        assert_eq!(notice.metrics.discarded, u64::MAX);
+        assert!(notice.report(true).len() < 512);
+    }
 
     /// 실패/취소/적용/새 검토와 카탈로그 교체 뒤 늦은 응답은 안내를 되돌리지 않는다.
     #[test]

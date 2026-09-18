@@ -1232,8 +1232,8 @@ impl App {
                 self.batch_undo.clear();
                 self.batch_history = Default::default();
                 self.batch_review = Default::default();
-                self.batch_xmp = Default::default();
-                self.xmp_rebuild = Default::default();
+                self.batch_xmp.reset();
+                self.xmp_rebuild.reset();
                 self.camera_analysis.clear();
                 self.histogram_pending = false;
                 self.histogram_error = None;
@@ -2244,7 +2244,7 @@ impl App {
                         if ui.button("탐색 측정만 새 파일로 저장…").clicked() { action = Action::SaveExplorationMetrics; }
                         if ui.button("진단 기록을 새 파일로 저장…").clicked() { action = Action::SaveDiagnostics; }
                         ui.collapsing("탐색 응답성", |ui| { ui.label(metrics.report()); });
-                        ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(format!("{}\n\n{}", diagnostics.report(environment), metrics.report())); });
+                        ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(format!("{}\n\n{}\n{}\n{}", diagnostics.report(environment), metrics.report(), batch_xmp.range_notice.report(false), xmp_rebuild.range_notice.report(true))); });
                         ui.collapsing("서드파티 고지 (초안)", |ui| { ui.label(diagnostics::NOTICES); });
                         ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
                     });
@@ -2647,9 +2647,11 @@ impl App {
             Action::Support => self.support_open = true,
             Action::SaveDiagnostics => {
                 let report = format!(
-                    "{}\n\n{}",
+                    "{}\n\n{}\n{}\n{}",
                     self.diagnostics.report(&self.environment),
-                    self.metrics.report()
+                    self.metrics.report(),
+                    self.batch_xmp.range_notice.report(false),
+                    self.xmp_rebuild.range_notice.report(true)
                 );
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name("studio-diagnostics.txt")
@@ -2848,7 +2850,7 @@ impl App {
                 if !self.xmp_request_allowed(false) {
                     return;
                 }
-                self.xmp_rebuild = Default::default();
+                self.xmp_rebuild.reset();
                 self.batch_xmp.open(ids.clone());
                 if self.request(library::Command::BatchXmpInventory(
                     batch_xmp::Scope::Selected(ids),
@@ -4489,6 +4491,28 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// 실제 이벤트 분배는 두 창의 늦은 응답을 독립 집계하고 오류 원문을 보고하지 않는다.
+    #[test]
+    fn xmp_scope_diagnostics_route_late_events_to_correct_window() {
+        let mut app = App::new(None);
+        for rebuild in [false, true] {
+            app.receive(library::Event::XmpScopeChecked {
+                rebuild,
+                request: 0,
+                result: Err("D:/private/secret.xmp".into()),
+            });
+        }
+        for (rebuild, notice) in [
+            (false, &app.batch_xmp.range_notice),
+            (true, &app.xmp_rebuild.range_notice),
+        ] {
+            let report = notice.report(rebuild);
+            assert!(report.contains("requested=0"));
+            assert!(report.contains("discarded=1"));
+            assert!(!report.contains("private"));
         }
     }
 
