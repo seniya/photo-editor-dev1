@@ -12,6 +12,7 @@ pub struct Availability {
     pub clipboard: bool,
     pub importing: bool,
     pub snapshot: bool,
+    pub candidate: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +41,7 @@ enum Command {
     SnapshotClear,
     SnapshotReview,
     SnapshotRestoreReview,
+    SnapshotPreview,
 }
 
 const COMMANDS: &[(Command, &str, &str)] = &[
@@ -95,6 +97,11 @@ const COMMANDS: &[(Command, &str, &str)] = &[
         "기준 그룹 선택 복원 검토…",
         "snapshot restore group",
     ),
+    (
+        Command::SnapshotPreview,
+        "복원 후보/현재 보기 전환",
+        "candidate preview 미리보기",
+    ),
 ];
 
 impl Command {
@@ -110,6 +117,7 @@ impl Command {
             return false;
         }
         match self {
+            Self::SnapshotPreview => state.photo && state.developing && state.candidate,
             Self::SnapshotCapture => state.photo && state.developing,
             Self::SnapshotToggle
             | Self::SnapshotRestore
@@ -160,6 +168,7 @@ impl Command {
             Self::SnapshotClear => Action::SnapshotClear,
             Self::SnapshotReview => Action::SnapshotReview,
             Self::SnapshotRestoreReview => Action::SnapshotRestoreReview,
+            Self::SnapshotPreview => Action::SnapshotPreview,
         }
     }
 }
@@ -358,6 +367,18 @@ mod tests {
             }
         }
         assert_eq!(matching("snapshot").len(), 6);
+        assert_eq!(matching("candidate preview").len(), 1);
+        assert!(!Command::SnapshotPreview.enabled(empty));
+        assert!(Command::SnapshotPreview.enabled(Availability {
+            photo: true,
+            developing: true,
+            candidate: true,
+            ..empty
+        }));
+        assert!(matches!(
+            Command::SnapshotPreview.action(),
+            Action::SnapshotPreview
+        ));
         assert!(!Command::SnapshotToggle.enabled(Availability {
             photo: true,
             developing: true,

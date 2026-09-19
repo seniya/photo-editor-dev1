@@ -9,6 +9,8 @@ pub struct State {
     viewing_from: Option<EditSpec>,
     review_open: bool,
     candidate_view: bool,
+    query: String,
+    name: String,
     group: Option<Group>,
     restore: Option<Box<RestoreReview>>,
 }
@@ -23,6 +25,25 @@ struct RestoreReview {
 }
 
 impl RestoreReview {
+    /// 무효/동일 값 그룹은 제외하고 실제 명세 차이가 있는 그룹만 선택한다.
+    fn select_changed(&mut self) {
+        self.selected = [false; 4];
+        for row in differences(self.current, self.base) {
+            self.selected[row.group as usize] = true;
+        }
+    }
+
+    /// 네 그룹의 선택을 반전하며 필터·확정 편집을 건드리지 않는다.
+    fn invert_selection(&mut self) {
+        self.selected = self.selected.map(|value| !value);
+    }
+
+    /// 결합 제약을 보존하는 그룹 하나만 선택한다.
+    fn select_only(&mut self, group: Group) {
+        self.selected = [false; 4];
+        self.selected[group as usize] = true;
+    }
+
     /// 결합 제약이 있는 레벨·구도를 그룹 전체로 병합하고 완성 명세를 원자 검증한다.
     fn candidate(&self) -> Result<EditSpec, &'static str> {
         let values: Vec<_> = Field::all()
@@ -176,6 +197,24 @@ impl State {
                 }
                 ui.weak("저장·출력: 현재 보정 · 편집하면 현재 보기");
             });
+            if baseline.is_some() {
+                ui.add_enabled_ui(!blocked, |ui| {
+                    ui.collapsing("기준 이름 · 이 세션만", |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.name)
+                                .char_limit(64)
+                                .hint_text("비교 의도 (최대 64자)")
+                                .desired_width(220.),
+                        );
+                        if ui.button("이름 지우기").clicked() {
+                            self.name.clear();
+                        }
+                    });
+                    if !self.name.is_empty() {
+                        ui.label(format!("기준: {}", self.name));
+                    }
+                });
+            }
             crate::workspace_keyboard::surface(ctx, "snapshot-restore", self.restore.is_some());
             if self.restore.is_some() {
                 let next = self.restore_ui(ui, id, current, blocked);
@@ -224,6 +263,19 @@ impl State {
                 if ui.button("선택 해제").clicked() {
                     review.selected = [false; 4];
                 }
+                if ui.button("변경 그룹 선택").clicked() {
+                    review.select_changed();
+                }
+                if ui.button("선택 반전").clicked() {
+                    review.invert_selection();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for group in Group::ALL {
+                    if ui.button(format!("{}만", group.label())).clicked() {
+                        review.select_only(group);
+                    }
+                }
             });
             let candidate = review.candidate();
             let count = candidate
@@ -237,6 +289,16 @@ impl State {
                 ui.label("선택한 그룹은 기준과 같습니다.");
             }
             if let Ok(spec) = candidate {
+                if ui
+                    .add_enabled(!review.stale, egui::Button::new("후보 변경 보고서 복사"))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(difference_report(
+                        "현재 → 복원 후보 (미적용)",
+                        review.current,
+                        spec,
+                    ));
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("snapshot-restore-values")
                     .max_height(100.)
@@ -313,6 +375,21 @@ impl State {
         ui.separator();
         ui.label("기준 → 현재 · 읽기 전용 · 곡선은 1항목으로 집계");
         ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .char_limit(128)
+                    .hint_text("변경 이름·값 검색")
+                    .desired_width(170.),
+            );
+            if ui.button("검색 지우기").clicked() {
+                self.query.clear();
+            }
+            if ui.button("전체 변경 보고서 복사").clicked() {
+                ui.ctx()
+                    .copy_text(difference_report("기준 → 현재 (전체 변경)", base, current));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
             let all = ui.selectable_value(&mut self.group, None, format!("전체 {}", rows.len()));
             if all.clicked() {
                 all.request_focus();
@@ -333,14 +410,14 @@ impl State {
             ui.set_width(ui.available_width());
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             let mut count = 0;
-            for row in rows.iter().filter(|r| self.group.is_none_or(|g| r.group == g)) {
+            for row in rows.iter().filter(|r| self.group.is_none_or(|g| r.group == g) && r.matches(&self.query)) {
                 count += 1;
                 ui.label(format!("{}: {} → {}", row.label, row.before, row.after));
             }
             if count == 0 {
-                ui.label(if base == current { "변경된 보정이 없습니다." } else { "이 그룹에는 변경된 보정이 없습니다." });
+                ui.label(if base == current { "변경된 보정이 없습니다." } else if !self.query.trim().is_empty() { "검색과 그룹에 맞는 변경이 없습니다." } else { "이 그룹에는 변경된 보정이 없습니다." });
             }
-            if self.group.is_none_or(|g| g == Group::Color) && base.camera_look() != current.camera_look() {
+            if self.group.is_none_or(|g| g == Group::Color) && rows.iter().any(|r| r.label == "카메라 정밀 곡선" && r.matches(&self.query)) {
                 ui.weak("곡선 RGB 고정점 0…65535 · 점 번호 0…32 · 없음은 비활성");
                 for index in 0..photo_core::camera_look::LOOK_POINTS {
                     let before = base.camera_look().map(|c| c.samples()[index]);
@@ -404,6 +481,83 @@ struct Difference {
     label: String,
     before: String,
     after: String,
+}
+
+impl Difference {
+    /// 공백으로 나눈 모든 검색어를 이름·정확한 전후 값에서 대소문자 없이 찾는다.
+    fn matches(&self, query: &str) -> bool {
+        let text = format!("{} {} {}", self.label, self.before, self.after).to_lowercase();
+        query
+            .split_whitespace()
+            .all(|word| text.contains(&word.to_lowercase()))
+    }
+}
+
+/// 필터와 무관한 전체 변경을 복사하며 사진 ID·경로·사용자 이름은 포함하지 않는다.
+fn difference_report(title: &str, before: EditSpec, after: EditSpec) -> String {
+    let rows = differences(before, after);
+    let mut report = format!(
+        "{title}\n{}항목 · 명세 차이이며 픽셀 차이를 보장하지 않습니다.\n",
+        rows.len()
+    );
+    for row in rows {
+        report.push_str(&format!("{}: {} → {}\n", row.label, row.before, row.after));
+    }
+    if before.camera_look() != after.camera_look() {
+        for index in 0..photo_core::camera_look::LOOK_POINTS {
+            let a = before.camera_look().map(|c| c.samples()[index]);
+            let b = after.camera_look().map(|c| c.samples()[index]);
+            if a != b {
+                report.push_str(&format!(
+                    "점 {index}: {} → {}\n",
+                    sample_text(a),
+                    sample_text(b)
+                ));
+            }
+        }
+    }
+    report
+}
+
+impl State {
+    /// 명령 검색도 버튼과 동일한 유효 후보 조건을 사용한다.
+    pub(crate) fn can_preview(&self, id: Option<&PhotoId>, current: EditSpec) -> bool {
+        self.restore.as_ref().is_some_and(|r| {
+            !r.stale
+                && Some(&r.id) == id
+                && r.current == current
+                && self.baseline(id) == Some(r.base)
+                && r.candidate()
+                    .is_ok_and(|c| c != current || self.candidate_view)
+        })
+    }
+
+    /// 지원용 현재 상태만 출력하며 사용자 텍스트·사진 식별자·명세 값은 수집하지 않는다.
+    pub(crate) fn diagnostics(&self, id: Option<&PhotoId>, current: EditSpec) -> String {
+        let baseline = self.baseline(id).is_some();
+        let candidate = self.preview_candidate(id, current).is_some();
+        let stale = self.restore.as_ref().is_some_and(|r| {
+            r.stale
+                || Some(&r.id) != id
+                || r.current != current
+                || self.baseline(id) != Some(r.base)
+        });
+        let selected = self
+            .restore
+            .as_ref()
+            .map_or(0, |r| r.selected.iter().filter(|v| **v).count());
+        let view = if candidate {
+            "candidate"
+        } else if baseline && self.viewing_from == Some(current) {
+            "baseline"
+        } else {
+            "current"
+        };
+        format!(
+            "보정 비교: baseline={baseline} view={view} review={} stale={stale} selected={selected} (세션 상태, GPU 완료 여부 아님)",
+            self.restore.is_some()
+        )
+    }
 }
 
 /// 허용 오차나 표시 반올림 없이 실제 저장 스칼라와 곡선 유무/값을 비교한다.
@@ -472,15 +626,7 @@ impl App {
                 if self.snapshot.candidate_view {
                     self.snapshot.candidate_view = false;
                 } else {
-                    let Some(review) = &self.snapshot.restore else {
-                        return;
-                    };
-                    if review.stale
-                        || review.id != id
-                        || review.current != self.spec
-                        || self.snapshot.baseline(Some(&id)) != Some(review.base)
-                        || review.candidate().is_err()
-                    {
+                    if !self.snapshot.can_preview(Some(&id), self.spec) {
                         return;
                     }
                     self.snapshot.candidate_view = true;
@@ -544,6 +690,7 @@ impl App {
                 if let Some(review) = &mut self.snapshot.restore {
                     review.stale = true;
                 }
+                self.snapshot.name.clear();
                 self.snapshot.baseline = Some((id, self.spec));
                 self.snapshot.viewing_from = None;
             }
@@ -1062,6 +1209,255 @@ mod tests {
             );
             assert!(matches!(action, Action::SnapshotRestoreCancel));
         }
+    }
+
+    /// 단일 그룹·변경 그룹·반전은 정확한 후보만 바꾸며 읽기 필터와 무관하다.
+    #[test]
+    fn snapshot_quick_group_selection_and_live_candidate() {
+        let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
+        let base = EditSpec::neutral();
+        let mut current = base;
+        current.set_exposure_ev(1.);
+        current.set_wb(0.2, -0.1);
+        let mut review = RestoreReview {
+            id: id.clone(),
+            base,
+            current,
+            selected: [false; 4],
+            stale: false,
+        };
+        review.select_changed();
+        assert_eq!(review.selected, [true, true, false, false]);
+        review.invert_selection();
+        assert_eq!(review.selected, [false, false, true, true]);
+        assert_eq!(review.candidate().unwrap(), current);
+        review.select_only(Group::Basic);
+        let mut expected = current;
+        expected.set_exposure_ev(0.);
+        let mut state = State {
+            baseline: Some((id.clone(), base)),
+            candidate_view: true,
+            restore: Some(Box::new(review)),
+            ..Default::default()
+        };
+        assert_eq!(state.visible(Some(&id), current), expected);
+        state.restore.as_mut().unwrap().select_only(Group::Color);
+        expected = current;
+        expected.set_wb(0., 0.);
+        assert_eq!(state.visible(Some(&id), current), expected);
+        state.restore.as_mut().unwrap().stale = true;
+        assert_eq!(state.visible(Some(&id), current), current);
+        assert!(!state.can_preview(Some(&id), current));
+    }
+
+    /// 검색은 정확한 값·한글·여러 단어를 사용하고 보고서는 필터 없이 곡선점까지 보존한다.
+    #[test]
+    fn snapshot_search_and_complete_report() {
+        let base = EditSpec::neutral();
+        let mut current = base;
+        current.set_exposure_ev(0.12345679);
+        current.set_camera_look(photo_core::camera_look::CameraLook::new(
+            std::array::from_fn(|i| [((i as u32 * 65535) / 32) as u16; 3]),
+        ));
+        let rows = differences(base, current);
+        assert!(rows[0].matches("노출 0.12345679"));
+        assert!(rows[0].matches("EV"));
+        assert!(rows[0].matches("ev"));
+        assert!(!rows[0].matches("노출 없음"));
+        let report = difference_report("기준 → 현재 (전체 변경)", base, current);
+        assert!(report.contains("2항목"));
+        assert!(report.contains("노출 EV: 0 → 0.12345679"));
+        assert!(report.contains("점 32: 없음 → R 65535 / G 65535 / B 65535"));
+        assert!(report.len() < 16000);
+        assert!(difference_report("전체", base, base).contains("0항목"));
+    }
+
+    /// 지원 진단은 이름·검색·ID·값을 포함하지 않고 실제 표시 소유권/무효 상태를 설명한다.
+    #[test]
+    fn snapshot_diagnostics_excludes_private_text() {
+        let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
+        let base = EditSpec::neutral();
+        let mut current = base;
+        current.set_exposure_ev(1.2345);
+        let mut state = State {
+            baseline: Some((id.clone(), base)),
+            name: "PRIVATE-NAME".into(),
+            query: "PRIVATE-SEARCH".into(),
+            candidate_view: true,
+            restore: Some(Box::new(RestoreReview {
+                id: id.clone(),
+                base,
+                current,
+                selected: [true, false, false, false],
+                stale: false,
+            })),
+            ..Default::default()
+        };
+        let report = state.diagnostics(Some(&id), current);
+        for private in ["PRIVATE", "11111111", "1.2345"] {
+            assert!(!report.contains(private));
+        }
+        assert!(report.contains("view=candidate"));
+        assert!(report.contains("selected=1"));
+        state.restore.as_mut().unwrap().stale = true;
+        let report = state.diagnostics(Some(&id), current);
+        assert!(report.contains("view=current"));
+        assert!(report.contains("stale=true"));
+        assert_eq!(state.name, "PRIVATE-NAME");
+    }
+
+    /// 세 배율 최소 창에서 후보 전환/준비·검색 빈 결과·보고서 클립보드 명령을 검사한다.
+    #[test]
+    fn snapshot_candidate_ui_and_report_clipboard() {
+        for scale in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            crate::fonts::install_korean(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
+            let base = EditSpec::neutral();
+            let mut current = base;
+            current.set_exposure_ev(1.);
+            let mut state = State {
+                baseline: Some((id.clone(), base)),
+                candidate_view: true,
+                restore: Some(Box::new(RestoreReview {
+                    id: id.clone(),
+                    base,
+                    current,
+                    selected: [true, false, false, false],
+                    stale: false,
+                })),
+                ..Default::default()
+            };
+            let mut point = None;
+            for _ in 0..3 {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(480., 600.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        crate::theme::install(ctx);
+                        state.bar(ctx, Some(&id), current, Some(current), false);
+                    },
+                );
+                point = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| center(&s.shape, "후보 변경 보고서 복사"));
+                if point.is_some() {
+                    assert!(
+                        output
+                            .shapes
+                            .iter()
+                            .any(|s| center(&s.shape, "C · 후보 준비 중…").is_some())
+                    );
+                }
+            }
+            let point = point.unwrap();
+            assert!(point.x < 480. && point.y < 500.);
+            let mut copied = false;
+            for pressed in [true, false] {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(480., 600.),
+                        )),
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        state.bar(ctx, Some(&id), current, Some(base), false);
+                    },
+                );
+                copied |= output.platform_output.commands.iter().any(|c| matches!(c,
+                    egui::OutputCommand::CopyText(text) if text.contains("현재 → 복원 후보 (미적용)") && text.contains("노출 EV: 1 → 0")));
+            }
+            assert!(copied);
+            state.restore = None;
+            state.review_open = true;
+            state.query = "일치하지않음".into();
+            let output = ctx.run(Default::default(), |ctx| {
+                state.bar(ctx, Some(&id), current, Some(current), false);
+            });
+            assert!(
+                output.shapes.iter().any(|s| center(
+                    &s.shape,
+                    "검색과 그룹에 맞는 변경이 없습니다."
+                )
+                .is_some())
+            );
+        }
+    }
+
+    /// 기준 이름 입력은 유니코드 64자로 제한되며 명세·보기·검토를 보존한다.
+    #[test]
+    fn snapshot_name_input_is_bounded_and_read_only() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_korean(&ctx);
+        let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
+        let base = EditSpec::neutral();
+        let mut state = State {
+            baseline: Some((id.clone(), base)),
+            ..Default::default()
+        };
+        for label in ["기준 이름 · 이 세션만", "비교 의도 (최대 64자)"] {
+            let mut point = None;
+            for _ in 0..4 {
+                let output = ctx.run(Default::default(), |ctx| {
+                    state.bar(ctx, Some(&id), base, Some(base), false);
+                });
+                point = output.shapes.iter().find_map(|s| center(&s.shape, label));
+            }
+            let point = point.unwrap();
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        state.bar(ctx, Some(&id), base, Some(base), false);
+                    },
+                );
+            }
+        }
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Paste("이름".repeat(100))],
+                ..Default::default()
+            },
+            |ctx| {
+                assert!(matches!(
+                    state.bar(ctx, Some(&id), base, Some(base), false),
+                    Action::None
+                ));
+            },
+        );
+        assert_eq!(state.name.chars().count(), 64);
+        assert_eq!(state.baseline(Some(&id)), Some(base));
+        assert_eq!(state.visible(Some(&id), base), base);
+        assert!(state.restore.is_none());
     }
 
     /// 실제 출력 도형에서 버튼/상태 텍스트의 중심을 찾는다.

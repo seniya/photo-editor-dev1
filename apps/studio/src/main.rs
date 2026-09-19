@@ -2269,7 +2269,7 @@ impl App {
                         if ui.button("탐색 측정만 새 파일로 저장…").clicked() { action = Action::SaveExplorationMetrics; }
                         if theme::primary(ui, "진단 기록을 새 파일로 저장…", true).clicked() { action = Action::SaveDiagnostics; }
                         ui.collapsing("탐색 응답성", |ui| { ui.label(metrics.report()); });
-                        ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(format!("{}\n\n{}\n{}\n{}", diagnostics.report(environment), metrics.report(), batch_xmp.range_notice.report(false), xmp_rebuild.range_notice.report(true))); });
+                        ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(format!("{}\n\n{}\n{}\n{}\n{}", diagnostics.report(environment), metrics.report(), batch_xmp.range_notice.report(false), xmp_rebuild.range_notice.report(true), snapshot.diagnostics(current.as_ref().map(|p| &p.id), *spec))); });
                         ui.collapsing("서드파티 고지 (초안)", |ui| { ui.label(diagnostics::NOTICES); });
                         ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
                     });
@@ -2298,6 +2298,7 @@ impl App {
                 developing: !grid.shown, photo: photo.is_some(), selected: !grid.selected.is_empty(),
                 clipboard: clipboard.is_some(), importing: grid.importing,
                 snapshot: snapshot.baseline(current.as_ref().map(|p| &p.id)).is_some(),
+                candidate: snapshot.can_preview(current.as_ref().map(|p| &p.id), *spec),
             });
             if !matches!(command, Action::None) { action = command; }
             workspace_keyboard::cycle(ui_ctx, dialog_open || presets.draft.is_some());
@@ -2708,11 +2709,13 @@ impl App {
             Action::Support => self.support_open = true,
             Action::SaveDiagnostics => {
                 let report = format!(
-                    "{}\n\n{}\n{}\n{}",
+                    "{}\n\n{}\n{}\n{}\n{}",
                     self.diagnostics.report(&self.environment),
                     self.metrics.report(),
                     self.batch_xmp.range_notice.report(false),
-                    self.xmp_rebuild.range_notice.report(true)
+                    self.xmp_rebuild.range_notice.report(true),
+                    self.snapshot
+                        .diagnostics(self.current.as_ref().map(|p| &p.id), self.spec)
                 );
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name("studio-diagnostics.txt")

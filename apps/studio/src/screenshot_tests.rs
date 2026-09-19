@@ -1308,7 +1308,13 @@ fn capture_snapshots() {
     }
     for baseline in [false, true] {
         if baseline {
-            app.handle(Action::SnapshotToggle);
+            app.handle(
+                if std::env::var_os("PHOTO_SNAPSHOT_CANDIDATE_CAPTURE").is_some() {
+                    Action::SnapshotPreview
+                } else {
+                    Action::SnapshotToggle
+                },
+            );
         }
         let visible = app.display_spec();
         app.photo
