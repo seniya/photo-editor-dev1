@@ -4,6 +4,7 @@
 
 세션은 [STATUS](STATUS.md)와 [OWNER-ACTIONS](OWNER-ACTIONS.md)의 미완료 항목에서 시작한다.
 v1 범위는 고정했으며 [102](roadmaps/roadmap_102.md) 보존 검증과 [103](roadmaps/roadmap_103.md) 측정 준비를 마쳤다.
+104의 DXC 패키지 보완·105의 개발 대조까지 진행했으며 [최종 상태는 No-Go/외부 근거 대기](validation/v1-release-review.md)다.
 Windows 통합 검사는 [W1~W6 실행 자료](guides/v1-owner-validation.md)를 따른다.
 구현 완료·Linux 검사·Windows 통과·외부 출시 결정은 서로 다르다.
 
@@ -27,7 +28,7 @@ Windows 통합 검사는 [W1~W6 실행 자료](guides/v1-owner-validation.md)를
 | 경로 | 역할 |
 |---|---|
 | product/ | 제품 목표·범위·출시 완료 기준 |
-| roadmaps/roadmap_01.md ~ roadmap_105.md | 단계별 계획·개발 이력. 01~100 당시 완료, 101 재편, 102~105 현재 남은 계획 |
+| roadmaps/roadmap_01.md ~ roadmap_105.md | 단계별 계획·개발 이력. 01~100 당시 완료, 101 재편, 102~105 개발 준비/외부 판정 상태 기록 |
 | design/ | 설계·저장 형식·호환 계약 |
 | adr/ | 채택 결정의 배경·대안·결과 |
 | validation/ | 실제 검사·성능·화질 근거와 판정 자료 |

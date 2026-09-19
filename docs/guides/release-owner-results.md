@@ -61,5 +61,39 @@ python scripts\release-readiness.py
 Windows 기본 사용 성공·기존 버전의 O4 성공만으로 새 정밀/복구/비교/이력 범위를 채우지 않는다.
 W1 첫 사용은 신규/기존 사용자·도움 여부와 경과 시간을 구분한다. P2/P3에는 공개 안내·우회와
 오너 수용 결정을 남긴다. 후보가 바뀌면 이전 근거의 재사용 사유 또는 영향받은 재검증 결과를 적는다.
-검사기0은 기존29개 기록의 조건만 확인하므로 R6에서 W1~W6 상세 범위·배포 정책·오너 출시
-결정을 추가 대조한다. 문서 형식 검사 성공을 Windows 실행이나 출시 승인으로 표시하지 않는다.
+schema2 검사기는 후보·W1~W6 coverage·수용/오너 결정의 기록도 검사한다.
+실제 수행 범위와 정책 타당성은 R6에서 수동 대조한다. 문서 형식 검사 성공을 Windows 실행이나 출시 승인으로 표시하지 않는다.
+
+## schema2 후보와 통합 기록
+
+release-results.json의 기존 gates/defects는 유지한다. `release.candidate`에 Windows
+실행본의 전체40자리 commit과64자리 executable_sha256을 함께 기록한다. 빌드 전에는
+둘 다 null이며 미준비다. `studio.exe --version`과 `Get-FileHash`로 확인한다.
+
+`release.scenarios`의 각 항목은 pending/partial/blocked로 둘 수 있다. 실제로 모두
+확인한 경우에만 passed로 바꾸고 다음을 기록한다: 같은 후보 commit/executable_sha256,
+platform=`windows`, date(YYYY-MM-DD), steps/expected/actual, os/gpu/backend/driver/dpi/data_cache,
+evidence(저장소 내 상세 결과 문서), coverage(실제로 확인한 아래 하위 ID).
+
+| 묶음 | 필수 coverage ID |
+|---|---|
+| W1 | startup, import-select, edit-export-restart, new-user |
+| W2 | hashes, photo-isolation, save-failure, interruption-pending, external-xmp-lock, partial-cancel, relink, backup-bundle |
+| W3 | presets-copy, curve-replay, lens-denoise-sharpen, comparison-history, current-export, undo-redo-restart, jpeg-png-tiff, conflict-cancel-retry |
+| W4 | dpi-sizes, ime-paths, keyboard-focus, clipboard |
+| W5 | catalog-mixed, cache-first-display, input-frame-query, resources-30min, engine, chart-e2c, photo-quality |
+| W6 | package-identity, notices-sources-dxc, fresh-install, update-rollback, policies |
+
+coverage는 세부 근거를 가리키는 체크 기록이다. 문자열을 채웠다고 검사기가 실제 화질/
+30분 운용을 확인한 것은 아니다. [W1~W6 절차](v1-owner-validation.md)의 각 기대/실제 결과를
+evidence 문서에 남긴다. 과거 gate를 재사용하면 `reviewed_for`(현재 전체 commit),
+`reuse_reason`(영향 분석)을 기록한다. W 시나리오는 현재 실행본에 맞춰 재검증한다.
+
+verified-windows 결함에는 현재 후보 commit/executable_sha256과 date/steps/expected/actual을
+기록한다. 미해결 P2/P3의 acceptance는 commit/date/decision_by/workaround/support_scope,
+disclosure(공개 안내 경로 목록)/evidence(실제 오너 수용 근거 목록)를 갖춘다.
+P0/P1의 fixed-linux는 수용으로 우회할 수 없다.
+
+`release.decision`의 pending/no-go를 유지하다가 실제 오너 Go 접수 시에만 status=`go`,
+같은 commit/executable_sha256, decision_by/date/scope(배포 허용 범위), evidence를 기록한다.
+Go를 적어도 남은 gate/시나리오/결함이 있으면 ready는 false다. 검사 성공은 배포 실행이 아니다.

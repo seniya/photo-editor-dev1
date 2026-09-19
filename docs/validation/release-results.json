@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "gates": [
     {
       "id": "F1",
@@ -365,6 +365,93 @@
         "docs/research/research-agenda.md#v1-freeze"
       ],
       "next": "v1 W3/W5에서 지원 범위의 Windows 출력·자원 확인과 제한 공개. 실제 예산 초과 표본의 스트리밍 확대는 v1 이후 별도 결정."
+    },
+    {
+      "id": "PACKAGE-DXC",
+      "priority": "P1",
+      "status": "fixed-linux",
+      "trigger": "기존 owner-local-test ZIP을 새 폴더에 설치하고 Dx12/DXC 시작",
+      "impact": "ZIP에 DXC DLL/고지가 없어 소스 실행본과 다른 컴파일러 경로 또는 명시 DXC 누락 오류",
+      "evidence": [
+        "docs/product/v1-distribution-policy.md"
+      ],
+      "next": "W6에서 새 패키지의 Dx12/DynamicDxc 창/기본 작업 검증. Linux 패키지 검사 성공은 Windows 판정과 별도."
     }
-  ]
+  ],
+  "release": {
+    "candidate": {
+      "commit": null,
+      "executable_sha256": null
+    },
+    "coverage_evidence": [
+      "docs/validation/v1-preservation.md",
+      "docs/guides/v1-owner-validation.md"
+    ],
+    "support_evidence": [
+      "docs/product/v1-distribution-policy.md"
+    ],
+    "scenarios": [
+      {
+        "id": "W1",
+        "status": "pending",
+        "coverage": [],
+        "evidence": [
+          "docs/guides/v1-owner-validation.md"
+        ],
+        "note": "Windows 실기 미실행. coverage는 실제 확인한 하위 ID만 기록한다."
+      },
+      {
+        "id": "W2",
+        "status": "pending",
+        "coverage": [],
+        "evidence": [
+          "docs/guides/v1-owner-validation.md"
+        ],
+        "note": "Windows 실기 미실행. coverage는 실제 확인한 하위 ID만 기록한다."
+      },
+      {
+        "id": "W3",
+        "status": "pending",
+        "coverage": [],
+        "evidence": [
+          "docs/guides/v1-owner-validation.md"
+        ],
+        "note": "Windows 실기 미실행. coverage는 실제 확인한 하위 ID만 기록한다."
+      },
+      {
+        "id": "W4",
+        "status": "pending",
+        "coverage": [],
+        "evidence": [
+          "docs/guides/v1-owner-validation.md"
+        ],
+        "note": "Windows 실기 미실행. coverage는 실제 확인한 하위 ID만 기록한다."
+      },
+      {
+        "id": "W5",
+        "status": "pending",
+        "coverage": [],
+        "evidence": [
+          "docs/guides/v1-owner-validation.md"
+        ],
+        "note": "Windows 실기 미실행. coverage는 실제 확인한 하위 ID만 기록한다."
+      },
+      {
+        "id": "W6",
+        "status": "pending",
+        "coverage": [],
+        "evidence": [
+          "docs/guides/v1-owner-validation.md"
+        ],
+        "note": "Windows 실기 미실행. coverage는 실제 확인한 하위 ID만 기록한다."
+      }
+    ],
+    "decision": {
+      "status": "pending",
+      "evidence": [
+        "docs/OWNER-ACTIONS.md"
+      ],
+      "note": "개발 측 No-Go: Windows/외부 근거 미확보. 오너 출시 결정은 미접수."
+    }
+  }
 }

@@ -20,7 +20,9 @@
 2026-09-19 사용자 요청으로 **v1 기능 범위를 로드맵100 구현에 고정**했다.
 [101](roadmaps/roadmap_101.md)의 범위 정리와
 [102](roadmaps/roadmap_102.md)의 개발 측 보존 검증, [103](roadmaps/roadmap_103.md)의 Windows 측정 준비를 완료했다.
-102/103의 Windows 실기·E2c는 대기다. 104의 DXC 누락 수정·패키지 검사를 완료했고105의 최종 판정 준비를 진행 중이다.
+102~104의 개발 측 검증·측정/패키지 준비와105의 통합 대조·판정 도구를 완료했다.
+**105 전체 완료는 아니다. 개발 측 No-Go / Windows·E2c·정책·오너 결정 대기**다.
+[최종 대조](validation/v1-release-review.md).
 [범위](product/v1-scope.md)와 [R1~R6 출시 조건](product/v1-release-criteria.md)이 현재 계획의 기준이다.
 **외부 출시 미준비:** 기존29개 판정은 통과0·부분4·대기20·차단5이며 Windows 전체
 작업/수치·E2c·배포 고지/소스·법률·지원/제품 정책이 남아 있다.
@@ -515,5 +517,13 @@ CI는 중단하고 현재 Linux 시스템에서 범위별로 검증한다 ([ADR-
 ### 로드맵104 배포 준비
 
 고정 DXC1.8.2505.1 DLL/고지/출처를 오너 시험 ZIP에 동봉하고 고정 파일 해시를 검사한다.
+PACKAGE-DXC는 P1/fixed-linux이며 Windows W6 확인 전 출시 차단이다.
 현재 Windows 계획 고지162개 재수집·패키지 회귀 통과. 실제 Windows W6·외부 정책은 대기다.
 [ADR0096](adr/ADR-0096-오너-시험-패키지의-고정-DXC-동봉.md), [정책 초안](product/v1-distribution-policy.md).
+
+### 로드맵105 판정 근거
+
+schema2는 기존29개와 후보 커밋/실행본 SHA256·W1~W6 coverage·P2/P3 수용·오너 결정을
+검사한다. 현재 기록 검사0/일반 판정2, 미해결41개(서로 겹치는 조건 포함). 후보 Windows
+실행본은 미선택, W1~W6 pending, 오너 결정 pending. Python25개·두 clippy/fmt·Linux
+PowerShell fixture를 통과했다. [ADR0097](adr/ADR-0097-v1-통합-시나리오와-후보별-출시-근거.md).

@@ -74,10 +74,10 @@ LibRaw의 CDDL 선택은 [기존 결정](../adr/ADR-0003-LibRaw-라이선스-선
 | 계획 | 목적 | 현재 상태 |
 |---|---|---|
 | [101](../roadmaps/roadmap_101.md) | 범위 고정·출시 조건·기존 계획 정리 | 문서 정리 완료 |
-| [102](../roadmaps/roadmap_102.md) | 데이터 보존·기본 작업의 출시 검증 공백과 결함 해소 | 다음 개발 작업 · 미착수 |
-| [103](../roadmaps/roadmap_103.md) | Windows 사용성·성능·화질·지원 범위 판정 | 개발 준비/외부 판정 상태는 각 로드맵 참조 |
-| [104](../roadmaps/roadmap_104.md) | 실제 배포물·설치/복귀·고지·출시 정책 | 개발 준비/외부 판정 상태는 각 로드맵 참조 |
-| [105](../roadmaps/roadmap_105.md) | 후보 통합 회귀·근거 대조·출시 결정 | 개발 준비/외부 판정 상태는 각 로드맵 참조 |
+| [102](../roadmaps/roadmap_102.md) | 데이터 보존·기본 작업의 출시 검증 공백과 결함 해소 | 개발 검증 완료 / Windows 대기 |
+| [103](../roadmaps/roadmap_103.md) | Windows 사용성·성능·화질·지원 범위 판정 | 측정 준비 완료 / Windows·E2c 대기 |
+| [104](../roadmaps/roadmap_104.md) | 실제 배포물·설치/복귀·고지·출시 정책 | DXC/도구 준비 완료 / W6·정책 대기 |
+| [105](../roadmaps/roadmap_105.md) | 후보 통합 회귀·근거 대조·출시 결정 | 개발 대조 완료 / No-Go·오너 결정 대기 |
 
 01~100은 기존 개발 이력으로 보존한다. 완료는 당시 구현·Linux 검증의 의미이며 Windows
 전체 통과가 아니다. 101의 이전 undo/redo 상태 안내안은 [연구 과제](../research/research-agenda.md#v1-freeze)
@@ -91,10 +91,13 @@ LibRaw의 CDDL 선택은 [기존 결정](../adr/ADR-0003-LibRaw-라이선스-선
 | [STATUS](../STATUS.md) | 지금의 구현·검증 상태와 남은 일 |
 | [문서 안내](../README.md) | 분류·파일명·근거 문서 탐색 |
 | [기능 범위](v1-scope.md) / [출시 조건](v1-release-criteria.md) | v1 약속과 완료 기준 |
-| [출시 판정 데이터](../validation/release-results.json) | 기존 29개 조건의 실제 미판정/차단 상태 |
+| [출시 판정 데이터](../validation/release-results.json) | 기존29개·후보/W1~W6/결함 수용/오너 결정 상태 |
 | [OWNER-ACTIONS](../OWNER-ACTIONS.md) | Windows 실행·기준값·제품/외부 결정 |
 | [연구 과제](../research/research-agenda.md) | 실패·보류와 재개 조건 |
 | [실행 안내](../guides/run-studio.md) | Windows 오너 실행과 Linux 개발 절차 |
 
 제품명·XMP 네임스페이스·지원 정책·비용 정책은 아직 미결정이다. 일정·인력·예산은 확정
 납기로 바꾸지 않는다. 기능 범위를 고정한 결정과 대안은 [ADR-0095](../adr/ADR-0095-v1-범위-고정과-출시-조건-중심-로드맵.md)에 있다.
+
+2026-09-19 102~105의 개발 측 검증/출시 준비를 진행했다. [최종 대조](../validation/v1-release-review.md)는
+No-Go이며 Windows·E2c·정책·오너 출시 결정 전 전체 완료로 처리하지 않는다.

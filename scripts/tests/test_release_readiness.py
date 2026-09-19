@@ -3,6 +3,9 @@ import copy
 import importlib.util
 import json
 import pathlib
+import subprocess
+import sys
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -52,6 +55,91 @@ class ReadinessTests(unittest.TestCase):
         self.assertTrue({'O6-1','O6-2','O6-3'} <= set(pending))
         self.data['defects'][0]['evidence'] = ['missing-defect-evidence.md']
         with self.assertRaises(ValueError): MODULE.validate(self.data, ROOT)
+
+    def ready_fixture(self):
+        """실제 판정표에 쓰지 않는 완전한 가상 후보로 성공 경로와 누락 방지를 검사한다."""
+        data = copy.deepcopy(self.data)
+        commit, binary = 'a' * 40, 'b' * 64
+        observation = dict(commit=commit, date='2026-09-19', steps='fixture steps',
+                           expected='fixture expectation', actual='fixture observation')
+        environment = dict(os='Windows fixture', gpu='fixture', driver='fixture',
+                           backend='dx12', dpi='100%', data_cache='fixture')
+        for gate in data['gates']:
+            gate.update(observation, status='passed', decision_by='fixture owner', **environment)
+        release = data['release']
+        release['candidate'] = dict(commit=commit, executable_sha256=binary)
+        for scenario in release['scenarios']:
+            scenario.update(observation, status='passed', platform='windows', executable_sha256=binary,
+                            coverage=sorted(MODULE.SCENARIOS[scenario['id']]), **environment)
+        for defect in data['defects']:
+            if defect['priority'] in {'P0', 'P1'}:
+                defect.update(observation, status='verified-windows', executable_sha256=binary)
+            else:
+                defect['acceptance'] = dict(commit=commit, date='2026-09-19', decision_by='fixture owner',
+                    workaround='fixture workaround', support_scope='fixture scope',
+                    disclosure=['docs/product/v1-distribution-policy.md'], evidence=defect['evidence'])
+        release['decision'].update(status='go', commit=commit, executable_sha256=binary,
+                                   decision_by='fixture owner', date='2026-09-19', scope='fixture only')
+        return data
+
+    def test_complete_fixture_and_legacy_cannot_skip_v1(self):
+        """후보 전체 기록은 통과하지만 구형29항목만 통과한 기록은 출시 준비가 아니다."""
+        data = self.ready_fixture()
+        self.assertEqual(MODULE.validate(data, ROOT), [])
+        data['schema'] = 1
+        del data['release']
+        self.assertIn('v1-evidence', MODULE.validate(data, ROOT))
+
+    def test_scenario_coverage_platform_candidate_and_environment(self):
+        """부분 통과·Linux 대체·다른 실행본·근거 없는 Windows 판정을 거부한다."""
+        for change in ('coverage', 'platform', 'commit', 'hash', 'date', 'environment', 'duplicate', 'missing'):
+            data = self.ready_fixture()
+            scenario = data['release']['scenarios'][0]
+            if change == 'coverage': scenario['coverage'].pop()
+            elif change == 'platform': scenario['platform'] = 'linux'
+            elif change == 'commit': scenario['commit'] = 'c' * 40
+            elif change == 'hash': scenario['executable_sha256'] = 'c' * 64
+            elif change == 'date': scenario['date'] = 'not a date'
+            elif change == 'environment': scenario.pop('driver')
+            elif change == 'duplicate': data['release']['scenarios'].append(scenario)
+            else: data['release']['scenarios'].pop()
+            with self.subTest(change=change), self.assertRaises(ValueError): MODULE.validate(data, ROOT)
+
+    def test_candidate_acceptance_and_owner_decision_block(self):
+        """잔여 P2 수용·현재 후보 검토·오너 Go는 다른 항목 통과로 대체할 수 없다."""
+        for change, blocker in [('acceptance', 'acceptance:SONY-BRIGHT'),
+                                ('decision', 'owner-decision'), ('old-gate', 'candidate-review:F1'),
+                                ('critical', 'PACKAGE-DXC')]:
+            data = self.ready_fixture()
+            if change == 'acceptance': data['defects'][0].pop('acceptance')
+            elif change == 'decision': data['release']['decision']['status'] = 'pending'
+            elif change == 'old-gate': data['gates'][0]['commit'] = 'c' * 40
+            else: data['defects'][-1]['status'] = 'fixed-linux'
+            self.assertIn(blocker, MODULE.validate(data, ROOT))
+        data = self.ready_fixture()
+        data['gates'][0].update(commit='c' * 40, reviewed_for='a' * 40, reuse_reason='fixture unchanged scope')
+        self.assertEqual(MODULE.validate(data, ROOT), [])
+
+    def test_malformed_evidence_and_unproven_go_fail(self):
+        """잘못된 경로 자료와 다른 후보에 대한 출시 결정은 기록 오류다."""
+        for change in ('path', 'go', 'candidate', 'acceptance'):
+            data = self.ready_fixture()
+            if change == 'path': data['gates'][0]['evidence'] = [None]
+            elif change == 'go': data['release']['decision']['commit'] = 'c' * 40
+            elif change == 'candidate': data['release']['candidate']['commit'] = 'abc1234'
+            else: data['defects'][0]['acceptance'].pop('workaround')
+            with self.subTest(change=change), self.assertRaises(ValueError): MODULE.validate(data, ROOT)
+
+    def test_cli_exit_codes_and_malformed_root(self):
+        """CLI는 완전한 가상 기록0·미준비2·오류1을 실제 프로세스에서 구분한다."""
+        with tempfile.TemporaryDirectory() as temporary:
+            path = pathlib.Path(temporary) / 'evidence.json'
+            for data, args, expected in [(self.ready_fixture(), [], 0), (self.data, [], 2),
+                                         (self.data, ['--validate-only'], 0), ([], [], 1)]:
+                path.write_text(json.dumps(data), encoding='utf-8')
+                result = subprocess.run([sys.executable, str(ROOT / 'scripts/release-readiness.py'),
+                                         '--evidence', str(path), *args], capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
 
 
 if __name__ == '__main__':

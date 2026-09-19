@@ -1460,5 +1460,15 @@ Linux 결과로 Windows 완료를 대신하지 않으며 다음 개발을 막지
 - [ ] W1~W6 상세 근거와 신규 사용자 첫 작업 판정, 후보별 잔여 P2/P3의 공개/우회/수용 여부 확인.
 - [ ] [105](roadmaps/roadmap_105.md)의 후보 커밋·지원 범위·근거를 확인하여 출시 Go/No-Go 기록.
 
-기존29개 검사기의 통과는 위 상세 범위와 최종 오너 결정을 대신하지 않는다. Windows 검증은
+schema2 검사기는 후보/W1~W6/결함 수용/결정의 기록도 확인하지만 실제 수행과 정책 타당성을 대신하지 않는다. Windows 검증은
 오너 PC에서 수행하며 [PowerShell 결과 양식](guides/release-owner-results.md)을 사용한다.
+
+
+### 102~105 준비 후 오너70 실행 자료
+
+[W1~W6 PowerShell 통합 절차](guides/v1-owner-validation.md),
+[정책 선택지/지원 표](product/v1-distribution-policy.md), [No-Go 대조](validation/v1-release-review.md).
+기존 체크박스는 이번 Linux 검증으로 완료 처리하지 않는다.
+
+- [ ] W6에서 새 ZIP/새 설치 폴더의 Dx12/DynamicDxc 창·기본 작업을 확인하여 PACKAGE-DXC/P1의 Windows 재검증 근거를 남긴다. 고정 DLL/고지는104에서 동봉·Linux 검사 완료.
+- [ ] 실제 후보의 전체 소스 commit/실행본 SHA256과 W1~W6의 하위 coverage를 schema2에 연결한다. 기존 소스 실행본 기본 성공만으로 채우지 않는다.
