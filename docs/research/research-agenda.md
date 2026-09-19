@@ -1,5 +1,13 @@
 # 연구 과제 — 미룬 것, 실패한 것, 다음에 할 것
 
+## 2026-09-19 · Graft 설치 스크립트 차단
+
+- 일반 `npm rebuild --global tree-sitter-kotlin`은 종료0이어도 npm12의
+  allowScripts 차단으로 바이너리를 만들지 않았다. 해당 패키지만
+  `--allow-scripts=tree-sitter-kotlin`으로 허용하여 복구했다.
+- Node 버전 변경은 필요하지 않았다. 에이전트 설정을 쓰는 실제 init은
+  시작 오류 복구 범위에서 제외했다. [명령·검증](../state/20260919_210018.md).
+
 > 최종 갱신: 2026-09-12 · 상위: [STATUS.md](../STATUS.md)
 
 이 문서의 목적은 **같은 실패를 두 번 하지 않는 것**이다.
