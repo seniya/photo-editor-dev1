@@ -8,6 +8,7 @@ pub struct State {
     baseline: Option<(PhotoId, EditSpec)>,
     viewing_from: Option<EditSpec>,
     review_open: bool,
+    tools_open: bool,
     candidate_view: bool,
     query: String,
     name: String,
@@ -152,14 +153,10 @@ impl State {
                 });
                 ui.add_enabled_ui(!blocked, |ui| {
                     crate::workspace_keyboard::region(ui, "snapshot-tools", ui.max_rect());
-                    let capture = ui.button(if baseline.is_some() {
-                        "현재를 기준으로 교체"
-                    } else {
-                        "현재를 기준으로 캡처"
-                    });
-                    crate::workspace_keyboard::apply(&capture, "snapshot-tools");
-                    if capture.clicked() {
-                        action = Action::SnapshotCapture;
+                    let tools = ui.selectable_label(self.tools_open, "비교 도구");
+                    crate::workspace_keyboard::apply(&tools, "snapshot-tools");
+                    if tools.clicked() {
+                        self.tools_open = !self.tools_open;
                     }
                     if ui
                         .add_enabled(
@@ -174,34 +171,11 @@ impl State {
                     {
                         action = Action::SnapshotToggle;
                     }
-                    if ui
-                        .add_enabled(baseline.is_some(), egui::Button::new("기준을 현재로 복원"))
-                        .clicked()
-                    {
-                        action = Action::SnapshotRestore;
-                    }
-                    if ui
-                        .add_enabled(baseline.is_some(), egui::Button::new("그룹 선택 복원…"))
-                        .clicked()
-                    {
-                        action = Action::SnapshotRestoreReview;
-                    }
                     if ui.button("초기값으로…").clicked() {
                         action = Action::SnapshotInitialReview;
                     }
-                    if ui
-                        .add_enabled(baseline.is_some(), egui::Button::new("기준 비우기"))
-                        .clicked()
-                    {
-                        action = Action::SnapshotClear;
-                    }
                 });
-                if let Some(base) = baseline {
-                    ui.label(if base == current {
-                        "기준과 현재 명세가 같습니다"
-                    } else {
-                        "기준과 현재 명세에 변경이 있습니다"
-                    });
+                if baseline.is_some() {
                     if ui
                         .add_enabled(
                             !blocked,
@@ -212,27 +186,65 @@ impl State {
                         action = Action::SnapshotReview;
                     }
                 } else {
-                    ui.weak("기준 없음 · 현재 보정을 캡처하세요");
+                    ui.weak("기준 없음 · 비교 도구에서 캡처");
                 }
-                ui.weak("저장·출력: 현재 보정 · 편집하면 현재 보기");
             });
-            if baseline.is_some() {
-                ui.add_enabled_ui(!blocked, |ui| {
-                    ui.collapsing("기준 이름 · 이 세션만", |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.name)
-                                .char_limit(64)
-                                .hint_text("비교 의도 (최대 64자)")
-                                .desired_width(220.),
-                        );
-                        if ui.button("이름 지우기").clicked() {
-                            self.name.clear();
+            ui.weak("저장·출력: 현재 보정 · 편집하면 현재 보기");
+            if self.tools_open {
+                egui::ScrollArea::vertical()
+                    .id_salt("snapshot-tools-body")
+                    .max_height(100.)
+                    .show(ui, |ui| {
+                        ui.add_enabled_ui(!blocked, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let capture = ui.button(if baseline.is_some() {
+                                    "현재를 기준으로 교체"
+                                } else {
+                                    "현재를 기준으로 캡처"
+                                });
+
+                                if capture.clicked() {
+                                    action = Action::SnapshotCapture;
+                                }
+
+                                for (label, next) in [
+                                    ("그룹 선택 복원…", Action::SnapshotRestoreReview),
+                                    ("기준을 현재로 복원", Action::SnapshotRestore),
+                                    ("기준 비우기", Action::SnapshotClear),
+                                ] {
+                                    if ui
+                                        .add_enabled(baseline.is_some(), egui::Button::new(label))
+                                        .clicked()
+                                    {
+                                        action = next;
+                                    }
+                                }
+                            });
+                        });
+                        if let Some(base) = baseline {
+                            ui.label(if base == current {
+                                "기준과 현재 명세가 같습니다"
+                            } else {
+                                "기준과 현재 명세에 변경이 있습니다"
+                            });
+                            ui.add_enabled_ui(!blocked, |ui| {
+                                ui.collapsing("기준 이름 · 이 세션만", |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.name)
+                                            .char_limit(64)
+                                            .hint_text("비교 의도 (최대 64자)")
+                                            .desired_width(220.),
+                                    );
+                                    if ui.button("이름 지우기").clicked() {
+                                        self.name.clear();
+                                    }
+                                });
+                                if !self.name.is_empty() {
+                                    ui.label(format!("기준: {}", self.name));
+                                }
+                            });
                         }
                     });
-                    if !self.name.is_empty() {
-                        ui.label(format!("기준: {}", self.name));
-                    }
-                });
             }
             crate::workspace_keyboard::surface(ctx, "snapshot-restore", self.restore.is_some());
             if self.restore.is_some() {
@@ -268,17 +280,16 @@ impl State {
         let mut action = Action::None;
         ui.separator();
         let initial = review.target == RestoreTarget::Initial;
+        let candidate = review.candidate();
+        let count = candidate
+            .as_ref()
+            .map_or(0, |spec| differences(review.current, *spec).len());
+        egui::ScrollArea::vertical().id_salt("snapshot-restore-body").max_height(135.).show(ui, |ui| {
         ui.label(if initial {
             "앱 초기값으로 되돌릴 그룹 선택 · 현재 → 초기값 후보"
         } else {
             "복원할 그룹 선택 · 읽기 필터와 별개 · 현재 → 복원 후보"
         });
-        if initial {
-            ui.collapsing("초기값의 의미", |ui| {
-                ui.label("앱의 추가 보정만 초기화합니다. RAW 촬영 화이트밸런스는 유지하며 카메라 JPEG를 재현하지 않습니다.");
-                ui.label("색상 선택 시 추가 WB·색상 보정·카메라 곡선을 초기화합니다. 캡처한 기준과 별점·플래그는 유지합니다.");
-            });
-        }
         ui.add_enabled_ui(!blocked, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (index, group) in Group::ALL.into_iter().enumerate() {
@@ -310,10 +321,6 @@ impl State {
                     }
                 });
             });
-            let candidate = review.candidate();
-            let count = candidate
-                .as_ref()
-                .map_or(0, |spec| differences(review.current, *spec).len());
             if review.stale {
                 ui.label("편집 또는 기준이 바뀌었습니다. 다시 검토하세요.");
                 if ui.button("다시 검토").clicked() {
@@ -370,6 +377,15 @@ impl State {
             } else if let Err(error) = candidate {
                 ui.label(error);
             }
+        });
+        if initial {
+            ui.collapsing("초기값의 의미", |ui| {
+                ui.label("앱의 추가 보정만 초기화합니다. RAW 촬영 화이트밸런스는 유지하며 카메라 JPEG를 재현하지 않습니다.");
+                ui.label("색상 선택 시 추가 WB·색상 보정·카메라 곡선을 초기화합니다. 캡처한 기준과 별점·플래그는 유지합니다.");
+            });
+        }
+        });
+        ui.add_enabled_ui(!blocked, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
@@ -846,6 +862,7 @@ mod tests {
             let mut current = base;
             current.set_exposure_ev(1.);
             let mut state = State {
+                tools_open: true,
                 baseline: Some((id.clone(), base)),
                 viewing_from: Some(current),
                 ..Default::default()
@@ -1731,6 +1748,7 @@ mod tests {
         let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
         let base = EditSpec::neutral();
         let mut state = State {
+            tools_open: true,
             baseline: Some((id.clone(), base)),
             ..Default::default()
         };
@@ -1779,6 +1797,131 @@ mod tests {
         assert_eq!(state.baseline(Some(&id)), Some(base));
         assert_eq!(state.visible(Some(&id), base), base);
         assert!(state.restore.is_none());
+    }
+
+    /// 작은 창에서 도구 접기 전후의 실제 배치와 명시 행동을 반복 측정한다.
+    struct CompactUi {
+        ctx: egui::Context,
+        state: State,
+        id: PhotoId,
+        current: EditSpec,
+        canvas: egui::Rect,
+    }
+
+    impl CompactUi {
+        /// 고정 헤더/상태 영역을 포함한 800×600 검사 환경을 준비한다.
+        fn new(scale: f32) -> Self {
+            let ctx = egui::Context::default();
+            crate::fonts::install_korean(&ctx);
+            crate::theme::install(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
+            let base = EditSpec::neutral();
+            let mut current = base;
+            current.set_exposure_ev(1.);
+            Self {
+                ctx,
+                state: State {
+                    baseline: Some((id.clone(), base)),
+                    ..Default::default()
+                },
+                id,
+                current,
+                canvas: egui::Rect::NOTHING,
+            }
+        }
+
+        /// 입력을 실제 egui 프레임에 전달하고 사진 영역을 기록한다.
+        fn frame(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Action) {
+            let mut action = Action::None;
+            let output = self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::TopBottomPanel::top("test-header")
+                        .exact_height(95.)
+                        .show(ctx, |_| {});
+                    egui::TopBottomPanel::bottom("test-status")
+                        .exact_height(30.)
+                        .show(ctx, |_| {});
+                    action = self.state.bar(
+                        ctx,
+                        Some(&self.id),
+                        self.current,
+                        Some(self.current),
+                        false,
+                    );
+                    self.canvas = egui::CentralPanel::default()
+                        .show(ctx, |ui| ui.max_rect())
+                        .inner;
+                },
+            );
+            (output, action)
+        }
+
+        /// 안정된 도형에서 잘리지 않은 버튼을 찾아 포인터로 누른다.
+        fn click(&mut self, label: &str) -> Action {
+            let mut pos = None;
+            for _ in 0..4 {
+                let (output, _) = self.frame(vec![]);
+                pos = output.shapes.iter().find_map(|s| {
+                    let point = center(&s.shape, label)?;
+                    assert!(s.clip_rect.contains(point), "{label} clipped");
+                    Some(point)
+                });
+            }
+            let pos = pos.unwrap_or_else(|| panic!("missing {label}"));
+            let mut action = Action::None;
+            for pressed in [true, false] {
+                action = self
+                    .frame(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ])
+                    .1;
+            }
+            action
+        }
+    }
+
+    /// 숨긴 기준 관리가 사진 높이를 반환하고 다시 열어도 읽기 상태를 보존한다.
+    #[test]
+    fn snapshot_compact_toolbar_preserves_photo_space() {
+        for scale in [1., 1.5, 2.] {
+            let mut ui = CompactUi::new(scale);
+            for _ in 0..4 {
+                ui.frame(vec![]);
+            }
+            let compact = ui.canvas.height();
+            assert!(compact > 380., "compact={compact}");
+            assert!(matches!(ui.click("비교 도구"), Action::None));
+            ui.frame(vec![]);
+            assert!(ui.state.tools_open);
+            assert!(ui.canvas.height() < compact - 30.);
+            assert!(matches!(
+                ui.click("그룹 선택 복원…"),
+                Action::SnapshotRestoreReview
+            ));
+            ui.state.name = "노출 비교".into();
+            ui.click("비교 도구");
+            for _ in 0..3 {
+                ui.frame(vec![]);
+            }
+            assert_eq!(ui.state.name, "노출 비교");
+            assert!((ui.canvas.height() - compact).abs() < 1.);
+            assert_eq!(ui.state.visible(Some(&ui.id), ui.current), ui.current);
+        }
     }
 
     /// 실제 출력 도형에서 버튼/상태 텍스트의 중심을 찾는다.
