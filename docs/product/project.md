@@ -237,6 +237,12 @@ RAW 파일 → LibRaw(추출기 역할만) → RawFrame(중립 데이터 모델)
 | [roadmap_82](../roadmaps/roadmap_82.md) | 현상 기준/현재 읽기 전용 차이 검토 | 개발·Linux 검증 완료 · Windows 별도 |
 | [roadmap_83](../roadmaps/roadmap_83.md) | 현상 기준 보정 그룹 선택 복원 | 개발·Linux 검증 완료 · Windows 별도 |
 | [roadmap_84](../roadmaps/roadmap_84.md) | 그룹 복원 후보 미리보기 | 계획 · 미착수 |
+| [roadmap_85](../roadmaps/roadmap_85.md) | 복원 그룹 빠른 선택 | 계획 |
+| [roadmap_86](../roadmaps/roadmap_86.md) | 보정 차이 검색 | 계획 |
+| [roadmap_87](../roadmaps/roadmap_87.md) | 보정 검토 보고서 복사 | 계획 |
+| [roadmap_88](../roadmaps/roadmap_88.md) | 세션 기준 이름 | 계획 |
+| [roadmap_89](../roadmaps/roadmap_89.md) | 보정 비교 지원 진단 | 계획 |
+| [roadmap_90](../roadmaps/roadmap_90.md) | 보정 비교 작업 통합 완주 | 계획 |
 
 초기 6+10+8+10+10주(약 44주)는 기획 추정이며 확정 납기가 아니다. 다음 단계만 상세화하고
 팀 규모·실측 작업량·Windows 오너 테스트 결과로 일정을 갱신한다. 5만 장 검증은 베타의
