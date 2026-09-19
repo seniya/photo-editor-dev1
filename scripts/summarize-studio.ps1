@@ -8,7 +8,11 @@ function Get-Numbers($Rows, [string]$Column) {
     @($Rows | ForEach-Object {
         $value = $_.$Column
         if (-not [string]::IsNullOrWhiteSpace($value)) {
-            [double]::Parse($value, [Globalization.CultureInfo]::InvariantCulture)
+            $number = [double]::Parse($value, [Globalization.CultureInfo]::InvariantCulture)
+            if ([double]::IsNaN($number) -or [double]::IsInfinity($number) -or $number -lt 0) {
+                throw "유효하지 않은 측정값: $Column=$value"
+            }
+            $number
         }
     })
 }
@@ -24,6 +28,14 @@ $framesPath = Join-Path $ResultDirectory 'frames.csv'
 $resourcesPath = Join-Path $ResultDirectory 'resources.csv'
 $frames = @(Import-Csv -LiteralPath $framesPath)
 $resources = @(Import-Csv -LiteralPath $resourcesPath)
+$resourceTimes = @(Get-Numbers $resources 'elapsed_ms')
+$resourceSpan = $null
+if ($resourceTimes.Count -ge 2) {
+    for ($index = 1; $index -lt $resourceTimes.Count; $index++) {
+        if ($resourceTimes[$index] -lt $resourceTimes[$index - 1]) { throw '자원 측정 시각이 역전되었습니다.' }
+    }
+    $resourceSpan = ($resourceTimes[-1] - $resourceTimes[0]) / 1000
+}
 $phases = [ordered]@{}
 foreach ($phase in @('import', 'prepare', 'library', 'develop')) {
     $rows = @($frames | Where-Object { $_.phase -eq $phase })
@@ -33,6 +45,9 @@ foreach ($phase in @('import', 'prepare', 'library', 'develop')) {
     }
 }
 [ordered]@{
+    resource_observation_seconds = $resourceSpan
+    resource_samples = $resources.Count
+    gpu_missing_samples = $resources.Count - @(Get-Numbers $resources 'gpu_dedicated_bytes').Count
     phase_measurements = $phases
     working_set_bytes = Get-SampleSummary (Get-Numbers $resources 'working_set_bytes')
     private_bytes = Get-SampleSummary (Get-Numbers $resources 'private_bytes')

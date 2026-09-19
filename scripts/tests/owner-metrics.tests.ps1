@@ -26,7 +26,19 @@ if ($result.phase_measurements.library.input_to_present_call_ms.samples -ne 1) {
 if ($null -ne $result.gpu_dedicated_bytes.maximum) {throw 'missing GPU interpreted as zero'}
 if ($result.working_set_bytes.maximum -ne 3000) {throw 'resource maximum error'}
 if ($result.phase_measurements.import.draw_ms.samples -ne 0) {throw 'empty phase error'}
-'PASS: PowerShell parse + CSV percentile/missing values/phase/resource fixtures'
+if ($result.gpu_missing_samples -ne 2) {throw 'missing GPU sample count error'}
+if ($result.resource_observation_seconds -ne 0.001) {throw 'observed duration error'}
+foreach ($bad in @('NaN', 'Infinity', '-1')) {
+    $framePath = Join-Path $fixture 'frames.csv'
+    $original = [IO.File]::ReadAllText($framePath)
+    [IO.File]::WriteAllText($framePath, $original.Replace('1.0', $bad))
+    $rejected = $false
+    try { & (Join-Path $repoRoot 'scripts/summarize-studio.ps1') -ResultDirectory $fixture | Out-Null }
+    catch { $rejected = $true }
+    finally { [IO.File]::WriteAllText($framePath, $original) }
+    if (-not $rejected) {throw "invalid measurement accepted: $bad"}
+}
+'PASS: PowerShell parse + CSV percentile/missing/invalid values/duration/resource fixtures'
 
 } finally {
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }

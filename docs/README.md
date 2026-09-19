@@ -3,7 +3,8 @@
 > 갱신: 2026-09-19 · 개발 Linux / 오너 테스트 Windows
 
 세션은 [STATUS](STATUS.md)와 [OWNER-ACTIONS](OWNER-ACTIONS.md)의 미완료 항목에서 시작한다.
-v1 범위는 고정했으며 다음 개발은 [로드맵102](roadmaps/roadmap_102.md)의 출시 검증 공백 해소다.
+v1 범위는 고정했으며 [102](roadmaps/roadmap_102.md) 보존 검증과 [103](roadmaps/roadmap_103.md) 측정 준비를 마쳤다.
+Windows 통합 검사는 [W1~W6 실행 자료](guides/v1-owner-validation.md)를 따른다.
 구현 완료·Linux 검사·Windows 통과·외부 출시 결정은 서로 다르다.
 
 | 알고 싶은 것 | 정본 |

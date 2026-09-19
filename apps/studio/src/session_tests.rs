@@ -1938,3 +1938,73 @@ fn history_entry_preserves_other_review_tools() {
     assert_eq!(app.display_spec(), visible);
     assert_eq!(app.spec, current);
 }
+
+/// 두 사진 출력 명세·후보 적용의 undo/redo·재시작이 사진별 편집과 원본을 보존한다.
+#[test]
+fn release_candidate_export_and_restart_preserve_two_photos() {
+    let (dir, db, mut app) = fixture();
+    let first = app.current.clone().unwrap();
+    let second_path = dir.path().join("두 번째.raw");
+    std::fs::write(&second_path, b"second raw fixture").unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    let second = catalog
+        .register(&second_path, &PhotoMetadata::default())
+        .unwrap();
+    let mut other_spec = EditSpec::neutral();
+    other_spec.set_exposure_ev(-0.75);
+    let other_selection = Selection {
+        rating: 2,
+        ..Default::default()
+    };
+    catalog
+        .save(&second.id, second.revision, &other_spec, &other_selection)
+        .unwrap();
+    let second = catalog.load(&second.id).unwrap();
+    app.spec.set_exposure_ev(1.25);
+    app.spec.set_wb(0.2, -0.1);
+    app.selection.rating = 5;
+    let current = app.spec;
+    app.grid.page(0, 2, vec![first.clone(), second.clone()]);
+    app.grid
+        .selected
+        .extend([first.id.clone(), second.id.clone()]);
+    app.grid.shown = false;
+    app.handle(Action::SnapshotInitialReview);
+    app.snapshot
+        .select_restore_groups([true, false, false, false]);
+    app.handle(Action::SnapshotPreview);
+    assert_ne!(app.display_spec(), current);
+    app.handle(Action::ExportBatch);
+    wait_for_edit(&mut app);
+    let queue = app.export_selection.take().unwrap();
+    assert_eq!(queue.len(), 2);
+    assert_eq!(
+        queue.iter().find(|p| p.id == first.id).unwrap().spec,
+        current
+    );
+    assert_eq!(
+        queue.iter().find(|p| p.id == second.id).unwrap().spec,
+        other_spec
+    );
+    app.handle(Action::SnapshotRestoreApply);
+    let applied = app.spec;
+    assert_eq!(applied.exposure_ev(), 0.);
+    app.handle(Action::Undo);
+    assert_eq!(app.spec, current);
+    app.handle(Action::Redo);
+    assert_eq!(app.spec, applied);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    drop(app.worker.take());
+    drop(catalog);
+    let reopened = Catalog::open(&db).unwrap();
+    let saved_first = reopened.load(&first.id).unwrap();
+    let saved_second = reopened.load(&second.id).unwrap();
+    assert_eq!(saved_first.spec, applied);
+    assert_eq!(saved_first.selection.rating, 5);
+    assert_eq!(saved_second.spec, other_spec);
+    assert_eq!(saved_second.selection, other_selection);
+    assert_eq!(saved_second.revision, second.revision);
+    assert_eq!(std::fs::read(&first.path).unwrap(), b"raw fixture");
+    assert_eq!(std::fs::read(&second_path).unwrap(), b"second raw fixture");
+}

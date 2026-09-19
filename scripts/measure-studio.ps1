@@ -27,18 +27,23 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'studio 빌드가 실패했습니다.' }
     }
     $catalogFullPath = [IO.Path]::GetFullPath($CatalogPath)
+    $binary = Join-Path $repoRoot 'target\release\studio.exe'
+    $identity = (& $binary --version | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $identity) { throw '실행본 식별 실패' }
     $env:WGPU_BACKEND = 'dx12'
     $env:PHOTO_METRICS_PATH = Join-Path $outputPath 'frames.csv'
     $machine = [ordered]@{
         recorded_at = (Get-Date -Format o)
         commit = (& git rev-parse HEAD)
+        executable_identity = $identity
+        executable_sha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
         windows = [Environment]::OSVersion.VersionString
         powershell = $PSVersionTable.PSVersion.ToString()
         cpu = (Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name)
         ram_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
         gpu = @(Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion)
         requested_backend = 'dx12'
-        actual_backend = 'studio.stdout.log에서 Dx12 확인 필요'
+        actual_backend = 'studio.stderr.log의 선택 어댑터/GPU 시작 줄에서 Dx12 확인 필요'
         catalog = $catalogFullPath
         cache_state = '미기록: 콜드/웜 조건을 scenario.md에 작성'
     }
@@ -50,7 +55,8 @@ try {
 - 캐시 상태 (기존 캐시 보존; 콜드 실험은 별도 시험 카탈로그 사용):
 - 실행 순서/시각: 가져오기, 스크롤, 정렬, 사진 전환, 준비 취소, 백업/복원
 - 체감 멈춤/기대와 다른 결과:
-- 실제 백엔드: stdout의 GPU 줄에서 Dx12 확인
+- 실제 백엔드/컴파일러: studio.stderr.log의 GPU 시작 줄에서 Dx12/DynamicDxc 확인
+- 실행본: environment.json의 executable_identity/SHA256 (git HEAD와 다를 수 있음)
 - 판정: 미판정 (CSV 생성만으로 통과 아님)
 '@ | Set-Content -LiteralPath (Join-Path $outputPath 'scenario.md') -Encoding UTF8
     $process = Start-Process -FilePath (Join-Path $repoRoot 'target\release\studio.exe') `

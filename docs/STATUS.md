@@ -18,8 +18,9 @@
 ## 0. 한 문단 요약
 
 2026-09-19 사용자 요청으로 **v1 기능 범위를 로드맵100 구현에 고정**했다.
-[101](roadmaps/roadmap_101.md)의 문서 정리를 완료했고 다음은
-[102 데이터 보존·기본 작업의 검증 공백 해소](roadmaps/roadmap_102.md)다.
+[101](roadmaps/roadmap_101.md)의 범위 정리와
+[102](roadmaps/roadmap_102.md)의 개발 측 보존 검증, [103](roadmaps/roadmap_103.md)의 Windows 측정 준비를 완료했다.
+102/103의 Windows 실기·E2c는 대기이며104/105의 패키지·최종 판정 준비를 진행 중이다.
 [범위](product/v1-scope.md)와 [R1~R6 출시 조건](product/v1-release-criteria.md)이 현재 계획의 기준이다.
 **외부 출시 미준비:** 기존29개 판정은 통과0·부분4·대기20·차단5이며 Windows 전체
 작업/수치·E2c·배포 고지/소스·법률·지원/제품 정책이 남아 있다.
@@ -37,8 +38,10 @@ Windows 첫 프레임 교착은 수정 `733f2bc` 안내 뒤 오너가 “잘된�
 각각의 관측 범위에 한정한다. [시작 장애 근거](state/20260919_204817.md),
 [현재 실행 안내](guides/dx12-startup.md). 새로운 시작 장애가 확인된 상태로 안내하지 않는다.
 
-남은 순서는102 보존/결함 →[103](roadmaps/roadmap_103.md) Windows 품질/성능
-→[104](roadmaps/roadmap_104.md) 배포/정책 →[105](roadmaps/roadmap_105.md) 최종 판정이다.
+남은 외부 판정 순서는 [Windows W1~W6](guides/v1-owner-validation.md)와
+[104](roadmaps/roadmap_104.md)의 배포/정책 →[105](roadmaps/roadmap_105.md) 최종 결정이다.
+새 두 사진 통합 검사 포함 Linux 기본799/LibRaw869개, Sony/DJI 실제 GPU 명시1개를 통과했다.
+[보존 검증](validation/v1-preservation.md), [현재 작업 기록](state/20260919_230927.md).
 오너 결과 대기 중에는 다른 출시 조건의 독립 준비를 진행한다. 이전101의 undo/redo 안내
 확장은 [후속 과제](research/research-agenda.md#v1-freeze)로 이관했다.
 [ADR-0095](adr/ADR-0095-v1-범위-고정과-출시-조건-중심-로드맵.md).

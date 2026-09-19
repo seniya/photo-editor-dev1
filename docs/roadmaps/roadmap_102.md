@@ -1,6 +1,6 @@
 # Roadmap 102 — 데이터 보존과 기본 작업의 출시 검증 공백 해소
 
-> 작성: 2026-09-19 · 상태: 계획 · 미착수
+> 작성: 2026-09-19 · 상태: 개발 검증/실행 자료 완료 · Windows R2/R3 대기
 > 출시 조건: R2·R3 · 선행: [101](roadmap_101.md) · 후속: [103](roadmap_103.md)
 > 기준: [v1 범위](../product/v1-scope.md), [출시 조건](../product/v1-release-criteria.md)
 
@@ -18,3 +18,9 @@
 계속하고 주요 경계는 시간 기록·검증·commit/push로 보존한다. 새 함수에는 주석을 달고
 기능 작성 뒤 테스트를 작성한다. [개발 시간/검증](../guides/development-timing.md)에 따라
 범위별 로컬 Linux 검사를 하며 Linux/Windows CI나 대체 runner는 실행하지 않는다.
+
+## 실행 근거
+
+[보존 계약 대조](../validation/v1-preservation.md), [Windows W1~W3](../guides/v1-owner-validation.md),
+[시간/검증 기록](../state/20260919_230927.md). 두 사진 후보·일괄 출력 명세·undo/redo·재시작
+통합 검사를 추가했다. 제품 저장 경로의 재현 결함은 발견하지 않았으며 Windows 실기는 미판정이다.
