@@ -23,7 +23,7 @@
 wasm·Sony/DJI 실제 초기값 GPU 픽셀·12화면을 확인했다. 작은 창 사진 공간 제약은 남아 있다.
 [ADR0091](adr/ADR-0091-앱-초기값의-그룹-선택-되돌리기.md), [검증·화면](validation/adjustment-initial.md),
 [Windows 안내](guides/adjustment-initial.md). Windows 오너67은 대기다.
-다음은 [92](roadmaps/roadmap_92.md) 비교/되돌리기 도구의 사진 공간·접근성 개선이며 미착수다.
+[92](roadmaps/roadmap_92.md)~[95](roadmaps/roadmap_95.md) 계획을 채택했고92의 사진 공간 개선에 착수했다.
 
 2026-09-19 Linux 개발 도구: Graft0.18.0의 Kotlin 네이티브 모듈 누락을
 npm12 설치 스크립트 개별 허용·재빌드로 해결했다. Node24.16.0 유지,
