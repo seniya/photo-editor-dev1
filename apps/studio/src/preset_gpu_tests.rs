@@ -758,6 +758,24 @@ fn snapshot_real_raw_pixels() {
         assert_eq!(app.spec, before_group);
         app.handle(Action::Redo);
         assert_eq!(app.spec, expected);
+        let before_initial = app.spec;
+        app.handle(Action::SnapshotInitialReview);
+        app.snapshot.select_restore_groups([true; 4]);
+        app.handle(Action::SnapshotPreview);
+        assert_eq!(app.display_spec(), EditSpec::neutral());
+        assert_eq!(app.spec, before_initial);
+        photo.render(&gpu, &pipeline, &EditSpec::neutral()).unwrap();
+        let initial_pixels = displayed_pixels(&gpu, &blit, &photo);
+        photo.render(&gpu, &pipeline, &app.display_spec()).unwrap();
+        assert_eq!(displayed_pixels(&gpu, &blit, &photo), initial_pixels);
+        app.handle(Action::SnapshotRestoreApply);
+        assert_eq!(app.spec, EditSpec::neutral());
+        assert_eq!(
+            app.snapshot.baseline(app.current.as_ref().map(|p| &p.id)),
+            Some(base)
+        );
+        app.handle(Action::Undo);
+        assert_eq!(app.spec, before_initial);
         println!(
             "snapshot RAW={name} six GPU display roundtrips and selective restore exact; {}",
             gpu.summary()

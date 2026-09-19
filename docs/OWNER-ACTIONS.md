@@ -1406,3 +1406,18 @@ Linux 오프스크린 화면은 실제 Windows DPI 전환·창 응답성이나 �
 - [ ] 최소 창·100/150/200%·Tab/Space/Escape/F6/Ctrl+K·IME·실제 Dx12 반응.
 
 지금 오너 실행을 강제하지 않으며 Linux 결과로 Windows 완료를 대신하지 않는다.
+
+
+## 67. 로드맵91 Windows 선택 그룹 초기값 되돌리기
+
+**Windows 오너 실기 대기.** [PowerShell 안내](guides/adjustment-initial.md),
+[Linux 근거](validation/adjustment-initial.md).
+
+- [ ] Sony ARW 기준 없이 초기값 검토·네 그룹 선택·정확한 값/곡선 해제·후보/현재 비교.
+- [ ] 캡처 기준·이름·별점·플래그와 비선택 보정 보존, 단일 undo/redo.
+- [ ] 후보 중 저장/PNG·TIFF·체크 출력은 현재, 적용 후 저장·재시작 보존.
+- [ ] 편집/기준 교체 후 이전 후보 차단·다시 검토·취소·사진 이동/오류 복귀.
+- [ ] 800×600·100/150/200%·Tab/Space/Escape/F6/Ctrl+K·IME·실제 Dx12 반응.
+
+초기값은 앱의 추가 보정값이며 카메라 JPEG 재현이나 열기 당시 DB/XMP 값이 아니다.
+지금 실기를 강제하지 않으며 기존 오너66 결과나 Linux 결과로 완료를 대신하지 않는다.

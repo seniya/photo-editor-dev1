@@ -1,6 +1,6 @@
 # 문서 안내
 
-> 최종 갱신: 2026-09-18 · 개발 Linux / 오너 테스트 Windows
+> 최종 갱신: 2026-09-19 · 개발 Linux / 오너 테스트 Windows
 
 문서는 역할별로 분류한다. 제품 목표, 실행 계획, 설계 설명, 검증 근거를 각각 찾을 수
 있도록 구성했으며, 현재 상태와 오너 작업은 세션 진입점으로 최상위에 둔다.
@@ -13,7 +13,7 @@ docs/
 ├── product/              제품 목표·범위·성공 기준
 │   └── project.md
 ├── roadmaps/             단계별 개발 계획과 진행 이력
-│   └── roadmap_01.md ~ roadmap_84.md
+│   └── roadmap_01.md ~ roadmap_92.md
 ├── design/               설계 원리·형식·호환성 설명
 │   ├── working-color-space.md
 │   └── xmp-compatibility.md
@@ -39,7 +39,7 @@ docs/
 | 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
 | 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
 | 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_84](roadmaps/roadmap_84.md) | 복원 후보 미리보기 계획.83의 [그룹 선택 복원](validation/adjustment-group-restore.md)은 개발·Linux 검증 완료 |
+| 다음 개발 순서 | [roadmap_92](roadmaps/roadmap_92.md) | 비교 도구의 사진 공간·접근성 개선 계획.91의 [초기값 되돌리기](validation/adjustment-initial.md)는 개발·Linux 검증 완료 |
 | 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md), [roadmap_03](roadmaps/roadmap_03.md), [roadmap_04](roadmaps/roadmap_04.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
 | Dx12 시작 정지 | [조사](research/dx12-startup.md), [Windows 비교](guides/dx12-startup.md) | FXC/DXC 진단·오너 결과 별도 |
 | 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
@@ -158,4 +158,5 @@ ADR 번호와 로드맵 번호는 서로 다른 체계이므로 파일 이동으
 [66~70 XMP 검토 자원](validation/xmp-review-resources.md), [Windows 안내](guides/xmp-review-resources.md).
 
 [84~90 후보 비교·검토 도구](validation/adjustment-comparison.md), [Windows 안내](guides/adjustment-comparison.md).
-다음 계획은 [91](roadmaps/roadmap_91.md)이며 미착수다.
+91의 [초기값 되돌리기](validation/adjustment-initial.md)도 개발·Linux 검증 완료다.
+다음 계획은 [92](roadmaps/roadmap_92.md)이며 미착수다.

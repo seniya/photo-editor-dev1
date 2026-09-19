@@ -41,6 +41,7 @@ enum Command {
     SnapshotClear,
     SnapshotReview,
     SnapshotRestoreReview,
+    SnapshotInitialReview,
     SnapshotPreview,
 }
 
@@ -98,6 +99,11 @@ const COMMANDS: &[(Command, &str, &str)] = &[
         "snapshot restore group",
     ),
     (
+        Command::SnapshotInitialReview,
+        "앱 초기값으로 그룹 되돌리기…",
+        "initial reset 초기화",
+    ),
+    (
         Command::SnapshotPreview,
         "복원 후보/현재 보기 전환",
         "candidate preview 미리보기",
@@ -118,7 +124,7 @@ impl Command {
         }
         match self {
             Self::SnapshotPreview => state.photo && state.developing && state.candidate,
-            Self::SnapshotCapture => state.photo && state.developing,
+            Self::SnapshotCapture | Self::SnapshotInitialReview => state.photo && state.developing,
             Self::SnapshotToggle
             | Self::SnapshotRestore
             | Self::SnapshotClear
@@ -168,6 +174,7 @@ impl Command {
             Self::SnapshotClear => Action::SnapshotClear,
             Self::SnapshotReview => Action::SnapshotReview,
             Self::SnapshotRestoreReview => Action::SnapshotRestoreReview,
+            Self::SnapshotInitialReview => Action::SnapshotInitialReview,
             Self::SnapshotPreview => Action::SnapshotPreview,
         }
     }
@@ -617,5 +624,34 @@ mod tests {
             egui::epaint::Shape::Vec(shapes) => shapes.iter().find_map(|s| center(s, label)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod initial_tests {
+    use super::*;
+
+    /// 초기값 명령은 캡처 기준을 요구하지 않으며 사진·현상·잠금 조건을 따른다.
+    #[test]
+    fn snapshot_initial_search_and_availability() {
+        let found = matching("초기값");
+        assert_eq!(found.len(), 1);
+        let command = COMMANDS[found[0]].0;
+        assert!(matches!(command.action(), Action::SnapshotInitialReview));
+        let ready = Availability {
+            photo: true,
+            developing: true,
+            ..Default::default()
+        };
+        assert!(command.enabled(ready));
+        assert!(!command.enabled(Availability::default()));
+        assert!(!command.enabled(Availability {
+            busy: true,
+            ..ready
+        }));
+        assert!(!command.enabled(Availability {
+            blocked: true,
+            ..ready
+        }));
     }
 }

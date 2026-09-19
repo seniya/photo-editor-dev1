@@ -1300,7 +1300,13 @@ fn capture_snapshots() {
     app.handle(Action::SnapshotCapture);
     app.spec.set_exposure_ev(0.75);
     if std::env::var_os("PHOTO_SNAPSHOT_RESTORE_CAPTURE").is_some() {
-        app.handle(Action::SnapshotRestoreReview);
+        app.handle(
+            if std::env::var_os("PHOTO_SNAPSHOT_INITIAL_CAPTURE").is_some() {
+                Action::SnapshotInitialReview
+            } else {
+                Action::SnapshotRestoreReview
+            },
+        );
         app.snapshot
             .select_restore_groups([true, false, false, false]);
     } else {

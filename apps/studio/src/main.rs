@@ -2456,6 +2456,7 @@ impl App {
             Action::SnapshotCapture
                 | Action::SnapshotToggle
                 | Action::SnapshotRestore
+                | Action::SnapshotInitialReview
                 | Action::SnapshotRestoreReview
                 | Action::SnapshotRestoreApply
                 | Action::SnapshotPreview
@@ -3191,6 +3192,7 @@ impl App {
             Action::SnapshotCapture
             | Action::SnapshotToggle
             | Action::SnapshotRestore
+            | Action::SnapshotInitialReview
             | Action::SnapshotRestoreReview
             | Action::SnapshotRestoreApply
             | Action::SnapshotPreview
@@ -3833,6 +3835,7 @@ enum Action {
     SnapshotClear,
     SnapshotReview,
     SnapshotRestoreReview,
+    SnapshotInitialReview,
     SnapshotRestoreApply,
     SnapshotRestoreCancel,
     SnapshotPreview,

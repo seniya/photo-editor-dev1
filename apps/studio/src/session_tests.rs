@@ -1723,3 +1723,98 @@ fn snapshot_candidate_save_cancel_edit_and_apply() {
     app.handle(Action::SnapshotPreview);
     assert_eq!(app.display_spec(), current);
 }
+
+/// 초기값 후보는 기준 없이 동작하며 저장/출력은 현재, 적용은 한 번의 undo로 복구한다.
+#[test]
+fn snapshot_initial_save_export_undo_and_baseline_preservation() {
+    for captured in [false, true] {
+        let (_dir, db, mut app) = fixture();
+        let photo = app.current.clone().unwrap();
+        app.spec.set_exposure_ev(0.5);
+        if captured {
+            app.handle(Action::SnapshotCapture);
+        }
+        let baseline = app.snapshot.baseline(Some(&photo.id));
+        app.spec.set_exposure_ev(1.25);
+        app.spec.set_wb(0.2, -0.1);
+        let current = app.spec;
+        let selection = app.selection.clone();
+        let mut expected = current;
+        expected.set_exposure_ev(0.);
+        app.handle(Action::SnapshotInitialReview);
+        app.snapshot
+            .select_restore_groups([true, false, false, false]);
+        app.handle(Action::SnapshotPreview);
+        assert_eq!(app.display_spec(), expected);
+        assert_eq!(app.pending_edit().unwrap().spec, current);
+        app.grid.page(0, 1, vec![photo.clone()]);
+        app.grid.selected.insert(photo.id.clone());
+        app.grid.shown = false;
+        app.handle(Action::ExportBatch);
+        wait_for_edit(&mut app);
+        assert_eq!(app.export_selection.as_ref().unwrap()[0].spec, current);
+        assert_eq!(
+            Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
+            current
+        );
+        app.export_selection = None;
+        app.handle(Action::SnapshotRestoreApply);
+        assert_eq!(app.spec, expected);
+        assert_eq!(app.selection, selection);
+        assert_eq!(app.snapshot.baseline(Some(&photo.id)), baseline);
+        app.handle(Action::Undo);
+        assert_eq!(app.spec, current);
+        app.handle(Action::Redo);
+        assert_eq!(app.spec, expected);
+        app.save(AfterSave::None);
+        wait_for_edit(&mut app);
+        let saved = Catalog::open(&db).unwrap().load(&photo.id).unwrap();
+        assert_eq!(saved.spec, expected);
+        assert_eq!(saved.selection, selection);
+    }
+}
+
+/// 편집·수명·기준 변경·취소·작업 잠금은 초기값 후보의 오래된 적용을 막는다.
+#[test]
+fn snapshot_initial_stale_and_empty_guards() {
+    for reason in 0..8 {
+        let (_dir, _db, mut app) = fixture();
+        app.spec.set_exposure_ev(1.);
+        app.handle(Action::SnapshotInitialReview);
+        app.snapshot.select_restore_groups([true; 4]);
+        app.handle(Action::SnapshotPreview);
+        match reason {
+            0 => {
+                app.spec.set_exposure_ev(2.);
+                app.snapshot_edit_changed();
+                app.spec.set_exposure_ev(1.);
+            }
+            1 => app.handle(Action::SnapshotCapture),
+            2 => app.handle(Action::SnapshotRestoreCancel),
+            3 => app.busy = true,
+            4 => app.accept_opened(app.current.clone().unwrap(), None),
+            5 => app.spec.set_wb(0.3, 0.1),
+            6 => app.handle(Action::SnapshotClear),
+            _ => {
+                app.presets.precision = Some(precision::Precision::new(
+                    app.current.as_ref().unwrap().id.clone(),
+                    app.spec,
+                ))
+            }
+        }
+        let current = app.spec;
+        let generation = app.preview_generation;
+        app.handle(Action::SnapshotRestoreApply);
+        assert_eq!(app.spec, current, "reason={reason}");
+        assert_eq!(app.preview_generation, generation, "reason={reason}");
+    }
+    let (_dir, _db, mut app) = fixture();
+    for selected in [[false; 4], [true; 4]] {
+        app.handle(Action::SnapshotInitialReview);
+        app.snapshot.select_restore_groups(selected);
+        let generation = app.preview_generation;
+        app.handle(Action::SnapshotRestoreApply);
+        assert_eq!(app.spec, EditSpec::neutral());
+        assert_eq!(app.preview_generation, generation);
+    }
+}

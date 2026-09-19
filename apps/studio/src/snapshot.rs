@@ -22,9 +22,25 @@ struct RestoreReview {
     current: EditSpec,
     selected: [bool; 4],
     stale: bool,
+    target: RestoreTarget,
+}
+
+/// 캡처 기준과 앱의 추가 보정 초기값을 구분한다. RAW 메타데이터는 바꾸지 않는다.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestoreTarget {
+    Baseline,
+    Initial,
 }
 
 impl RestoreReview {
+    /// 초기값 후보는 기준 캡처 없이도 유효하며 기준 후보는 원래 기준과 일치해야 한다.
+    fn matches_target(&self, baseline: Option<EditSpec>) -> bool {
+        match self.target {
+            RestoreTarget::Baseline => baseline == Some(self.base),
+            RestoreTarget::Initial => self.base == EditSpec::neutral(),
+        }
+    }
+
     /// 무효/동일 값 그룹은 제외하고 실제 명세 차이가 있는 그룹만 선택한다.
     fn select_changed(&mut self) {
         self.selected = [false; 4];
@@ -99,7 +115,7 @@ impl State {
             && !review.stale
             && Some(&review.id) == id
             && review.current == current
-            && self.baseline(id) == Some(review.base))
+            && review.matches_target(self.baseline(id)))
         .then(|| review.candidate().ok())
         .flatten()
     }
@@ -169,6 +185,9 @@ impl State {
                         .clicked()
                     {
                         action = Action::SnapshotRestoreReview;
+                    }
+                    if ui.button("초기값으로…").clicked() {
+                        action = Action::SnapshotInitialReview;
                     }
                     if ui
                         .add_enabled(baseline.is_some(), egui::Button::new("기준 비우기"))
@@ -245,10 +264,21 @@ impl State {
         let base = self.baseline(id);
         let review = self.restore.as_mut().expect("열린 검토");
         review.stale |=
-            Some(&review.id) != id || review.current != current || base != Some(review.base);
+            Some(&review.id) != id || review.current != current || !review.matches_target(base);
         let mut action = Action::None;
         ui.separator();
-        ui.label("복원할 그룹 선택 · 읽기 필터와 별개 · 현재 → 복원 후보");
+        let initial = review.target == RestoreTarget::Initial;
+        ui.label(if initial {
+            "앱 초기값으로 되돌릴 그룹 선택 · 현재 → 초기값 후보"
+        } else {
+            "복원할 그룹 선택 · 읽기 필터와 별개 · 현재 → 복원 후보"
+        });
+        if initial {
+            ui.collapsing("초기값의 의미", |ui| {
+                ui.label("앱의 추가 보정만 초기화합니다. RAW 촬영 화이트밸런스는 유지하며 카메라 JPEG를 재현하지 않습니다.");
+                ui.label("색상 선택 시 추가 WB·색상 보정·카메라 곡선을 초기화합니다. 캡처한 기준과 별점·플래그는 유지합니다.");
+            });
+        }
         ui.add_enabled_ui(!blocked, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (index, group) in Group::ALL.into_iter().enumerate() {
@@ -285,11 +315,18 @@ impl State {
                 .as_ref()
                 .map_or(0, |spec| differences(review.current, *spec).len());
             if review.stale {
-                ui.label("편집 또는 기준이 바뀌었습니다. 그룹 선택 복원을 다시 열어 검토하세요.");
+                ui.label("편집 또는 기준이 바뀌었습니다. 다시 검토하세요.");
+                if ui.button("다시 검토").clicked() {
+                    action = if initial {
+                        Action::SnapshotInitialReview
+                    } else {
+                        Action::SnapshotRestoreReview
+                    };
+                }
             } else if !review.selected.iter().any(|v| *v) {
                 ui.label("복원할 그룹을 선택하세요.");
             } else if count == 0 {
-                ui.label("선택한 그룹은 기준과 같습니다.");
+                ui.label("선택한 그룹에 되돌릴 변경이 없습니다.");
             }
             if let Ok(spec) = candidate {
                 if ui
@@ -297,7 +334,11 @@ impl State {
                     .clicked()
                 {
                     ui.ctx().copy_text(difference_report(
-                        "현재 → 복원 후보 (미적용)",
+                        if initial {
+                            "현재 → 앱 초기값 후보 (미적용)"
+                        } else {
+                            "현재 → 복원 후보 (미적용)"
+                        },
                         review.current,
                         spec,
                     ));
@@ -346,7 +387,11 @@ impl State {
                 if ui
                     .add_enabled(
                         !review.stale && count > 0,
-                        egui::Button::new(format!("선택 그룹 복원 적용 ({count}항목)")),
+                        egui::Button::new(if initial {
+                            format!("선택 그룹 초기값 적용 ({count}항목)")
+                        } else {
+                            format!("선택 그룹 복원 적용 ({count}항목)")
+                        }),
                     )
                     .clicked()
                 {
@@ -529,7 +574,7 @@ impl State {
             !r.stale
                 && Some(&r.id) == id
                 && r.current == current
-                && self.baseline(id) == Some(r.base)
+                && r.matches_target(self.baseline(id))
                 && r.candidate()
                     .is_ok_and(|c| c != current || self.candidate_view)
         })
@@ -543,7 +588,7 @@ impl State {
             r.stale
                 || Some(&r.id) != id
                 || r.current != current
-                || self.baseline(id) != Some(r.base)
+                || !r.matches_target(self.baseline(id))
         });
         let selected = self
             .restore
@@ -636,14 +681,25 @@ impl App {
                 }
                 self.snapshot.viewing_from = None;
             }
-            Action::SnapshotRestoreReview => {
-                if let Some(base) = self.snapshot.baseline(Some(&id)) {
+            Action::SnapshotRestoreReview | Action::SnapshotInitialReview => {
+                let initial = matches!(action, Action::SnapshotInitialReview);
+                let base = if initial {
+                    Some(EditSpec::neutral())
+                } else {
+                    self.snapshot.baseline(Some(&id))
+                };
+                if let Some(base) = base {
                     self.snapshot.restore = Some(Box::new(RestoreReview {
                         id,
                         base,
                         current: self.spec,
                         selected: [false; 4],
                         stale: false,
+                        target: if initial {
+                            RestoreTarget::Initial
+                        } else {
+                            RestoreTarget::Baseline
+                        },
                     }));
                 }
                 if !self.snapshot.candidate_view {
@@ -665,7 +721,7 @@ impl App {
                 if review.stale
                     || review.id != id
                     || review.current != self.spec
-                    || self.snapshot.baseline(Some(&id)) != Some(review.base)
+                    || !review.matches_target(self.snapshot.baseline(Some(&id)))
                 {
                     return;
                 }
@@ -848,6 +904,79 @@ mod tests {
                 );
             }
             assert!(matches!(action, Action::SnapshotRestore));
+        }
+    }
+
+    /// 작은 창/세 배율에서 실제 버튼을 클릭하고 준비 상태·잠금·접근 가능한 위치를 검사한다.
+    #[test]
+    fn snapshot_initial_entry_pointer_and_pending_labels() {
+        for scale in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            crate::fonts::install_korean(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
+            let base = EditSpec::neutral();
+            let mut current = base;
+            current.set_exposure_ev(1.);
+            let mut state = State {
+                baseline: None,
+                viewing_from: Some(current),
+                ..Default::default()
+            };
+            let mut point = None;
+            for _ in 0..3 {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(480., 600.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        crate::theme::install(ctx);
+                        state.bar(ctx, Some(&id), current, Some(current), false);
+                        egui::CentralPanel::default().show(ctx, |_| {});
+                    },
+                );
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|s| center(&s.shape, "B · 현재 보정").is_some())
+                );
+                point = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| center(&s.shape, "초기값으로…"));
+            }
+            let point = point.unwrap();
+            assert!(point.x < 480. && point.y < 200.);
+            let mut action = Action::None;
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(480., 600.),
+                        )),
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        action = state.bar(ctx, Some(&id), current, Some(base), false);
+                    },
+                );
+            }
+            assert!(matches!(action, Action::SnapshotInitialReview));
         }
     }
 
@@ -1082,7 +1211,11 @@ mod tests {
         let mut current = EditSpec::neutral();
         current.set_white_point(0.3);
         current.set_adjustments([-0.2, 0.1, 0., 0., 0.4, 0.4, -3.]);
-        for (base, current) in [(base, current), (current, base)] {
+        for (base, current) in [
+            (base, current),
+            (current, base),
+            (EditSpec::neutral(), base),
+        ] {
             for mask in 0..16 {
                 let selected = std::array::from_fn(|i| mask & (1 << i) != 0);
                 let review = RestoreReview {
@@ -1091,6 +1224,11 @@ mod tests {
                     current,
                     selected,
                     stale: false,
+                    target: if base == EditSpec::neutral() {
+                        RestoreTarget::Initial
+                    } else {
+                        RestoreTarget::Baseline
+                    },
                 };
                 let candidate = review.candidate().unwrap();
                 for field in Field::all() {
@@ -1143,6 +1281,7 @@ mod tests {
                     current,
                     selected: [false; 4],
                     stale: false,
+                    target: RestoreTarget::Baseline,
                 })),
                 ..Default::default()
             };
@@ -1228,6 +1367,7 @@ mod tests {
             current,
             selected: [false; 4],
             stale: false,
+            target: RestoreTarget::Baseline,
         };
         review.select_changed();
         assert_eq!(review.selected, [true, true, false, false]);
@@ -1293,6 +1433,7 @@ mod tests {
                 current,
                 selected: [true, false, false, false],
                 stale: false,
+                target: RestoreTarget::Baseline,
             })),
             ..Default::default()
         };
@@ -1329,6 +1470,7 @@ mod tests {
                     current,
                     selected: [true, false, false, false],
                     stale: false,
+                    target: RestoreTarget::Baseline,
                 })),
                 ..Default::default()
             };
@@ -1437,6 +1579,146 @@ mod tests {
                     "검색과 그룹에 맞는 변경이 없습니다."
                 )
                 .is_some())
+            );
+        }
+    }
+
+    /// 초기값 검토는 기준 없이 작은 창에서 선택 메뉴·미리보기·보고서 복사가 동작한다.
+    #[test]
+    fn snapshot_initial_candidate_ui_and_report_clipboard() {
+        for scale in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            crate::fonts::install_korean(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
+            let base = EditSpec::neutral();
+            let mut current = base;
+            current.set_exposure_ev(1.);
+            let mut state = State {
+                baseline: None,
+                candidate_view: true,
+                restore: Some(Box::new(RestoreReview {
+                    id: id.clone(),
+                    base,
+                    current,
+                    selected: [true, false, false, false],
+                    stale: false,
+                    target: RestoreTarget::Initial,
+                })),
+                ..Default::default()
+            };
+            let mut point = None;
+            for _ in 0..3 {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(480., 600.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        crate::theme::install(ctx);
+                        state.bar(ctx, Some(&id), current, Some(current), false);
+                    },
+                );
+                point = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| center(&s.shape, "후보 변경 보고서 복사"));
+                if point.is_some() {
+                    assert!(
+                        output
+                            .shapes
+                            .iter()
+                            .any(|s| center(&s.shape, "C · 후보 준비 중…").is_some())
+                    );
+                }
+            }
+            let point = point.unwrap();
+            assert!(point.x < 480. && point.y < 500.);
+            let mut copied = false;
+            for pressed in [true, false] {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(480., 600.),
+                        )),
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        state.bar(ctx, Some(&id), current, Some(base), false);
+                    },
+                );
+                copied |= output.platform_output.commands.iter().any(|c| matches!(c,
+                    egui::OutputCommand::CopyText(text) if text.contains("현재 → 앱 초기값 후보 (미적용)") && text.contains("노출 EV: 1 → 0")));
+            }
+            assert!(copied);
+            for label in [
+                "선택 그룹 초기값 적용 (1항목)",
+                "선택 도구",
+                "색상만",
+                "다시 검토",
+            ] {
+                if label == "다시 검토" {
+                    state.restore.as_mut().unwrap().stale = true;
+                }
+                let mut point = None;
+                for _ in 0..3 {
+                    let output = ctx.run(Default::default(), |ctx| {
+                        state.bar(ctx, Some(&id), current, Some(base), false);
+                    });
+                    point = output.shapes.iter().find_map(|s| center(&s.shape, label));
+                }
+                let point = point.unwrap();
+                assert!(point.x < 480. && point.y < 600.);
+                for pressed in [true, false] {
+                    let _ = ctx.run(
+                        egui::RawInput {
+                            events: vec![
+                                egui::Event::PointerMoved(point),
+                                egui::Event::PointerButton {
+                                    pos: point,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            let action = state.bar(ctx, Some(&id), current, Some(base), false);
+                            if !pressed {
+                                match label {
+                                    "선택 그룹 초기값 적용 (1항목)" => {
+                                        assert!(matches!(action, Action::SnapshotRestoreApply))
+                                    }
+                                    "색상만" => {
+                                        assert!(matches!(action, Action::SnapshotRefresh))
+                                    }
+                                    "다시 검토" => {
+                                        assert!(matches!(action, Action::SnapshotInitialReview))
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        },
+                    );
+                }
+            }
+            assert_eq!(
+                state.restore.as_ref().unwrap().selected,
+                [false, true, false, false]
             );
         }
     }
