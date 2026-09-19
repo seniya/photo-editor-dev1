@@ -10,6 +10,7 @@ pub struct State {
     review_open: bool,
     tools_open: bool,
     restore_collapsed: bool,
+    restore_focus: Option<egui::Id>,
     candidate_view: bool,
     query: String,
     name: String,
@@ -248,6 +249,9 @@ impl State {
                     });
             }
             crate::workspace_keyboard::surface(ctx, "snapshot-restore", self.restore.is_some());
+            if self.restore.is_none() {
+                self.restore_focus = None;
+            }
             if self.restore.is_some() {
                 let next = self.restore_ui(ui, id, current, blocked);
                 if !matches!(next, Action::None) {
@@ -275,6 +279,10 @@ impl State {
         blocked: bool,
     ) -> Action {
         let base = self.baseline(id);
+        // 팝업이 이 프레임에 Escape로 닫혀도 같은 키를 검토 취소에 재사용하지 않는다.
+        let popup_open = egui::Popup::is_any_open(ui.ctx());
+        let text_input = crate::workspace_keyboard::text_input_active(ui.ctx());
+        let review_top = ui.cursor().top();
         let review = self.restore.as_mut().expect("열린 검토");
         review.stale |=
             Some(&review.id) != id || review.current != current || !review.matches_target(base);
@@ -296,7 +304,11 @@ impl State {
             );
             if fold.clicked() {
                 self.restore_collapsed = !self.restore_collapsed;
-                fold.request_focus();
+                if self.restore_collapsed {
+                    fold.request_focus();
+                } else {
+                    crate::workspace_keyboard::request(ui.ctx(), "snapshot-restore-first");
+                }
             }
             ui.label(format!(
                 "{} · 선택 {}/4그룹 · {}",
@@ -326,6 +338,7 @@ impl State {
                     let check = ui.checkbox(&mut review.selected[index], group.label());
                     if index == 0 {
                         crate::workspace_keyboard::entry(&check, "snapshot-restore");
+                        crate::workspace_keyboard::apply(&check, "snapshot-restore-first");
                     }
                 }
                 if ui.button("전체 선택").clicked() {
@@ -446,17 +459,41 @@ impl State {
                 {
                     action = Action::SnapshotRestoreApply;
                 }
-                if ui.button("복원 검토 취소").clicked()
-                    || crate::workspace_keyboard::pressed(
-                        ui.ctx(),
-                        egui::Key::Escape,
-                        egui::Modifiers::NONE,
-                    )
-                {
+                if ui.button("복원 검토 취소").clicked() {
                     action = Action::SnapshotRestoreCancel;
                 }
             });
         });
+        let review_rect = egui::Rect::from_min_max(
+            egui::pos2(ui.min_rect().left(), review_top),
+            ui.min_rect().right_bottom(),
+        );
+        let focused = ui.ctx().memory(|m| m.focused());
+        let focused_inside = focused
+            .and_then(|id| ui.ctx().read_response(id))
+            .is_some_and(|response| {
+                response.layer_id == ui.layer_id() && review_rect.contains(response.rect.center())
+            });
+        // egui는 Escape 프레임 시작에 포커스를 해제한다. 직전 프레임에 실제 소유한
+        // 컨트롤만 보완하며 배경 클릭/새 포커스가 있으면 그 입력을 우선한다.
+        let escaped_focus = focused.is_none()
+            && !ui.ctx().input(|i| i.pointer.any_pressed())
+            && self
+                .restore_focus
+                .is_some_and(|id| ui.ctx().memory(|m| m.had_focus_last_frame(id)));
+        self.restore_focus = focused.filter(|_| focused_inside);
+        if !blocked
+            && !popup_open
+            && !text_input
+            && (focused_inside || escaped_focus)
+            && crate::workspace_keyboard::pressed(
+                ui.ctx(),
+                egui::Key::Escape,
+                egui::Modifiers::NONE,
+            )
+        {
+            action = Action::SnapshotRestoreCancel;
+        }
         if matches!(
             action,
             Action::SnapshotRestoreCancel | Action::SnapshotRestoreApply
@@ -1885,6 +1922,7 @@ mod tests {
                     egui::TopBottomPanel::bottom("test-status")
                         .exact_height(30.)
                         .show(ctx, |_| {});
+                    crate::workspace_keyboard::start_regions(ctx);
                     action = self.state.bar(
                         ctx,
                         Some(&self.id),
@@ -1895,6 +1933,7 @@ mod tests {
                     self.canvas = egui::CentralPanel::default()
                         .show(ctx, |ui| ui.max_rect())
                         .inner;
+                    crate::workspace_keyboard::cycle(ctx, false);
                 },
             );
             (output, action)
@@ -2028,6 +2067,111 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// 반복 없는 실제 키 이벤트로 포커스·팝업의 키 소유권을 검사한다.
+    fn compact_key(key: egui::Key) -> Vec<egui::Event> {
+        [true, false]
+            .into_iter()
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            })
+            .collect()
+    }
+
+    /// 접힌 도구의 F6 진입, 재개 체크박스, Escape 후 보이는 도구로의 복귀를 확인한다.
+    #[test]
+    fn snapshot_compact_keyboard_resume_and_return() {
+        let mut ui = CompactUi::new(1.);
+        for _ in 0..3 {
+            ui.frame(vec![]);
+        }
+        ui.frame(compact_key(egui::Key::F6));
+        ui.frame(vec![]);
+        assert_eq!(
+            ui.ctx.memory(|m| m.focused()),
+            crate::workspace_keyboard::target(&ui.ctx, "snapshot-tools")
+        );
+        assert_eq!(
+            crate::workspace_keyboard::region_label(&ui.ctx),
+            "비교 도구"
+        );
+        ui.frame(compact_key(egui::Key::Space));
+        assert!(ui.state.tools_open);
+        ui.state.restore = Some(Box::new(RestoreReview {
+            id: ui.id.clone(),
+            base: EditSpec::neutral(),
+            current: ui.current,
+            selected: [false; 4],
+            stale: false,
+            target: RestoreTarget::Initial,
+        }));
+        ui.state.tools_open = false;
+        ui.click("검토 접기");
+        assert!(ui.state.restore_collapsed);
+        ui.frame(compact_key(egui::Key::Space));
+        ui.frame(vec![]);
+        assert!(!ui.state.restore_collapsed);
+        assert_eq!(
+            ui.ctx.memory(|m| m.focused()),
+            crate::workspace_keyboard::target(&ui.ctx, "snapshot-restore-first")
+        );
+        ui.frame(compact_key(egui::Key::Space));
+        assert!(ui.state.restore.as_ref().unwrap().selected[0]);
+        assert!(matches!(
+            ui.frame(compact_key(egui::Key::Escape)).1,
+            Action::SnapshotRestoreCancel
+        ));
+        ui.state.restore = None;
+        for _ in 0..2 {
+            ui.frame(vec![]);
+        }
+        assert_eq!(
+            ui.ctx.memory(|m| m.focused()),
+            crate::workspace_keyboard::target(&ui.ctx, "snapshot-tools")
+        );
+        assert!(!ui.state.tools_open);
+    }
+
+    /// 메뉴/배경 입력의 Escape가 비모달 복원 검토를 취소하지 않게 한다.
+    #[test]
+    fn snapshot_compact_escape_respects_popup_and_background() {
+        let mut ui = CompactUi::new(1.);
+        ui.state.restore = Some(Box::new(RestoreReview {
+            id: ui.id.clone(),
+            base: EditSpec::neutral(),
+            current: ui.current,
+            selected: [true, false, false, false],
+            stale: false,
+            target: RestoreTarget::Initial,
+        }));
+        ui.click("선택 도구");
+        assert!(egui::Popup::is_any_open(&ui.ctx));
+        assert!(matches!(
+            ui.frame(compact_key(egui::Key::Escape)).1,
+            Action::None
+        ));
+        assert!(!egui::Popup::is_any_open(&ui.ctx));
+        ui.click("비교 도구");
+        assert!(matches!(
+            ui.frame(compact_key(egui::Key::Escape)).1,
+            Action::None
+        ));
+        ui.click("기준 이름 · 이 세션만");
+        ui.click("비교 의도 (최대 64자)");
+        assert!(matches!(
+            ui.frame(compact_key(egui::Key::Escape)).1,
+            Action::None
+        ));
+        ui.click("검토 접기");
+        assert!(matches!(
+            ui.frame(compact_key(egui::Key::Escape)).1,
+            Action::SnapshotRestoreCancel
+        ));
     }
 
     /// 실제 출력 도형에서 버튼/상태 텍스트의 중심을 찾는다.

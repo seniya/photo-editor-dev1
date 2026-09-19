@@ -268,6 +268,7 @@ pub fn region_label(ctx: &Context) -> &'static str {
         Some("library-search") => "검색·필터",
         Some("library-list") => "사진 목록",
         Some("develop-controls") => "보정 도구",
+        Some("snapshot-tools") => "비교 도구",
         Some("filmstrip-list") => "필름스트립",
         _ => "작업 영역",
     }
