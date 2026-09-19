@@ -1520,7 +1520,7 @@ fn snapshot_async_latest_view_and_save() {
     app.handle(Action::SnapshotRestoreReview);
     app.snapshot
         .select_restore_groups([true, false, false, false]);
-    app.handle(Action::SnapshotToggle);
+    app.handle(Action::SnapshotPreview);
     app.render_if_dirty();
     let generation = app.preview_generation;
     app.handle(Action::SnapshotRestoreApply);
@@ -1660,4 +1660,48 @@ fn snapshot_group_restore_noop_and_empty() {
         assert_eq!(app.spec, spec);
         assert_eq!(app.preview_generation, generation);
     }
+}
+
+/// 후보는 표시/히스토그램 세대만 바꾸고 저장 정본·undo와 후속 편집을 보존한다.
+#[test]
+fn snapshot_candidate_save_cancel_edit_and_apply() {
+    let (_dir, db, mut app) = fixture();
+    let id = app.current.as_ref().unwrap().id.clone();
+    app.handle(Action::SnapshotCapture);
+    let base = app.spec;
+    app.spec.set_exposure_ev(1.25);
+    app.spec.set_wb(0.2, -0.1);
+    let current = app.spec;
+    let mut candidate = current;
+    candidate.set_exposure_ev(base.exposure_ev());
+    app.handle(Action::SnapshotRestoreReview);
+    app.snapshot
+        .select_restore_groups([true, false, false, false]);
+    let generation = app.histogram_generation;
+    app.handle(Action::SnapshotPreview);
+    assert_eq!(app.display_spec(), candidate);
+    assert_eq!(app.spec, current);
+    assert!(app.histogram_generation > generation);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    assert_eq!(Catalog::open(&db).unwrap().load(&id).unwrap().spec, current);
+    app.handle(Action::SnapshotRestoreCancel);
+    assert_eq!(app.display_spec(), current);
+    app.handle(Action::SnapshotRestoreReview);
+    app.snapshot
+        .select_restore_groups([true, false, false, false]);
+    app.handle(Action::SnapshotPreview);
+    app.handle(Action::SnapshotRestoreApply);
+    assert_eq!(app.spec, candidate);
+    app.handle(Action::Undo);
+    assert_eq!(app.spec, current);
+    app.handle(Action::SnapshotRestoreReview);
+    app.snapshot.select_restore_groups([true; 4]);
+    app.handle(Action::SnapshotPreview);
+    app.spec.set_exposure_ev(2.);
+    app.snapshot_edit_changed();
+    app.spec = current;
+    assert_eq!(app.display_spec(), current);
+    app.handle(Action::SnapshotPreview);
+    assert_eq!(app.display_spec(), current);
 }

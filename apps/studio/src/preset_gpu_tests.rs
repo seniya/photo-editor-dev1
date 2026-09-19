@@ -743,6 +743,13 @@ fn snapshot_real_raw_pixels() {
         app.handle(Action::SnapshotRestoreReview);
         app.snapshot
             .select_restore_groups([true, false, false, false]);
+        app.handle(Action::SnapshotPreview);
+        assert_eq!(app.spec, before_group);
+        photo.render(&gpu, &pipeline, &app.display_spec()).unwrap();
+        assert_eq!(displayed_pixels(&gpu, &blit, &photo), expected_pixels);
+        app.handle(Action::SnapshotPreview);
+        assert_eq!(app.display_spec(), before_group);
+        app.handle(Action::SnapshotPreview);
         app.handle(Action::SnapshotRestoreApply);
         assert_eq!(app.spec, expected);
         photo.render(&gpu, &pipeline, &app.display_spec()).unwrap();

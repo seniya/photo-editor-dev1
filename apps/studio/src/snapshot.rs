@@ -8,6 +8,7 @@ pub struct State {
     baseline: Option<(PhotoId, EditSpec)>,
     viewing_from: Option<EditSpec>,
     review_open: bool,
+    candidate_view: bool,
     group: Option<Group>,
     restore: Option<Box<RestoreReview>>,
 }
@@ -60,11 +61,26 @@ impl State {
 
     /// 비교 뒤 수동 편집이 생기면 즉시 현재 보정으로 돌아간다.
     pub fn visible(&self, id: Option<&PhotoId>, current: EditSpec) -> EditSpec {
+        if let Some(candidate) = self.preview_candidate(id, current) {
+            return candidate;
+        }
         if self.viewing_from == Some(current) {
             self.baseline(id).unwrap_or(current)
         } else {
             current
         }
+    }
+
+    /// 유효한 검토만 표시하며 오래된 후보는 저장값으로 즉시 복귀한다.
+    fn preview_candidate(&self, id: Option<&PhotoId>, current: EditSpec) -> Option<EditSpec> {
+        let review = self.restore.as_ref()?;
+        (self.candidate_view
+            && !review.stale
+            && Some(&review.id) == id
+            && review.current == current
+            && self.baseline(id) == Some(review.base))
+        .then(|| review.candidate().ok())
+        .flatten()
     }
 
     /// 선택한 보기와 실제 공개 명세를 구분해 준비 중 이전 사진을 기준으로 오인하지 않게 한다.
@@ -76,17 +92,26 @@ impl State {
         rendered: Option<EditSpec>,
         blocked: bool,
     ) -> Action {
+        let before = self.visible(id, current);
         let mut action = Action::None;
         let baseline = self.baseline(id);
         let showing = baseline.is_some() && self.viewing_from == Some(current);
         let ready = rendered == Some(self.visible(id, current));
         egui::TopBottomPanel::top("snapshot-bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong(match (showing, ready) {
-                    (true, true) => "A · 기준 보정",
-                    (true, false) => "A · 기준 준비 중…",
-                    (false, true) => "B · 현재 보정",
-                    (false, false) => "B · 현재 준비 중…",
+                ui.strong(if self.preview_candidate(id, current).is_some() {
+                    if ready {
+                        "C · 복원 후보 (미적용)"
+                    } else {
+                        "C · 후보 준비 중…"
+                    }
+                } else {
+                    match (showing, ready) {
+                        (true, true) => "A · 기준 보정",
+                        (true, false) => "A · 기준 준비 중…",
+                        (false, true) => "B · 현재 보정",
+                        (false, false) => "B · 현재 준비 중…",
+                    }
                 });
                 ui.add_enabled_ui(!blocked, |ui| {
                     crate::workspace_keyboard::region(ui, "snapshot-tools", ui.max_rect());
@@ -165,6 +190,9 @@ impl State {
                 ui.add_enabled_ui(!blocked, |ui| self.review(ui, base, current));
             }
         });
+        if matches!(action, Action::None) && before != self.visible(id, current) {
+            action = Action::SnapshotRefresh;
+        }
         action
     }
     /// 필터와 독립된 체크·현재→복원 후보 요약을 표시하며 적용 전까지 편집하지 않는다.
@@ -237,6 +265,19 @@ impl State {
                 ui.label(error);
             }
             ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        !review.stale && (count > 0 || self.candidate_view),
+                        egui::Button::new(if self.candidate_view {
+                            "현재 보기"
+                        } else {
+                            "후보 미리보기"
+                        }),
+                    )
+                    .clicked()
+                {
+                    action = Action::SnapshotPreview;
+                }
                 if ui
                     .add_enabled(
                         !review.stale && count > 0,
@@ -426,6 +467,26 @@ impl App {
         };
         let id = photo.id.clone();
         match action {
+            Action::SnapshotRefresh => {}
+            Action::SnapshotPreview => {
+                if self.snapshot.candidate_view {
+                    self.snapshot.candidate_view = false;
+                } else {
+                    let Some(review) = &self.snapshot.restore else {
+                        return;
+                    };
+                    if review.stale
+                        || review.id != id
+                        || review.current != self.spec
+                        || self.snapshot.baseline(Some(&id)) != Some(review.base)
+                        || review.candidate().is_err()
+                    {
+                        return;
+                    }
+                    self.snapshot.candidate_view = true;
+                }
+                self.snapshot.viewing_from = None;
+            }
             Action::SnapshotRestoreReview => {
                 if let Some(base) = self.snapshot.baseline(Some(&id)) {
                     self.snapshot.restore = Some(Box::new(RestoreReview {
@@ -436,11 +497,17 @@ impl App {
                         stale: false,
                     }));
                 }
-                return;
+                if !self.snapshot.candidate_view {
+                    return;
+                }
+                self.snapshot.candidate_view = false;
             }
             Action::SnapshotRestoreCancel => {
                 self.snapshot.restore = None;
-                return;
+                if !self.snapshot.candidate_view {
+                    return;
+                }
+                self.snapshot.candidate_view = false;
             }
             Action::SnapshotRestoreApply => {
                 let Some(review) = &self.snapshot.restore else {
@@ -463,6 +530,7 @@ impl App {
                 self.spec = candidate;
                 self.history.observe(&id, self.spec, false);
                 self.snapshot.restore = None;
+                self.snapshot.candidate_view = false;
                 self.snapshot.viewing_from = None;
             }
             Action::SnapshotReview => {
@@ -472,6 +540,7 @@ impl App {
                 return;
             }
             Action::SnapshotCapture => {
+                self.snapshot.candidate_view = false;
                 if let Some(review) = &mut self.snapshot.restore {
                     review.stale = true;
                 }
@@ -479,6 +548,7 @@ impl App {
                 self.snapshot.viewing_from = None;
             }
             Action::SnapshotToggle => {
+                self.snapshot.candidate_view = false;
                 if self.snapshot.baseline(Some(&id)).is_none() {
                     return;
                 }
@@ -489,6 +559,7 @@ impl App {
                 };
             }
             Action::SnapshotRestore => {
+                self.snapshot.candidate_view = false;
                 if let Some(review) = &mut self.snapshot.restore {
                     review.stale = true;
                 }
@@ -511,6 +582,14 @@ impl App {
         if let Some(review) = &mut self.snapshot.restore {
             review.stale |= review.current != self.spec;
         }
+        if self.snapshot.candidate_view
+            && self
+                .snapshot
+                .preview_candidate(self.current.as_ref().map(|p| &p.id), self.spec)
+                .is_none()
+        {
+            self.suspend_snapshot();
+        }
         if self
             .snapshot
             .viewing_from
@@ -522,7 +601,8 @@ impl App {
 
     /// 오류에서는 기준 표시를 중단하되 재시도 가능한 기준 명세는 유지한다.
     pub(crate) fn suspend_snapshot(&mut self) {
-        if self.snapshot.viewing_from.take().is_some() {
+        let candidate = std::mem::take(&mut self.snapshot.candidate_view);
+        if self.snapshot.viewing_from.take().is_some() || candidate {
             self.refresh_snapshot_view();
         }
     }
