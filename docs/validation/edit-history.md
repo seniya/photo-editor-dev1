@@ -26,3 +26,12 @@ PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test -p studio --features libraw s
 
 새 저장 형식·GPU 계산 변경은 없다. 성능/배포 판정이 아니므로 release·60MP·장시간 RSS는
 생략했다. ignored 전체를 실행한 것은 아니다. 최종 통합 범위는 로드맵100에서 기록한다.
+
+
+## 97 — 검색·범위·키보드 탐색
+
+기본/LibRaw 관련 각26개 통과. 새3개는 검색/redo·숨겨진 선택·100단계 경계·실제 목록/검색 키·
+128자 한도를 검사한다. 기존 작은 창 세 배율 검사 포함. 기본 Studio clippy 통과.
+첫 실제 입력 검사에서 Escape의 텍스트 포커스도 프레임 시작에 해제됨을 확인했다.
+직전 소유 포커스가 TextEdit인지 함께 검사하도록 수정하고 재검사했다.
+변경이 제한된 읽기 UI이므로 전체 검사/GPU/화면 생성은100 통합으로 묶는다.

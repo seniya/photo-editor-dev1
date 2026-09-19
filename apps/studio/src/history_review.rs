@@ -16,6 +16,31 @@ pub struct State {
     selected: usize,
     group: Option<Group>,
     focus: Option<egui::Id>,
+    query: String,
+    scope: Scope,
+    scroll_selected: bool,
+}
+
+/// 편집 커서와 비교한 목록 범위이며 선택/편집 커서를 바꾸지 않는다.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Scope {
+    #[default]
+    All,
+    Before,
+    Current,
+    Redo,
+}
+
+impl Scope {
+    /// 세션 현재 위치와의 순서로만 필터한다.
+    fn includes(self, index: usize, cursor: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Before => index < cursor,
+            Self::Current => index == cursor,
+            Self::Redo => index > cursor,
+        }
+    }
 }
 
 impl State {
@@ -30,6 +55,9 @@ impl State {
             self.timeline = id.and_then(|id| history.timeline(id, current));
             self.selected = self.timeline.as_ref().map_or(0, |t| t.cursor);
             self.group = None;
+            self.query.clear();
+            self.scope = Scope::All;
+            self.scroll_selected = true;
         }
         if self.timeline.is_none() {
             self.shown = false;
@@ -72,6 +100,143 @@ impl State {
         format!("{index} · {location} · {}항목 · {groups}", rows.len())
     }
 
+    /// 제한된 보존 목록의 그룹·항목명·정확한 전후 값에서 모든 검색어를 찾는다.
+    fn visible(&self) -> Vec<usize> {
+        let Some(t) = &self.timeline else {
+            return Vec::new();
+        };
+        let words: Vec<_> = self
+            .query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        (0..t.specs.len())
+            .filter(|&i| {
+                if !self.scope.includes(i, t.cursor) {
+                    return false;
+                }
+                if words.is_empty() {
+                    return true;
+                }
+                let mut text = Self::label(t, i);
+                if i > 0 {
+                    text.push_str(&snapshot::difference_report("", t.specs[i - 1], t.specs[i]));
+                }
+                let text = text.to_lowercase();
+                words.iter().all(|word| text.contains(word))
+            })
+            .collect()
+    }
+
+    /// 검색 결과 안에서 읽기 선택만 이동한다. 숨겨진 선택은 이동 방향의 첫 경계에서 재진입한다.
+    fn navigate(&mut self, visible: &[usize], key: egui::Key) {
+        if visible.is_empty() {
+            return;
+        }
+        let last = visible.len() - 1;
+        let position = visible.iter().position(|i| *i == self.selected);
+        let index = match key {
+            egui::Key::Home => 0,
+            egui::Key::End => last,
+            egui::Key::ArrowUp => position.map_or(last, |p| p.saturating_sub(1)),
+            egui::Key::ArrowDown => position.map_or(0, |p| (p + 1).min(last)),
+            egui::Key::PageUp => position.map_or(last, |p| p.saturating_sub(10)),
+            egui::Key::PageDown => position.map_or(0, |p| (p + 10).min(last)),
+            _ => return,
+        };
+        self.selected = visible[index];
+        self.scroll_selected = true;
+    }
+
+    /// 검색을 해제하고 실제 현재 보정 위치를 읽기 선택으로 찾는다.
+    fn locate_current(&mut self) {
+        self.query.clear();
+        self.scope = Scope::All;
+        self.selected = self.timeline.as_ref().map_or(0, |t| t.cursor);
+        self.scroll_selected = true;
+    }
+
+    /// 목록 검색/범위 도구는 상세 그룹 필터와 독립적으로 유지한다.
+    fn filters(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let input = ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .id_salt("history-query")
+                    .char_limit(128)
+                    .desired_width(200.)
+                    .hint_text("이력의 변경 이름·값 검색"),
+            );
+            keys::register(&input, "edit-history-search");
+            if ui.button("검색·범위 지우기").clicked() {
+                self.query.clear();
+                self.scope = Scope::All;
+            }
+            if ui.button("현재 위치 찾기").clicked() {
+                self.locate_current();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let cursor = self.timeline.as_ref().map_or(0, |t| t.cursor);
+            let len = self.timeline.as_ref().map_or(0, |t| t.specs.len());
+            for (scope, label) in [
+                (Scope::All, "전체 위치"),
+                (Scope::Before, "이전"),
+                (Scope::Current, "현재"),
+                (Scope::Redo, "이후 redo"),
+            ] {
+                let count = (0..len).filter(|&i| scope.includes(i, cursor)).count();
+                ui.selectable_value(&mut self.scope, scope, format!("{label} {count}"));
+            }
+        });
+    }
+
+    /// 목록에 포커스가 있을 때만 이동 키를 소비하여 숫자/검색/배경 입력을 보호한다.
+    fn list_navigation(&mut self, ui: &mut egui::Ui, visible: &[usize]) {
+        ui.horizontal_wrapped(|ui| {
+            let focus = ui.button("목록 탐색");
+            keys::register(&focus, "edit-history-list-focus");
+            keys::lock_arrows(&focus);
+            if focus.clicked() {
+                focus.request_focus();
+            }
+            if focus.has_focus() {
+                for key in [
+                    egui::Key::Home,
+                    egui::Key::End,
+                    egui::Key::ArrowUp,
+                    egui::Key::ArrowDown,
+                    egui::Key::PageUp,
+                    egui::Key::PageDown,
+                ] {
+                    if keys::pressed(ui.ctx(), key, egui::Modifiers::NONE) {
+                        self.navigate(visible, key);
+                    }
+                }
+            }
+            for (label, key) in [
+                ("첫 결과", egui::Key::Home),
+                ("이전 결과", egui::Key::ArrowUp),
+                ("다음 결과", egui::Key::ArrowDown),
+                ("마지막 결과", egui::Key::End),
+            ] {
+                if ui
+                    .add_enabled(!visible.is_empty(), egui::Button::new(label))
+                    .clicked()
+                {
+                    self.navigate(visible, key);
+                }
+            }
+        });
+        ui.weak(format!(
+            "검색 결과 {}개 · 선택 위치 {} · 목록 탐색에서 ↑↓/Home/End/Page 키",
+            visible.len(),
+            self.selected
+        ));
+        if !visible.contains(&self.selected) {
+            ui.label("선택 위치가 검색·범위에 가려져 있습니다. 상세 값은 기존 선택입니다.");
+        }
+    }
+
     /// 읽기 도구만 제공하고 배경 편집/단축키는 App의 dialog 경계로 막는다.
     pub fn ui(&mut self, ctx: &egui::Context) -> Action {
         keys::surface(ctx, "edit-history", self.shown);
@@ -80,7 +245,12 @@ impl State {
         }
         let mut action = Action::None;
         let popup = egui::Popup::is_any_open(ctx);
-        let text = keys::text_input_active(ctx);
+        let text = keys::text_input_active(ctx)
+            || (ctx.memory(|m| m.focused()).is_none()
+                && self.focus.is_some_and(|id| {
+                    ctx.memory(|m| m.had_focus_last_frame(id))
+                        && egui::TextEdit::load_state(ctx, id).is_some()
+                }));
         let escaped_focus = ctx.memory(|m| m.focused()).is_none()
             && !ctx.input(|i| i.pointer.any_pressed())
             && self
@@ -109,11 +279,18 @@ impl State {
                 egui::ScrollArea::vertical().id_salt("edit-history-body").max_height(budget).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    self.filters(ui);
+                    let visible = self.visible();
+                    self.list_navigation(ui, &visible);
                     egui::ScrollArea::vertical().id_salt("edit-history-list").max_height(105.).show(ui, |ui| {
                         let t = self.timeline.as_ref().expect("validated timeline");
-                        for i in 0..t.specs.len() {
+                        for i in visible.iter().copied() {
                             let row = ui.selectable_label(self.selected == i, Self::label(t, i));
                             if row.clicked() { self.selected = i; row.request_focus(); }
+                            if self.selected == i && self.scroll_selected { row.scroll_to_me(Some(egui::Align::Center)); }
+                        }
+                        if visible.is_empty() { ui.label("검색·범위에 맞는 이력이 없습니다."); }
+                        if !visible.is_empty() { self.scroll_selected = false;
                         }
                     });
                     ui.separator();
@@ -314,5 +491,125 @@ mod tests {
                 }
             }
         }
+    }
+    /// 검색 조건은 읽기 선택과 undo 커서를 바꾸지 않고 redo/값/그룹을 함께 찾는다.
+    #[test]
+    fn history_search_scope_and_hidden_selection() {
+        let (mut h, id, spec) = fixture();
+        let before = h.undo(&id).unwrap();
+        let mut state = State::default();
+        state.sync(&h, Some(&id), before);
+        let timeline = state.timeline.clone();
+        state.query = "색상 0.2".into();
+        state.scope = Scope::Redo;
+        assert_eq!(state.visible(), vec![2]);
+        assert_eq!(state.selected, 1);
+        state.navigate(&state.visible(), egui::Key::ArrowDown);
+        assert_eq!(state.selected, 2);
+        state.group = Some(Group::Basic);
+        assert_eq!(state.visible(), vec![2]);
+        state.query = "없는 조건".into();
+        assert!(state.visible().is_empty());
+        state.navigate(&[], egui::Key::End);
+        assert_eq!(state.selected, 2);
+        state.locate_current();
+        assert_eq!(state.selected, 1);
+        assert_eq!(state.visible(), vec![0, 1, 2]);
+        assert_eq!(state.timeline, timeline);
+        assert_eq!(h.redo(&id), Some(spec));
+        state.query = "노출".into();
+        state.sync(&h, Some(&id), spec);
+        assert!(state.query.is_empty());
+    }
+
+    /// 100단계 경계·페이지 이동·숨겨진 선택에서의 방향 재진입을 확인한다.
+    #[test]
+    fn history_navigation_bounds_and_current_lookup() {
+        let (mut h, id, mut spec) = fixture();
+        for i in 0..120 {
+            spec.set_exposure_ev(i as f32 / 40.);
+            h.observe(&id, spec, false);
+        }
+        let mut state = State::default();
+        state.sync(&h, Some(&id), spec);
+        let rows = state.visible();
+        state.navigate(&rows, egui::Key::Home);
+        assert_eq!(state.selected, 0);
+        state.navigate(&rows, egui::Key::ArrowUp);
+        assert_eq!(state.selected, 0);
+        state.navigate(&rows, egui::Key::PageDown);
+        assert_eq!(state.selected, 10);
+        state.navigate(&rows, egui::Key::End);
+        assert_eq!(state.selected, 100);
+        state.navigate(&rows, egui::Key::ArrowDown);
+        assert_eq!(state.selected, 100);
+        state.navigate(&[1, 3, 5], egui::Key::ArrowUp);
+        assert_eq!(state.selected, 5);
+        state.navigate(&[1, 3, 5], egui::Key::PageUp);
+        assert_eq!(state.selected, 1);
+        state.locate_current();
+        assert_eq!(state.selected, 100);
+    }
+
+    /// 고정된 작은 창에서 실제 egui 입력 이벤트를 전달한다.
+    fn frame(ctx: &egui::Context, state: &mut State, events: Vec<egui::Event>) -> Action {
+        let mut action = Action::None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 600.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                action = state.ui(ctx);
+            },
+        );
+        action
+    }
+
+    /// 반복 없는 키 누름/해제를 구성해 실제 제품 입력 경로로 검사한다.
+    fn key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// 목록의 키만 읽기 선택을 옮기며 검색칸의 방향키·긴 붙여넣기·Escape를 보호한다.
+    #[test]
+    fn history_keyboard_navigation_and_search_input() {
+        let (h, id, spec) = fixture();
+        let mut state = State::default();
+        state.sync(&h, Some(&id), spec);
+        state.shown = true;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut state, vec![]);
+        }
+        let focus = keys::target(&ctx, "edit-history-list-focus").unwrap();
+        ctx.memory_mut(|m| m.request_focus(focus));
+        frame(&ctx, &mut state, vec![key(egui::Key::Home, true)]);
+        assert_eq!(state.selected, 0);
+        frame(&ctx, &mut state, vec![key(egui::Key::Home, false)]);
+        frame(&ctx, &mut state, vec![key(egui::Key::ArrowDown, true)]);
+        assert_eq!(state.selected, 1);
+        frame(&ctx, &mut state, vec![key(egui::Key::ArrowDown, false)]);
+        let search = keys::target(&ctx, "edit-history-search").unwrap();
+        ctx.memory_mut(|m| m.request_focus(search));
+        frame(&ctx, &mut state, vec![egui::Event::Text("가".repeat(200))]);
+        assert_eq!(state.query.chars().count(), 128);
+        frame(&ctx, &mut state, vec![key(egui::Key::ArrowDown, true)]);
+        assert_eq!(state.selected, 1);
+        frame(&ctx, &mut state, vec![key(egui::Key::ArrowDown, false)]);
+        assert!(matches!(
+            frame(&ctx, &mut state, vec![key(egui::Key::Escape, true)]),
+            Action::None
+        ));
     }
 }
