@@ -523,7 +523,11 @@ impl Grid {
                                             |ui| {
                                                 let selected = self.selected.contains(&photo.id);
                                                 egui::Frame::new()
-                                                    .fill(crate::theme::CARD)
+                                                    .fill(if selected {
+                                                        crate::theme::SELECTED
+                                                    } else {
+                                                        crate::theme::PANEL
+                                                    })
                                                     .stroke(egui::Stroke::new(
                                                         1.0_f32,
                                                         if selected
@@ -532,7 +536,7 @@ impl Grid {
                                                         {
                                                             crate::theme::ACCENT
                                                         } else {
-                                                            crate::theme::BORDER
+                                                            crate::theme::PANEL
                                                         },
                                                     ))
                                                     .corner_radius(crate::theme::RADIUS)
@@ -846,6 +850,7 @@ impl Grid {
         let changed = ctx.data(|d| d.get_temp::<Option<String>>(focus_id).flatten()) != focus;
         egui::TopBottomPanel::bottom("filmstrip")
             .exact_height(140.0)
+            .frame(crate::theme::toolbar_frame())
             .show(ctx, |ui| {
                 crate::workspace_keyboard::region(ui, "filmstrip-list", ui.max_rect());
                 ui.horizontal(|ui| {
@@ -942,7 +947,7 @@ impl Grid {
                                             {
                                                 Some(Ok((texture, _))) => egui::Button::image(
                                                     egui::Image::from_texture(texture)
-                                                        .max_size(egui::vec2(100.0, 44.0)),
+                                                        .max_size(egui::vec2(104.0, 48.0)),
                                                 ),
                                                 Some(Err(_)) => egui::Button::new("프리뷰 실패"),
                                                 None => egui::Button::new("준비 중"),
@@ -954,6 +959,8 @@ impl Grid {
                                                     button
                                                         .min_size(egui::vec2(112.0, 50.0))
                                                         .selected(current)
+                                                        .fill(crate::theme::CANVAS)
+                                                        .corner_radius(2)
                                                         .stroke(egui::Stroke::new(
                                                             if current { 2.0_f32 } else { 1.0_f32 },
                                                             if current {

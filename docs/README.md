@@ -23,12 +23,14 @@ Windows 통합 검사는 [W1~W6 실행 자료](guides/v1-owner-validation.md)를
 | 배포 고지 | [third-party-notices](legal/third-party-notices.md), [notice-inventory](legal/notice-inventory.md) — 실제 배포/법률 판정은 미완료 |
 | 개발 시간·검증 범위 | [development-timing](guides/development-timing.md) |
 
+오너 요청의 추가 시각 정제는 [106](roadmaps/roadmap_106.md)과 [검증 화면](validation/ui-refinement.md)을 따른다.
+
 ## 분류
 
 | 경로 | 역할 |
 |---|---|
 | product/ | 제품 목표·범위·출시 완료 기준 |
-| roadmaps/roadmap_01.md ~ roadmap_105.md | 단계별 계획·개발 이력. 01~100 당시 완료, 101 재편, 102~105 개발 준비/외부 판정 상태 기록 |
+| roadmaps/roadmap_01.md ~ roadmap_106.md | 단계별 계획·개발 이력. 01~100 당시 완료, 101 재편, 102~105 개발 준비/외부 판정 상태 기록 |
 | design/ | 설계·저장 형식·호환 계약 |
 | adr/ | 채택 결정의 배경·대안·결과 |
 | validation/ | 실제 검사·성능·화질 근거와 판정 자료 |

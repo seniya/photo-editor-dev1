@@ -17,6 +17,12 @@
 
 ## 0. 한 문단 요약
 
+오너의 추가 UI 정제 요청 [106](roadmaps/roadmap_106.md)의 개발 구현을 완료했다. 중성 회색 작업 공간,
+밑줄 탭, 보정 수치 정렬·얇은 슬라이더, 히스토그램/사진 목록을 개선했다.
+[검증](validation/ui-refinement.md) · [ADR0098](adr/ADR-0098-중성-작업-공간과-네이티브-보정-컨트롤.md).
+Linux studio 기본448/LibRaw470개·두 구성 clippy 통과.
+Windows 외관·입력 판정은 오너71 대기이며 v1 기능 상한과 기존 No-Go 판정은 유지한다.
+
 2026-09-19 사용자 요청으로 **v1 기능 범위를 로드맵100 구현에 고정**했다.
 [101](roadmaps/roadmap_101.md)의 범위 정리와
 [102](roadmaps/roadmap_102.md)의 개발 측 보존 검증, [103](roadmaps/roadmap_103.md)의 Windows 측정 준비를 완료했다.

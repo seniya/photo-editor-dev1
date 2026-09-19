@@ -2008,3 +2008,22 @@ fn release_candidate_export_and_restart_preserve_two_photos() {
     assert_eq!(std::fs::read(&first.path).unwrap(), b"raw fixture");
     assert_eq!(std::fs::read(&second_path).unwrap(), b"second raw fixture");
 }
+
+/// 히스토그램 대기/완료 전환은 분석 아래의 컨트롤 위치나 패널 폭을 바꾸지 않는다.
+#[test]
+fn histogram_pending_and_ready_keep_plot_geometry() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let histogram = photo_core::histogram::Histogram::from_rgba(&[128, 128, 128, 255]).unwrap();
+    let mut positions = Vec::new();
+    for data in [None, Some(&histogram), None] {
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(256.0);
+                histogram_ui(ui, data);
+                positions.push(ui.button("다음 보정").rect);
+            });
+        });
+    }
+    assert!(positions.windows(2).all(|pair| pair[0] == pair[1]));
+}

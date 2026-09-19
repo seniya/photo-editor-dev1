@@ -107,7 +107,10 @@ pub fn categories(ui: &mut egui::Ui) -> usize {
             .iter()
             .enumerate()
         {
-            let response = ui.selectable_value(&mut category, index, *label);
+            let response = crate::theme::tab(ui, label, category == index, true);
+            if response.clicked() {
+                category = index;
+            }
             if index == 0 {
                 crate::workspace_keyboard::apply(&response, "develop-controls");
             }
@@ -150,6 +153,7 @@ pub fn status_bar(ctx: &Context, status: &str, error: bool) {
         .unwrap_or_else(|| "준비됨".into());
     egui::TopBottomPanel::bottom("workspace-status")
         .exact_height(32.0)
+        .frame(crate::theme::toolbar_frame())
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let color = if error {

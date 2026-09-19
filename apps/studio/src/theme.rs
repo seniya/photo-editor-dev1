@@ -2,20 +2,20 @@
 use crate::{Action, export};
 use egui::{Color32, RichText};
 
-pub const CANVAS: Color32 = Color32::from_gray(18);
-pub const PANEL: Color32 = Color32::from_gray(27);
-pub const CARD: Color32 = Color32::from_gray(34);
-pub const ACCENT: Color32 = Color32::from_rgb(105, 169, 230);
-pub const TEXT: Color32 = Color32::from_gray(226);
-pub const MUTED: Color32 = Color32::from_gray(168);
+pub const CANVAS: Color32 = Color32::from_gray(22);
+pub const PANEL: Color32 = Color32::from_gray(35);
+pub const CARD: Color32 = Color32::from_gray(42);
+pub const ACCENT: Color32 = Color32::from_rgb(151, 185, 210);
+pub const TEXT: Color32 = Color32::from_gray(224);
+pub const MUTED: Color32 = Color32::from_gray(159);
 pub const ERROR: Color32 = Color32::from_rgb(255, 157, 142);
-pub const BORDER: Color32 = Color32::from_gray(53);
-pub const HOVER: Color32 = Color32::from_gray(46);
-pub const SELECTED: Color32 = Color32::from_rgb(38, 60, 79);
-pub const PRIMARY: Color32 = Color32::from_rgb(43, 91, 138);
-pub const WINDOW: Color32 = Color32::from_gray(32);
-pub const RADIUS: u8 = 6;
-pub const ROW_HEIGHT: f32 = 28.0;
+pub const BORDER: Color32 = Color32::from_gray(57);
+pub const HOVER: Color32 = Color32::from_gray(55);
+pub const SELECTED: Color32 = Color32::from_gray(62);
+pub const PRIMARY: Color32 = Color32::from_rgb(63, 88, 108);
+pub const WINDOW: Color32 = Color32::from_gray(38);
+pub const RADIUS: u8 = 3;
+pub const ROW_HEIGHT: f32 = 24.0;
 pub const PANEL_WIDTH: f32 = 320.0;
 
 /// 컨텍스트마다 공통 기준을 한 번 설치하고 사용자의 입력·패널 상태를 보존한다.
@@ -30,7 +30,7 @@ pub fn install(ctx: &egui::Context) {
         .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
     style
         .text_styles
-        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
     style
         .text_styles
         .insert(egui::TextStyle::Small, egui::FontId::proportional(12.0));
@@ -41,17 +41,19 @@ pub fn install(ctx: &egui::Context) {
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.interact_size = egui::vec2(28.0, 28.0);
     style.spacing.slider_width = 175.0;
+    style.spacing.slider_rail_height = 3.0;
     style.visuals = egui::Visuals::dark();
     style.visuals.panel_fill = PANEL;
     style.visuals.window_fill = WINDOW;
     style.visuals.extreme_bg_color = CANVAS;
+    style.visuals.text_edit_bg_color = Some(Color32::from_gray(29));
     style.visuals.faint_bg_color = CARD;
     style.visuals.override_text_color = Some(TEXT);
     style.visuals.weak_text_color = Some(MUTED);
     style.visuals.selection.bg_fill = SELECTED;
     style.visuals.selection.stroke = egui::Stroke::new(1.5_f32, ACCENT);
     style.visuals.widgets.inactive.bg_fill = CARD;
-    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
+    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
     style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.hovered.bg_fill = HOVER;
     style.visuals.widgets.hovered.weak_bg_fill = HOVER;
@@ -72,13 +74,62 @@ pub fn install(ctx: &egui::Context) {
     style.visuals.error_fg_color = ERROR;
     style.visuals.striped = true;
     style.animation_time = 0.0;
-    style.visuals.widgets.inactive.weak_bg_fill = CARD;
+    style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
     style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, ACCENT);
-    style.visuals.window_corner_radius = egui::CornerRadius::same(8);
+    style.visuals.window_corner_radius = egui::CornerRadius::same(6);
     style.spacing.window_margin = egui::Margin::same(16);
     ctx.set_style(style);
     ctx.data_mut(|d| d.insert_temp(id, true));
+}
+
+/// 네이티브 버튼의 키보드·비활성 처리를 유지하며 현재 작업을 밑줄로 표시한다.
+pub fn tab(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> egui::Response {
+    let width = ui
+        .painter()
+        .layout_no_wrap(
+            label.to_owned(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            TEXT,
+        )
+        .size()
+        .x
+        + 16.0;
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(label).color(if selected { TEXT } else { MUTED }))
+            .frame(false)
+            .min_size(egui::vec2(width, 30.0)),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            response.enabled(),
+            selected,
+            label,
+        )
+    });
+    if selected || response.has_focus() || response.hovered() {
+        ui.painter().line_segment(
+            [response.rect.left_bottom(), response.rect.right_bottom()],
+            egui::Stroke::new(
+                2.0_f32,
+                if response.enabled() && (selected || response.has_focus()) {
+                    ACCENT
+                } else {
+                    MUTED
+                },
+            ),
+        );
+    }
+    response
+}
+
+/// 작업 막대의 공통 여백과 중성 배경을 제공한다.
+pub fn toolbar_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(PANEL)
+        .inner_margin(egui::Margin::symmetric(12, 4))
 }
 
 /// 목적을 드러내는 라벨과 동일한 높이로 주 동작을 표시한다.
@@ -123,7 +174,7 @@ pub fn status_badge(ui: &mut egui::Ui, label: &str, error: bool) {
         });
 }
 
-/// 보정 이름·수치/슬라이더·개별 초기화를 일관된 두 줄로 배치한다.
+/// 라벨·고정폭 수치·초기화를 정렬하고 얇은 레일을 네이티브 슬라이더로 조작한다.
 pub fn adjustment(
     ui: &mut egui::Ui,
     label: &str,
@@ -133,8 +184,19 @@ pub fn adjustment(
 ) -> bool {
     ui.push_id(label, |ui| {
         let before = *value;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().interact_size.y = ROW_HEIGHT;
         ui.horizontal(|ui| {
-            ui.label(label);
+            // 긴 한글 라벨이 숫자 칸을 밀어내지 않도록 남은 폭에서 줄인다.
+            let label_width = (ui.available_width() - 102.0).max(40.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_width, ROW_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(egui::Label::new(RichText::new(label).size(13.0)).truncate())
+                        .on_hover_text(label);
+                },
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .small_button("↺")
@@ -144,7 +206,7 @@ pub fn adjustment(
                     *value = neutral;
                 }
                 ui.add_sized(
-                    egui::vec2(64.0, ROW_HEIGHT),
+                    egui::vec2(62.0, ROW_HEIGHT),
                     egui::DragValue::new(value)
                         .range(range.clone())
                         .speed(0.01)
@@ -153,9 +215,23 @@ pub fn adjustment(
                 .on_hover_text(format!("{label} · 클릭하여 숫자 입력"));
             });
         });
-        ui.spacing_mut().slider_width = ui.available_width();
-        ui.add(egui::Slider::new(value, range).show_value(false))
+        ui.scope(|ui| {
+            ui.spacing_mut().slider_width = ui.available_width();
+            ui.spacing_mut().interact_size.y = 18.0;
+            let visuals = &mut ui.style_mut().visuals;
+            visuals.widgets.inactive.bg_fill = BORDER;
+            visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, MUTED);
+            visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5_f32, TEXT);
+            visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5_f32, ACCENT);
+            ui.add(
+                egui::Slider::new(value, range)
+                    .show_value(false)
+                    .handle_shape(egui::style::HandleShape::Circle)
+                    .trailing_fill(false),
+            )
             .on_hover_text(format!("{label} · 화살표 키로 조절"));
+        });
+        ui.add_space(2.0);
         before != *value
     })
     .inner
@@ -313,6 +389,111 @@ pub fn history_button(ui: &mut egui::Ui, redo: bool) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 긴 한글 보정명과 극값도 최소 패널 폭·세 배율에서 숫자/초기화 영역을 침범하지 않는다.
+    #[test]
+    fn adjustment_long_labels_fit_without_moving_numeric_controls() {
+        for ppp in [1.0, 1.5, 2.0] {
+            for width in [256.0, 296.0, 396.0] {
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(ppp);
+                install(&ctx);
+                let mut value = -1.0;
+                for pass in 0..3 {
+                    let output = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width + 16.0, 240.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                ui.set_width(width);
+                                adjustment(
+                                    ui,
+                                    "색온도 · 차갑게 / 따뜻하게",
+                                    &mut value,
+                                    -1.0..=1.0,
+                                    0.0,
+                                );
+                            });
+                        },
+                    );
+                    // DPI 변경 후 egui가 재배치한 최종 프레임에서 실제 창 폭을 검사한다.
+                    if pass < 2 {
+                        continue;
+                    }
+                    let number = label_position(&output, "-1.00");
+                    let reset = label_position(&output, "↺");
+                    assert!(number.x < reset.x && (number.y - reset.y).abs() < 2.0);
+                    assert!(reset.x <= width + 8.0, "{width}: {reset:?}");
+                    for shape in &output.shapes {
+                        if let egui::epaint::Shape::Text(text) = &shape.shape
+                            && text.galley.text().starts_with("색온도")
+                        {
+                            assert!(text.pos.x + text.galley.size().x < number.x - 20.0);
+                        }
+                    }
+                }
+                assert_eq!(value, -1.0);
+            }
+        }
+    }
+
+    /// 비활성 작업 탭은 포인터를 무시하고 활성 탭은 Tab·Space로 전환할 수 있다.
+    #[test]
+    fn workspace_tabs_keep_disabled_and_keyboard_behavior() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut disabled = egui::Rect::NOTHING;
+        let mut active = egui::Id::NULL;
+        for _ in 0..2 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    disabled = tab(ui, "잠긴 현상", true, false).rect;
+                    active = tab(ui, "라이브러리", false, true).id;
+                });
+            });
+        }
+        for pressed in [true, false] {
+            let _ = ctx.run(pointer(disabled.center(), pressed), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!tab(ui, "잠긴 현상", true, false).clicked());
+                    tab(ui, "라이브러리", false, true);
+                });
+            });
+        }
+        let mut clicked = false;
+        for (key, pressed) in [
+            (egui::Key::Tab, true),
+            (egui::Key::Tab, false),
+            (egui::Key::Space, true),
+            (egui::Key::Space, false),
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        tab(ui, "잠긴 현상", true, false);
+                        clicked |= tab(ui, "라이브러리", false, true).clicked();
+                    });
+                },
+            );
+            assert!(ctx.memory(|m| m.has_focus(active)));
+        }
+        assert!(clicked);
+    }
+
     /// 비활성 주 행동은 클릭을 무시하고 Tab 포커스는 사용 가능한 행동에 도달한다.
     #[test]
     fn primary_disabled_and_keyboard_focus_preserve_action_boundary() {
