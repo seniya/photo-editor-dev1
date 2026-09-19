@@ -8,6 +8,38 @@ DXC 재설치나 같은 진단 반복은 필요 없다. 실제 창과 이어 안
 확인했다. 기본 사용 확인은 완료됐으며 아래 절차는 재현/새 설치 시 참고한다.
 아래 1·2번은 새 설치나 추가 진단이 필요할 때의 절차다.
 
+## 2026-09-19 양쪽 백엔드 시작 장애
+
+오너가 Vulkan·Dx12 모두 “응답 없음”으로 시작하지 못했다고 새로 보고했다.
+위 정상 확인은 이전 실행본의 결과다. 이번 실행의 커밋·컴파일러·정지 단계는 아직
+확인하지 못했다. 재빌드 없이 기존 단계 로그를 먼저 수집한다.
+
+기존 멈춘 앱을 종료한 뒤 프로젝트 루트 PowerShell에서:
+
+```powershell
+.\target\release\studio.exe --version
+$env:WGPU_BACKEND = "vulkan"
+$startupLog = Join-Path $env:TEMP ("studio-startup-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".log")
+"로그: $startupLog"
+.\target\release\studio.exe 2>&1 | Tee-Object -FilePath $startupLog
+```
+
+멈추면 출력이 끝날 때까지 기다릴 필요 없이 터미널의 마지막 40줄을 공유한다.
+실행 터미널이 입력을 받지 않으면 별도 PowerShell에서 위에 표시된 실제 로그 경로로
+`Get-Content "로그 경로" -Tail 40`을 실행한다. 앱 버전 출력도 함께 공유한다.
+Vulkan 지정은 이미 실패한 경로의 로그를 모으기 위한 것이며 해결책이라는 뜻이 아니다.
+
+첫 로그 이후 카탈로그 복원과 무관한지 구분할 필요가 있을 때만 별도 빈 카탈로그로
+비교한다. 기존 앱 종료 후 같은 PowerShell에서 실행하며 기존 DB/작업 공간은 삭제하지 않는다.
+
+```powershell
+$probeCatalog = Join-Path $env:TEMP ("studio-probe-" + [guid]::NewGuid().ToString() + ".sqlite")
+.\target\release\studio.exe --catalog $probeCatalog
+```
+
+빈 카탈로그에서 열리더라도 DB 손상을 확정할 수는 없다. 저장된 작업 공간·마지막 사진
+재개 등도 달라지므로 로그와 함께 후속 조사한다. Windows 수정 완료 판정은 아직 없다.
+
 ## 1. 갱신과 DXC 준비
 
 ```powershell
