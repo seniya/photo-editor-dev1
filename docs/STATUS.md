@@ -23,7 +23,8 @@
 [Linux 검증](validation/edit-history.md), [Windows 안내](guides/edit-history.md),
 [ADR0093](adr/ADR-0093-세션-보정-이력의-읽기-전용-탐색.md). Windows 오너69 대기.
 97의128자 이름/값 검색·이전/현재/redo 범위·결과 키보드 탐색·현재 위치 찾기도 개발·관련 검증 완료.
-다음은 [98](roadmaps/roadmap_98.md) 범위 명시 보고서 계획이다.
+98의 선택/전체 이력 보고서 검토·명시 복사·256KiB 제한도 개발·관련 검증 완료.
+다음은 [99](roadmaps/roadmap_99.md) 선택 이력과 현재 보정의 순변경 비교 계획이다.
 
 2026-09-19: [92](roadmaps/roadmap_92.md)~[95](roadmaps/roadmap_95.md) 개발·Linux 검증 완료.
 기준 관리 높이 제한·검토 접기/재개·선택/후보 보존·키보드 진입/복귀·Escape 입력 보호를 제공한다.

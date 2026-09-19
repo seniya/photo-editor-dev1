@@ -19,7 +19,18 @@ pub struct State {
     query: String,
     scope: Scope,
     scroll_selected: bool,
+    report: Option<Report>,
+    report_error: Option<&'static str>,
 }
+
+/// 자동 저장/전송 없이 명시 검토한 한 보고서만 보관한다.
+struct Report {
+    revision: u64,
+    selected: Option<usize>,
+    text: String,
+}
+
+const MAX_REPORT_BYTES: usize = 256 * 1024;
 
 /// 편집 커서와 비교한 목록 범위이며 선택/편집 커서를 바꾸지 않는다.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -58,6 +69,8 @@ impl State {
             self.query.clear();
             self.scope = Scope::All;
             self.scroll_selected = true;
+            self.report = None;
+            self.report_error = None;
         }
         if self.timeline.is_none() {
             self.shown = false;
@@ -237,6 +250,121 @@ impl State {
         }
     }
 
+    /// 선택 인접 변경 또는 전체 보존 변경을 경로/ID/추정 시간 없이 제한 크기로 만든다.
+    fn make_report(&self, all: bool) -> Result<Report, &'static str> {
+        let t = self.timeline.as_ref().ok_or("현재 사진 이력이 없습니다.")?;
+        let mut text = format!(
+            "studio 세션 보정 이력 v1\n범위: {}\n현재 위치 {} · 보존 위치 {}개\n드래그 중간 값은 병합됩니다. 저장 시점/영속 undo 백업이 아닙니다.\n비활성 설정 포함 · 명세 차이는 픽셀 차이를 보장하지 않습니다.\n",
+            if all {
+                "전체 보존 이력 (검색·그룹 필터 무관)"
+            } else {
+                "선택 위치의 인접 변경 (상세 그룹 필터 무관)"
+            },
+            t.cursor,
+            t.specs.len()
+        );
+        let indices: Vec<_> = if all {
+            (0..t.specs.len()).collect()
+        } else {
+            vec![self.selected]
+        };
+        for i in indices {
+            let after = *t
+                .specs
+                .get(i)
+                .ok_or("선택 위치가 더 이상 유효하지 않습니다.")?;
+            text.push_str(&format!("\n{}\n", Self::label(t, i)));
+            if i == 0 {
+                text.push_str("첫 보존 위치 · 이전 값 없음. 앱 초기값이라는 뜻이 아닙니다.\n");
+            } else {
+                text.push_str(&snapshot::difference_report(
+                    &format!("위치 {} → {i}", i - 1),
+                    t.specs[i - 1],
+                    after,
+                ));
+            }
+            if text.len() > MAX_REPORT_BYTES {
+                return Err("보고서가 256KiB를 초과합니다. 선택 변경 보고서로 범위를 줄이세요.");
+            }
+        }
+        Ok(Report {
+            revision: t.revision,
+            selected: (!all).then_some(self.selected),
+            text,
+        })
+    }
+
+    /// 선택/세대가 바뀐 미리보기는 복사 직전에 폐기한다. 검색은 보고서 범위를 바꾸지 않는다.
+    fn invalidate_report(&mut self) {
+        if self.report.as_ref().is_some_and(|r| {
+            self.timeline
+                .as_ref()
+                .is_none_or(|t| t.revision != r.revision)
+                || r.selected.is_some_and(|i| i != self.selected)
+        }) {
+            self.report = None;
+            self.report_error = None;
+        }
+    }
+
+    /// 생성 대상을 검토한 뒤에만 OS 클립보드로 복사하며 실패 때 기존 클립보드를 건드리지 않는다.
+    fn report_ui(&mut self, ui: &mut egui::Ui) {
+        self.invalidate_report();
+        ui.horizontal_wrapped(|ui| {
+            for (label, all) in [
+                ("선택 변경 보고서 검토", false),
+                ("전체 이력 보고서 검토", true),
+            ] {
+                if ui.button(label).clicked() {
+                    match self.make_report(all) {
+                        Ok(report) => {
+                            self.report = Some(report);
+                            self.report_error = None;
+                        }
+                        Err(error) => {
+                            self.report = None;
+                            self.report_error = Some(error);
+                        }
+                    }
+                }
+            }
+        });
+        if let Some(error) = self.report_error {
+            ui.label(error);
+        }
+        let mut close = false;
+        if let Some(report) = &self.report {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{} · {}바이트",
+                    if report.selected.is_some() {
+                        "선택 변경"
+                    } else {
+                        "전체 보존 이력"
+                    },
+                    report.text.len()
+                ));
+                if ui.button("검토한 보고서 복사").clicked() {
+                    ui.ctx().copy_text(report.text.clone());
+                    self.report_error = Some("검토한 보고서를 클립보드로 복사했습니다.");
+                }
+                if ui.button("보고서 접기").clicked() {
+                    close = true;
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("history-report-preview")
+                .max_height(100.)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(&report.text).selectable(true));
+                });
+        }
+        if close {
+            self.report = None;
+            self.report_error = None;
+        }
+    }
+
     /// 읽기 도구만 제공하고 배경 편집/단축키는 App의 dialog 경계로 막는다.
     pub fn ui(&mut self, ctx: &egui::Context) -> Action {
         keys::surface(ctx, "edit-history", self.shown);
@@ -279,6 +407,7 @@ impl State {
                 egui::ScrollArea::vertical().id_salt("edit-history-body").max_height(budget).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    self.report_ui(ui);
                     self.filters(ui);
                     let visible = self.visible();
                     self.list_navigation(ui, &visible);
@@ -611,5 +740,130 @@ mod tests {
             frame(&ctx, &mut state, vec![key(egui::Key::Escape, true)]),
             Action::None
         ));
+    }
+    /// 선택/전체 범위를 명시하고 검색·그룹과 독립된 정확한 값/곡선 및 경로 없는 내용을 검증한다.
+    #[test]
+    fn history_reports_scope_curve_and_selection_lifetime() {
+        let (mut h, id, mut spec) = fixture();
+        let samples = std::array::from_fn(|i| [((i as u32 * 65535) / 32) as u16; 3]);
+        spec.set_camera_look(photo_core::camera_look::CameraLook::new(samples));
+        spec.set_sharpen(photo_core::sharpen::Sharpen::new([0., 3., 0.2]).unwrap());
+        h.observe(&id, spec, false);
+        let mut state = State::default();
+        state.sync(&h, Some(&id), spec);
+        state.query = "없는 결과".into();
+        state.group = Some(Group::Basic);
+        let selected = state.make_report(false).unwrap();
+        assert!(selected.text.contains("선택 위치의 인접 변경"));
+        assert!(
+            selected
+                .text
+                .contains("점 32: 없음 → R 65535 / G 65535 / B 65535")
+        );
+        assert!(selected.text.contains("선명화"));
+        assert!(!selected.text.contains(id.as_str()));
+        let all = state.make_report(true).unwrap();
+        assert!(all.text.contains("전체 보존 이력"));
+        assert!(all.text.contains("노출 EV: 0 → 1"));
+        assert!(all.text.contains("첫 보존 위치 · 이전 값 없음"));
+        state.report = Some(selected);
+        state.selected = 0;
+        state.invalidate_report();
+        assert!(state.report.is_none());
+        assert!(
+            state
+                .make_report(false)
+                .unwrap()
+                .text
+                .contains("이전 값 없음")
+        );
+        state.report = Some(all);
+        state.query.clear();
+        state.invalidate_report();
+        assert!(state.report.is_some());
+        let before = h.undo(&id).unwrap();
+        state.sync(&h, Some(&id), before);
+        assert!(state.report.is_none());
+        assert_eq!(h.redo(&id), Some(spec));
+    }
+
+    /// 상한을 넘는 합성 입력에서는 잘린 보고서를 반환하지 않는다.
+    #[test]
+    fn history_report_overflow_is_explicit() {
+        let (h, id, spec) = fixture();
+        let mut state = State::default();
+        state.sync(&h, Some(&id), spec);
+        let t = state.timeline.as_mut().unwrap();
+        t.specs = (0..5000)
+            .map(|i| {
+                if i % 2 == 0 {
+                    EditSpec::neutral()
+                } else {
+                    spec
+                }
+            })
+            .collect();
+        assert!(state.make_report(true).is_err());
+        assert!(state.make_report(false).unwrap().text.len() < MAX_REPORT_BYTES);
+    }
+
+    /// 복사 버튼의 실제 포인터 release는 검토한 전체 텍스트만 OS 출력 명령에 담는다.
+    #[test]
+    fn history_report_clipboard_is_explicit_and_exact() {
+        let (h, id, spec) = fixture();
+        let mut state = State::default();
+        state.sync(&h, Some(&id), spec);
+        state.report = Some(state.make_report(true).unwrap());
+        let expected = state.report.as_ref().unwrap().text.clone();
+        let ctx = egui::Context::default();
+        crate::fonts::install_korean(&ctx);
+        let mut point = None;
+        for _ in 0..3 {
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| state.report_ui(ui));
+            });
+            assert!(
+                !output
+                    .platform_output
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::OutputCommand::CopyText(_)))
+            );
+            point = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "검토한 보고서 복사" => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                }
+                _ => None,
+            });
+        }
+        let point = point.unwrap();
+        let mut copied = false;
+        for pressed in [true, false] {
+            let output = ctx.run(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(point),
+                        egui::Event::PointerButton {
+                            pos: point,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| state.report_ui(ui));
+                },
+            );
+            for command in output.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    assert_eq!(text, expected);
+                    copied = true;
+                }
+            }
+        }
+        assert!(copied);
+        assert_eq!(h.timeline(&id, spec).unwrap().specs.last(), Some(&spec));
     }
 }

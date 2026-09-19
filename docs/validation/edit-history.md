@@ -35,3 +35,11 @@ PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test -p studio --features libraw s
 첫 실제 입력 검사에서 Escape의 텍스트 포커스도 프레임 시작에 해제됨을 확인했다.
 직전 소유 포커스가 TextEdit인지 함께 검사하도록 수정하고 재검사했다.
 변경이 제한된 읽기 UI이므로 전체 검사/GPU/화면 생성은100 통합으로 묶는다.
+
+
+## 98 — 범위 명시 보고서
+
+기본/LibRaw 관련 각29개·기본 clippy/fmt 통과. 새3개는 선택/전체의 필터 독립·첫 위치·
+곡선 고정점/비활성 값·선택/세대 무효화·경로/ID 미포함·상한 오류·실제 포인터 복사의
+egui CopyText 명령을 검사한다. OS 클립보드 서비스 자체는 Windows 오너 검증 대상이다.
+큰 합성 보고서는 오류를 반환하며 일부 텍스트를 성공 보고서로 반환하지 않는다.
