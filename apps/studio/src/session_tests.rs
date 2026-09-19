@@ -1825,3 +1825,54 @@ fn snapshot_initial_stale_and_empty_guards() {
         assert_eq!(app.preview_generation, generation);
     }
 }
+
+/// 이력 탐색이 후보·저장·선별을 보존하며 닫은 뒤 기존 복원 undo가 한 단계다.
+#[test]
+fn history_review_preserves_candidate_save_and_single_undo() {
+    let (_dir, db, mut app) = fixture();
+    app.grid.shown = false;
+    let id = app.current.as_ref().unwrap().id.clone();
+    app.history.observe(&id, app.spec, false);
+    app.spec.set_exposure_ev(1.25);
+    app.history.observe(&id, app.spec, false);
+    let before = app.spec;
+    app.handle(Action::SnapshotInitialReview);
+    app.snapshot
+        .select_restore_groups([true, false, false, false]);
+    app.handle(Action::SnapshotPreview);
+    let visible = app.display_spec();
+    let selection = app.selection.clone();
+    app.handle(Action::HistoryOpen);
+    assert!(app.history_review.shown);
+    let timeline = app.history.timeline(&id, app.spec).unwrap();
+    for action in [
+        Action::Undo,
+        Action::Redo,
+        Action::Paste,
+        Action::SnapshotRestoreApply,
+    ] {
+        app.handle(action);
+        assert_eq!(app.spec, before);
+    }
+    assert_eq!(app.display_spec(), visible);
+    assert_eq!(app.selection, selection);
+    assert_eq!(app.pending_edit().unwrap().spec, before);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    assert_eq!(Catalog::open(&db).unwrap().load(&id).unwrap().spec, before);
+    assert_eq!(app.history.timeline(&id, before).unwrap(), timeline);
+    app.handle(Action::HistoryClose);
+    app.handle(Action::SnapshotRestoreApply);
+    assert_eq!(app.spec.exposure_ev(), 0.);
+    app.handle(Action::Undo);
+    assert_eq!(app.spec, before);
+    app.handle(Action::Redo);
+    assert_eq!(app.spec.exposure_ev(), 0.);
+    app.history.observe(&id, app.spec, false);
+    app.handle(Action::HistoryOpen);
+    app.accept_opened(app.current.clone().unwrap(), None);
+    assert!(!app.history_review.shown);
+    app.handle(Action::HistoryOpen);
+    app.suspend_snapshot();
+    assert!(!app.history_review.shown);
+}

@@ -1431,3 +1431,14 @@ Linux 오프스크린 화면은 실제 Windows DPI 전환·창 응답성이나 �
 - [ ] 접힌 후보의 저장/PNG/TIFF는 현재, 명시 적용·단일 undo/redo·별점/플래그/기준 보존.
 - [ ] 후속 편집/기준 교체/사진 이동의 이전 후보 차단과 다시 검토.
 - [ ] F6·Tab/Shift+Tab·Space·Escape·메뉴/배경/한글 IME 보호·Dx12·OS 클립보드.
+
+## 69. 로드맵96~100 Windows 보정 이력 탐색
+
+Windows 오너 실기 대기. [PowerShell 안내](guides/edit-history.md).
+
+- [ ] Sony ARW 드래그 병합·현재/redo 위치·인접 값·곡선/비활성 설정 확인.
+- [ ] 읽기 선택과 후보/현재·저장/PNG/TIFF·단일 undo·별점/플래그 보존.
+- [ ] 새 편집·사진 이동·오류 복귀·재시작에서 이전 선택 격리.
+- [ ] 800×600·100/150/200%·포인터/Tab/Space/Escape·IME·Dx12 실기.
+
+Linux 결과로 Windows 완료를 대신하지 않으며 다음 개발을 막지 않는다.

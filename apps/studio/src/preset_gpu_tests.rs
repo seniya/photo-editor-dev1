@@ -706,6 +706,7 @@ fn snapshot_real_raw_pixels() {
         let current = catalog.register(&path, &Default::default()).unwrap();
         let mut app = App::new(None);
         app.current = Some(current);
+        app.grid.shown = false;
         app.spec = BUILT_INS[3].apply(&EditSpec::neutral(), 70).unwrap();
         let base = app.spec;
         app.handle(Action::SnapshotCapture);
@@ -768,6 +769,26 @@ fn snapshot_real_raw_pixels() {
         let initial_pixels = displayed_pixels(&gpu, &blit, &photo);
         photo.render(&gpu, &pipeline, &app.display_spec()).unwrap();
         assert_eq!(displayed_pixels(&gpu, &blit, &photo), initial_pixels);
+        app.handle(Action::HistoryOpen);
+        assert!(app.history_review.shown);
+        let history = app
+            .history
+            .timeline(&app.current.as_ref().unwrap().id, app.spec)
+            .unwrap();
+        for _ in 0..6 {
+            app.history_review
+                .sync(&app.history, app.current.as_ref().map(|p| &p.id), app.spec);
+            photo.render(&gpu, &pipeline, &app.display_spec()).unwrap();
+            assert_eq!(displayed_pixels(&gpu, &blit, &photo), initial_pixels);
+            assert_eq!(app.spec, before_initial);
+        }
+        assert_eq!(
+            app.history
+                .timeline(&app.current.as_ref().unwrap().id, app.spec)
+                .unwrap(),
+            history
+        );
+        app.handle(Action::HistoryClose);
         app.handle(Action::SnapshotRestoreApply);
         assert_eq!(app.spec, EditSpec::neutral());
         assert_eq!(

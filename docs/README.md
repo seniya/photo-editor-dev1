@@ -13,7 +13,7 @@ docs/
 ├── product/              제품 목표·범위·성공 기준
 │   └── project.md
 ├── roadmaps/             단계별 개발 계획과 진행 이력
-│   └── roadmap_01.md ~ roadmap_96.md
+│   └── roadmap_01.md ~ roadmap_97.md
 ├── design/               설계 원리·형식·호환성 설명
 │   ├── working-color-space.md
 │   └── xmp-compatibility.md
@@ -39,7 +39,7 @@ docs/
 | 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
 | 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
 | 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_96](roadmaps/roadmap_96.md) | 현재 사진 보정 이력의 읽기 전용 확인 계획.92~95의 [비교 작업 공간](validation/comparison-workspace.md)은 개발·Linux 검증 완료 |
+| 다음 개발 순서 | [roadmap_97](roadmaps/roadmap_97.md) | 보정 이력 검색·키보드 탐색 계획.96의 [읽기 전용 이력](validation/edit-history.md)은 개발·Linux 검증 완료 |
 | 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md), [roadmap_03](roadmaps/roadmap_03.md), [roadmap_04](roadmaps/roadmap_04.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
 | Dx12 시작 정지 | [조사](research/dx12-startup.md), [Windows 비교](guides/dx12-startup.md) | FXC/DXC 진단·오너 결과 별도 |
 | 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
@@ -160,4 +160,4 @@ ADR 번호와 로드맵 번호는 서로 다른 체계이므로 파일 이동으
 [84~90 후보 비교·검토 도구](validation/adjustment-comparison.md), [Windows 안내](guides/adjustment-comparison.md).
 91의 [초기값 되돌리기](validation/adjustment-initial.md)도 개발·Linux 검증 완료다.
 92~95의 [비교 작업 공간](validation/comparison-workspace.md)도 개발·Linux 검증 완료다.
-다음 계획은 [96](roadmaps/roadmap_96.md)이며 미착수다.
+96의 [보정 이력](validation/edit-history.md) 개발·Linux 검증 완료. 다음은 [97](roadmaps/roadmap_97.md)이다.

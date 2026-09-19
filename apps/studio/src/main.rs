@@ -54,6 +54,7 @@ mod gpu_check;
 mod grid;
 mod grid_keyboard;
 mod history;
+mod history_review;
 mod integrity;
 mod lens_editor;
 #[cfg(test)]
@@ -241,6 +242,7 @@ struct App {
     export_retry: Option<Result<Vec<export_queue::RetryRow>, String>>,
     export_progress: String,
     history: history::History,
+    history_review: history_review::State,
     clipboard: Option<EditSpec>,
     copy_groups: photo_core::copy_edits::CopyGroups,
     snapshot: snapshot::State,
@@ -336,6 +338,7 @@ impl App {
             export_retry: None,
             export_progress: String::new(),
             history: Default::default(),
+            history_review: Default::default(),
             clipboard: None,
             copy_groups: Default::default(),
             snapshot: Default::default(),
@@ -433,6 +436,7 @@ impl App {
             save,
         }) {
             self.snapshot = Default::default();
+            self.history_review = Default::default();
             self.source_navigation.begin(path.clone(), awaiting_save);
             self.busy = true;
             self.after_save = AfterSave::Opening;
@@ -859,6 +863,7 @@ impl App {
                             {
                                 self.suspend_snapshot();
                                 self.snapshot = Default::default();
+                                self.history_review = Default::default();
                                 self.current = Some(photo.clone());
                             }
                         }
@@ -1240,6 +1245,7 @@ impl App {
                 self.history = Default::default();
                 self.presets = Default::default();
                 self.snapshot = Default::default();
+                self.history_review = Default::default();
                 self.batch_undo.clear();
                 self.batch_history = Default::default();
                 self.batch_review = Default::default();
@@ -2029,6 +2035,11 @@ impl App {
 
     /// UI를 구성하고 사용자 요청과 그릴 것을 함께 반환한다.
     fn run_ui(&mut self) -> Option<(Action, egui::FullOutput)> {
+        self.history_review.sync(
+            &self.history,
+            self.current.as_ref().map(|p| &p.id),
+            self.spec,
+        );
         if let Some(live) = &self.live {
             let navigation = self.source_can_navigate();
             live.egui_ctx.data_mut(|data| {
@@ -2085,6 +2096,7 @@ impl App {
             catalog_bundle,
             copy_groups,
             snapshot,
+            history_review,
             presets,
             replay,
             view,
@@ -2101,11 +2113,11 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            let blocking_tools = batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
+            let blocking_tools = history_review.shown || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
             begin_keyboard_tools(ui_ctx, blocking_tools);
             workspace_keyboard::surface(ui_ctx, "presets", presets.draft.is_some());
             source_navigation.ui(ui_ctx, *busy);
-            let dialog_open = command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = history_review.shown || command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             if dialog_open { ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("source-navigation"), false)); }
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
@@ -2275,6 +2287,8 @@ impl App {
             if !matches!(next,Action::None) {action=next;}
             let next = batch_review.ui(ui_ctx, *busy, batch_undo.len());
             if !matches!(next,Action::None) {action=next;}
+            let next = history_review.ui(ui_ctx);
+            if !matches!(next,Action::None) {action=next;}
             let next = batch_history.ui(ui_ctx, *busy);
             if !matches!(next,Action::None) {action=next;}
             let next = catalog_bundle.ui(ui_ctx);
@@ -2310,6 +2324,13 @@ impl App {
 
     /// 사용자 요청을 처리한다.
     fn handle(&mut self, action: Action) {
+        if matches!(action, Action::HistoryClose) {
+            self.history_review.shown = false;
+            return;
+        }
+        if self.history_review.shown && !matches!(action, Action::None) {
+            return;
+        }
         if !matches!(action, Action::None) {
             self.workspace_restore_allowed = false;
         }
@@ -3158,6 +3179,18 @@ impl App {
                     self.info("먼저 보정을 복사하세요.".into());
                 }
             }
+            Action::HistoryClose => {}
+            Action::HistoryOpen => {
+                if !self.grid.shown
+                    && self.presets.draft.is_none()
+                    && self.presets.precision.is_none()
+                    && let Some(photo) = &self.current
+                {
+                    self.history_review
+                        .sync(&self.history, Some(&photo.id), self.spec);
+                    self.history_review.shown = self.history_review.available();
+                }
+            }
             Action::Undo | Action::Redo => {
                 if let Some(photo) = &self.current {
                     let value = if matches!(action, Action::Undo) {
@@ -3379,6 +3412,7 @@ impl App {
     /// RAW 판독 결과의 저장 명세를 먼저 확정하고 GPU 준비는 별도 요청으로 이어간다.
     fn accept_opened(&mut self, photo: photo_catalog::Photo, opened: Option<OpenPhoto>) {
         self.snapshot = Default::default();
+        self.history_review = Default::default();
         self.source_navigation.clear();
         self.view = view::ViewState::default();
         self.busy = false;
@@ -3829,6 +3863,8 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    HistoryOpen,
+    HistoryClose,
     SnapshotCapture,
     SnapshotToggle,
     SnapshotRestore,

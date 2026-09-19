@@ -1296,7 +1296,10 @@ fn capture_snapshots() {
         .unwrap();
     let mut app = App::new(None);
     app.current = Some(current);
+    app.grid.shown = false;
     app.photo = Some(OpenPhoto::build(&gpu, &pipeline, source, frame.clone(), 800).unwrap());
+    app.history
+        .observe(&app.current.as_ref().unwrap().id, app.spec, false);
     app.handle(Action::SnapshotCapture);
     app.spec.set_exposure_ev(0.75);
     if std::env::var_os("PHOTO_SNAPSHOT_RESTORE_CAPTURE").is_some() {
@@ -1315,6 +1318,7 @@ fn capture_snapshots() {
         app.handle(Action::SnapshotReview);
     }
     for baseline in [false, true] {
+        app.handle(Action::HistoryClose);
         if baseline {
             app.handle(
                 if std::env::var_os("PHOTO_SNAPSHOT_CANDIDATE_CAPTURE").is_some() {
@@ -1323,6 +1327,11 @@ fn capture_snapshots() {
                     Action::SnapshotToggle
                 },
             );
+        }
+        if std::env::var_os("PHOTO_HISTORY_CAPTURE").is_some() {
+            app.history
+                .observe(&app.current.as_ref().unwrap().id, app.spec, false);
+            app.handle(Action::HistoryOpen);
         }
         let visible = app.display_spec();
         app.photo
@@ -1387,6 +1396,7 @@ fn capture_snapshots() {
                                 }
                                 ui.add(egui::Image::new(&texture).max_size(ui.available_size()));
                             });
+                            app.history_review.ui(ctx);
                         },
                     );
                     if pass == 2 && std::env::var_os("PHOTO_SNAPSHOT_RESTORE_CAPTURE").is_some() {

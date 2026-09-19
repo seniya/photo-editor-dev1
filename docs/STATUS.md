@@ -17,6 +17,13 @@
 
 ## 0. 한 문단 요약
 
+2026-09-19: [96](roadmaps/roadmap_96.md) 현재 사진 보정 이력 A~J 개발·Linux 검증 완료.
+사진별 최근100조작/100사진 세션 이력의 현재·redo 위치, 그룹 요약·정확한 전후 값과
+읽기 전용 탐색을 제공한다. 후보·저장/출력 명세·단일 undo를 보존한다.
+[Linux 검증](validation/edit-history.md), [Windows 안내](guides/edit-history.md),
+[ADR0093](adr/ADR-0093-세션-보정-이력의-읽기-전용-탐색.md). Windows 오너69 대기.
+다음은 [97](roadmaps/roadmap_97.md) 이력 검색·키보드 탐색 계획이다.
+
 2026-09-19: [92](roadmaps/roadmap_92.md)~[95](roadmaps/roadmap_95.md) 개발·Linux 검증 완료.
 기준 관리 높이 제한·검토 접기/재개·선택/후보 보존·키보드 진입/복귀·Escape 입력 보호를 제공한다.
 800×600 보정 패널 열린 화면에서 검토 접기는 사진 영역 높이를125→266pt로 늘린다.
@@ -24,7 +31,7 @@
 최종24화면을 확인했다. 첫 화면 검사에서 발견한 하단 잘림은 최소 본문 높이 고정과 회귀로 해소했다.
 [ADR0092](adr/ADR-0092-비교-검토의-높이-제한과-접기-포커스.md), [검증·화면](validation/comparison-workspace.md),
 [Windows 안내](guides/comparison-workspace.md). Windows 오너68은 별도 대기다.
-다음은 [96](roadmaps/roadmap_96.md) 현재 사진 보정 이력의 읽기 전용 확인 계획이며 미착수다.
+후속96도 개발·Linux 검증을 완료했으며 다음은 [97](roadmaps/roadmap_97.md)이다.
 
 2026-09-19: [91](roadmaps/roadmap_91.md) 초기값 그룹 되돌리기 A~E 개발·Linux 검증 완료.
 기준 없이 앱 초기값 후보를 검토하고 선택 그룹만 단일 undo로 적용한다. 기존 기준·선별을

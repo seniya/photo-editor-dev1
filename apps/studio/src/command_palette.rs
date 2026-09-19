@@ -17,6 +17,7 @@ pub struct Availability {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Command {
+    HistoryOpen,
     Browse,
     Import,
     Library,
@@ -108,6 +109,11 @@ const COMMANDS: &[(Command, &str, &str)] = &[
         "복원 후보/현재 보기 전환",
         "candidate preview 미리보기",
     ),
+    (
+        Command::HistoryOpen,
+        "현재 사진 보정 이력…",
+        "history 이력 읽기",
+    ),
 ];
 
 impl Command {
@@ -124,7 +130,9 @@ impl Command {
         }
         match self {
             Self::SnapshotPreview => state.photo && state.developing && state.candidate,
-            Self::SnapshotCapture | Self::SnapshotInitialReview => state.photo && state.developing,
+            Self::HistoryOpen | Self::SnapshotCapture | Self::SnapshotInitialReview => {
+                state.photo && state.developing
+            }
             Self::SnapshotToggle
             | Self::SnapshotRestore
             | Self::SnapshotClear
@@ -150,6 +158,7 @@ impl Command {
     /// 새 구현 경로 없이 제품의 기존 명시 행동으로 변환한다.
     fn action(self) -> Action {
         match self {
+            Self::HistoryOpen => Action::HistoryOpen,
             Self::Browse => Action::Browse,
             Self::Import => Action::Import,
             Self::Library => Action::Library,

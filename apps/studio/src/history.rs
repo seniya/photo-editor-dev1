@@ -8,12 +8,14 @@ struct Entry {
     undo: VecDeque<EditSpec>,
     redo: Vec<EditSpec>,
     dragging: bool,
+    revision: u64,
 }
 
 #[derive(Default)]
 pub struct History {
     entries: HashMap<PhotoId, Entry>,
     order: VecDeque<PhotoId>,
+    revision: u64,
 }
 
 impl History {
@@ -26,13 +28,19 @@ impl History {
         {
             self.entries.remove(&old);
         }
+        if !self.entries.contains_key(id) {
+            self.revision += 1;
+        }
         let entry = self.entries.entry(id.clone()).or_insert_with(|| Entry {
             current: spec,
             undo: VecDeque::new(),
             redo: Vec::new(),
             dragging: false,
+            revision: self.revision,
         });
         if entry.current != spec {
+            self.revision += 1;
+            entry.revision = self.revision;
             if !entry.dragging {
                 entry.undo.push_back(entry.current);
             }
@@ -48,6 +56,30 @@ impl History {
         }
     }
 
+    /// 일치하는 현재 사진의 보존 명세만 복제하며 조회로 LRU나 undo를 바꾸지 않는다.
+    pub fn timeline(&self, id: &PhotoId, current: EditSpec) -> Option<Timeline> {
+        let e = self.entries.get(id)?;
+        (e.current == current).then(|| Timeline {
+            revision: e.revision,
+            cursor: e.undo.len(),
+            specs: e
+                .undo
+                .iter()
+                .copied()
+                .chain(std::iter::once(e.current))
+                .chain(e.redo.iter().rev().copied())
+                .collect(),
+        })
+    }
+
+    /// 복제 전에 사진별 변경 세대를 조회한다. 값 불일치에서는 이전 이력을 노출하지 않는다.
+    pub fn revision(&self, id: &PhotoId, current: EditSpec) -> Option<u64> {
+        self.entries
+            .get(id)
+            .filter(|e| e.current == current)
+            .map(|e| e.revision)
+    }
+
     /// 현재 사진의 마지막 편집을 취소하고 화면에 적용할 명세를 반환한다.
     pub fn undo(&mut self, id: &PhotoId) -> Option<EditSpec> {
         let e = self.entries.get_mut(id)?;
@@ -55,6 +87,8 @@ impl History {
         e.redo.push(e.current);
         e.current = previous;
         e.dragging = false;
+        self.revision += 1;
+        e.revision = self.revision;
         Some(previous)
     }
 
@@ -65,8 +99,18 @@ impl History {
         e.undo.push_back(e.current);
         e.current = next;
         e.dragging = false;
+        self.revision += 1;
+        e.revision = self.revision;
         Some(next)
     }
+}
+
+/// 최대 101개 보존 위치. cursor는 현재 명세이고 이후 위치는 redo 순서다.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timeline {
+    pub revision: u64,
+    pub cursor: usize,
+    pub specs: Vec<EditSpec>,
 }
 
 #[cfg(test)]

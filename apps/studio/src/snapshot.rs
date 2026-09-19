@@ -179,6 +179,12 @@ impl State {
                     {
                         action = Action::SnapshotToggle;
                     }
+                    let history = ui.button("보정 이력…");
+                    crate::workspace_keyboard::register(&history, "edit-history-opener");
+                    if history.clicked() {
+                        history.request_focus();
+                        action = Action::HistoryOpen;
+                    }
                     if ui.button("초기값으로…").clicked() {
                         action = Action::SnapshotInitialReview;
                     }
@@ -578,14 +584,14 @@ impl State {
 
 /// 공개 필드를 사용자 작업 그룹에 전부 배정한다. 곡선은 색상에 포함한다.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Group {
+pub(crate) enum Group {
     Basic,
     Color,
     Detail,
     Composition,
 }
 impl Group {
-    const ALL: [Self; 4] = [Self::Basic, Self::Color, Self::Detail, Self::Composition];
+    pub(crate) const ALL: [Self; 4] = [Self::Basic, Self::Color, Self::Detail, Self::Composition];
     /// 필드 열거형으로 분류하여 정밀 입력의 순서 변경에 의존하지 않는다.
     fn field(field: Field) -> Self {
         match field {
@@ -607,7 +613,7 @@ impl Group {
         }
     }
     /// 필터와 변경 건수의 동일한 그룹 이름을 제공한다.
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Basic => "기본",
             Self::Color => "색상",
@@ -616,16 +622,16 @@ impl Group {
         }
     }
 }
-struct Difference {
-    group: Group,
-    label: String,
-    before: String,
-    after: String,
+pub(crate) struct Difference {
+    pub(crate) group: Group,
+    pub(crate) label: String,
+    pub(crate) before: String,
+    pub(crate) after: String,
 }
 
 impl Difference {
     /// 공백으로 나눈 모든 검색어를 이름·정확한 전후 값에서 대소문자 없이 찾는다.
-    fn matches(&self, query: &str) -> bool {
+    pub(crate) fn matches(&self, query: &str) -> bool {
         let text = format!("{} {} {}", self.label, self.before, self.after).to_lowercase();
         query
             .split_whitespace()
@@ -634,7 +640,7 @@ impl Difference {
 }
 
 /// 필터와 무관한 전체 변경을 복사하며 사진 ID·경로·사용자 이름은 포함하지 않는다.
-fn difference_report(title: &str, before: EditSpec, after: EditSpec) -> String {
+pub(crate) fn difference_report(title: &str, before: EditSpec, after: EditSpec) -> String {
     let rows = differences(before, after);
     let mut report = format!(
         "{title}\n{}항목 · 명세 차이이며 픽셀 차이를 보장하지 않습니다.\n",
@@ -701,7 +707,7 @@ impl State {
 }
 
 /// 허용 오차나 표시 반올림 없이 실제 저장 스칼라와 곡선 유무/값을 비교한다.
-fn differences(base: EditSpec, current: EditSpec) -> Vec<Difference> {
+pub(crate) fn differences(base: EditSpec, current: EditSpec) -> Vec<Difference> {
     let mut rows: Vec<_> = Field::all()
         .filter_map(|field| {
             let before = field.value(&base).expect("공개 필드");
@@ -731,7 +737,7 @@ fn active(value: bool) -> &'static str {
 }
 
 /// 곡선 해제를 영점 곡선으로 오인하지 않게 고정점 RGB와 없음을 구분한다.
-fn sample_text(sample: Option<[u16; 3]>) -> String {
+pub(crate) fn sample_text(sample: Option<[u16; 3]>) -> String {
     sample.map_or_else(
         || "없음".into(),
         |s| format!("R {} / G {} / B {}", s[0], s[1], s[2]),
@@ -901,6 +907,7 @@ impl App {
 
     /// 오류에서는 기준 표시를 중단하되 재시도 가능한 기준 명세는 유지한다.
     pub(crate) fn suspend_snapshot(&mut self) {
+        self.history_review = Default::default();
         let candidate = std::mem::take(&mut self.snapshot.candidate_view);
         if self.snapshot.viewing_from.take().is_some() || candidate {
             self.refresh_snapshot_view();

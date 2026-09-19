@@ -1,0 +1,28 @@
+# 세션 보정 이력 — Linux 검증
+
+2026-09-19 로드맵96 개발·Linux 검증. Windows 오너69는 별도 대기.
+[계약](../adr/ADR-0093-세션-보정-이력의-읽기-전용-탐색.md), [Windows 안내](../guides/edit-history.md).
+
+- 기본 워크스페이스 중 Studio 이전354개 + 수정 후 Studio430개 통과. 첫 실행의 Studio3개
+  실패(명령 위치 인덱스·Escape·현상 fixture)는 수정 후 패키지 전체로 검증했다.
+- 전체 LibRaw859개 통과. 이력 재삽입 세대 보강 후 기본/LibRaw 관련 각23개 재검사.
+- 두 구성 workspace all-targets clippy `-D warnings`, fmt, core wasm32 빌드 통과.
+- Sony ARW/DJI DNG 실제 Vulkan 픽셀: 이력 창 반복 조회 중 후보 표시·확정 명세 보존,
+  복원 적용/단일 undo와 기존 A/B 왕복 통과. GPU를 필수로 설정했다.
+- DJI 실제 RAW/egui/Vulkan12화면: 현재/기준 ×800×600/1440×900 ×1/1.5/2배율.
+  제한 본문·상단 닫기·인접 값 가독성을 확인했다. 오프스크린 fixture는 Windows 입력 검증이 아니다.
+
+증거 로그: `target/task-timing/roadmap96-100/96-*.log`. 화면은 같은 디렉터리 `96-screens/`.
+대표 화면은 [800×600](../images/edit-history/96-small.png).
+
+검증 명령:
+
+```sh
+PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --workspace --features libraw
+cargo test -p studio history
+cargo test -p studio --features libraw history
+PHOTO_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test -p studio --features libraw snapshot_real_raw_pixels -- --ignored --nocapture
+```
+
+새 저장 형식·GPU 계산 변경은 없다. 성능/배포 판정이 아니므로 release·60MP·장시간 RSS는
+생략했다. ignored 전체를 실행한 것은 아니다. 최종 통합 범위는 로드맵100에서 기록한다.
