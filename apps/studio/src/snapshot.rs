@@ -263,19 +263,22 @@ impl State {
                 if ui.button("선택 해제").clicked() {
                     review.selected = [false; 4];
                 }
-                if ui.button("변경 그룹 선택").clicked() {
-                    review.select_changed();
-                }
-                if ui.button("선택 반전").clicked() {
-                    review.invert_selection();
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                for group in Group::ALL {
-                    if ui.button(format!("{}만", group.label())).clicked() {
-                        review.select_only(group);
+                ui.menu_button("선택 도구", |ui| {
+                    if ui.button("변경 그룹 선택").clicked() {
+                        review.select_changed();
+                        ui.close();
                     }
-                }
+                    if ui.button("선택 반전").clicked() {
+                        review.invert_selection();
+                        ui.close();
+                    }
+                    for group in Group::ALL {
+                        if ui.button(format!("{}만", group.label())).clicked() {
+                            review.select_only(group);
+                            ui.close();
+                        }
+                    }
+                });
             });
             let candidate = review.candidate();
             let count = candidate
@@ -1386,6 +1389,42 @@ mod tests {
                     egui::OutputCommand::CopyText(text) if text.contains("현재 → 복원 후보 (미적용)") && text.contains("노출 EV: 1 → 0")));
             }
             assert!(copied);
+            for label in ["선택 도구", "색상만"] {
+                let mut point = None;
+                for _ in 0..3 {
+                    let output = ctx.run(Default::default(), |ctx| {
+                        state.bar(ctx, Some(&id), current, Some(base), false);
+                    });
+                    point = output.shapes.iter().find_map(|s| center(&s.shape, label));
+                }
+                let point = point.unwrap();
+                for pressed in [true, false] {
+                    let _ = ctx.run(
+                        egui::RawInput {
+                            events: vec![
+                                egui::Event::PointerMoved(point),
+                                egui::Event::PointerButton {
+                                    pos: point,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            let action = state.bar(ctx, Some(&id), current, Some(base), false);
+                            if label == "색상만" && !pressed {
+                                assert!(matches!(action, Action::SnapshotRefresh));
+                            }
+                        },
+                    );
+                }
+            }
+            assert_eq!(
+                state.restore.as_ref().unwrap().selected,
+                [false, true, false, false]
+            );
             state.restore = None;
             state.review_open = true;
             state.query = "일치하지않음".into();

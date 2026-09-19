@@ -156,3 +156,6 @@ ADR 번호와 로드맵 번호는 서로 다른 체계이므로 파일 이동으
 [61~65 비모달 XMP 검토](validation/nonmodal-xmp-review.md)를 개발·Linux 검증 완료했다. [Windows 안내](guides/nonmodal-xmp-review.md).
 
 [66~70 XMP 검토 자원](validation/xmp-review-resources.md), [Windows 안내](guides/xmp-review-resources.md).
+
+[84~90 후보 비교·검토 도구](validation/adjustment-comparison.md), [Windows 안내](guides/adjustment-comparison.md).
+다음 계획은 [91](roadmaps/roadmap_91.md)이며 미착수다.

@@ -30,4 +30,4 @@ I: 기본763/LibRaw838개 고유 검사 범위의 실패1개를 관련 재검사
 Sony/DJI 각6회 A/B와 선택 복원 GPU 픽셀·12화면을 확인했다.
 J: [Linux 근거](../validation/adjustment-group-restore.md), [Windows 안내](../guides/adjustment-group-restore.md),
 [ADR0088](../adr/ADR-0088-현상-기준의-그룹-선택-복원.md), STATUS/오너65/state를 기록했다.
-다음은 [84](roadmap_84.md)의 후보 미리보기 계획이며 아직 미구현이다.
+후속 [84](roadmap_84.md)~[90](roadmap_90.md)의 후보 미리보기·검토 도구도 개발·Linux 검증을 완료했다.

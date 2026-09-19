@@ -1388,3 +1388,16 @@ Linux 오프스크린 화면은 실제 Windows DPI 전환·창 응답성이나 �
 - [ ] 최소 창·100/150/200%·Tab/Space/Escape/F6·명령 검색/포커스 복귀·실제 Dx12 입력.
 
 기존 오너63/64 기본 사용 성공을 이번 검증으로 확대하지 않는다. 지금 실기 실행을 강제하지 않는다.
+
+## 66. 로드맵84~90 Windows 후보 비교·검토 도구
+
+**Windows 오너 실기 대기.** [PowerShell 안내](guides/adjustment-comparison.md), [Linux 근거](validation/adjustment-comparison.md).
+
+- [ ] Sony ARW 후보 C/현재 B/기준 A·빠른 그룹 선택과 사진/히스토그램 일치.
+- [ ] 후보 중 저장/PNG·TIFF 출력은 현재, 명시 적용·단일 undo/redo·선별 보존.
+- [ ] 취소·편집·기준 교체·사진 이동·오류 복귀·오래된 후보 차단.
+- [ ] 검색/그룹 필터 독립·전체/후보 보고서 메모장 붙여넣기·곡선점.
+- [ ] 한글 기준 이름64자·캡처 교체/재시작 초기화·진단에서 사용자 텍스트 제외.
+- [ ] 최소 창·100/150/200%·Tab/Space/Escape/F6/Ctrl+K·IME·실제 Dx12 반응.
+
+지금 오너 실행을 강제하지 않으며 Linux 결과로 Windows 완료를 대신하지 않는다.

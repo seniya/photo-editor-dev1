@@ -610,20 +610,29 @@ fn filmstrip_batch_preserves_unsaved_excluded_groups() {
 /// 선택 출력의 스냅숏도 현상 화면의 마지막 미저장 보정을 포함한다.
 #[test]
 fn selected_export_saves_current_before_snapshot() {
-    let (_dir, _db, mut app) = fixture();
-    let photo = app.current.clone().unwrap();
-    app.grid.page(0, 1, vec![photo.clone()]);
-    app.grid.selected.insert(photo.id);
-    app.grid.shown = false;
-    app.handle(Action::SnapshotCapture);
-    app.spec.set_exposure_ev(0.75);
-    app.handle(Action::SnapshotToggle);
-    assert_ne!(app.display_spec(), app.spec);
-    app.handle(Action::ExportBatch);
-    wait_for_edit(&mut app);
-    assert_eq!(app.export_selection.as_ref().unwrap()[0].spec, app.spec);
-    app.save(AfterSave::Close);
-    wait_for_edit(&mut app);
+    for candidate in [false, true] {
+        let (_dir, _db, mut app) = fixture();
+        let photo = app.current.clone().unwrap();
+        app.grid.page(0, 1, vec![photo.clone()]);
+        app.grid.selected.insert(photo.id);
+        app.grid.shown = false;
+        app.handle(Action::SnapshotCapture);
+        app.spec.set_exposure_ev(0.75);
+        if candidate {
+            app.handle(Action::SnapshotRestoreReview);
+            app.snapshot
+                .select_restore_groups([true, false, false, false]);
+            app.handle(Action::SnapshotPreview);
+        } else {
+            app.handle(Action::SnapshotToggle);
+        }
+        assert_ne!(app.display_spec(), app.spec);
+        app.handle(Action::ExportBatch);
+        wait_for_edit(&mut app);
+        assert_eq!(app.export_selection.as_ref().unwrap()[0].spec, app.spec);
+        app.save(AfterSave::Close);
+        wait_for_edit(&mut app);
+    }
 }
 
 /// 작업 묶음은 미저장 편집을 먼저 커밋하고 그 revision과 현재 workspace를 함께 고정한다.
@@ -1521,6 +1530,15 @@ fn snapshot_async_latest_view_and_save() {
     app.snapshot
         .select_restore_groups([true, false, false, false]);
     app.handle(Action::SnapshotPreview);
+    app.render_if_dirty();
+    let previous = app.preview_generation;
+    app.snapshot.select_restore_groups([false; 4]);
+    app.handle(Action::SnapshotRefresh);
+    assert!(app.preview_generation > previous);
+    app.render_if_dirty();
+    app.snapshot
+        .select_restore_groups([true, false, false, false]);
+    app.handle(Action::SnapshotRefresh);
     app.render_if_dirty();
     let generation = app.preview_generation;
     app.handle(Action::SnapshotRestoreApply);

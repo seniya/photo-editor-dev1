@@ -1378,7 +1378,15 @@ fn capture_snapshots() {
                     );
                     let name = format!(
                         "snapshot-{}-{width}x{height}-{ppp}.png",
-                        if baseline { "A" } else { "B" }
+                        if baseline {
+                            if std::env::var_os("PHOTO_SNAPSHOT_CANDIDATE_CAPTURE").is_some() {
+                                "C"
+                            } else {
+                                "A"
+                            }
+                        } else {
+                            "B"
+                        }
                     );
                     save_screen(
                         &gpu,
