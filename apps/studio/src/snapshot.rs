@@ -91,6 +91,12 @@ impl State {
         self.restore.as_mut().expect("열린 복원 검토").selected = selected;
     }
 
+    /// 통합·화면 검사에서 포인터 접기와 같은 표시 상태만 바꾼다.
+    #[cfg(test)]
+    pub(crate) fn set_restore_collapsed(&mut self, collapsed: bool) {
+        self.restore_collapsed = collapsed;
+    }
+
     /// 현재 열기 수명에 속한 안정 ID의 기준만 반환한다.
     pub fn baseline(&self, id: Option<&PhotoId>) -> Option<EditSpec> {
         self.baseline
@@ -326,110 +332,110 @@ impl State {
             ));
         });
         if !self.restore_collapsed {
-            egui::ScrollArea::vertical().id_salt("snapshot-restore-body").max_height(135.).show(ui, |ui| {
-        ui.label(if initial {
-            "앱 초기값으로 되돌릴 그룹 선택 · 현재 → 초기값 후보"
-        } else {
-            "복원할 그룹 선택 · 읽기 필터와 별개 · 현재 → 복원 후보"
-        });
-        ui.add_enabled_ui(!blocked, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (index, group) in Group::ALL.into_iter().enumerate() {
-                    let check = ui.checkbox(&mut review.selected[index], group.label());
-                    if index == 0 {
-                        crate::workspace_keyboard::entry(&check, "snapshot-restore");
-                        crate::workspace_keyboard::apply(&check, "snapshot-restore-first");
-                    }
-                }
-                if ui.button("전체 선택").clicked() {
-                    review.selected = [true; 4];
-                }
-                if ui.button("선택 해제").clicked() {
-                    review.selected = [false; 4];
-                }
-                ui.menu_button("선택 도구", |ui| {
-                    if ui.button("변경 그룹 선택").clicked() {
-                        review.select_changed();
-                        ui.close();
-                    }
-                    if ui.button("선택 반전").clicked() {
-                        review.invert_selection();
-                        ui.close();
-                    }
-                    for group in Group::ALL {
-                        if ui.button(format!("{}만", group.label())).clicked() {
-                            review.select_only(group);
-                            ui.close();
-                        }
-                    }
+            egui::ScrollArea::vertical().id_salt("snapshot-restore-body").min_scrolled_height(135.).max_height(135.).show(ui, |ui| {
+                ui.label(if initial {
+                    "앱 초기값으로 되돌릴 그룹 선택 · 현재 → 초기값 후보"
+                } else {
+                    "복원할 그룹 선택 · 읽기 필터와 별개 · 현재 → 복원 후보"
                 });
-            });
-            let candidate = review.candidate();
-            count = candidate.as_ref().map_or(0, |spec| differences(review.current, *spec).len());
-            if review.stale {
-                ui.label("편집 또는 기준이 바뀌었습니다. 다시 검토하세요.");
-                if ui.button("다시 검토").clicked() {
-                    action = if initial {
-                        Action::SnapshotInitialReview
-                    } else {
-                        Action::SnapshotRestoreReview
-                    };
-                }
-            } else if !review.selected.iter().any(|v| *v) {
-                ui.label("복원할 그룹을 선택하세요.");
-            } else if count == 0 {
-                ui.label("선택한 그룹에 되돌릴 변경이 없습니다.");
-            }
-            if let Ok(spec) = candidate {
-                if ui
-                    .add_enabled(!review.stale, egui::Button::new("후보 변경 보고서 복사"))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(difference_report(
-                        if initial {
-                            "현재 → 앱 초기값 후보 (미적용)"
-                        } else {
-                            "현재 → 복원 후보 (미적용)"
-                        },
-                        review.current,
-                        spec,
-                    ));
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("snapshot-restore-values")
-                    .max_height(100.)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                        for row in differences(review.current, spec) {
-                            ui.label(format!("{}: {} → {}", row.label, row.before, row.after));
-                        }
-                        if review.current.camera_look() != spec.camera_look() {
-                            for index in 0..photo_core::camera_look::LOOK_POINTS {
-                                let before =
-                                    review.current.camera_look().map(|c| c.samples()[index]);
-                                let after = spec.camera_look().map(|c| c.samples()[index]);
-                                if before != after {
-                                    ui.label(format!(
-                                        "점 {index}: {} → {}",
-                                        sample_text(before),
-                                        sample_text(after)
-                                    ));
-                                }
+                ui.add_enabled_ui(!blocked, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (index, group) in Group::ALL.into_iter().enumerate() {
+                            let check = ui.checkbox(&mut review.selected[index], group.label());
+                            if index == 0 {
+                                crate::workspace_keyboard::entry(&check, "snapshot-restore");
+                                crate::workspace_keyboard::apply(&check, "snapshot-restore-first");
                             }
                         }
+                        if ui.button("전체 선택").clicked() {
+                            review.selected = [true; 4];
+                        }
+                        if ui.button("선택 해제").clicked() {
+                            review.selected = [false; 4];
+                        }
+                        ui.menu_button("선택 도구", |ui| {
+                            if ui.button("변경 그룹 선택").clicked() {
+                                review.select_changed();
+                                ui.close();
+                            }
+                            if ui.button("선택 반전").clicked() {
+                                review.invert_selection();
+                                ui.close();
+                            }
+                            for group in Group::ALL {
+                                if ui.button(format!("{}만", group.label())).clicked() {
+                                    review.select_only(group);
+                                    ui.close();
+                                }
+                            }
+                        });
                     });
-            } else if let Err(error) = candidate {
-                ui.label(error);
-            }
-        });
-        if initial {
-            ui.collapsing("초기값의 의미", |ui| {
-                ui.label("앱의 추가 보정만 초기화합니다. RAW 촬영 화이트밸런스는 유지하며 카메라 JPEG를 재현하지 않습니다.");
-                ui.label("색상 선택 시 추가 WB·색상 보정·카메라 곡선을 초기화합니다. 캡처한 기준과 별점·플래그는 유지합니다.");
+                    let candidate = review.candidate();
+                    count = candidate.as_ref().map_or(0, |spec| differences(review.current, *spec).len());
+                    if review.stale {
+                        ui.label("편집 또는 기준이 바뀌었습니다. 다시 검토하세요.");
+                        if ui.button("다시 검토").clicked() {
+                            action = if initial {
+                                Action::SnapshotInitialReview
+                            } else {
+                                Action::SnapshotRestoreReview
+                            };
+                        }
+                    } else if !review.selected.iter().any(|v| *v) {
+                        ui.label("복원할 그룹을 선택하세요.");
+                    } else if count == 0 {
+                        ui.label("선택한 그룹에 되돌릴 변경이 없습니다.");
+                    }
+                    if let Ok(spec) = candidate {
+                        if ui
+                            .add_enabled(!review.stale, egui::Button::new("후보 변경 보고서 복사"))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(difference_report(
+                                if initial {
+                                    "현재 → 앱 초기값 후보 (미적용)"
+                                } else {
+                                    "현재 → 복원 후보 (미적용)"
+                                },
+                                review.current,
+                                spec,
+                            ));
+                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt("snapshot-restore-values")
+                            .max_height(100.)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                                for row in differences(review.current, spec) {
+                                    ui.label(format!("{}: {} → {}", row.label, row.before, row.after));
+                                }
+                                if review.current.camera_look() != spec.camera_look() {
+                                    for index in 0..photo_core::camera_look::LOOK_POINTS {
+                                        let before =
+                                            review.current.camera_look().map(|c| c.samples()[index]);
+                                        let after = spec.camera_look().map(|c| c.samples()[index]);
+                                        if before != after {
+                                            ui.label(format!(
+                                                "점 {index}: {} → {}",
+                                                sample_text(before),
+                                                sample_text(after)
+                                            ));
+                                        }
+                                    }
+                                }
+                            });
+                    } else if let Err(error) = candidate {
+                        ui.label(error);
+                    }
+                });
+                if initial {
+                    ui.collapsing("초기값의 의미", |ui| {
+                        ui.label("앱의 추가 보정만 초기화합니다. RAW 촬영 화이트밸런스는 유지하며 카메라 JPEG를 재현하지 않습니다.");
+                        ui.label("색상 선택 시 추가 WB·색상 보정·카메라 곡선을 초기화합니다. 캡처한 기준과 별점·플래그는 유지합니다.");
+                    });
+                }
             });
-        }
-        });
         }
         ui.add_enabled_ui(!blocked, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -2172,6 +2178,66 @@ mod tests {
             ui.frame(compact_key(egui::Key::Escape)).1,
             Action::SnapshotRestoreCancel
         ));
+    }
+
+    /// 실제 보정 패널 폭을 제외한 공간에서도 복원 하단 행동이 잘리지 않아야 한다.
+    #[test]
+    fn snapshot_compact_footer_with_develop_panel() {
+        for scale in [1., 1.5, 2.] {
+            let mut ui = CompactUi::new(scale);
+            ui.state.restore = Some(Box::new(RestoreReview {
+                id: ui.id.clone(),
+                base: EditSpec::neutral(),
+                current: ui.current,
+                selected: [true, false, false, false],
+                stale: false,
+                target: RestoreTarget::Initial,
+            }));
+            for pass in 0..8 {
+                let output = ui.ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800., 600.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::TopBottomPanel::top("header")
+                            .exact_height(117.)
+                            .show(ctx, |_| {});
+                        egui::TopBottomPanel::bottom("status")
+                            .exact_height(30.)
+                            .show(ctx, |_| {});
+                        egui::SidePanel::right("develop")
+                            .exact_width(320.)
+                            .show(ctx, |_| {});
+                        ui.state
+                            .bar(ctx, Some(&ui.id), ui.current, Some(ui.current), false);
+                        egui::CentralPanel::default().show(ctx, |_| {});
+                    },
+                );
+                if pass >= 2 {
+                    for label in [
+                        "후보 미리보기",
+                        "선택 그룹 초기값 적용 (1항목)",
+                        "복원 검토 취소",
+                    ] {
+                        let found = output.shapes.iter().find_map(|s| match &s.shape {
+                            egui::epaint::Shape::Text(t) if t.galley.text() == label => Some((
+                                s.clip_rect,
+                                egui::Rect::from_min_size(t.pos, t.galley.size()),
+                            )),
+                            _ => None,
+                        });
+                        assert!(
+                            found.is_some_and(|(clip, rect)| clip.contains_rect(rect)),
+                            "{scale} pass={pass} {label}: {found:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// 실제 출력 도형에서 버튼/상태 텍스트의 중심을 찾는다.

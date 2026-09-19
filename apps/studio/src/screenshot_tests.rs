@@ -1309,6 +1309,8 @@ fn capture_snapshots() {
         );
         app.snapshot
             .select_restore_groups([true, false, false, false]);
+        app.snapshot
+            .set_restore_collapsed(std::env::var_os("PHOTO_SNAPSHOT_FOLDED_CAPTURE").is_some());
     } else {
         app.handle(Action::SnapshotReview);
     }
@@ -1378,10 +1380,38 @@ fn capture_snapshots() {
                                 false,
                             );
                             egui::CentralPanel::default().show(ctx, |ui| {
+                                if pass == 2 {
+                                    eprintln!("snapshot-layout view={} folded={} size={width}x{height} ppp={ppp} canvas={:?}",
+                                        if baseline { "comparison" } else { "current" },
+                                        std::env::var_os("PHOTO_SNAPSHOT_FOLDED_CAPTURE").is_some(), ui.available_size());
+                                }
                                 ui.add(egui::Image::new(&texture).max_size(ui.available_size()));
                             });
                         },
                     );
+                    if pass == 2 && std::env::var_os("PHOTO_SNAPSHOT_RESTORE_CAPTURE").is_some() {
+                        for label in [
+                            "복원 검토 취소",
+                            if baseline
+                                && std::env::var_os("PHOTO_SNAPSHOT_CANDIDATE_CAPTURE").is_some()
+                            {
+                                "현재 보기"
+                            } else {
+                                "후보 미리보기"
+                            },
+                        ] {
+                            let visible = output.shapes.iter().any(|shape| match &shape.shape {
+                                egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                                    shape.clip_rect.contains_rect(egui::Rect::from_min_size(
+                                        t.pos,
+                                        t.galley.size(),
+                                    ))
+                                }
+                                _ => false,
+                            });
+                            assert!(visible, "footer clipped: {label}, {width}x{height}, {ppp}");
+                        }
+                    }
                     let name = format!(
                         "snapshot-{}-{width}x{height}-{ppp}.png",
                         if baseline {

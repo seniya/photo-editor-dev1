@@ -17,13 +17,22 @@
 
 ## 0. 한 문단 요약
 
+2026-09-19: [92](roadmaps/roadmap_92.md)~[95](roadmaps/roadmap_95.md) 개발·Linux 검증 완료.
+기준 관리 높이 제한·검토 접기/재개·선택/후보 보존·키보드 진입/복귀·Escape 입력 보호를 제공한다.
+800×600 보정 패널 열린 화면에서 검토 접기는 사진 영역 높이를125→266pt로 늘린다.
+기본779/LibRaw854개·후속 관련 각36개·두clippy/fmt/wasm·Sony/DJI 실제 후보 GPU 픽셀과
+최종24화면을 확인했다. 첫 화면 검사에서 발견한 하단 잘림은 최소 본문 높이 고정과 회귀로 해소했다.
+[ADR0092](adr/ADR-0092-비교-검토의-높이-제한과-접기-포커스.md), [검증·화면](validation/comparison-workspace.md),
+[Windows 안내](guides/comparison-workspace.md). Windows 오너68은 별도 대기다.
+다음은 [96](roadmaps/roadmap_96.md) 현재 사진 보정 이력의 읽기 전용 확인 계획이며 미착수다.
+
 2026-09-19: [91](roadmaps/roadmap_91.md) 초기값 그룹 되돌리기 A~E 개발·Linux 검증 완료.
 기준 없이 앱 초기값 후보를 검토하고 선택 그룹만 단일 undo로 적용한다. 기존 기준·선별을
 보존하며 후보 중 저장/출력은 현재 보정이다. 기본775/LibRaw850개·최종 관련 각5개·두clippy/fmt/
-wasm·Sony/DJI 실제 초기값 GPU 픽셀·12화면을 확인했다. 작은 창 사진 공간 제약은 남아 있다.
+wasm·Sony/DJI 실제 초기값 GPU 픽셀·12화면을 확인했다. 당시 작은 창 사진 공간 제약은92~95에서 개선했다.
 [ADR0091](adr/ADR-0091-앱-초기값의-그룹-선택-되돌리기.md), [검증·화면](validation/adjustment-initial.md),
 [Windows 안내](guides/adjustment-initial.md). Windows 오너67은 대기다.
-[92](roadmaps/roadmap_92.md)~[95](roadmaps/roadmap_95.md) 계획을 채택했고92의 사진 공간 개선에 착수했다.
+후속92~95도 개발·Linux 검증을 완료했다.
 
 2026-09-19 Linux 개발 도구: Graft0.18.0의 Kotlin 네이티브 모듈 누락을
 npm12 설치 스크립트 개별 허용·재빌드로 해결했다. Node24.16.0 유지,
@@ -57,7 +66,7 @@ Linux Studio 기본416/LibRaw438개·두 clippy/fmt·LibRaw release 빌드와 GT
 두clippy/fmt/wasm·실제 Sony/DJI 선택 복원 GPU 픽셀·12화면을 확인했다.
 [Linux 근거·화면](validation/adjustment-group-restore.md), [Windows 안내](guides/adjustment-group-restore.md),
 [ADR0088](adr/ADR-0088-현상-기준의-그룹-선택-복원.md). 오너65 실기는 별도 대기다.
-후속84~90도 완료했으며 다음은 [92](roadmaps/roadmap_92.md) 계획이다.
+후속84~90도 완료했으며 다음은 [96](roadmaps/roadmap_96.md) 계획이다.
 
 2026-09-18: [82](roadmaps/roadmap_82.md) A~J 개발·Linux 검증 완료.
 기준/현재 동일·변경 안내와44개 스칼라+곡선의 읽기 전용 차이·네 그룹 필터를 제공한다.
@@ -65,7 +74,7 @@ Linux Studio 기본416/LibRaw438개·두 clippy/fmt·LibRaw release 빌드와 GT
 기본758/LibRaw833개·두clippy/fmt/wasm, 실제 Sony/DJI 각6회 GPU 픽셀 왕복과12화면을 확인했다.
 [검증·화면](validation/adjustment-differences.md), [ADR0087](adr/ADR-0087-현상-기준의-읽기-전용-명세-차이.md),
 [Windows 안내](guides/adjustment-differences.md). 오너64 실기는 대기이며 다음은
-[92](roadmaps/roadmap_92.md)의 사진 공간·접근성 개선 계획이다.
+[96](roadmaps/roadmap_96.md)의 보정 이력 읽기 전용 확인 계획이다.
 
 
 2026-09-18: [81](roadmaps/roadmap_81.md) A~J 개발·Linux 검증 완료.
@@ -74,7 +83,7 @@ Linux Studio 기본416/LibRaw438개·두 clippy/fmt·LibRaw release 빌드와 GT
 전체 기본752/LibRaw827개·두 clippy/fmt/wasm, Sony/DJI 각6회 GPU 표시 픽셀 일치와
 12개 Vulkan 화면을 확인했다. [검증·화면](validation/adjustment-snapshots.md),
 [ADR0086](adr/ADR-0086-현상-세션-기준과-명시적-복원.md), [Windows 안내](guides/adjustment-snapshots.md).
-오너63 Dx12/DPI 실기는 대기다. 후속84~90도 완료했으며 다음은 [92](roadmaps/roadmap_92.md) 계획이다.
+오너63 Dx12/DPI 실기는 대기다. 후속84~90도 완료했으며 다음은 [96](roadmaps/roadmap_96.md) 계획이다.
 
 2026-09-18: [76](roadmaps/roadmap_76.md)~[80](roadmaps/roadmap_80.md) 개발·Linux 검증 완료.
 안정 ID 키보드 커서·포커스 복귀,현재 페이지 Shift 범위/체크·별점/플래그,두 XMP 검토 행
@@ -84,7 +93,7 @@ Linux Studio 기본416/LibRaw438개·두 clippy/fmt·LibRaw release 빌드와 GT
 GTX1070/Vulkan32화면을 확인했다. 전체 검사 뒤 입력 보호/필터 보강은 관련 범위만 재검사했다.
 [검증·화면](validation/keyboard-workflow.md), [ADR0085](adr/ADR-0085-키보드-탐색과-명시적-명령-실행.md),
 [Windows 안내](guides/keyboard-workflow.md). 오너62 IME·DPI·Dx12 실기는 대기다.
-후속 [81](roadmaps/roadmap_81.md)도 완료했으며 다음은 [92](roadmaps/roadmap_92.md)다.
+후속 [81](roadmaps/roadmap_81.md)도 완료했으며 다음은 [96](roadmaps/roadmap_96.md)다.
 
 2026-09-18: [로드맵75](roadmaps/roadmap_75.md)의 A~L 개발·Linux 검증 완료.
 중립 표면/공통 버튼 상태·고정 폭 세로 필름스트립·보정 숫자/초기화 정렬·검토 주 행동과
@@ -94,7 +103,7 @@ XMP 하단 버튼 공간 수정 후 관련78/82개·한글/세 배율 위치 검
 기준선28/최종48 Vulkan 화면과 같은 DJI 사진 영역 RGB 차이0을 확인했다.
 [검증·전후 화면](validation/photo-workspace-polish.md), [ADR0084](adr/ADR-0084-사진-중심-공통-시각-체계.md),
 [Windows 안내](guides/photo-workspace-polish.md). 오너61 외관·Dx12/DPI 실기는 대기다.
-후속 [81](roadmaps/roadmap_81.md)도 완료했으며 다음은 [92](roadmaps/roadmap_92.md)다.
+후속 [81](roadmaps/roadmap_81.md)도 완료했으며 다음은 [96](roadmaps/roadmap_96.md)다.
 
 2026-09-18: [로드맵74](roadmaps/roadmap_74.md)의 A~E 개발·Linux 검증 완료.
 범위 확인의 두 창별 요청/성공/실패/취소/수명 무효화/도착한 응답 폐기를 고정 크기로
@@ -102,7 +111,7 @@ XMP 하단 버튼 공간 수정 후 관련78/82개·한글/세 배율 위치 검
 경로·표식·원문·오류 상세는 이 진단에 넣지 않는다. 마지막 UI 종결 경과는 writer 시간이 아니다.
 기본 XMP78개·LibRaw82개·두 clippy 통과. [검증](validation/xmp-scope-diagnostics.md),
 [ADR0083](adr/ADR-0083-XMP-범위-확인-세션-진단.md), [Windows 안내](guides/xmp-scope-diagnostics.md).
-오너60 실기는 대기다. 후속75도 개발·Linux 검증 완료이며 다음은 [92](roadmaps/roadmap_92.md)이다.
+오너60 실기는 대기다. 후속75도 개발·Linux 검증 완료이며 다음은 [96](roadmaps/roadmap_96.md)이다.
 
 2026-09-18: [로드맵73](roadmaps/roadmap_73.md)의 A~E 개발·Linux 검증 완료.
 두 검토 창의 **범위 상태 확인**은 선택·커서·원문·검색을 보존하고 DB 표식만 읽는다.
@@ -110,7 +119,7 @@ XMP 하단 버튼 공간 수정 후 관련78/82개·한글/세 배율 위치 검
 늦은 응답을 폐기한다. 자동 파일 감시는 아니다. 기본 XMP76/LibRaw80개·카탈로그94개,
 두 clippy·fmt·Vulkan12화면을 확인했다. [검증](validation/xmp-scope-check.md),
 [ADR0082](adr/ADR-0082-XMP-선택-보존-범위-상태-확인.md), [Windows 안내](guides/xmp-scope-check.md).
-오너59 실기는 대기다. 후속 [81](roadmaps/roadmap_81.md)도 완료했으며 다음은 [92](roadmaps/roadmap_92.md)다.
+오너59 실기는 대기다. 후속 [81](roadmaps/roadmap_81.md)도 완료했으며 다음은 [96](roadmaps/roadmap_96.md)다.
 이전72의 묶음 요청 시점 관찰에 명시 상태 확인을 추가했다.
 
 2026-09-18: [로드맵72](roadmaps/roadmap_72.md)의 A~E 개발·Linux 검증 완료.
@@ -121,7 +130,7 @@ DB 변경 표식·적용 응답의 재탐색 안내와 두 검토 창의 **처�
 Vulkan12화면을 확인했다. 5만 행 표식 중앙 약0.003ms, COUNT0.708/2.818ms다.
 [검증](validation/xmp-review-rescan.md), [ADR0081](adr/ADR-0081-XMP-범위-변경-표식과-재탐색.md),
 [Windows 안내](guides/xmp-review-rescan.md). 오너58 실기는 대기다.
-후속 [81](roadmaps/roadmap_81.md)도 완료했으며 다음은 [92](roadmaps/roadmap_92.md)다.
+후속 [81](roadmaps/roadmap_81.md)도 완료했으며 다음은 [96](roadmaps/roadmap_96.md)다.
 
 2026-09-17: [로드맵71](roadmaps/roadmap_71.md)의 A~E 개발·Linux 검증 완료.
 선택 ID 직접 조회와 안정 ID의1~100장 묶음·요청 시점 전체/남은 수·명시 다음/현재 묶음
@@ -131,7 +140,7 @@ Vulkan12화면을 확인했다. 5만 행 표식 중앙 약0.003ms, COUNT0.708/2.
 묶음 간 최신 DB를 읽으며 커서 앞 신규 사진/충돌은 새 범위에서 재탐색한다. COUNT 순회,
 전체 RSS 예약·선택/커서 재시작 복원은 남는다. [검증](validation/xmp-review-batches.md),
 [Windows 안내](guides/xmp-review-batches.md), [ADR0080](adr/ADR-0080-XMP-검토-묶음과-ID-직접-조회.md).
-오너57은 실기 대기다. 후속 [81](roadmaps/roadmap_81.md)도 완료했으며 다음은 [92](roadmaps/roadmap_92.md)다.
+오너57은 실기 대기다. 후속 [81](roadmaps/roadmap_81.md)도 완료했으며 다음은 [96](roadmaps/roadmap_96.md)다.
 이전 단계 설명의 완료 당시 한계는 위 최신 사실과 구분한다.
 
 2026-09-17 후속: [66](roadmaps/roadmap_66.md)~[70](roadmaps/roadmap_70.md) 개발·Linux 검증 완료.
@@ -164,7 +173,7 @@ DB 선택을 롤백하지 않으며 미공개 pending은 재시작에서 복구�
 검증했으며 모달 UI는 유지한다. [검증·한계](validation/xmp-application.md),
 [Windows 안내](guides/xmp-application.md), 오너54는 미검증 대기다.
 제품 release `5834e611375a`의 LibRaw 빌드40.92초·버전 표시를 확인했다.
-후속61~65도 완료했으며 다음은 [92](roadmaps/roadmap_92.md)이다.
+후속61~65도 완료했으며 다음은 [96](roadmaps/roadmap_96.md)이다.
 
 2026-09-13: [51](roadmaps/roadmap_51.md)~[55](roadmaps/roadmap_55.md)의 A~J 개발·Linux 검증을 완료했다.
 분석 활성1/종류별 대기1·센서384MiB 논리 검사, 최신 히스토그램·고정 오류/재시도,
@@ -173,7 +182,7 @@ DB 선택을 롤백하지 않으며 미공개 pending은 재시작에서 복구�
 실제13RAW 히스토그램26개 정확 일치·카메라9성공/4예상 실패, 60초 혼합56회를 확인했다.
 Linux 화면9개를 생성했다. 제품 release `c1265a47e351`의 LibRaw 빌드(41.47s)와 버전 표시도 확인했다. [검증·한계](validation/analysis-scheduling.md),
 [Windows 안내](guides/analysis-scheduling.md), 오너53은 미검증 대기다.
-후속56~60도 완료했으며 다음은 [92](roadmaps/roadmap_92.md)이다.
+후속56~60도 완료했으며 다음은 [96](roadmaps/roadmap_96.md)이다.
 
 
 [47](roadmaps/roadmap_47.md)~[50](roadmaps/roadmap_50.md)의 A~J 개발·Linux 검증을 완료했다.
@@ -187,7 +196,7 @@ Linux 화면9개를 생성했다. 제품 release `c1265a47e351`의 LibRaw 빌드
 [검증·한계](validation/xmp-scheduling.md),[Windows 안내](guides/xmp-scheduling.md),
 [오너52](OWNER-ACTIONS.md#52-로드맵4750-windows-xmp-저장일괄-검토재개).
 제품 release `a8697ae35f22`의 빌드·버전 표시도 확인했다.
-후속51~55도 완료했다. 다음은 [92](roadmaps/roadmap_92.md)이다.
+후속51~55도 완료했다. 다음은 [96](roadmaps/roadmap_96.md)이다.
 
 
 로드맵 [46](roadmaps/roadmap_46.md)의 A~J 개발·Linux 검증을 완료했다.
@@ -199,7 +208,7 @@ Linux 화면9개를 생성했다. 제품 release `c1265a47e351`의 LibRaw 빌드
 단일 혼합 실행의 저장 응답1회3.578ms·페이지44회 최대10.910ms이며 창 지연/전후 비교는 아니다.
 [검증·한계](validation/folder-input.md),[Windows 안내](guides/folder-input.md),
 [오너51](OWNER-ACTIONS.md#51-로드맵46-windows-폴더-입력-준비등록재개).
-다음은 [92](roadmaps/roadmap_92.md)이다.
+다음은 [96](roadmaps/roadmap_96.md)이다.
 
 
 로드맵 [44](roadmaps/roadmap_44.md)·[45](roadmaps/roadmap_45.md)의 A~J 개발·Linux 검증을 완료했다.
@@ -212,7 +221,7 @@ Sony 센서 썸네일 뒤 페이지511.010→1.306ms, 저장512.429→2.565ms(�
 두 Hardware GPU를 확인했다. 저장 응답 nearest-rank p95=4.432ms(하네스 하위 인덱스3.960ms).
 제품 release 앱은c5bc79c87f6d, 후속4c39a4a는 하네스 보강이다.
 [검증·한계](validation/image-scheduling.md), [Windows 안내](guides/image-scheduling.md),
-[오너50](OWNER-ACTIONS.md#50-로드맵-4445-windows-이미지-준비목록저장). 46의 폴더 입력 준비 분리도 완료했다. 다음은 [92](roadmaps/roadmap_92.md)이다.
+[오너50](OWNER-ACTIONS.md#50-로드맵-4445-windows-이미지-준비목록저장). 46의 폴더 입력 준비 분리도 완료했다. 다음은 [96](roadmaps/roadmap_96.md)이다.
 
 로드맵 [41](roadmaps/roadmap_41.md)·[42](roadmaps/roadmap_42.md)·[43](roadmaps/roadmap_43.md)의
 A~J 개발·Linux 검증을 완료했다. 원본 전용 작업자·최신 요청 조정·선행 저장 보호,
@@ -222,7 +231,7 @@ Sony 첫 원본 뒤 페이지375.545→0.527ms, 저장376.679→2.551ms(각1회)
 60초 혼합107회(성공72/취소35), 저장 응답p95=3.208ms와 RAW/재개 정합성을 확인했다.
 완료 코드8604da58d01a의 release 앱 빌드와 버전 표시도 확인했다.
 [검증·한계](validation/source-navigation.md), [Windows 안내](guides/source-navigation.md),
-[오너49](OWNER-ACTIONS.md#49-로드맵-4143-windows-원본-준비-중-탐색복귀). 후속44·45도 완료했고 다음은 [92](roadmaps/roadmap_92.md)이다.
+[오너49](OWNER-ACTIONS.md#49-로드맵-4143-windows-원본-준비-중-탐색복귀). 후속44·45도 완료했고 다음은 [96](roadmaps/roadmap_96.md)이다.
 
 로드맵 [38](roadmaps/roadmap_38.md)·[39](roadmaps/roadmap_39.md)·[40](roadmaps/roadmap_40.md)의
 A~J 개발·Linux 검증을 완료했다. 원본 청크 취소/세대 차단·촬영 정보 재사용·RAW 사전 예산,
@@ -243,7 +252,7 @@ CPU/GPU 자원 진단을 제공한다. 전체 기본586/LibRaw655개와 최종 �
 Sony 첫 원본 로드377.084ms/재방문 중앙14.195ms이며 해시 읽기와 GPU 준비·현상은 남는다.
 상한은 정상 공개 자원의 논리 범위로 프로세스 전체 메모리 예약을 보장하지 않는다.
 [검증](validation/source-reuse.md), [Windows 오너47](OWNER-ACTIONS.md#47-로드맵-37-windows-원본-재사용자원-진단).
-후속38~40도 완료했으며 다음은 [92](roadmaps/roadmap_92.md)이다.
+후속38~40도 완료했으며 다음은 [96](roadmaps/roadmap_96.md)이다.
 
 [로드맵 35](roadmaps/roadmap_35.md)·[36](roadmaps/roadmap_36.md)의 A~J 개발·Linux 검증을 완료했다.
 동일 명세 미리보기 계산 생략·작업 단계/수동 재준비·표시 호출 계측과 workspace v8의
@@ -252,7 +261,7 @@ Sony 첫 원본 로드377.084ms/재방문 중앙14.195ms이며 해시 읽기와 
 8화면을 확인했다. Sony60초 입력 중1916회 공개·마지막 명세 일치, 관측 RSS 증가40KiB다.
 노이즈 변경 p95 Sony29.572ms/합성60MP158.866ms는 남아 가속 완료로 표시하지 않는다.
 [검증](validation/preview-workspace-repeat.md), [Windows #46](OWNER-ACTIONS.md#46-로드맵-3536-windows-반복-미리보기배치-재개).
-37 원본 준비 재사용·자원 진단도 완료했으며 후속38~40도 완료했으며 다음은 [92](roadmaps/roadmap_92.md)이다.
+37 원본 준비 재사용·자원 진단도 완료했으며 후속38~40도 완료했으며 다음은 [96](roadmaps/roadmap_96.md)이다.
 
 2026-09-12 오너 `4ddef5e28019`/Windows x64/LibRaw/RTX5080/Dx12/드라이버32.0.16.1047에서
 **DXC 컴파일·합성 GPU 실행/readback·표시 셰이더 진단 전체 완료**를 확인했다.
@@ -938,6 +947,8 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0087](adr/ADR-0087-현상-기준의-읽기-전용-명세-차이.md) | 읽기 전용 보정 차이 | 44개 필드/곡선·그룹 필터·정밀 값·비활성 설정 포함 |
 
 | [0088](adr/ADR-0088-현상-기준의-그룹-선택-복원.md) | 그룹 선택 복원 | 원자 명세 병합·별도 선택/검토·후속 편집 차단·단일 undo |
+
+| [0092](adr/ADR-0092-비교-검토의-높이-제한과-접기-포커스.md) | 비교 작업 공간 | 본문 높이 제한·접기/재개·입력 포커스 보호 |
 
 ADR-0008은 결번이다.
 
