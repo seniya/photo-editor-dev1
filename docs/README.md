@@ -1,93 +1,52 @@
 # 문서 안내
 
-> 최종 갱신: 2026-09-19 · 개발 Linux / 오너 테스트 Windows
+> 갱신: 2026-09-19 · 개발 Linux / 오너 테스트 Windows
 
-문서는 역할별로 분류한다. 제품 목표, 실행 계획, 설계 설명, 검증 근거를 각각 찾을 수
-있도록 구성했으며, 현재 상태와 오너 작업은 세션 진입점으로 최상위에 둔다.
+세션은 [STATUS](STATUS.md)와 [OWNER-ACTIONS](OWNER-ACTIONS.md)의 미완료 항목에서 시작한다.
+v1 범위는 고정했으며 다음 개발은 [로드맵102](roadmaps/roadmap_102.md)의 출시 검증 공백 해소다.
+구현 완료·Linux 검사·Windows 통과·외부 출시 결정은 서로 다르다.
 
-```text
-docs/
-├── README.md             문서 안내와 분류 규칙
-├── STATUS.md             지금의 구현·검증 상태
-├── OWNER-ACTIONS.md      오너가 처리할 작업
-├── product/              제품 목표·범위·성공 기준
-│   └── project.md
-├── roadmaps/             단계별 개발 계획과 진행 이력
-│   └── roadmap_01.md ~ roadmap_101.md
-├── design/               설계 원리·형식·호환성 설명
-│   ├── working-color-space.md
-│   └── xmp-compatibility.md
-├── adr/                  채택한 결정·대안·결과
-├── validation/           지원 범위·성능·색·화질 검증
-│   └── e3-visual-review.md 등
-├── guides/               실행·개발·테스트 절차
-│   └── run-studio.md
-├── research/             실패·보류 과제와 재개 조건
-│   └── research-agenda.md
-├── reviews/              날짜별 검토·점검 보고서
-├── legal/                라이선스·배포 고지
-├── state/                날짜_시간별 작업 기록과 다음 할 일
-└── images/               문서가 참조하는 이미지
-    └── e3/
-```
+| 알고 싶은 것 | 정본 |
+|---|---|
+| 제품 목표 | [project](product/project.md) |
+| v1 포함/제외와 변경 규칙 | [v1-scope](product/v1-scope.md) |
+| 출시 완료 조건·Windows 통합 순서 | [v1-release-criteria](product/v1-release-criteria.md) |
+| 지금의 기술 상태 | [STATUS](STATUS.md) |
+| 남은 개발 순서 | [101 재편 완료](roadmaps/roadmap_101.md) →[102 보존](roadmaps/roadmap_102.md) →[103 품질/성능](roadmaps/roadmap_103.md) →[104 배포](roadmaps/roadmap_104.md) →[105 최종 판정](roadmaps/roadmap_105.md) |
+| 실제 출시 판정 기록 | [release-results.json](validation/release-results.json), [결과 양식](guides/release-owner-results.md) |
+| 실행·Windows 검증 | [run-studio](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) |
+| 저장/복구·호환 원리 | [catalog-storage](design/catalog-storage.md), [xmp-compatibility](design/xmp-compatibility.md) |
+| 결정과 대안 | [ADR 색인](STATUS.md#4-결정-색인-adr), [범위 고정 ADR0095](adr/ADR-0095-v1-범위-고정과-출시-조건-중심-로드맵.md) |
+| 실패·보류·재개 조건 | [research-agenda](research/research-agenda.md) |
+| 배포 고지 | [third-party-notices](legal/third-party-notices.md), [notice-inventory](legal/notice-inventory.md) — 실제 배포/법률 판정은 미완료 |
+| 개발 시간·검증 범위 | [development-timing](guides/development-timing.md) |
 
-세션을 시작할 때 [현재 기술 상태](STATUS.md)와 [오너 작업의 미완료 항목](OWNER-ACTIONS.md)을
-먼저 확인한다. 문서의 “계획 채택”, “구현 완료”, “검증 통과”는 서로 다른 상태다.
+## 분류
 
-| 알고 싶은 것 | 기준 문서 | 읽는 방식 |
-|---|---|---|
-| 지금 구현·검증된 것 | [STATUS](STATUS.md) | 현재 사실. 코드·검증 근거가 바뀌면 즉시 갱신 |
-| 제품 목표와 완료 모습 | [project](product/project.md) | 목표를 현재 구현으로 해석하지 않음 |
-| 채택한 기술 결정과 이유 | [ADR 색인](STATUS.md#4-결정-색인-adr) | 상태와 적용 범위 확인. 후속 ADR이 변경한 결정은 이전 결론과 구분 |
-| 다음 개발 순서 | [roadmap_101](roadmaps/roadmap_101.md) | 현상 undo/redo 상태 안내 계획.96~100의 [이력 탐색](validation/edit-history.md)은 개발·Linux 검증 완료 |
-| 이전 단계 진행 이력 | [roadmap_01](roadmaps/roadmap_01.md), [roadmap_02](roadmaps/roadmap_02.md), [roadmap_03](roadmaps/roadmap_03.md), [roadmap_04](roadmaps/roadmap_04.md) | 첫머리의 현재 판정과 본문의 날짜별 이력을 구분 |
-| Dx12 시작 정지 | [조사](research/dx12-startup.md), [Windows 비교](guides/dx12-startup.md) | FXC/DXC 진단·오너 결과 별도 |
-| 실행·Windows 테스트 | [studio 실행 안내](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) | 현재는 소스 빌드. 오너 명령은 PowerShell 기준 |
-| 개발 시간·검증 생략 기준 | [운영 안내](guides/development-timing.md), [첫 측정](validation/development-timing.md) | 시간은 기존 state에 기록, CI와 실제 대기 구분 |
-| 실패·보류·재개 조건 | [research-agenda](research/research-agenda.md) | 부정적 결과와 보류 이유를 보존 |
-| 실제 지원과 측정 조건 | 아래 측정 문서 | 샘플·OS·파이프라인·측정 구간을 함께 확인 |
-| 배포 의무 준비 | [third-party-notices](legal/third-party-notices.md) | 아직 초안. 전체 배포 고지·법률 검토 완료가 아님 |
-| 특정 시점의 작업 내용 | `state/날짜_시간.md` | 당시 기록. 현재 사실을 찾는 첫 문서로 사용하지 않음 |
+| 경로 | 역할 |
+|---|---|
+| product/ | 제품 목표·범위·출시 완료 기준 |
+| roadmaps/roadmap_01.md ~ roadmap_105.md | 단계별 계획·개발 이력. 01~100 당시 완료, 101 재편, 102~105 현재 남은 계획 |
+| design/ | 설계·저장 형식·호환 계약 |
+| adr/ | 채택 결정의 배경·대안·결과 |
+| validation/ | 실제 검사·성능·화질 근거와 판정 자료 |
+| guides/ | 실행·개발·오너 테스트 절차 |
+| research/ | 실패·보류 과제와 재개 조건 |
+| reviews/ | 날짜별 검토 결과 |
+| legal/ | 라이선스·배포 고지 자료 |
+| state/ | 날짜_시간별 작업·검증·시간·다음 할 일 |
+| images/ | 문서에서 참조하는 이미지 |
 
-현재 채택한 방향은 [ADR-0012](adr/ADR-0012-로드맵-03-착수와-제품-검증-기준.md)의
-**DB 정본 + XMP 동기화**다. [ADR-0027](adr/ADR-0027-개발-로드맵과-오너-검증-분리.md)에 따라
-개발 계획과 Windows 오너 검증은 별도 관리하며, 오너 결과 대기만으로 다음 개발을 막지 않는다. 현재 studio는 소량 라이브러리와 SQLite 편집 저장을 제공한다.
-03-C에서 XMP 보존 동기화·선별/기본 검색·편집 썸네일을 연결했고 촬영정보 추출·검색과 DB v2 이행까지 구현했다. [저장 계약](design/catalog-storage.md)을 참고한다.
-03-D는 [디스크 캐시와 1만 행 질의](validation/library-benchmark.md)와 [백그라운드 전체 준비](validation/background-thumbnail.md)까지 진행했다. 1600px 큰 프리뷰·별도 캐시와 가시 요청 폐기도 연결했다. 전체 화면·자원 판정은 남았다.
-03-D 정렬·03-E 재연결/복구 UI도 구현했고 [Linux 검증](validation/library-completion.md)과
-[Windows 종합 실행/측정 절차](guides/library-owner-validation.md)를 준비했다. 로드맵 03은 개발 완료이며 Windows 종합 판정은
-[오너 검증 #10](OWNER-ACTIONS.md#로드맵-03에서-이관한-검증)에서 추적한다. 로드맵 04도 개발·Linux 검증을 마쳤고
-[기본 편집·출력 Windows 절차](guides/editing-owner-validation.md)를 준비했다. 로드맵 05의 베타 준비도 개발·Linux 검증 완료이며 로드맵 06의 출시 근거/설치 도구·축소 화질 개선도 개발 완료했다.
-로드맵 07의 출력/UI 개발·Linux 통합 검증과 최종 측정/전후 화면을 완료했다. 로드맵 08의 작업 재개·출력 재사용·보정 연결도 개발·Linux 검증을 마쳤다. 로드맵 09의 기본 제공 사전 설정·비교/강도·정밀 값·재현 기록도 개발·Linux 검증을 완료했다.
-[09 사용 안내](guides/presets.md), [검증·화면](validation/presets.md). 로드맵 10의 최근/즐겨찾기·정밀 그룹/차이·숫자 묶음 검토도 개발·Linux 검증 완료다.
-[10 안내](guides/preset-repeat.md), [검사/화면](validation/preset-repeat.md). 카메라 곡선의 공개 정밀 입력·수정/해제·v2 재현은 로드맵 11에서 개발했다.
-[11 안내](guides/camera-curve.md), [검증·화면](validation/camera-curve.md). Windows/외부 출시 판정은 별도이며 로드맵 12의 원본 확인 재현 JSON도 개발·Linux 검증 완료다.
-[12 안내](guides/verified-replay.md), [검증·화면](validation/verified-replay.md). 로드맵 13의 재현 초안 비교·명시적 출력 조건 재사용도 개발·Linux 검증을 완료했다.
-[13 안내](guides/replay-comparison.md), [검증·화면](validation/replay-comparison.md). 로드맵 14의 첫 사용·선택 보정 흐름도 개발·Linux 검증을 마쳤다.
-[14 안내](guides/photo-workflow.md), [검증·화면](validation/photo-workflow.md). 로드맵 15의 사용자 보정 저장·재사용도 개발·Linux 검증을 마쳤다.
-[15 안내](guides/user-presets.md), [검증·화면](validation/user-presets.md). 로드맵 16의 사용자 정의 이동·백업도 개발·Linux 검증을 마쳤다.
-[16 안내](guides/preset-transfer.md), [검증·화면](validation/preset-transfer.md). 로드맵 17의 사용자 정의 탐색·반복도 개발·Linux 검증을 마쳤다.
-[17 안내](guides/user-preset-repeat.md), [검증·화면](validation/user-preset-repeat.md). 로드맵 18의 일괄 사전 설정 검토·결과도 개발·Linux 검증을 마쳤다.
-[18 안내](guides/batch-preset-review.md), [검증·화면](validation/batch-preset-review.md). 로드맵 19의 보정 복사 일괄 검토·최근 결과 재열기도 개발·Linux 검증을 마쳤다.
-[19 안내](guides/batch-copy-review.md), [검증·화면](validation/batch-copy-review.md). 로드맵 20의 제한된 일괄 이력·복구·후속 행동도 개발·Linux 검증을 마쳤다.
-[20 안내](guides/batch-history.md), [검증·화면](validation/batch-history.md). 로드맵 21의 이동 가능한 카탈로그 작업 묶음도 개발·Linux 검증을 마쳤다.
-[21 안내](guides/catalog-bundle.md), [검증·화면](validation/catalog-bundle.md). 로드맵 22의 내용 확인 원본 루트 일괄 재연결도 개발·Linux 검증을 마쳤다.
-[22 안내](guides/source-relink.md), [검증·화면](validation/source-relink.md). 로드맵 23의 재연결 후 XMP 일괄 검토·정합도 개발·Linux 검증을 마쳤다.
-[23 안내](guides/xmp-reconcile.md), [검증·화면](validation/xmp-reconcile.md). 로드맵 24의 카탈로그 정본
-XMP 일괄 재구축·출력 후 재파싱 검증도 개발·Linux 검증을 마쳤다.
-[24 안내](guides/xmp-rebuild.md), [검증·화면](validation/xmp-rebuild.md). 로드맵 25의 읽기 전용
-카탈로그 무결성 점검·제한 보고서도 개발·Linux 검증을 마쳤다.
-[25 안내](guides/catalog-integrity.md), [검증·화면](validation/catalog-integrity.md). 로드맵 26의 1만 장
-탐색·응답성과 로드맵 27의 제한 5만 장 가져오기·재개·장시간 운용도 개발·Linux 검증을 마쳤다.
-[26 안내](guides/catalog-exploration.md), [검증·화면](validation/catalog-exploration.md),
-[27 안내](guides/catalog-operation.md), [검증](validation/catalog-operation.md).
-[로드맵 28](roadmaps/roadmap_28.md)의 수동 렌즈 보정은 A~L 개발·Linux 검증을 완료했다.
-[28 검증](validation/manual-lens.md), [Windows 안내](guides/manual-lens.md).
-[로드맵 29](roadmaps/roadmap_29.md)의 고정밀 TIFF 출력도 개발·Linux 검증 완료다. [29 검증](validation/tiff-export.md), [Windows 안내](guides/tiff-export.md). [로드맵 30](roadmaps/roadmap_30.md)의 수동 노이즈 감소도 개발·Linux 검증 완료다. [30 검증](validation/manual-denoise.md), [Windows 절차](guides/manual-denoise.md). [로드맵 31](roadmaps/roadmap_31.md)의 수동 선명화도 개발·Linux 검증 완료다. [31 검증](validation/manual-sharpen.md), [Windows 절차](guides/manual-sharpen.md). [로드맵 32](roadmaps/roadmap_32.md)의 디테일 가속도 개발·Linux 검증 완료다. [32 검증](validation/detail-pipeline.md), [Windows 안내](guides/detail-pipeline.md). [33 UI 개편](roadmaps/roadmap_33.md)도 개발·Linux 검증을 완료했다. [UI 안내](guides/workspace-ui.md), [검증·화면](validation/workspace-ui.md). [34 비동기 미리보기](roadmaps/roadmap_34.md)도 개발·Linux 검증을 완료했다. [검증](validation/async-preview.md), [Windows 안내](guides/async-preview.md). [35 반복 미리보기](roadmaps/roadmap_35.md)·[36 배치 복원](roadmaps/roadmap_36.md)의 [검증](validation/preview-workspace-repeat.md)과 [Windows 안내](guides/preview-workspace-repeat.md)를 제공한다. [37](roadmaps/roadmap_37.md) 원본 재사용도 완료했다. [검증](validation/source-reuse.md), [Windows 안내](guides/source-reuse.md). 38~40도 [개발·검증](validation/responsive-export.md)을 완료했다. 41~43 원본 준비/탐색/진단을 개발·[Linux 통합 검증](validation/source-navigation.md)을 완료했다. 44·45 파생 이미지와46 폴더 입력도 개발·Linux 검증을 마쳤으며 다음은 [71](roadmaps/roadmap_71.md)이다. Dx12/DXC 시작·기본 사용은 오너 확인 완료이며 상세 입력/출력은 별도다.
-[Windows 베타 안내](guides/beta-guide.md)와 [검증 근거](validation/beta-readiness.md)를 제공한다.
-C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책은 여전히 미완료다.
+01~100과 날짜별 state/validation 수치는 당시 근거다. 오래된 “다음 계획”을 현재 지시로
+사용하지 않는다. 현재 순서는 이 안내·STATUS·제품 목표에서 관리한다. v1 출시 조건에
+연결되지 않는 기능 추가는 후속 과제로 남긴다. Windows 오너 결과 대기는 다른 출시 준비를
+막지 않지만 외부 출시 미준비 상태를 없애지 않는다. CI는 계속 중단한다.
 
-검증 근거와 관련 설계 문서는 다음과 같이 나뉜다.
+## 주요 검증 근거
+
+최신 [96~100 이력](validation/edit-history.md), [92~95 비교 작업 공간](validation/comparison-workspace.md),
+[84~90 후보 비교](validation/adjustment-comparison.md), [91 초기값 복원](validation/adjustment-initial.md),
+[76~80 키보드](validation/keyboard-workflow.md)는 Windows 판정과 별도로 읽는다.
 
 | 문서 | 근거의 범위 |
 |---|---|
@@ -120,16 +79,11 @@ C1의 Windows 수치, E2c의 공식 기준값, Nikon HE의 제품 지원 정책�
 | [working-color-space](design/working-color-space.md) | 톤 단계 불변성, HSL 도입 후 sRGB 기준 유지 판단 |
 | [xmp-compatibility](design/xmp-compatibility.md) | 현재 왕복 필드·파서·저장의 한계와 향후 보존 계약 |
 
-문서가 어긋나면 목표·결정·실제 구현·실험 시점을 먼저 구분한다. 현재 상태 설명이 코드와
-다르면 코드를 확인해 STATUS를 고치고, 결정을 바꾸는 일은 ADR에 남긴다. 날짜가 붙은
-실험 수치와 과거 `state/` 기록을 최신 값으로 덮어쓰지 않는다.
+## 갱신 규칙
 
-로드맵20~65는 [ADR-0046](adr/ADR-0046-로드맵-개발-주기와-완주-단위-확대.md)에 따라
-기본 10개 이상의 독립 개발 항목을 계약부터 통합 검증까지 한 주기로 묶었다. 66~70은 최신 오너 요청에 따라 각 약30분 예상 단위로 계획했다. [운영 안내](guides/development-timing.md)를 따른다. 문서·테스트를
-잘게 나눠 개수만 채우지 않으며, 긴 주기의 중간 사실은 state와 주요 변경 커밋으로 보존한다.
-
-[방향성 검토](reviews/20260905-roadmap-review.md)는 수용 전 문제와 제안의 기록이다.
-수용 후 반영 내용과 남은 검증은 [2026-09-05 문서 정합성 점검](reviews/20260905-documentation-audit.md)에 있다.
+문서가 어긋나면 목표·결정·실제 구현·실험 시점을 구분한다. 현재 사실이 바뀌면 STATUS와
+관련 안내를 즉시 고치며 과거 실험 수치·오너 판정을 새 결과처럼 덮어쓰지 않는다.
+남은 계획은 항목 수·시간을 채우는 대신 출시 조건의 부족 근거를 해소하는 단위로 작성한다.
 
 새 문서를 추가할 때는 주된 목적에 따라 폴더를 고른다. `design/`은 동작 원리와 계약,
 `adr/`은 왜 그 결정을 내렸는지, `validation/`은 무엇을 어떻게 검증했는지를 기록한다.
@@ -146,18 +100,3 @@ ADR 번호와 로드맵 번호는 서로 다른 체계이므로 파일 이동으
 이전 커밋에서의 실제 파일 위치는 Git 이력으로 확인한다.
 
 분류 결정과 검토한 대안은 [ADR-0013](adr/ADR-0013-문서-분류와-경로-규칙.md)에 있다.
-
-[46 폴더 입력 준비](roadmaps/roadmap_46.md)의 개발·Linux 검증을 완료했다. [검증](validation/folder-input.md), [Windows 안내](guides/folder-input.md). 다음은 [71](roadmaps/roadmap_71.md)이다.
-
-[47~50 XMP 준비·복구·일괄 검토·진단](validation/xmp-scheduling.md)을 개발·Linux 검증 완료했다. [Windows 안내](guides/xmp-scheduling.md).
-
-[56~60 일괄 XMP 사진별 적용](validation/xmp-application.md)의 개발·Linux 검증을 완료했다. [Windows 안내](guides/xmp-application.md).
-
-[61~65 비모달 XMP 검토](validation/nonmodal-xmp-review.md)를 개발·Linux 검증 완료했다. [Windows 안내](guides/nonmodal-xmp-review.md).
-
-[66~70 XMP 검토 자원](validation/xmp-review-resources.md), [Windows 안내](guides/xmp-review-resources.md).
-
-[84~90 후보 비교·검토 도구](validation/adjustment-comparison.md), [Windows 안내](guides/adjustment-comparison.md).
-91의 [초기값 되돌리기](validation/adjustment-initial.md)도 개발·Linux 검증 완료다.
-92~95의 [비교 작업 공간](validation/comparison-workspace.md)도 개발·Linux 검증 완료다.
-96~100의 [보정 이력 탐색](validation/edit-history.md) 개발·Linux 검증 완료. 다음은 [101](roadmaps/roadmap_101.md)이다.
