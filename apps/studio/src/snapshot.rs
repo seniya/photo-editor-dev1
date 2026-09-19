@@ -9,6 +9,7 @@ pub struct State {
     viewing_from: Option<EditSpec>,
     review_open: bool,
     tools_open: bool,
+    restore_collapsed: bool,
     candidate_view: bool,
     query: String,
     name: String,
@@ -281,10 +282,39 @@ impl State {
         ui.separator();
         let initial = review.target == RestoreTarget::Initial;
         let candidate = review.candidate();
-        let count = candidate
+        let mut count = candidate
             .as_ref()
             .map_or(0, |spec| differences(review.current, *spec).len());
-        egui::ScrollArea::vertical().id_salt("snapshot-restore-body").max_height(135.).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let fold = ui.add_enabled(
+                !blocked,
+                egui::Button::new(if self.restore_collapsed {
+                    "검토 펼치기"
+                } else {
+                    "검토 접기"
+                }),
+            );
+            if fold.clicked() {
+                self.restore_collapsed = !self.restore_collapsed;
+                fold.request_focus();
+            }
+            ui.label(format!(
+                "{} · 선택 {}/4그룹 · {}",
+                if initial {
+                    "앱 초기값"
+                } else {
+                    "캡처 기준"
+                },
+                review.selected.iter().filter(|v| **v).count(),
+                if review.stale {
+                    "다시 검토 필요"
+                } else {
+                    "미적용"
+                }
+            ));
+        });
+        if !self.restore_collapsed {
+            egui::ScrollArea::vertical().id_salt("snapshot-restore-body").max_height(135.).show(ui, |ui| {
         ui.label(if initial {
             "앱 초기값으로 되돌릴 그룹 선택 · 현재 → 초기값 후보"
         } else {
@@ -321,6 +351,8 @@ impl State {
                     }
                 });
             });
+            let candidate = review.candidate();
+            count = candidate.as_ref().map_or(0, |spec| differences(review.current, *spec).len());
             if review.stale {
                 ui.label("편집 또는 기준이 바뀌었습니다. 다시 검토하세요.");
                 if ui.button("다시 검토").clicked() {
@@ -385,6 +417,7 @@ impl State {
             });
         }
         });
+        }
         ui.add_enabled_ui(!blocked, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -705,6 +738,8 @@ impl App {
                     self.snapshot.baseline(Some(&id))
                 };
                 if let Some(base) = base {
+                    self.snapshot.restore_collapsed = false;
+                    self.snapshot.tools_open = false;
                     self.snapshot.restore = Some(Box::new(RestoreReview {
                         id,
                         base,
@@ -1921,6 +1956,77 @@ mod tests {
             assert_eq!(ui.state.name, "노출 비교");
             assert!((ui.canvas.height() - compact).abs() < 1.);
             assert_eq!(ui.state.visible(Some(&ui.id), ui.current), ui.current);
+        }
+    }
+
+    /// 접기/재개는 선택과 후보를 유지하고 오래된 검토의 적용은 접힌 상태에서도 막는다.
+    #[test]
+    fn snapshot_compact_review_retains_candidate_and_stale_guard() {
+        for scale in [1., 1.5, 2.] {
+            for target in [RestoreTarget::Baseline, RestoreTarget::Initial] {
+                let mut ui = CompactUi::new(scale);
+                ui.state.query = "노출".into();
+                ui.state.group = Some(Group::Color);
+                ui.state.candidate_view = true;
+                ui.state.restore = Some(Box::new(RestoreReview {
+                    id: ui.id.clone(),
+                    base: EditSpec::neutral(),
+                    current: ui.current,
+                    selected: [true, false, false, false],
+                    stale: false,
+                    target,
+                }));
+                for _ in 0..4 {
+                    ui.frame(vec![]);
+                }
+                let expanded = ui.canvas.height();
+                let candidate = ui.state.visible(Some(&ui.id), ui.current);
+                assert_eq!(candidate, EditSpec::neutral());
+                assert!(matches!(ui.click("검토 접기"), Action::None));
+                for _ in 0..3 {
+                    ui.frame(vec![]);
+                }
+                assert!(ui.canvas.height() > expanded + 70.);
+                assert!(ui.canvas.height() > 290.);
+                assert_eq!(ui.state.visible(Some(&ui.id), ui.current), candidate);
+                assert!(matches!(ui.click("현재 보기"), Action::SnapshotPreview));
+                assert!(matches!(
+                    ui.click(if target == RestoreTarget::Initial {
+                        "선택 그룹 초기값 적용 (1항목)"
+                    } else {
+                        "선택 그룹 복원 적용 (1항목)"
+                    }),
+                    Action::SnapshotRestoreApply
+                ));
+                ui.click("검토 펼치기");
+                assert_eq!(
+                    ui.state.restore.as_ref().unwrap().selected,
+                    [true, false, false, false]
+                );
+                assert_eq!(ui.state.query, "노출");
+                assert!(ui.state.group == Some(Group::Color));
+                ui.click("검토 접기");
+                ui.current.set_exposure_ev(2.);
+                let (output, _) = ui.frame(vec![]);
+                assert!(ui.state.restore.as_ref().unwrap().stale);
+                assert_eq!(ui.state.visible(Some(&ui.id), ui.current), ui.current);
+                assert!(output.shapes.iter().any(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) => t.galley.text().contains("다시 검토 필요"),
+                    _ => false,
+                }));
+                assert!(matches!(
+                    ui.click(if target == RestoreTarget::Initial {
+                        "선택 그룹 초기값 적용 (1항목)"
+                    } else {
+                        "선택 그룹 복원 적용 (1항목)"
+                    }),
+                    Action::None
+                ));
+                assert!(matches!(
+                    ui.click("복원 검토 취소"),
+                    Action::SnapshotRestoreCancel
+                ));
+            }
         }
     }
 
