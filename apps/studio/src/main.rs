@@ -2101,11 +2101,8 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            workspace_keyboard::start_regions(ui_ctx);
             let blocking_tools = batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
-            command_palette::begin(ui_ctx, blocking_tools || workspace_keyboard::help_open(ui_ctx));
-            workspace_keyboard::begin(ui_ctx, blocking_tools || command_palette::is_open(ui_ctx));
-            ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("keyboard-tools-blocked"), blocking_tools || command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx)));
+            begin_keyboard_tools(ui_ctx, blocking_tools);
             workspace_keyboard::surface(ui_ctx, "presets", presets.draft.is_some());
             source_navigation.ui(ui_ctx, *busy);
             let dialog_open = command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
@@ -3971,6 +3968,16 @@ enum Action {
     Export,
 }
 
+/// 첫 프레임부터 공통 키 상태를 준비한다. Context 조회는 data_mut 잠금 전에 끝낸다.
+fn begin_keyboard_tools(ctx: &egui::Context, blocking_tools: bool) {
+    workspace_keyboard::start_regions(ctx);
+    command_palette::begin(ctx, blocking_tools || workspace_keyboard::help_open(ctx));
+    workspace_keyboard::begin(ctx, blocking_tools || command_palette::is_open(ctx));
+    let blocked =
+        blocking_tools || command_palette::is_open(ctx) || workspace_keyboard::help_open(ctx);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("keyboard-tools-blocked"), blocked));
+}
+
 /// 기존 검토를 덮는 명령/도움말을 중첩해 열지 않는다. 작업 중 읽기 안내는 허용한다.
 fn keyboard_tools_enabled(ctx: &egui::Context) -> bool {
     !ctx.data(|d| {
@@ -4564,6 +4571,48 @@ fn histogram_ui(ui: &mut egui::Ui, histogram: Option<&photo_core::histogram::His
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 실제 시작 키 경로가 제한 시간 안에 첫 프레임과 후속 프레임을 끝내고 모달 입력을 보호한다.
+    #[test]
+    fn startup_keyboard_frames_complete_without_recursive_context_lock() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (blocking, key, expected) in [
+                (false, None, true),
+                (true, None, false),
+                (false, Some((egui::Key::K, egui::Modifiers::COMMAND)), false),
+                (false, Some((egui::Key::F1, egui::Modifiers::NONE)), false),
+            ] {
+                let ctx = egui::Context::default();
+                for frame in 0..2 {
+                    let mut input = egui::RawInput::default();
+                    if frame == 0
+                        && let Some((key, modifiers)) = key
+                    {
+                        input.events.push(egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        });
+                    }
+                    let _ = ctx.run(input, |ctx| {
+                        begin_keyboard_tools(ctx, blocking);
+                        assert_eq!(keyboard_tools_enabled(ctx), expected);
+                        if !blocking && let Some((key, _)) = key {
+                            assert_eq!(command_palette::is_open(ctx), key == egui::Key::K);
+                            assert_eq!(workspace_keyboard::help_open(ctx), key == egui::Key::F1);
+                        }
+                    });
+                }
+            }
+            sender.send(()).unwrap();
+        });
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("첫 화면 키 상태 준비가 멈추거나 실패했습니다");
+    }
 
     /// 갱신/완료가 교대하는 실제 egui 프레임에서 슬라이더와 이미지 영역 위치를 유지한다.
     #[test]
