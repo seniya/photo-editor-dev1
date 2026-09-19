@@ -4,7 +4,7 @@
 > 현재 실행 순서와 완료 기준은 [R1~R6·Windows W1~W6](../product/v1-release-criteria.md)를 따른다.
 > 아래 기존 O4/O5/O6 절차는 세부 실행 자료이며 로드맵100까지의 전체 판정을 대신하지 않는다.
 
-2026-09-06 · 로드맵 06의 개발 산출물은 준비했다. 현재 판정은 **외부 출시 미준비**다.
+2026-09-19 · 로드맵104에서 DXC 동봉과 고정 파일 검사를 보완했다. 현재 판정은 **외부 출시 미준비**다.
 [판정 데이터](../validation/release-results.json)와 [Linux 검증](../validation/release-candidate.md)을
 분리한다. 오너 로컬 시험 ZIP을 정식 배포물로 표시하지 않는다.
 
@@ -57,3 +57,13 @@ O6-1의 해시는 손상/누락 검사이며 발행자 서명이 아니다. 복�
 보고에는 앱의 ‘진단 기록을 새 파일로 저장’ 결과를 선택적으로 첨부하고 공유 전 개인
 경로를 확인한다. 데이터 손실/기본 기능 중단은 P0/P1로 우선 처리한다. 지원 연락처나
 응답 기한은 아직 공표하지 않았다. [오너 작업](../OWNER-ACTIONS.md)에서 누적 관리한다.
+
+## 로드맵104의 새 폴더 DXC 검사
+
+ZIP에는 `gpu-runtime/dxc-1.8.2505.1/`의 DLL·고지·출처가 들어간다.
+패키징 최초 실행은 고정 공식 ZIP을 내려받는다. 오프라인에서는
+`-DxcArchive "D:\패키지\dxc_2025_07_14.zip"`을 지정한다. 다른 버전/변조 ZIP은 거부한다.
+설치본은 `$env:WGPU_DX12_COMPILER = "dxc"`로 새 폴더에서 실행하고
+앱 정보/로그의 Dx12·DynamicDxc를 확인한다. `package-integrity.py verify`는
+실행본/Lock/고지뿐 아니라 DXC7개 파일의 고정 해시를 대조한다.
+[W6](v1-owner-validation.md) 성공 전에는 PACKAGE-DXC를 verified-windows로 승격하지 않는다.

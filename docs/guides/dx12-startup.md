@@ -109,5 +109,5 @@ Remove-Item Env:WGPU_DX12_COMPILER -ErrorAction SilentlyContinue
 .\target\release\studio.exe
 ```
 
-환경 변수는 현재 PowerShell 세션에만 적용된다. DXC 런타임을 자동 포함하는 배포 패키지는
-이번 범위가 아니며 현재는 소스 빌드 실행본의 오너 진단/사용용 설치다.
+환경 변수는 현재 PowerShell 세션에만 적용된다. 로드맵104부터 오너 시험 ZIP은 고정 DXC 런타임/고지를 동봉한다.
+소스 빌드 실행본에는 위 별도 설치 절차를 사용한다. 실제 Windows 새 폴더 패키지 검증은 W6 대기다.

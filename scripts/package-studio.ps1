@@ -4,6 +4,7 @@ param(
     [string]$Repository = (Split-Path -Parent $PSScriptRoot),
     [string]$Executable = '',
     [string]$OutputDirectory = '',
+    [string]$DxcArchive = '',
     [switch]$ValidateOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -93,6 +94,13 @@ $tempZip = $stage + '.zip'
 try {
     $null = New-Item -ItemType Directory -Path $stage
     Copy-Item -LiteralPath $Executable -Destination (Join-Path $stage 'studio.exe')
+    # 새 설치에서도 고정 DXC와 고지가 함께 존재하도록 검증된 런타임을 단계 폴더에 준비한다.
+    $dxcArguments = @('--binary-directory', $stage)
+    if ($DxcArchive) { $dxcArguments += @('--archive', [IO.Path]::GetFullPath($DxcArchive)) }
+    & python (Join-Path $Repository 'scripts/fetch-dxc.py') @dxcArguments
+    if ($LASTEXITCODE -ne 0) { throw '패키지 DXC 런타임/고지 준비 실패' }
+    & python (Join-Path $Repository 'scripts/fetch-dxc.py') --verify-only --binary-directory $stage
+    if ($LASTEXITCODE -ne 0) { throw '패키지 DXC 고정 파일 검사 실패' }
     Copy-Item -LiteralPath $noticeDirectory -Destination (Join-Path $stage 'notices') -Recurse
     Copy-Item -LiteralPath (Join-Path $Repository 'Cargo.lock') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $Repository 'docs') -Destination $stage -Recurse

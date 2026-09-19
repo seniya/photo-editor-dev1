@@ -1,6 +1,6 @@
 # Roadmap 104 — 배포물·설치 복귀·고지와 제품 정책
 
-> 작성: 2026-09-19 · 상태: 계획 · 미착수
+> 작성: 2026-09-19 · 상태: 개발 측 패키지 보완/자료 완료 · Windows W6/외부 정책 대기
 > 출시 조건: R5 · 선행: [103](roadmap_103.md) · 후속: [105](roadmap_105.md)
 > 기준: [v1 범위](../product/v1-scope.md), [출시 조건](../product/v1-release-criteria.md)
 
@@ -18,3 +18,12 @@
 계속하고 주요 경계는 시간 기록·검증·commit/push로 보존한다. 새 함수에는 주석을 달고
 기능 작성 뒤 테스트를 작성한다. [개발 시간/검증](../guides/development-timing.md)에 따라
 범위별 로컬 Linux 검사를 하며 Linux/Windows CI나 대체 runner는 실행하지 않는다.
+
+## 실행 근거
+
+DXC가 기존 ZIP에서 누락되는 결함을 수정했다. 고정 DLL/고지/출처를 동봉하고 파일별
+고정 해시로 검사한다. [ADR0096](../adr/ADR-0096-오너-시험-패키지의-고정-DXC-동봉.md).
+현재 Lock의 Windows 계획 고지162개 재수집, Python 패키지12개·PowerShell 입력 검사·
+공식 DXC ZIP의 실제 파일 대조를 Linux에서 통과했다. [정책 선택/지원 표](../product/v1-distribution-policy.md),
+[W6 절차](../guides/v1-owner-validation.md), [시간/근거](../state/20260919_230927.md).
+Windows 실제 산출물/설치·복귀와 소스 공개 경로·법률·제품/지원 결정은 미완료다.

@@ -56,3 +56,12 @@ TIFF 추가분 `tiff 0.11.3`(MIT), `quick-error 2.0.1`(MIT/Apache-2.0 선택)의
 근거: `target/task-timing/roadmap29/windows-notices/inventory.json`.
 고정 sRGB 프로파일은 [생성 출처](../../apps/studio/assets/README.md)를 따르며 자유 사용
 copyright 태그를 포함한다. 실제 Windows 패키지·법률 검토 완료를 뜻하지 않는다.
+
+## 로드맵104 현재 구성 대조 (2026-09-19)
+
+현재 Cargo.lock의 Windows 계획 고지 **162개**를 원본 archive/checksum과 다시 수집했다.
+`target/task-timing/roadmap102-105/notices-plan/inventory.json`, mode=`resolved-plan-only`.
+실제 Windows 빌드 관측값은 아니다. DXC1.8.2505.1은 Cargo 밖의 런타임으로 별도
+`gpu-runtime/`에 DLL2개·LICENSE3개·ReleaseNotes·SOURCE를 동봉하고 고정 ZIP/파일
+해시로 대조한다. [ADR0096](../adr/ADR-0096-오너-시험-패키지의-고정-DXC-동봉.md).
+공개 소스 경로·실행본 전체 고지 대조·법률 검토는 여전히 오너5/6/14/70 미완료다.

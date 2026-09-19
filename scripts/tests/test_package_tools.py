@@ -8,6 +8,7 @@ import shutil
 import struct
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -135,6 +136,16 @@ class PackageTests(unittest.TestCase):
         shutil.copyfile(ROOT/'vendor/build/LibRaw-0.22.2.tar.gz',self.package/'sources/LibRaw-0.22.2.tar.gz')
         self.inventory=dict(schema=1,target=PACKAGE.TARGET,mode='observed-build-plus-resolved',executable_sha256=sha(bytes(pe)),cargo_lock_sha256=sha(files['Cargo.lock']),packages=[dict(files=[dict(path='dep/LICENSE',sha256=sha(files['notices/dep/LICENSE']))],archive=dict(path='dep/source.crate',sha256=sha(files['notices/dep/source.crate'])))],rust_runtime=[dict(path='rust/COPYRIGHT',sha256=sha(files['notices/rust/COPYRIGHT']))])
         self.write_inventory()
+        runtime = self.package / PACKAGE.DXC['DIRECTORY']
+        runtime.mkdir(parents=True)
+        hashes = {}
+        for name in PACKAGE.DXC['FILE_SHA256']:
+            content = ('DXC fixture ' + name).encode()
+            (runtime / name).write_bytes(content)
+            hashes[name] = sha(content)
+        patch = mock.patch.dict(PACKAGE.DXC['FILE_SHA256'], hashes, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.commit='a'*40
         self.manifest=dict(schema=1,target=PACKAGE.TARGET,kind='owner-local-test',commit=self.commit,identity=f'studio 0.0.0 ({self.commit[:12]}; windows-x86_64; libraw=true)')
         self.write_manifest()
@@ -165,6 +176,24 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(ValueError): PACKAGE.install(self.root/'package.zip',versions)
         self.assertEqual(db.read_bytes(),b'catalog');self.assertEqual((old/'studio.exe').read_bytes(),b'old')
         self.assertEqual(set(p.name for p in versions.iterdir()),{'old',self.commit})
+
+    def test_dxc_missing_changed_or_unlisted_is_rejected_before_install(self):
+        """manifest를 다시 만든 경우도 DXC DLL/고지 누락과 변조를 거부하고 설치를 남기지 않는다."""
+        runtime = self.package / PACKAGE.DXC['DIRECTORY']
+        for name in ('dxcompiler.dll', 'dxil.dll', 'LICENSE-MS.txt', 'SOURCE.txt'):
+            path = runtime / name
+            content = path.read_bytes()
+            for change in ('missing', 'modified'):
+                if change == 'missing': path.unlink()
+                else: path.write_bytes(b'changed runtime')
+                self.write_manifest()
+                versions = self.root / 'versions'
+                with self.assertRaises(ValueError): PACKAGE.install(self.zip(), versions)
+                self.assertEqual(list(versions.iterdir()), [])
+                path.write_bytes(content)
+        (runtime / 'extra.dll').write_bytes(b'unexpected')
+        self.write_manifest()
+        with self.assertRaises(ValueError): PACKAGE.verify(self.package)
 
     def test_corruption_and_unlisted_files_rejected(self):
         """파일 변조·목록에 없는 추가 파일을 검사한다."""

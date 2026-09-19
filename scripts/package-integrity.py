@@ -5,6 +5,7 @@ import hashlib
 import json
 import pathlib
 import re
+import runpy
 import shutil
 import stat
 import struct
@@ -12,6 +13,7 @@ import tempfile
 import zipfile
 
 TARGET = 'x86_64-pc-windows-msvc'
+DXC = runpy.run_path(str(pathlib.Path(__file__).with_name('fetch-dxc.py')))
 
 
 def relative(value):
@@ -75,6 +77,7 @@ def verify(root):
     required = {'studio.exe', 'Cargo.lock', 'notices/inventory.json', 'sources/LibRaw-0.22.2.tar.gz', 'sources/LICENSE.CDDL', 'sources/COPYRIGHT', 'docs/guides/beta-guide.md', 'docs/guides/update-rollback.md'}
     if not required <= expected: raise ValueError('required package files absent')
     verify_pe(root / 'studio.exe')
+    DXC['verify'](root)
     inventory = json.loads((root / 'notices/inventory.json').read_text(encoding='utf-8-sig'))
     if inventory.get('schema') != 1 or inventory.get('target') != TARGET or inventory.get('mode') != 'observed-build-plus-resolved':
         raise ValueError('actual Windows build notice inventory required')
