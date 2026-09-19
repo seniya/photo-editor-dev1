@@ -1,6 +1,6 @@
 # 문서 안내
 
-> 갱신: 2026-09-19 · 개발 Linux / 오너 테스트 Windows
+> 갱신: 2026-09-20 · 개발 Linux / 오너 테스트 Windows
 
 세션은 [STATUS](STATUS.md)와 [OWNER-ACTIONS](OWNER-ACTIONS.md)의 미완료 항목에서 시작한다.
 v1 범위는 고정했으며 [102](roadmaps/roadmap_102.md) 보존 검증과 [103](roadmaps/roadmap_103.md) 측정 준비를 마쳤다.
@@ -8,13 +8,16 @@ v1 범위는 고정했으며 [102](roadmaps/roadmap_102.md) 보존 검증과 [10
 Windows 통합 검사는 [W1~W6 실행 자료](guides/v1-owner-validation.md)를 따른다.
 구현 완료·Linux 검사·Windows 통과·외부 출시 결정은 서로 다르다.
 
+오너가 요청한 출시 차단·후속 기능의 통합 계획은 [107](roadmaps/roadmap_107.md), 세부 계획은
+108~116이다. 계획 작성만 완료했으며 기존 v1 범위/판정은 유지한다. [ADR0099](adr/ADR-0099-출시-보완과-후속-기능의-단계별-개발-계획.md).
+
 | 알고 싶은 것 | 정본 |
 |---|---|
 | 제품 목표 | [project](product/project.md) |
 | v1 포함/제외와 변경 규칙 | [v1-scope](product/v1-scope.md) |
 | 출시 완료 조건·Windows 통합 순서 | [v1-release-criteria](product/v1-release-criteria.md) |
 | 지금의 기술 상태 | [STATUS](STATUS.md) |
-| 남은 개발 순서 | [101 재편 완료](roadmaps/roadmap_101.md) →[102 보존](roadmaps/roadmap_102.md) →[103 품질/성능](roadmaps/roadmap_103.md) →[104 배포](roadmaps/roadmap_104.md) →[105 최종 판정](roadmaps/roadmap_105.md) |
+| 남은 개발 순서 | [107 통합 계획·의존성](roadmaps/roadmap_107.md) · [102 보존](roadmaps/roadmap_102.md)~[105 출시 판정](roadmaps/roadmap_105.md)·[106 UI](roadmaps/roadmap_106.md)의 잔여 + 108~116 후속 계획 |
 | 실제 출시 판정 기록 | [release-results.json](validation/release-results.json), [결과 양식](guides/release-owner-results.md) |
 | 실행·Windows 검증 | [run-studio](guides/run-studio.md), [OWNER-ACTIONS](OWNER-ACTIONS.md) |
 | 저장/복구·호환 원리 | [catalog-storage](design/catalog-storage.md), [xmp-compatibility](design/xmp-compatibility.md) |
@@ -30,7 +33,7 @@ Windows 통합 검사는 [W1~W6 실행 자료](guides/v1-owner-validation.md)를
 | 경로 | 역할 |
 |---|---|
 | product/ | 제품 목표·범위·출시 완료 기준 |
-| roadmaps/roadmap_01.md ~ roadmap_106.md | 단계별 계획·개발 이력. 01~100 당시 완료, 101 재편, 102~105 개발 준비/외부 판정 상태 기록 |
+| roadmaps/roadmap_01.md ~ roadmap_116.md | 01~100 당시 개발 이력, 101 재편, 102~106 개발/외부 판정 분리, 107 통합 계획, 108~116 미착수 세부 계획 |
 | design/ | 설계·저장 형식·호환 계약 |
 | adr/ | 채택 결정의 배경·대안·결과 |
 | validation/ | 실제 검사·성능·화질 근거와 판정 자료 |
@@ -43,7 +46,7 @@ Windows 통합 검사는 [W1~W6 실행 자료](guides/v1-owner-validation.md)를
 
 01~100과 날짜별 state/validation 수치는 당시 근거다. 오래된 “다음 계획”을 현재 지시로
 사용하지 않는다. 현재 순서는 이 안내·STATUS·제품 목표에서 관리한다. v1 출시 조건에
-연결되지 않는 기능 추가는 후속 과제로 남긴다. Windows 오너 결과 대기는 다른 출시 준비를
+연결되지 않는 기능 추가는107의 후속 개발선 계획으로 관리한다. Windows 오너 결과 대기는 다른 출시 준비를
 막지 않지만 외부 출시 미준비 상태를 없애지 않는다. CI는 계속 중단한다.
 
 ## 주요 검증 근거
