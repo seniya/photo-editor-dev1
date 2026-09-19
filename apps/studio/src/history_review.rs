@@ -21,6 +21,7 @@ pub struct State {
     scroll_selected: bool,
     report: Option<Report>,
     report_error: Option<&'static str>,
+    compare_current: bool,
 }
 
 /// 자동 저장/전송 없이 명시 검토한 한 보고서만 보관한다.
@@ -28,6 +29,7 @@ struct Report {
     revision: u64,
     selected: Option<usize>,
     text: String,
+    compare_current: bool,
 }
 
 const MAX_REPORT_BYTES: usize = 256 * 1024;
@@ -71,6 +73,7 @@ impl State {
             self.scroll_selected = true;
             self.report = None;
             self.report_error = None;
+            self.compare_current = false;
         }
         if self.timeline.is_none() {
             self.shown = false;
@@ -82,13 +85,43 @@ impl State {
         self.timeline.is_some()
     }
 
-    /// 선택 위치로 들어온 인접 변경을 반환한다. 첫 보존 위치의 이전 값은 만들지 않는다.
+    /// 기본은 인접 변경이며 순변경 모드에서는 선택 명세에서 실제 현재 명세로 비교한다.
     fn pair(&self) -> Option<(EditSpec, EditSpec)> {
         let t = self.timeline.as_ref()?;
-        Some((
-            *t.specs.get(self.selected.checked_sub(1)?)?,
-            *t.specs.get(self.selected)?,
-        ))
+        if self.compare_current {
+            Some((*t.specs.get(self.selected)?, *t.specs.get(t.cursor)?))
+        } else {
+            Some((
+                *t.specs.get(self.selected.checked_sub(1)?)?,
+                *t.specs.get(self.selected)?,
+            ))
+        }
+    }
+
+    /// 비교 방향을 위치 번호와 함께 명시하여 redo 역방향도 같은 계약으로 읽는다.
+    fn comparison_title(&self) -> String {
+        if self.compare_current {
+            format!(
+                "선택 위치 {} → 현재 위치 {} · 순변경",
+                self.selected,
+                self.timeline.as_ref().map_or(0, |t| t.cursor)
+            )
+        } else {
+            format!(
+                "위치 {} → {} · 인접 변경",
+                self.selected.saturating_sub(1),
+                self.selected
+            )
+        }
+    }
+
+    /// 비교 모드는 읽기 선택/검색을 보존하고 모드가 달라진 선택 보고서만 폐기한다.
+    fn comparison_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.compare_current, false, "인접 변경");
+            ui.selectable_value(&mut self.compare_current, true, "선택 → 현재 비교");
+        });
+        self.invalidate_report();
     }
 
     /// 현재/이전/redo 위치와 네 작업 그룹의 실제 변경 수를 요약한다.
@@ -257,12 +290,33 @@ impl State {
             "studio 세션 보정 이력 v1\n범위: {}\n현재 위치 {} · 보존 위치 {}개\n드래그 중간 값은 병합됩니다. 저장 시점/영속 undo 백업이 아닙니다.\n비활성 설정 포함 · 명세 차이는 픽셀 차이를 보장하지 않습니다.\n",
             if all {
                 "전체 보존 이력 (검색·그룹 필터 무관)"
+            } else if self.compare_current {
+                "선택 위치 → 현재 보정의 순변경 (상세 그룹 필터 무관)"
             } else {
                 "선택 위치의 인접 변경 (상세 그룹 필터 무관)"
             },
             t.cursor,
             t.specs.len()
         );
+        if !all && self.compare_current {
+            let (before, after) = self
+                .pair()
+                .ok_or("선택 위치가 더 이상 유효하지 않습니다.")?;
+            text.push_str(&snapshot::difference_report(
+                &self.comparison_title(),
+                before,
+                after,
+            ));
+            if text.len() > MAX_REPORT_BYTES {
+                return Err("보고서가 256KiB를 초과합니다.");
+            }
+            return Ok(Report {
+                revision: t.revision,
+                selected: Some(self.selected),
+                text,
+                compare_current: true,
+            });
+        }
         let indices: Vec<_> = if all {
             (0..t.specs.len()).collect()
         } else {
@@ -290,6 +344,7 @@ impl State {
         Ok(Report {
             revision: t.revision,
             selected: (!all).then_some(self.selected),
+            compare_current: false,
             text,
         })
     }
@@ -300,7 +355,9 @@ impl State {
             self.timeline
                 .as_ref()
                 .is_none_or(|t| t.revision != r.revision)
-                || r.selected.is_some_and(|i| i != self.selected)
+                || r.selected.is_some_and(|i| {
+                    i != self.selected || r.compare_current != self.compare_current
+                })
         }) {
             self.report = None;
             self.report_error = None;
@@ -407,6 +464,7 @@ impl State {
                 egui::ScrollArea::vertical().id_salt("edit-history-body").max_height(budget).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    self.comparison_ui(ui);
                     self.report_ui(ui);
                     self.filters(ui);
                     let visible = self.visible();
@@ -443,11 +501,10 @@ impl State {
             ui.label("첫 보존 위치입니다. 이전 값은 보관되어 있지 않습니다.");
             return;
         };
-        ui.label(format!(
-            "위치 {} → {} · 인접 변경",
-            self.selected - 1,
-            self.selected
-        ));
+        ui.label(self.comparison_title());
+        if before == after {
+            ui.label("선택한 비교 범위의 명세 차이가 없습니다.");
+        }
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.group, None, "전체");
             for g in Group::ALL {
@@ -455,6 +512,7 @@ impl State {
             }
         });
         let rows = snapshot::differences(before, after);
+        ui.label(format!("변경 {}항목 · 곡선은 1항목", rows.len()));
         let mut count = 0;
         for row in rows
             .iter()
@@ -865,5 +923,128 @@ mod tests {
         }
         assert!(copied);
         assert_eq!(h.timeline(&id, spec).unwrap().specs.last(), Some(&spec));
+    }
+    /// 노출을 원래 값으로 돌린 이력에서는 중간 변경과 현재에 남은 순변경을 구분한다.
+    #[test]
+    fn history_net_comparison_cancels_intermediate_changes() {
+        let (mut h, id, mut spec) = fixture();
+        spec.set_exposure_ev(0.);
+        h.observe(&id, spec, false);
+        let mut state = State::default();
+        state.sync(&h, Some(&id), spec);
+        state.selected = 0;
+        assert!(state.pair().is_none());
+        state.compare_current = true;
+        let (before, after) = state.pair().unwrap();
+        assert_eq!(after, spec);
+        let rows = snapshot::differences(before, after);
+        assert!(rows.iter().all(|r| r.group == Group::Color));
+        let report = state.make_report(false).unwrap();
+        assert!(report.text.contains("선택 위치 0 → 현재 위치 3"));
+        assert!(report.text.contains("범위: 선택 위치 → 현재 보정의 순변경"));
+        assert!(!report.text.contains("노출 EV:"));
+        state.report = Some(report);
+        state.compare_current = false;
+        state.invalidate_report();
+        assert!(state.report.is_none());
+        state.selected = 3;
+        state.compare_current = true;
+        assert_eq!(state.pair(), Some((spec, spec)));
+        assert!(state.make_report(false).unwrap().text.contains("0항목"));
+        assert!(
+            state
+                .make_report(true)
+                .unwrap()
+                .text
+                .contains("노출 EV: 1 → 0")
+        );
+    }
+
+    /// redo에만 남은 곡선 상태에서 현재로 비교하면 활성/해제와 고정점 방향이 반대다.
+    #[test]
+    fn history_redo_comparison_has_exact_reverse_curve() {
+        let (mut h, id, mut spec) = fixture();
+        spec.set_camera_look(photo_core::camera_look::CameraLook::new(
+            std::array::from_fn(|i| [(i as u32 * 65535 / 32) as u16; 3]),
+        ));
+        h.observe(&id, spec, false);
+        let current = h.undo(&id).unwrap();
+        let mut state = State::default();
+        state.sync(&h, Some(&id), current);
+        state.selected = 3;
+        state.compare_current = true;
+        assert_eq!(state.pair(), Some((spec, current)));
+        let report = state.make_report(false).unwrap();
+        assert!(report.text.contains("카메라 정밀 곡선: 활성 → 비활성"));
+        assert!(
+            report
+                .text
+                .contains("점 32: R 65535 / G 65535 / B 65535 → 없음")
+        );
+        assert!(
+            state
+                .make_report(true)
+                .unwrap()
+                .text
+                .contains("카메라 정밀 곡선: 비활성 → 활성")
+        );
+        let original = h.timeline(&id, current).unwrap();
+        state.query = "색상".into();
+        state.group = Some(Group::Color);
+        state.report = Some(state.make_report(true).unwrap());
+        state.compare_current = false;
+        state.invalidate_report();
+        assert!(state.report.is_some());
+        assert_eq!(state.query, "색상");
+        assert_eq!(state.selected, 3);
+        assert_eq!(h.timeline(&id, current).unwrap(), original);
+    }
+
+    /// 모드 선택 버튼은 포인터 release로만 전환하고 다른 읽기 상태를 보존한다.
+    #[test]
+    fn history_comparison_mode_pointer_is_read_only() {
+        let (h, id, spec) = fixture();
+        let mut state = State::default();
+        state.sync(&h, Some(&id), spec);
+        state.selected = 1;
+        state.query = "노출".into();
+        let ctx = egui::Context::default();
+        crate::fonts::install_korean(&ctx);
+        let mut point = None;
+        for _ in 0..2 {
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| state.comparison_ui(ui));
+            });
+            point = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "선택 → 현재 비교" => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                }
+                _ => None,
+            });
+        }
+        let point = point.unwrap();
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(point),
+                        egui::Event::PointerButton {
+                            pos: point,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| state.comparison_ui(ui));
+                },
+            );
+        }
+        assert!(state.compare_current);
+        assert_eq!(state.selected, 1);
+        assert_eq!(state.query, "노출");
+        assert_eq!(h.timeline(&id, spec).unwrap().cursor, 2);
     }
 }
