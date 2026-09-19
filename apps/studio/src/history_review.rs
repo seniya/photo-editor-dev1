@@ -22,6 +22,23 @@ pub struct State {
     report: Option<Report>,
     report_error: Option<&'static str>,
     compare_current: bool,
+    rows: Vec<Row>,
+    page: Page,
+}
+
+/// 현재 사진 한 세대의 읽기 전용 요약/검색 텍스트다.
+struct Row {
+    label: String,
+    search: String,
+}
+
+/// 좁은 창에서 목록/값/보고서를 독립적으로 읽되 선택은 공유한다.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Browse,
+    Detail,
+    Report,
 }
 
 /// 자동 저장/전송 없이 명시 검토한 한 보고서만 보관한다.
@@ -57,6 +74,21 @@ impl Scope {
 }
 
 impl State {
+    /// 명시 화면 검증에서 선택/상세/보고서만 구성하고 제품 편집 명세는 건드리지 않는다.
+    #[cfg(test)]
+    pub(crate) fn capture_mode(&mut self, page: &str) {
+        self.selected = 0;
+        self.compare_current = true;
+        self.page = match page {
+            "detail" => Page::Detail,
+            "report" => Page::Report,
+            _ => Page::Browse,
+        };
+        if self.page == Page::Report {
+            self.report = self.make_report(false).ok();
+        }
+    }
+
     /// 현재 사진/명세/세대가 달라지면 오래된 선택을 버린다. 유휴 조회는 명세를 복제하지 않는다.
     pub fn sync(&mut self, history: &History, id: Option<&PhotoId>, current: EditSpec) {
         if self.id.as_ref() != id {
@@ -66,6 +98,7 @@ impl State {
         let revision = id.and_then(|id| history.revision(id, current));
         if revision != self.timeline.as_ref().map(|t| t.revision) {
             self.timeline = id.and_then(|id| history.timeline(id, current));
+            self.rows = self.timeline.as_ref().map(Self::index).unwrap_or_default();
             self.selected = self.timeline.as_ref().map_or(0, |t| t.cursor);
             self.group = None;
             self.query.clear();
@@ -146,7 +179,24 @@ impl State {
         format!("{index} · {location} · {}항목 · {groups}", rows.len())
     }
 
-    /// 제한된 보존 목록의 그룹·항목명·정확한 전후 값에서 모든 검색어를 찾는다.
+    /// 요약과 정확한 변경 검색 자료는 사진별 변경 세대당 한 번만 생성한다.
+    fn index(t: &Timeline) -> Vec<Row> {
+        (0..t.specs.len())
+            .map(|i| {
+                let label = Self::label(t, i);
+                let mut search = label.clone();
+                if i > 0 {
+                    search.push_str(&snapshot::difference_report("", t.specs[i - 1], t.specs[i]));
+                }
+                Row {
+                    label,
+                    search: search.to_lowercase(),
+                }
+            })
+            .collect()
+    }
+
+    /// 이미 생성한 색인에 검색어와 범위만 대조하며 명세 포맷/곡선 비교를 반복하지 않는다.
     fn visible(&self) -> Vec<usize> {
         let Some(t) = &self.timeline else {
             return Vec::new();
@@ -156,22 +206,41 @@ impl State {
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
-        (0..t.specs.len())
-            .filter(|&i| {
-                if !self.scope.includes(i, t.cursor) {
-                    return false;
-                }
-                if words.is_empty() {
-                    return true;
-                }
-                let mut text = Self::label(t, i);
-                if i > 0 {
-                    text.push_str(&snapshot::difference_report("", t.specs[i - 1], t.specs[i]));
-                }
-                let text = text.to_lowercase();
-                words.iter().all(|word| text.contains(word))
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                (self.scope.includes(i, t.cursor) && words.iter().all(|w| row.search.contains(w)))
+                    .then_some(i)
             })
             .collect()
+    }
+
+    /// 현재 조회 캐시의 논리 사용량만 측정한다. allocator 용량/전체 프로세스 RSS는 아니다.
+    pub(crate) fn logical_bytes(&self) -> usize {
+        self.timeline
+            .as_ref()
+            .map_or(0, |t| t.specs.len() * std::mem::size_of::<EditSpec>())
+            + self
+                .rows
+                .iter()
+                .map(|r| r.label.len() + r.search.len())
+                .sum::<usize>()
+            + self.query.len()
+            + self.report.as_ref().map_or(0, |r| r.text.len())
+    }
+
+    /// 지원 기록에 사용자 검색어·경로·ID·명세 값 없이 제한된 조회 상태를 전달한다.
+    pub(crate) fn diagnostics(&self) -> String {
+        format!(
+            "edit_history_view: open={} retained_positions={} cursor={} cached_rows={} report_bytes={} logical_bytes={}",
+            self.shown,
+            self.timeline.as_ref().map_or(0, |t| t.specs.len()),
+            self.timeline.as_ref().map_or(0, |t| t.cursor),
+            self.rows.len(),
+            self.report.as_ref().map_or(0, |r| r.text.len()),
+            self.logical_bytes()
+        )
     }
 
     /// 검색 결과 안에서 읽기 선택만 이동한다. 숨겨진 선택은 이동 방향의 첫 경계에서 재진입한다.
@@ -444,6 +513,7 @@ impl State {
         let mut owned_focus = false;
         egui::Window::new("현재 사진 보정 이력")
             .id(egui::Id::new("edit-history-window"))
+            .default_pos(egui::pos2(24., 60.)).constrain_to(ctx.content_rect().shrink(8.))
             .default_width(510.).max_width((ctx.content_rect().width()-40.).max(240.))
             .resizable(false).collapsible(false)
             .show(ctx, |ui| {
@@ -451,6 +521,7 @@ impl State {
                     let close = ui.button("이력 닫기");
                     keys::entry(&close, "edit-history");
                     if close.clicked() { action = Action::HistoryClose; }
+                    if ui.button("검토 비우고 닫기").clicked() { action = Action::HistoryForget; }
                     ui.weak("읽기 전용 · 선택으로 사진이 바뀌지 않습니다");
                 });
                 owned_focus = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id))
@@ -460,28 +531,34 @@ impl State {
                     if t.cursor > 0 { "가능" } else { "없음" },
                     if t.cursor+1 < t.specs.len() { "가능" } else { "없음" }));
                 ui.weak("세션 내 최근 100조작·100사진. 드래그 중간 값은 병합됩니다.\n저장 시점·완전한 작업 기록이 아닙니다. 닫은 뒤 Ctrl+Z/Y로 한 단계씩 이동하세요.");
-                let budget = (ctx.content_rect().height()-220.).clamp(120., 330.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.page,Page::Browse,"이력 목록");
+                    ui.selectable_value(&mut self.page,Page::Detail,"선택 상세");
+                    ui.selectable_value(&mut self.page,Page::Report,"보고서");
+                });
+                let budget = (ctx.content_rect().height()-270.).clamp(120., 330.);
                 egui::ScrollArea::vertical().id_salt("edit-history-body").max_height(budget).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                    self.comparison_ui(ui);
-                    self.report_ui(ui);
-                    self.filters(ui);
-                    let visible = self.visible();
-                    self.list_navigation(ui, &visible);
-                    egui::ScrollArea::vertical().id_salt("edit-history-list").max_height(105.).show(ui, |ui| {
-                        let t = self.timeline.as_ref().expect("validated timeline");
-                        for i in visible.iter().copied() {
-                            let row = ui.selectable_label(self.selected == i, Self::label(t, i));
-                            if row.clicked() { self.selected = i; row.request_focus(); }
-                            if self.selected == i && self.scroll_selected { row.scroll_to_me(Some(egui::Align::Center)); }
+                    match self.page {
+                        Page::Browse => {
+                            self.filters(ui);
+                            let visible = self.visible();
+                            self.list_navigation(ui, &visible);
+                            egui::ScrollArea::vertical().id_salt("edit-history-list").max_height(145.).show(ui, |ui| {
+                                for i in visible.iter().copied() {
+                                    let row = ui.selectable_label(self.selected == i, &self.rows[i].label);
+                                    if row.clicked() { self.selected = i; row.request_focus(); }
+                                    if row.double_clicked() { self.page = Page::Detail; }
+                                    if self.selected == i && self.scroll_selected { row.scroll_to_me(Some(egui::Align::Center)); }
+                                }
+                                if visible.is_empty() { ui.label("검색·범위에 맞는 이력이 없습니다."); }
+                                if !visible.is_empty() { self.scroll_selected = false; }
+                            });
                         }
-                        if visible.is_empty() { ui.label("검색·범위에 맞는 이력이 없습니다."); }
-                        if !visible.is_empty() { self.scroll_selected = false;
-                        }
-                    });
-                    ui.separator();
-                    self.detail(ui);
+                        Page::Detail => { self.comparison_ui(ui); self.detail(ui); }
+                        Page::Report => { self.comparison_ui(ui); self.report_ui(ui); }
+                    }
                 });
             });
         self.focus = ctx.memory(|m| m.focused()).filter(|_| owned_focus);
@@ -1046,5 +1123,149 @@ mod tests {
         assert_eq!(state.selected, 1);
         assert_eq!(state.query, "노출");
         assert_eq!(h.timeline(&id, spec).unwrap().cursor, 2);
+    }
+    /// 대용량 곡선 이력을 여러 번 검색해도 같은 세대의 명세/검색 문자열 할당은 재사용한다.
+    #[test]
+    fn history_cache_reuse_and_private_diagnostics() {
+        let (mut h, id, mut spec) = fixture();
+        let curve = photo_core::camera_look::CameraLook::new(std::array::from_fn(|i| {
+            [(i as u32 * 65535 / 32) as u16; 3]
+        }));
+        for i in 0..120 {
+            spec.set_camera_look(if i % 2 == 0 { curve } else { None });
+            spec.set_exposure_ev(i as f32 / 40.);
+            h.observe(&id, spec, false);
+        }
+        let mut state = State::default();
+        state.sync(&h, Some(&id), spec);
+        state.query = "PRIVATE-USER-PATH".into();
+        state.report = Some(state.make_report(true).unwrap());
+        let row_ptr = state.rows.as_ptr();
+        let spec_ptr = state.timeline.as_ref().unwrap().specs.as_ptr();
+        let string_ptr = state.rows[50].search.as_ptr();
+        let bytes = state.logical_bytes();
+        let start = std::time::Instant::now();
+        for _ in 0..2000 {
+            state.sync(&h, Some(&id), spec);
+            assert!(state.visible().is_empty());
+        }
+        assert_eq!(state.rows.as_ptr(), row_ptr);
+        assert_eq!(state.rows[50].search.as_ptr(), string_ptr);
+        assert_eq!(state.timeline.as_ref().unwrap().specs.as_ptr(), spec_ptr);
+        assert_eq!(state.logical_bytes(), bytes);
+        assert!(
+            bytes < 1024 * 1024,
+            "representative bounded fixture: {bytes}"
+        );
+        let diagnostics = state.diagnostics();
+        assert!(!diagnostics.contains("PRIVATE-USER-PATH"));
+        assert!(!diagnostics.contains(id.as_str()));
+        println!(
+            "history positions=101 searches=2000 elapsed_ms={:.3} logical_bytes={bytes}",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+        let previous = h.undo(&id).unwrap();
+        state.sync(&h, Some(&id), previous);
+        assert!(state.report.is_none());
+        assert!(state.query.is_empty());
+        assert!(state.rows.last().unwrap().label.contains("redo"));
+    }
+
+    /// 세 탭의 필수 행동과 보고서 복사는 작은 창 세 배율에서 클립 안에 남는다.
+    #[test]
+    fn history_tabs_minimum_window_controls() {
+        for scale in [1., 1.5, 2.] {
+            for page in ["browse", "detail", "report"] {
+                let (h, id, spec) = fixture();
+                let mut state = State::default();
+                state.sync(&h, Some(&id), spec);
+                state.shown = true;
+                state.capture_mode(page);
+                let ctx = egui::Context::default();
+                crate::fonts::install_korean(&ctx);
+                ctx.set_pixels_per_point(scale);
+                for pass in 0..3 {
+                    let output = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(800., 600.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            state.ui(ctx);
+                        },
+                    );
+                    if pass == 2 {
+                        let mut labels = vec![
+                            "이력 닫기",
+                            "검토 비우고 닫기",
+                            "이력 목록",
+                            "선택 상세",
+                            "보고서",
+                        ];
+                        labels.push(match page {
+                            "browse" => "목록 탐색",
+                            "detail" => "선택 → 현재 비교",
+                            _ => "검토한 보고서 복사",
+                        });
+                        for label in labels {
+                            assert!(
+                                output.shapes.iter().any(|s| match &s.shape {
+                                    egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                                        let rect =
+                                            egui::Rect::from_min_size(t.pos, t.galley.size());
+                                        s.clip_rect.contains_rect(rect)
+                                            && ctx.content_rect().contains_rect(rect)
+                                    }
+                                    _ => false,
+                                }),
+                                "{page} {scale} clipped {label}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Escape는 팝업/배경 입력을 재사용하지 않고 명시 닫기는 실제 진입 버튼으로 복귀한다.
+    #[test]
+    fn history_focus_return_and_background_escape() {
+        let (h, id, spec) = fixture();
+        let mut state = State::default();
+        state.sync(&h, Some(&id), spec);
+        let ctx = egui::Context::default();
+        let mut opener = egui::Id::NULL;
+        for _ in 0..2 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    opener = ui.button("opener").id;
+                });
+                state.ui(ctx);
+            });
+        }
+        ctx.memory_mut(|m| m.request_focus(opener));
+        state.shown = true;
+        for _ in 0..3 {
+            frame(&ctx, &mut state, vec![]);
+        }
+        assert!(matches!(
+            frame(&ctx, &mut state, vec![key(egui::Key::Escape, true)]),
+            Action::HistoryClose
+        ));
+        state.shown = false;
+        frame(&ctx, &mut state, vec![key(egui::Key::Escape, false)]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(opener));
+        state.shown = true;
+        for _ in 0..3 {
+            frame(&ctx, &mut state, vec![]);
+        }
+        ctx.memory_mut(|m| m.request_focus(opener));
+        assert!(matches!(
+            frame(&ctx, &mut state, vec![key(egui::Key::Escape, true)]),
+            Action::None
+        ));
     }
 }

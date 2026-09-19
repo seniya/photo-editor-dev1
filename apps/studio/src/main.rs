@@ -2035,11 +2035,14 @@ impl App {
 
     /// UI를 구성하고 사용자 요청과 그릴 것을 함께 반환한다.
     fn run_ui(&mut self) -> Option<(Action, egui::FullOutput)> {
-        self.history_review.sync(
-            &self.history,
-            self.current.as_ref().map(|p| &p.id),
-            self.spec,
-        );
+        // 이력 창을 열기 전과 닫힌 동안에는 조회 명세/검색 자료를 생성하지 않는다.
+        if self.history_review.shown {
+            self.history_review.sync(
+                &self.history,
+                self.current.as_ref().map(|p| &p.id),
+                self.spec,
+            );
+        }
         if let Some(live) = &self.live {
             let navigation = self.source_can_navigate();
             live.egui_ctx.data_mut(|data| {
@@ -2278,7 +2281,7 @@ impl App {
                         if ui.button("탐색 측정만 새 파일로 저장…").clicked() { action = Action::SaveExplorationMetrics; }
                         if theme::primary(ui, "진단 기록을 새 파일로 저장…", true).clicked() { action = Action::SaveDiagnostics; }
                         ui.collapsing("탐색 응답성", |ui| { ui.label(metrics.report()); });
-                        ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(format!("{}\n\n{}\n{}\n{}\n{}", diagnostics.report(environment), metrics.report(), batch_xmp.range_notice.report(false), xmp_rebuild.range_notice.report(true), snapshot.diagnostics(current.as_ref().map(|p| &p.id), *spec))); });
+                        ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(format!("{}\n\n{}\n{}\n{}\n{}\n{}", diagnostics.report(environment), metrics.report(), batch_xmp.range_notice.report(false), xmp_rebuild.range_notice.report(true), snapshot.diagnostics(current.as_ref().map(|p| &p.id), *spec), history_review.diagnostics())); });
                         ui.collapsing("서드파티 고지 (초안)", |ui| { ui.label(diagnostics::NOTICES); });
                         ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
                     });
@@ -2324,6 +2327,16 @@ impl App {
 
     /// 사용자 요청을 처리한다.
     fn handle(&mut self, action: Action) {
+        // 읽기 진입도 기존 후보 도구를 취소하는 공통 경로에 들어가기 전에 차단한다.
+        if matches!(action, Action::HistoryOpen)
+            && (self.grid.shown || self.presets.draft.is_some() || self.presets.precision.is_some())
+        {
+            return;
+        }
+        if matches!(action, Action::HistoryForget) {
+            self.history_review = Default::default();
+            return;
+        }
         if matches!(action, Action::HistoryClose) {
             self.history_review.shown = false;
             return;
@@ -2728,13 +2741,14 @@ impl App {
             Action::Support => self.support_open = true,
             Action::SaveDiagnostics => {
                 let report = format!(
-                    "{}\n\n{}\n{}\n{}\n{}",
+                    "{}\n\n{}\n{}\n{}\n{}\n{}",
                     self.diagnostics.report(&self.environment),
                     self.metrics.report(),
                     self.batch_xmp.range_notice.report(false),
                     self.xmp_rebuild.range_notice.report(true),
                     self.snapshot
-                        .diagnostics(self.current.as_ref().map(|p| &p.id), self.spec)
+                        .diagnostics(self.current.as_ref().map(|p| &p.id), self.spec),
+                    self.history_review.diagnostics()
                 );
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name("studio-diagnostics.txt")
@@ -3179,7 +3193,7 @@ impl App {
                     self.info("먼저 보정을 복사하세요.".into());
                 }
             }
-            Action::HistoryClose => {}
+            Action::HistoryClose | Action::HistoryForget => {}
             Action::HistoryOpen => {
                 if !self.grid.shown
                     && self.presets.draft.is_none()
@@ -3865,6 +3879,7 @@ enum AfterSave {
 enum Action {
     HistoryOpen,
     HistoryClose,
+    HistoryForget,
     SnapshotCapture,
     SnapshotToggle,
     SnapshotRestore,

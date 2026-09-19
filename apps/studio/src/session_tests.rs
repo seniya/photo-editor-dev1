@@ -1876,3 +1876,65 @@ fn history_review_preserves_candidate_save_and_single_undo() {
     app.suspend_snapshot();
     assert!(!app.history_review.shown);
 }
+
+/// 열린 적 없는/닫힌 조회는 자동 할당하지 않고 비우기는 undo·후보·저장을 보존한다.
+#[test]
+fn history_lazy_cache_forget_and_restart_preserve_edit() {
+    let (_dir, db, mut app) = fixture();
+    app.grid.shown = false;
+    let id = app.current.as_ref().unwrap().id.clone();
+    app.history.observe(&id, app.spec, false);
+    app.spec.set_exposure_ev(0.8);
+    app.history.observe(&id, app.spec, false);
+    assert!(app.run_ui().is_none());
+    assert_eq!(app.history_review.logical_bytes(), 0);
+    app.handle(Action::HistoryOpen);
+    assert!(app.history_review.shown);
+    let bytes = app.history_review.logical_bytes();
+    assert!(bytes > 0);
+    app.handle(Action::HistoryClose);
+    app.spec.set_wb(0.2, -0.1);
+    app.history.observe(&id, app.spec, false);
+    app.run_ui();
+    assert_eq!(app.history_review.logical_bytes(), bytes);
+    app.handle(Action::HistoryOpen);
+    let timeline = app.history.timeline(&id, app.spec).unwrap();
+    let current = app.spec;
+    app.handle(Action::HistoryForget);
+    assert_eq!(app.history_review.logical_bytes(), 0);
+    assert!(!app.history_review.shown);
+    assert_eq!(app.history.timeline(&id, app.spec).unwrap(), timeline);
+    assert_eq!(app.spec, current);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    drop(app.worker.take());
+    let stored = Catalog::open(&db).unwrap().load(&id).unwrap();
+    assert_eq!(stored.spec, current);
+    let mut resumed = App::new(None);
+    resumed.accept_opened(stored, None);
+    assert_eq!(resumed.history_review.logical_bytes(), 0);
+    assert!(resumed.history.undo(&id).is_none());
+    app.handle(Action::HistoryOpen);
+    assert!(app.history_review.shown);
+    app.handle(Action::HistoryClose);
+    app.handle(Action::Undo);
+    assert_eq!(app.spec.exposure_ev(), 0.8);
+    app.handle(Action::Redo);
+    assert_eq!(app.spec, current);
+}
+
+/// 비활성 이력 진입 요청이 사전 설정 후보를 취소하거나 새 읽기 창을 열지 않는다.
+#[test]
+fn history_entry_preserves_other_review_tools() {
+    let (_dir, _db, mut app) = fixture();
+    app.grid.shown = false;
+    app.handle(Action::Presets);
+    assert!(app.presets.draft.is_some());
+    let visible = app.display_spec();
+    let current = app.spec;
+    app.handle(Action::HistoryOpen);
+    assert!(app.presets.draft.is_some());
+    assert!(!app.history_review.shown);
+    assert_eq!(app.display_spec(), visible);
+    assert_eq!(app.spec, current);
+}

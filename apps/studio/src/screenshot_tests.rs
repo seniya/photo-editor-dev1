@@ -1317,7 +1317,17 @@ fn capture_snapshots() {
     } else {
         app.handle(Action::SnapshotReview);
     }
+    let history_page = std::env::var("PHOTO_HISTORY_PAGE").ok();
+    if std::env::var_os("PHOTO_HISTORY_CANDIDATE").is_some() {
+        app.handle(Action::SnapshotInitialReview);
+        app.snapshot.select_restore_groups([true; 4]);
+        app.handle(Action::SnapshotPreview);
+        app.snapshot.set_restore_collapsed(true);
+    }
     for baseline in [false, true] {
+        if baseline && history_page.is_some() {
+            continue;
+        }
         app.handle(Action::HistoryClose);
         if baseline {
             app.handle(
@@ -1332,6 +1342,9 @@ fn capture_snapshots() {
             app.history
                 .observe(&app.current.as_ref().unwrap().id, app.spec, false);
             app.handle(Action::HistoryOpen);
+            if let Some(page) = &history_page {
+                app.history_review.capture_mode(page);
+            }
         }
         let visible = app.display_spec();
         app.photo
@@ -1376,7 +1389,7 @@ fn capture_snapshots() {
                                 "저장·출력은 현재 보정",
                                 false,
                                 &mut app.hsl_band,
-                                false,
+                                app.history_review.shown,
                                 true,
                                 &mut app.selection,
                                 None,
@@ -1386,7 +1399,7 @@ fn capture_snapshots() {
                                 app.current.as_ref().map(|p| &p.id),
                                 app.spec,
                                 Some(visible),
-                                false,
+                                app.history_review.shown,
                             );
                             egui::CentralPanel::default().show(ctx, |ui| {
                                 if pass == 2 {
@@ -1399,6 +1412,28 @@ fn capture_snapshots() {
                             app.history_review.ui(ctx);
                         },
                     );
+                    if pass == 2 && history_page.is_some() {
+                        let labels = [
+                            "이력 닫기",
+                            "검토 비우고 닫기",
+                            "이력 목록",
+                            "선택 상세",
+                            "보고서",
+                        ];
+                        for label in labels {
+                            assert!(
+                                output.shapes.iter().any(|shape| match &shape.shape {
+                                    egui::epaint::Shape::Text(t) if t.galley.text() == label =>
+                                        shape.clip_rect.contains_rect(egui::Rect::from_min_size(
+                                            t.pos,
+                                            t.galley.size()
+                                        )),
+                                    _ => false,
+                                }),
+                                "history control clipped: {label}, {width}x{height}, {ppp}"
+                            );
+                        }
+                    }
                     if pass == 2 && std::env::var_os("PHOTO_SNAPSHOT_RESTORE_CAPTURE").is_some() {
                         for label in [
                             "복원 검토 취소",

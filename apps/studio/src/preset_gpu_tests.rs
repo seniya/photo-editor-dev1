@@ -775,7 +775,8 @@ fn snapshot_real_raw_pixels() {
             .history
             .timeline(&app.current.as_ref().unwrap().id, app.spec)
             .unwrap();
-        for _ in 0..6 {
+        for mode in ["browse", "detail", "report", "browse", "detail", "report"] {
+            app.history_review.capture_mode(mode);
             app.history_review
                 .sync(&app.history, app.current.as_ref().map(|p| &p.id), app.spec);
             photo.render(&gpu, &pipeline, &app.display_spec()).unwrap();
@@ -788,7 +789,10 @@ fn snapshot_real_raw_pixels() {
                 .unwrap(),
             history
         );
-        app.handle(Action::HistoryClose);
+        app.handle(Action::HistoryForget);
+        assert_eq!(app.history_review.logical_bytes(), 0);
+        assert_eq!(app.spec, before_initial);
+        assert_eq!(app.display_spec(), EditSpec::neutral());
         app.handle(Action::SnapshotRestoreApply);
         assert_eq!(app.spec, EditSpec::neutral());
         assert_eq!(

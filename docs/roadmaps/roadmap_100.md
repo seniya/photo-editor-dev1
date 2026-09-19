@@ -1,6 +1,6 @@
 # Roadmap 100 — 보정 이력 탐색의 자원·작업 공간 통합 완주
 
-> 작성: 2026-09-19 · 상태: 계획 · 미착수
+> 작성: 2026-09-19 · 상태: A~J 개발·Linux 검증 완료 · Windows 오너69 별도 대기
 > 선행: [99](roadmap_99.md) · 상위: [제품 목표](../product/project.md)
 
 96~99의 이력 탐색을 실제 반복 작업에서 사용할 수 있도록 조회 비용과 작은 창을 정리한다.
@@ -20,3 +20,11 @@
 | J | ADR/STATUS/제품 목표/오너·실패/보류·시간·후속101 계획·commit/push |
 
 Windows 결과는 오너69에서 별도로 추적하며 CI·대체 runner는 실행하지 않는다.
+
+## 완료 근거
+
+[검증·24화면](../validation/edit-history.md), [Windows 안내](../guides/edit-history.md),
+[ADR0094](../adr/ADR-0094-보정-이력-검색-보고서와-조회-자원.md).
+기본798/LibRaw873개·두clippy/fmt/wasm·Sony/DJI 실제 GPU·최종24화면을 확인했다.
+지연 조회·세대별 검색 재사용·조회 비우기·비식별 논리 자원 진단·세 탭을 제공한다.
+다음은 [101 undo/redo 행동 상태 안내](roadmap_101.md) 계획이며 미착수다.
