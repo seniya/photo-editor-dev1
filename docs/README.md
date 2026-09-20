@@ -9,7 +9,8 @@ Windows 통합 검사는 [W1~W6 실행 자료](guides/v1-owner-validation.md)를
 구현 완료·Linux 검사·Windows 통과·외부 출시 결정은 서로 다르다.
 
 오너가 요청한 출시 차단·후속 기능의 통합 계획은 [107](roadmaps/roadmap_107.md), 세부 계획은
-108~116이다. 계획 작성만 완료했으며 기존 v1 범위/판정은 유지한다. [ADR0099](adr/ADR-0099-출시-보완과-후속-기능의-단계별-개발-계획.md).
+108~116이다. 111 색 편집/112 제한 마스크와113~115의 분류/평가/서명 도구를 구현했다.
+AI 추론/독립 설치·자동 업데이트 등 개발 잔여와 외부 판정은 미완료이며 기존 v1 범위/판정은 유지한다. [ADR0099](adr/ADR-0099-출시-보완과-후속-기능의-단계별-개발-계획.md).
 
 | 알고 싶은 것 | 정본 |
 |---|---|
@@ -33,7 +34,7 @@ Windows 통합 검사는 [W1~W6 실행 자료](guides/v1-owner-validation.md)를
 | 경로 | 역할 |
 |---|---|
 | product/ | 제품 목표·범위·출시 완료 기준 |
-| roadmaps/roadmap_01.md ~ roadmap_116.md | 01~100 당시 개발 이력, 101 재편, 102~106 개발/외부 판정 분리, 107 통합 계획, 108~110 개발/외부 판정 분리, 111~116 후속 계획 |
+| roadmaps/roadmap_01.md ~ roadmap_116.md | 01~100 당시 개발 이력, 101 재편, 102~106 개발/외부 판정 분리, 107 통합 계획, 108~110 개발/외부 판정 분리, 111~115 개발/잔여 분리,116 후속 계획 |
 | design/ | 설계·저장 형식·호환 계약 |
 | adr/ | 채택 결정의 배경·대안·결과 |
 | validation/ | 실제 검사·성능·화질 근거와 판정 자료 |
@@ -57,6 +58,10 @@ Windows 통합 검사는 [W1~W6 실행 자료](guides/v1-owner-validation.md)를
 
 | 문서 | 근거의 범위 |
 |---|---|
+| [새 색 편집·마스크](validation/color-masks.md) | 자유 곡선/그레이딩·4×16선분·저장/실제GPU·60MP 출력, Windows 잔여 |
+| [색공간 비교](validation/working-color-space-comparison.md) | BT.2020 합성 비교·기존 sRGB 유지·실사진/E2c 미판정 |
+| [RAW 지원 조사](validation/support-expansion.md) | Canon hvcC·고정Rawler 센서 비교와 미채택 근거 |
+| [AI 평가 계약](validation/local-ai-evaluation.md) | 마스크 품질/측정·누수/상한 평가기, 실제 모델/추론 미구현 |
 | [사진 중심 UI](validation/workspace-ui.md) | 사진 공간·보정 분류·숫자 입력·처리/저장 상태·8화면·Windows 미판정 |
 | [디테일 단계 분리](validation/detail-pipeline.md) | 원본 호환·가시 타일·캐시/자원·실제 RAW/60MP·콜드/변경별 성능·Dx12 미판정 |
 | [수동 선명화](validation/manual-sharpen.md) | 원본 반경/CPU·GPU·PED6/44값·복사·8화면·낮은 맞춤 해상도와 원본 비용 검증 |

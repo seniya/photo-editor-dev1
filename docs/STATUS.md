@@ -17,7 +17,14 @@
 
 ## 0. 한 문단 요약
 
-2026-09-20 로드맵115까지 개발 요청을 실행 중이다. 111 자유 곡선·그레이딩과112 제한 수동 마스크의 저장/화면/GPU 연결을 구현했다. 관련 CPU/Vulkan·저장·이력과 앱 LibRaw 전체 검사, Sony/DJI/합성60MP 세 형식 출력을 통과했다. Windows/새 색공간/타사진 마스크 이동은 잔여다. [검증](validation/color-masks.md). [계약](adr/ADR-0102-버전별-자유-곡선과-선형-RGB-그레이딩.md).
+2026-09-20 로드맵115까지 개발 요청의 구현·검증 경계를 기록했다. 111 자유 곡선·그레이딩과112 제한 수동 마스크의 저장/화면/GPU 연결을 구현했다. 관련 CPU/Vulkan·저장·이력과 앱 LibRaw 전체 검사, Sony/DJI/합성60MP 세 형식 출력을 통과했다. Windows/새 색공간/타사진 마스크 이동은 잔여다. [검증](validation/color-masks.md). [계약](adr/ADR-0102-버전별-자유-곡선과-선형-RGB-그레이딩.md).
+111의 BT.2020 합성 비교 후 새 작업 색공간은 미채택이다.
+113은 실제 CR3 HEVC 설정을 확인하고 분류를 보완했으며 고정Rawler0.8.0의5개 원본을 비교했다. [지원 조사](validation/support-expansion.md).
+114는 [평가기](validation/local-ai-evaluation.md)만 구현했으며 모델/추론은 미구현이다.
+115는 [개발 서명 검증/staging](adr/ADR-0104-개발-채널-서명-검증과-격리-업데이트-준비.md)이며
+독립 설치·자동 업데이트/앱+DB 복귀는 미완료다. **115까지 전체 완료가 아니다.** 오너70/72/74와
+각 로드맵의 개발 잔여를 유지한다.
+
 이전110까지의 근거: v1 후보는
 `dcdbcec9a0d96210bb27456f82deeb5e8f3f701b`, 후속 개발선은 `followup/roadmap-108-110`이다.
 108 밝기 구간 진단 구현·관련 Linux 검사 완료. 실제 Sony 실패 표본·E2c 기준값·Windows
@@ -128,12 +135,12 @@ Windows 첫 프레임 교착은 수정 `733f2bc` 안내 뒤 오너가 “잘된�
 |---|---|---|
 | Sony α7 IV 기본 현상의 카메라 색감 재현 | 카메라 색감 맞추기로 많은 사진 개선 확인. 촬영 원본부터 밝은 사진의 과도한 밝기는 미해결 장기 과제 | [검증](validation/sony-ycc-color.md) |
 | Nikon Z8/Z9 **High Efficiency** 센서 현상 | 코퍼스 Z8 HE는 메타·JPEG 프리뷰만 가능, 센서 디코딩 불가 | [camera-matrix §3.1](validation/camera-matrix.md), [OWNER-ACTIONS #7](OWNER-ACTIONS.md) |
-| Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 현행 추출 결과는 JPEG 경로에서 사용 불가. H.265 분류와 추출 위치 재확인 예정 | [camera-matrix §3.2](validation/camera-matrix.md) |
+| Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 실제CISZ/hvcC 위치 확인·안전 분류 완료. HEVC 프리뷰 디코딩 미구현 | [후속 조사](validation/support-expansion.md) |
 | 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
 | 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | [OWNER-ACTIONS #9](OWNER-ACTIONS.md) |
 | 대량 라이브러리의 Windows 전체 성능 판정 | Linux 5만 행 등록·질의/500페이지·30분 DB와 혼합 RAW/Vulkan 표본 확인. 실제 5만 RAW·NTFS/D3D12 전체 화면·30분 RAM/VRAM 실측 남음 | [오너 #35](OWNER-ACTIONS.md#35-로드맵-27-windows-5만-장-카탈로그장시간-운용) |
-| 로컬 보정 (브러시·그라디언트) | v1 이후 보류 | [범위](product/v1-scope.md) |
-| 색 그레이딩·자유 곡선 모델 | 의도적으로 미루었다. 기존 카메라 33점 곡선은 정밀 입력 제공 | [research-agenda.md](research/research-agenda.md) |
+| 무제한/다른 사진 마스크 이동 | 후속112에 제한 수동 마스크 구현, 확장은 미완료 | [범위](product/v1-scope.md) |
+| 새로운 작업 색공간 | 후속111 자유 곡선·RGB 그레이딩은 구현. BT.2020 합성 비교 완료, 실제 품질/채택은 미완료 | [research-agenda.md](research/research-agenda.md) |
 
 ---
 
@@ -397,16 +404,18 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0094](adr/ADR-0094-보정-이력-검색-보고서와-조회-자원.md) | 이력 탐색·자원 | 검색/순변경·범위 명시 보고서·지연 캐시·세 탭 |
 | [0099](adr/ADR-0099-출시-보완과-후속-기능의-단계별-개발-계획.md) | 출시 보완·후속 계획 | 107~116 의존성·별도 개발선·실험 후 채택·v1 기준 유지 |
 
+| [0102](adr/ADR-0102-버전별-자유-곡선과-선형-RGB-그레이딩.md) | 새 색 편집 | 최대8점 곡선·영역RGB EV·PED7/기존 렌더 보존 |
+| [0103](adr/ADR-0103-제한-원본-좌표-마스크와-정본-내장-저장.md) | 수동 마스크 | 4슬롯×16선분·원본 좌표·PED8/저널512KiB |
+| [0104](adr/ADR-0104-개발-채널-서명-검증과-격리-업데이트-준비.md) | 개발 업데이트 | 외부pin/RSA·격리staging·실배포/자동 교체 미채택 |
+
 ADR-0008은 결번이다.
 
 ---
 
-- [ADR-0057](adr/ADR-0057-선형-float-현상과-16-bit-sRGB-TIFF.md): 선형 float·고정 RGB16/sRGB ICC·행 TIFF·v5/v3·1GiB 예산.
-
 ## 5. 열려 있는 것
 
 현재 계획의 진입점은 [107](roadmaps/roadmap_107.md)이다. v1 판정은 기존102~106에 연결하고,
-108~116 후속 계획은 아직 미착수다. 아래 과거 번호의
+108~115 구현/검증 결과와 잔여는 §0과 개별 로드맵에 기록했으며116은 후속 계획이다. 아래 과거 번호의
 오너 작업은 [W1~W6](product/v1-release-criteria.md)에 통합해 진행한다.
 손실 DNG·내장 GPU·5만 장 전체 성능은 v1 지원 확장 제외 항목이며 체크를 삭제하지 않는다.
 

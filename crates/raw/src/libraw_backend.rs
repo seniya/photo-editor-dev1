@@ -160,6 +160,28 @@ fn map_layout(code: i32) -> RawLayout {
 ///
 /// 실제 바이트의 매직 넘버가 있으면 그것을 우선한다. 실측 결과 LibRaw의 형식 보고와
 /// 실제 데이터가 어긋나는 경우가 있었기 때문이다 — Canon EOS R5 Mark II의 CR3는
+/// 제한된 최상위 박스에서 실제 HEVC 설정 레코드를 확인한다. 컨테이너 이름만으로 추정하지 않는다.
+fn contains_hevc_config(bytes: &[u8]) -> bool {
+    let mut offset = 0usize;
+    for _ in 0..32 {
+        let Some(header) = bytes.get(offset..offset.saturating_add(8)) else {
+            return false;
+        };
+        let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+        let Some(end) = offset.checked_add(size) else {
+            return false;
+        };
+        if size < 8 || end > bytes.len() || offset > 65536 {
+            return false;
+        }
+        if &header[4..] == b"hvcC" {
+            return size >= 31 && bytes[offset + 8] == 1;
+        }
+        offset = end;
+    }
+    false
+}
+
 /// 목록에서 JPEG으로 보고되었으나 실제로는 JPEG이 아니었다(ADR-0004 §4).
 fn to_thumbnail_format(libraw_format: i32, bytes: &[u8]) -> ThumbnailFormat {
     // 1순위: 실제 바이트에서 판별한다. 보고보다 데이터가 믿을 만하다.
@@ -171,7 +193,11 @@ fn to_thumbnail_format(libraw_format: i32, bytes: &[u8]) -> ThumbnailFormat {
     if bytes.len() >= 8 && bytes[..4] != [0xFF, 0xD8, 0xFF, 0xE0][..4] {
         let box_type = &bytes[4..8];
         if matches!(box_type, b"ftyp" | b"CISZ" | b"CMT1" | b"CNCV") {
-            return ThumbnailFormat::H265;
+            return if contains_hevc_config(bytes) {
+                ThumbnailFormat::H265
+            } else {
+                ThumbnailFormat::Unknown
+            };
         }
     }
 
@@ -453,7 +479,7 @@ impl LibRawFile {
         //
         // 목록의 형식 보고만 믿고 하나만 시도하면 실패한다. 실측 결과 Canon EOS R5
         // Mark II의 CR3는 가장 큰 항목(1620x1080)을 JPEG으로 보고하지만 실제로는
-        // H.265 컨테이너였고, 그리드는 그 바이트를 그릴 수 없다. 반면 같은 파일의
+        // HEVC 설정을 담은 컨테이너였고, 그리드는 그 바이트를 그릴 수 없다. 반면 같은 파일의
         // 작은 항목은 진짜 JPEG일 수 있다. 그래서 크기 순으로 시도하되 판정은
         // 언팩된 실제 바이트로 한다.
         let mut candidates = self.thumbnail_list();
@@ -1064,13 +1090,27 @@ mod tests {
             ThumbnailFormat::Jpeg
         );
 
-        // 보고가 JPEG이어도 실제가 ISO BMFF 박스면 H.265로 본다.
+        // ISO BMFF 이름만으로 HEVC를 확정하지 않는다.
         // 이것이 Canon EOS R5 Mark II CR3에서 실제로 관측된 상황이다.
         let cisz = [0x00, 0x00, 0x00, 0x14, b'C', b'I', b'S', b'Z'];
         assert_eq!(
             to_thumbnail_format(ffi::PR_THUMBNAIL_JPEG, &cisz),
+            ThumbnailFormat::Unknown
+        );
+        let mut boxes = vec![0; 20];
+        boxes[..8].copy_from_slice(&cisz);
+        boxes.extend_from_slice(&31_u32.to_be_bytes());
+        boxes.extend_from_slice(b"hvcC");
+        boxes.extend_from_slice(&[1; 23]);
+        assert_eq!(
+            to_thumbnail_format(ffi::PR_THUMBNAIL_JPEG, &boxes),
             ThumbnailFormat::H265
         );
+        for n in 0..boxes.len() {
+            assert!(!contains_hevc_config(&boxes[..n]));
+        }
+        boxes[20..24].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(!contains_hevc_config(&boxes));
 
         // 바이트가 없으면 보고값을 따른다.
         assert_eq!(

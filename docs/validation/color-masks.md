@@ -18,4 +18,10 @@
 새 확장이 있을 때만v2가 정규형이 되도록 보완했다. Rust as_chunks 전환의 역참조 빌드
 오류를 수정했다. 수정 뒤 해당 검사/빌드를 재실행했다.
 
-후속 통합 결과는 다음 체크포인트에서 추가한다. [Windows 절차](../guides/color-masks.md).
+추가 egui 실제 이벤트 검사2개: 100/150/200%의 첫 선분·Escape 복원, 사진 전환 시
+눌린 포인터 차단을 통과했다. UI 수정 후 기본studio459개와 추가 사진전환 검사,
+두 구성clippy를 통과했다. 새 예제의 참조 테스트도 통과했다.
+첫 선분이 드래그 판정 시점부터 시작되던 문제를 press_origin으로 수정했다. DPI 시험의
+set_pixels_per_point는 다음 프레임 zoom 변경을 유발하므로 실제 native_pixels_per_point
+입력으로 고쳤다. 이를 Windows 실기 통과로 해석하지 않는다.
+[sRGB/BT.2020 비교와 미채택 근거](working-color-space-comparison.md). [Windows 절차](../guides/color-masks.md).

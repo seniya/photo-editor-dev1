@@ -25,3 +25,8 @@ default = []
 # 빌드해야 한다. 기본값을 끈 이유는 CI와 신규 개발자의 `cargo build`가 외부 C++
 # 라이브러리 없이도 성공해야 하기 때문이다 (ADR-0004 D5).
 libraw = ["dep:cc", "dep:jpeg-decoder"]
+
+# 후보 비교 도구는 제품 백엔드와 동일한 명시적 LibRaw 빌드를 요구한다.
+[[example]]
+name = "decoder_probe"
+required-features = ["libraw"]

@@ -139,10 +139,15 @@ pub fn canvas(
 ) -> bool {
     let before = spec.masks();
     let identity = egui::Id::new("mask-photo");
-    if ctx.data(|d| d.get_temp::<String>(identity)).as_deref() != Some(photo_id) {
+    let previous_photo = ctx.data(|d| d.get_temp::<String>(identity));
+    let changed_photo = previous_photo.as_deref().is_some_and(|old| old != photo_id);
+    if previous_photo.as_deref() != Some(photo_id) {
         ctx.data_mut(|d| {
             d.remove::<(photo_core::masks::Masks, [f32; 2])>(egui::Id::new("mask-stroke"));
             d.insert_temp(identity, photo_id.to_string());
+            if changed_photo {
+                d.insert_temp(egui::Id::new("mask-draw"), false);
+            }
         });
     }
     egui::CentralPanel::default()
@@ -157,6 +162,9 @@ pub fn canvas(
             let r = view.rect(physical, dims, ppp);
             let rect = egui::Rect::from_min_max(r.min / ppp, r.max / ppp);
             let response = ui.allocate_rect(area, egui::Sense::click_and_drag());
+            if changed_photo {
+                return;
+            }
             let slot = ctx
                 .data(|d| d.get_temp::<usize>(egui::Id::new("mask-selected")))
                 .unwrap_or(0)
@@ -181,7 +189,22 @@ pub fn canvas(
                 ];
                 if let Some(p) = source_point(q, size, orientation, spec) {
                     if response.drag_started() || response.clicked() {
-                        ctx.data_mut(|d| d.insert_temp(stroke_id, (spec.masks(), p)));
+                        let start = ctx
+                            .input(|i| i.pointer.press_origin())
+                            .filter(|pos| rect.contains(*pos))
+                            .and_then(|pos| {
+                                source_point(
+                                    [
+                                        (pos.x - rect.left()) / rect.width(),
+                                        (pos.y - rect.top()) / rect.height(),
+                                    ],
+                                    size,
+                                    orientation,
+                                    spec,
+                                )
+                            })
+                            .unwrap_or(p);
+                        ctx.data_mut(|d| d.insert_temp(stroke_id, (spec.masks(), start)));
                     }
                     if response.dragged() || response.clicked() {
                         let (base, last) = ctx
@@ -262,4 +285,152 @@ pub fn canvas(
             }
         });
     before != spec.masks()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 실제 egui 포인터/키 이벤트를 동일한 표시 좌표에서 전달한다.
+    fn frame(
+        ctx: &egui::Context,
+        spec: &mut EditSpec,
+        dpi: f32,
+        events: Vec<egui::Event>,
+        photo_id: &str,
+    ) {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 600.),
+                )),
+                events,
+                viewports: [(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        native_pixels_per_point: Some(dpi),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+            |ctx| {
+                canvas(
+                    ctx,
+                    &Default::default(),
+                    spec,
+                    (600, 600),
+                    Orientation::NORMAL,
+                    photo_id,
+                );
+            },
+        );
+    }
+
+    /// 빠른 첫 이동도 눌렀던 점에서 이어지고 DPI별 Escape가 동작 이전 명세를 복원한다.
+    #[test]
+    fn pointer_first_segment_and_escape_at_three_dpis() {
+        for dpi in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            let mut spec = EditSpec::neutral();
+            let mut masks = spec.masks();
+            masks.0[0] = Mask::new(3).unwrap();
+            spec.set_masks(masks);
+            let before = spec;
+            frame(&ctx, &mut spec, dpi, vec![], "photo-a");
+            let area = crate::view::canvas(&ctx).unwrap();
+            let start = area.center() - egui::vec2(100., 0.);
+            let end = area.center() + egui::vec2(100., 0.);
+            frame(
+                &ctx,
+                &mut spec,
+                dpi,
+                vec![
+                    egui::Event::PointerMoved(start),
+                    egui::Event::PointerButton {
+                        pos: start,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                ],
+                "photo-a",
+            );
+            frame(
+                &ctx,
+                &mut spec,
+                dpi,
+                vec![egui::Event::PointerMoved(end)],
+                "photo-a",
+            );
+            assert!(
+                spec.masks().0[0].weight([0.5, 0.5]) > 0.99,
+                "first segment lost at dpi={dpi}"
+            );
+            frame(
+                &ctx,
+                &mut spec,
+                dpi,
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }],
+                "photo-a",
+            );
+            assert_eq!(spec, before);
+        }
+    }
+
+    /// 같은 포인터가 눌린 채로 사진이 바뀌어도 새 사진에는 선분을 만들지 않는다.
+    #[test]
+    fn photo_change_cancels_held_pointer() {
+        let ctx = egui::Context::default();
+        let mut spec = EditSpec::neutral();
+        let mut masks = spec.masks();
+        masks.0[0] = Mask::new(3).unwrap();
+        spec.set_masks(masks);
+        let base = spec;
+        frame(&ctx, &mut spec, 1., vec![], "photo-a");
+        let start = egui::pos2(300., 300.);
+        frame(
+            &ctx,
+            &mut spec,
+            1.,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+            "photo-a",
+        );
+        frame(
+            &ctx,
+            &mut spec,
+            1.,
+            vec![egui::Event::PointerMoved(egui::pos2(500., 300.))],
+            "photo-a",
+        );
+        assert_ne!(spec, base);
+        let mut next = base;
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-draw"), true));
+        frame(
+            &ctx,
+            &mut next,
+            1.,
+            vec![egui::Event::PointerMoved(egui::pos2(550., 300.))],
+            "photo-b",
+        );
+        assert_eq!(next, base);
+        assert!(!active(&ctx));
+    }
 }
