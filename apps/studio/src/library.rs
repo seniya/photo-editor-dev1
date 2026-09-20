@@ -2647,12 +2647,12 @@ fn image_cancelable(
     }
     let _lease =
         super::work_budget::global().acquire(super::work_budget::DECODE_BYTES, cancelled)?;
-    raw.unpack()
-        .map(|frame| Thumb::Sensor {
-            frame: Arc::new(frame),
-            spec: edited.unwrap_or_else(EditSpec::neutral),
-        })
-        .map_err(|e| e.to_string())
+    let frame = Arc::new(raw.unpack().map_err(|e| e.to_string())?);
+    super::resident_budget::global().sensor(&frame)?;
+    Ok(Thumb::Sensor {
+        frame,
+        spec: edited.unwrap_or_else(EditSpec::neutral),
+    })
 }
 
 /// LibRaw 없이도 목록을 복원하되 썸네일 실패를 개별 카드에 표시한다.
@@ -3095,7 +3095,13 @@ fn export_snapshot(
             Ok(())
         })
     };
-    let frame = measure(telemetry, Phase::Decode, || crate::decode(&item.photo.path))?;
+    let frame = measure(telemetry, Phase::Decode, || -> Result<_, String> {
+        let _lease =
+            super::work_budget::global().acquire(super::work_budget::DECODE_BYTES, &cancelled)?;
+        let frame = Arc::new(crate::decode(&item.photo.path)?);
+        super::resident_budget::global().sensor(&frame)?;
+        Ok(frame)
+    })?;
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
     }

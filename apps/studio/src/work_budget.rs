@@ -28,6 +28,27 @@ pub struct Lease<'a> {
     bytes: u64,
 }
 
+/// 반환된 출력 버퍼가 인코더/호출자에게 이동해도 임시 예약의 수명을 유지한다.
+pub struct Retained<T> {
+    pub value: T,
+    pub lease: Option<Lease<'static>>,
+}
+
+impl<T> std::ops::Deref for Retained<T> {
+    type Target = T;
+    /// 읽기는 원래 픽셀 인터페이스를 유지한다.
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> From<T> for Retained<T> {
+    /// 이미 제한된 썸네일/테스트 입력은 별도 출력 예약 없이 전달한다.
+    fn from(value: T) -> Self {
+        Self { value, lease: None }
+    }
+}
+
 impl Budget {
     /// 테스트와 실제 작업에서 동일한 예약 계약을 만든다.
     fn new(limit: u64) -> Self {
@@ -110,6 +131,35 @@ pub fn global() -> &'static Budget {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// 렌더가 반환된 뒤 인코더 실패가 나도 버퍼와 함께 예약을 유지·반납한다.
+    #[test]
+    fn returned_pixels_keep_lease_through_encoder_failure() {
+        let budget = Box::leak(Box::new(Budget::new(8)));
+        let pixels = Retained {
+            value: crate::library::Pixels {
+                width: 1,
+                height: 1,
+                rgba: vec![0; 4],
+            },
+            lease: Some(budget.acquire(8, &|| false).unwrap()),
+        };
+        assert_eq!(budget.state.lock().unwrap().used, 8);
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("existing.png");
+        std::fs::write(&destination, b"preserve").unwrap();
+        assert!(
+            crate::export::write(
+                &destination,
+                pixels,
+                &Default::default(),
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+        assert_eq!(budget.state.lock().unwrap().used, 0);
+        assert_eq!(std::fs::read(destination).unwrap(), b"preserve");
+    }
 
     /// 실패/패닉 해제와 초과 요청이 예산을 누수시키지 않는다.
     #[test]

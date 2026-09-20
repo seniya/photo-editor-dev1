@@ -40,6 +40,8 @@ pub struct OpenPhoto {
     pub orientation: Orientation,
     /// 마지막 현상 소요 시간 (ms).
     pub last_render_ms: f64,
+    /// 타깃과 캐시가 해제된 뒤 공유 논리 예약을 반납한다.
+    resource_lease: super::resident_budget::Lease<'static>,
 }
 
 impl OpenPhoto {
@@ -82,7 +84,13 @@ impl OpenPhoto {
         };
         let plan = TilePlan::build(ctx, &frame, params).map_err(|e| format!("타일 계획: {e}"))?;
 
-        preview_budget(&frame, &plan.render_tiles(), params, 0)?;
+        super::resident_budget::global().sensor(&frame)?;
+        let resource_lease = super::resident_budget::global().reserve(preview_budget(
+            &frame,
+            &plan.render_tiles(),
+            params,
+            0,
+        )?)?;
         let mut uploads = Vec::with_capacity(plan.tiles().len());
         for tile in plan.render_tiles() {
             uploads.push(
@@ -110,11 +118,15 @@ impl OpenPhoto {
             targets,
             built_for_width: target_width,
             last_render_ms: 0.0,
+            resource_lease,
         })
     }
 
     /// 센서/명세는 공유하고 출력은 복사한 불변 표시 결과를 만든다. 디테일 캐시는 작업자에 남긴다.
     pub fn snapshot(&self, ctx: &GpuContext, pipeline: &DevelopPipeline) -> Result<Self, String> {
+        let resource_lease = super::resident_budget::global().reserve(
+            self.targets.output_byte_size() + self.targets.tile_count() as u64 * 4096 + 2,
+        )?;
         Ok(Self {
             prepared_lens: self.prepared_lens,
             prepared_denoise_active: self.prepared_denoise_active,
@@ -132,6 +144,7 @@ impl OpenPhoto {
                 .map_err(|e| e.to_string())?,
             built_for_width: self.built_for_width,
             last_render_ms: self.last_render_ms,
+            resource_lease,
         })
     }
 
@@ -191,12 +204,14 @@ impl OpenPhoto {
                 && self.prepared_lens.values()[..3] == spec.lens().values()[..3];
             if !reuse {
                 self.targets.clear_detail_cache();
+                let bytes = preview_budget(&self.frame, &tiles, params, 0)?;
                 preview_budget(
                     &self.frame,
                     &tiles,
                     params,
                     self.targets.resident_byte_size(),
                 )?;
+                let resource_lease = super::resident_budget::global().reserve(bytes)?;
                 let uploads = tiles
                     .iter()
                     .map(|tile| pipeline.upload_for_params(ctx, &self.frame, *tile, params))
@@ -206,6 +221,7 @@ impl OpenPhoto {
                     .create_targets(ctx, &self.frame.metadata, &tiles, &uploads)
                     .map_err(|e| e.to_string())?;
                 self.targets = targets;
+                self.resource_lease = resource_lease;
             }
             self.plan = plan;
             self.prepared_lens = spec.lens();
@@ -230,6 +246,20 @@ impl OpenPhoto {
                 );
             }
         }
+        let cache = DevelopPipeline::detail_memory_estimate(
+            &self.frame.metadata,
+            &self.plan.render_tiles(),
+            self.params(spec),
+        )
+        .map_err(|e| e.to_string())?;
+        // 매개변수 변경 시 이전 캐시와 새 캐시의 공존도 한도까지 보수적으로 예약한다.
+        let cache = (self.targets.detail_cache_byte_size() + cache)
+            .min(DevelopPipeline::detail_cache_budget());
+        self.resource_lease.resize(
+            self.targets.resident_byte_size() - self.targets.detail_cache_byte_size()
+                + cache
+                + self.targets.tile_count() as u64 * 4096,
+        )?;
         pipeline
             .render_frame_cancellable(
                 ctx,
@@ -366,19 +396,20 @@ fn preview_budget(
     tiles: &[photo_gpu::Tile],
     params: DevelopParams,
     previous: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let mut bytes = previous
         + DevelopPipeline::detail_memory_estimate(&frame.metadata, tiles, params)
             .map_err(|e| e.to_string())?;
     for tile in tiles {
         bytes += DevelopPipeline::upload_byte_estimate(frame, *tile, params)
             .map_err(|e| e.to_string())?
-            + tile.pixel_count() * 4;
+            + tile.pixel_count() * 4
+            + 4096;
     }
     if bytes > 512 * 1024 * 1024 {
         return Err("렌즈 프리뷰의 GPU 자원 예산(512MiB)을 넘습니다. 사진/표시 크기를 줄여 다시 시도하세요.".into());
     }
-    Ok(())
+    Ok(bytes)
 }
 
 /// 센서·단일 원본 RGBA·최종 버퍼와 제한된 타일/인코더 여유를 함께 검산한다.
@@ -458,7 +489,7 @@ fn render_export(
     spec: &EditSpec,
     edge: u32,
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<super::library::Pixels, String> {
+) -> Result<super::work_budget::Retained<super::library::Pixels>, String> {
     use std::sync::atomic::Ordering;
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
@@ -477,7 +508,7 @@ fn render_export(
         super::export::output_size(gw, gh, edge),
         scratch,
     )?;
-    let _lease =
+    let lease =
         super::work_budget::global().acquire(reservation, &|| cancel.load(Ordering::Relaxed))?;
     #[cfg(test)]
     let stage = std::time::Instant::now();
@@ -532,7 +563,10 @@ fn render_export(
             stage.elapsed().as_secs_f64() * 1000.0
         );
     }
-    result
+    result.map(|value| super::work_budget::Retained {
+        value,
+        lease: Some(lease),
+    })
 }
 
 /// UI 디바이스의 readback/poll과 경쟁하지 않는 작업 스레드 전용 현상 디바이스다.
@@ -556,7 +590,7 @@ impl ThumbnailRenderer {
         frame: &RawFrame,
         spec: &EditSpec,
         cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<super::tiff_export::LinearPixels, String> {
+    ) -> Result<super::work_budget::Retained<super::tiff_export::LinearPixels>, String> {
         if self.gpu.is_none() {
             let ctx = GpuContext::new().map_err(|e| e.to_string())?;
             let pipeline = DevelopPipeline::new(&ctx);
@@ -576,7 +610,7 @@ impl ThumbnailRenderer {
         spec: &EditSpec,
         edge: u32,
         cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<super::library::Pixels, String> {
+    ) -> Result<super::work_budget::Retained<super::library::Pixels>, String> {
         if self.gpu.is_none() {
             let ctx = GpuContext::new().map_err(|e| e.to_string())?;
             let pipeline = DevelopPipeline::new(&ctx);

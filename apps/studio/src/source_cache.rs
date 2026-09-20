@@ -190,7 +190,6 @@ impl Cache {
         phase("RAW 디코딩");
         let started = Instant::now();
         let frame = decode(&key.path);
-        drop(lease);
         self.decode_ms = started.elapsed().as_secs_f64() * 1000.;
         check_cancel(cancelled)?;
         let frame = Arc::new(frame?);
@@ -205,6 +204,8 @@ impl Cache {
         self.tracked.retain(|frame| frame.strong_count() > 0);
         let bytes = sensor_bytes(&frame);
         self.admit(bytes)?;
+        crate::resident_budget::global().sensor(&frame)?;
+        drop(lease);
         self.tracked.push(Arc::downgrade(&frame));
         if bytes <= BUDGET {
             while self.entries.len() >= 2 || self.retained_bytes() + bytes > BUDGET {
@@ -298,6 +299,8 @@ impl Cache {
             self.decode_ms
         ) + "\n"
             + &crate::work_budget::global().report()
+            + "\n"
+            + &crate::resident_budget::global().report()
     }
 }
 

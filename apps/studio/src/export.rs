@@ -228,10 +228,14 @@ fn srgb_exif() -> Vec<u8> {
 /// 완성한 임시 파일만 공개하며 목적지 존재·취소·오류에서 기존 파일을 보존한다.
 pub fn write(
     destination: &Path,
-    pixels: Pixels,
+    pixels: impl Into<super::work_budget::Retained<Pixels>>,
     options: &Options,
     cancel: &AtomicBool,
 ) -> Result<(u32, u32), String> {
+    let super::work_budget::Retained {
+        value: pixels,
+        lease: _lease,
+    } = pixels.into();
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
     }

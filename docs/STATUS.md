@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-20 · v1 `dev` / 후속 `followup/roadmap-111-115`
+> 기준일: 2026-09-20 · v1 `dev` / 후속 `followup/roadmap-108-116`
 > 상위: [project.md](product/project.md) · 결정 기록: [docs/adr/](adr) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 오너 사용 카메라는 **Sony α7 IV(소니 알파7 M4, ILCE-7M4)**다. 2026-09-12 오너가 직접 확인했다.
@@ -16,6 +16,11 @@
 ---
 
 ## 0. 한 문단 요약
+
+2026-09-20 108~116 잔여 개발 요청으로109의 센서/프리뷰 수명 예약과 출력 인코더까지의
+임시 예약 유지, 출력 디코딩 예약을 보완했다. [ADR0105](adr/ADR-0105-센서와-프리뷰-수명-예약.md).
+기본 studio463개·상주 예약3개와 LibRaw workspace906개(출력 수명 포함)·studio LibRaw clippy를 통과했다.
+전체 RSS/Windows/지원 확대 완료를 뜻하지 않는다.
 
 2026-09-20 로드맵115까지 개발 요청의 구현·검증 경계를 기록했다. 111 자유 곡선·그레이딩과112 제한 수동 마스크의 저장/화면/GPU 연결을 구현했다. 관련 CPU/Vulkan·저장·이력과 앱 LibRaw 전체 검사, Sony/DJI/합성60MP 세 형식 출력을 통과했다. Windows/새 색공간/타사진 마스크 이동은 잔여다. [검증](validation/color-masks.md). [계약](adr/ADR-0102-버전별-자유-곡선과-선형-RGB-그레이딩.md).
 111의 BT.2020 합성 비교 후 새 작업 색공간은 미채택이다.

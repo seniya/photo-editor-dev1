@@ -46,3 +46,13 @@ B는 재현할 Windows 미달 자료 대기다. D는 전체 RawFrame 필요 계�
 실제 Linux release Sony/DJI376회·합성60MP2회와 자원/시간 분리는
 [공유 예산 근거](../validation/shared-work-budget.md)에 기록했다. 전체 상주 예산과 부분
 디코딩은 미완료다. 110 진행 뒤에도 이 잔여를 완료 표시하지 않는다.
+
+## 2026-09-20 후속 수명 예약
+
+센서의 프로세스 공유 Weak 회계와 프리뷰/스냅숏/디테일 캐시의 수명 예약을 추가했다.
+출력 디코딩의 예약 누락과 반환 버퍼의 인코딩 전 예약 해제를 보완했다.
+[ADR0105](../adr/ADR-0105-센서와-프리뷰-수명-예약.md). 상주1GiB 비차단 + 임시1GiB FIFO이며
+전체 RSS 상한은 아니다. UI 썸네일·JPEG·DB/이력·드라이버 메모리는 회계 밖이다.
+Linux 기본 studio463개/별도 상주3개, LibRaw workspace906개, studio LibRaw clippy 통과.
+LibRaw 명령205.14s·studio harness163.96s, 로그 `target/task-timing/roadmap-108-116/`의
+`resident-libraw.log`, `resident-clippy.log`에 있다. 부분 디코딩/Windows·확대 표본은 잔여다.

@@ -75,6 +75,7 @@ mod presets;
 mod preview_worker;
 mod render;
 mod replay;
+mod resident_budget;
 mod resume;
 #[cfg(test)]
 mod scale_tests;
