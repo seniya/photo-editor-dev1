@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-20 · 브랜치 `dev`
+> 기준일: 2026-09-20 · v1 `dev` / 후속 `followup/roadmap-108-110`
 > 상위: [project.md](product/project.md) · 결정 기록: [docs/adr/](adr) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 오너 사용 카메라는 **Sony α7 IV(소니 알파7 M4, ILCE-7M4)**다. 2026-09-12 오너가 직접 확인했다.
@@ -20,8 +20,14 @@
 2026-09-20 로드맵110까지 개발 요청을 실행 중이다. v1 후보는
 `dcdbcec9a0d96210bb27456f82deeb5e8f3f701b`, 후속 개발선은 `followup/roadmap-108-110`이다.
 108 밝기 구간 진단 구현·관련 Linux 검사 완료. 실제 Sony 실패 표본·E2c 기준값·Windows
-실측은 오너9/72 대기다. [근거](validation/quality-diagnostics.md). 109는 공유 임시 작업 예약을 구현했다(전체 RSS 상한 아님). 110은 공통 undo 안내·DB7 영속 이력·선택 복원·사진 간 저장 작업 되돌리기를 구현하고 통합 검증 중이다.
+실측은 오너9/72 대기다. [근거](validation/quality-diagnostics.md). 109는 공유 임시 작업 예약을 구현했다(전체 RSS 상한 아님). 110은 공통 undo 안내·DB7 영속 이력·선택 복원·사진 간 저장 작업 되돌리기의 개발/범위별 Linux 검증을 완료했다.
 [저장 결정](adr/ADR-0101-원자-편집-저널과-사진-간-작업-되돌리기.md), [Windows 안내](guides/persistent-history.md).
+기본 studio454/LibRaw477·추가 이력42/저널8, 두clippy/fmt/core wasm을 통과했다.
+실제 Sony/DJI376왕복·합성60MP2회도 픽셀 보존을 확인했다. [이력 검증](validation/persistent-history.md),
+[자원 측정과 잔여](validation/shared-work-budget.md). 기본 병렬 검사 SIGSEGV1건은 원인 미확보로
+남겼고 단일 스레드 검증과 구분한다. **108·109 전체 완료는 아니다:** 실제 Sony/E2c 자료,
+전체 상주 자원 예약·부분 디코딩·Windows/확대 표본 판정이 남았다. Windows110은 오너73 대기다.
+
 
 2026-09-20 오너의 명시적인 계획 요청으로 [107 통합 계획](roadmaps/roadmap_107.md)과
 [108~116 세부 로드맵](product/project.md#5-남은-로드맵)을 작성했다. 출시 차단 보완과

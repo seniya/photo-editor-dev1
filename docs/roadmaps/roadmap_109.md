@@ -39,6 +39,10 @@ B 통과를 위해 E/F를 강제 선행하지 않는다. 예산 계약은112/114
 
 기존 source cache(해시/디코드), image worker(읽기/현상/캐시), export telemetry를 재사용한다.
 공유 임시 예약은 [ADR0100](../adr/ADR-0100-공유-임시-작업-예산과-실측-경계.md) 참조.
-Linux budget2/source-cache10 검사 통과, 실제 GPU/LibRaw 통합은110 통합 경계에 수행한다.
+Linux budget2/source-cache9 검사 통과, 실제 GPU/LibRaw 통합은110 통합 경계에 수행한다.
 B는 재현할 Windows 미달 자료 대기다. D는 전체 RawFrame 필요 계약을 확인했으며 부분 읽기를
 구현했다고 기록하지 않는다. E/F/G 실제 표본·Windows 환경 대기, 지원 확대 미판정.
+
+실제 Linux release Sony/DJI376회·합성60MP2회와 자원/시간 분리는
+[공유 예산 근거](../validation/shared-work-budget.md)에 기록했다. 전체 상주 예산과 부분
+디코딩은 미완료다. 110 진행 뒤에도 이 잔여를 완료 표시하지 않는다.

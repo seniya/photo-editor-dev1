@@ -277,3 +277,33 @@ fn journal_photo_eviction_and_storage_growth() {
         start.elapsed().as_secs_f64() * 1000.
     );
 }
+
+/// 알 수 없는 저널 버전과 과대 payload는 읽기 할당 전에 격리하고 현재 편집을 보존한다.
+#[test]
+fn future_and_oversized_journals_are_isolated() {
+    let (_dir, db, mut catalog, photo) = fixture();
+    let mut spec = photo.spec;
+    spec.set_exposure_ev(1.);
+    let revision = catalog.save(&photo.id, 0, &spec, &photo.selection).unwrap();
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    for payload in [b"PJH2".to_vec(), vec![0; 1024 * 1024]] {
+        sql.execute("UPDATE edit_history SET payload=?1", [&payload])
+            .unwrap();
+        let current = catalog.load(&photo.id).unwrap();
+        assert_eq!(current.spec, spec);
+        assert!(current.history_warning.is_some());
+        assert!(current.history.is_none());
+    }
+    catalog
+        .save(&photo.id, revision, &spec, &photo.selection)
+        .unwrap();
+    let quarantined: i64 = sql
+        .query_row(
+            "SELECT length(payload) FROM history_quarantine ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(quarantined, 65536);
+    assert_eq!(catalog.load(&photo.id).unwrap().spec, spec);
+}
