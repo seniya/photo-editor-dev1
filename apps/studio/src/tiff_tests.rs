@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 /// CPU 기준을 계산할 수 있는 중립 단색 센서 프레임을 만든다.
-fn synthetic(width: u32, height: u32) -> RawFrame {
+pub(crate) fn synthetic(width: u32, height: u32) -> RawFrame {
     RawFrame::new(
         RawMetadata {
             make: "Synthetic".into(),

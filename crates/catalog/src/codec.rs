@@ -4,6 +4,30 @@ use photo_core::edit::EditSpec;
 
 /// 확장 보정이 없으면 PED1/PED2를 유지하고 WB·구도가 있으면 PED3로 감싼다.
 pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
+    if !spec.masks().is_empty() {
+        let mut base = *spec;
+        base.set_masks(Default::default());
+        let legacy = encode(&base);
+        let mut bytes = b"PED8".to_vec();
+        bytes.extend_from_slice(&(legacy.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&legacy);
+        for value in spec.masks().values() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        return bytes;
+    }
+    if !spec.color_edit().is_identity() {
+        let mut base = *spec;
+        base.set_color_edit(Default::default());
+        let legacy = encode(&base);
+        let mut bytes = b"PED7".to_vec();
+        bytes.extend_from_slice(&(legacy.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&legacy);
+        for value in spec.color_edit().values() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        return bytes;
+    }
     if spec.sharpen() != photo_core::sharpen::Sharpen::default() {
         let mut base = *spec;
         base.set_sharpen(Default::default());
@@ -77,6 +101,64 @@ pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
 
 /// 길이·버전·유한 값·허용 범위를 확인하고 잘못된 DB 값을 조용히 클램프하지 않는다.
 pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
+    if bytes.starts_with(b"PED8") {
+        let extra = photo_core::masks::VALUE_COUNT * 4;
+        if bytes.len() < 6 + 104 + extra || bytes.len() > 6 + 716 + extra {
+            return Err(CatalogError::InvalidData("잘린 PED8".into()));
+        }
+        let size = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        if size + 6 + extra != bytes.len()
+            || ![
+                b"PED1", b"PED2", b"PED3", b"PED4", b"PED5", b"PED6", b"PED7",
+            ]
+            .contains(&bytes[6..10].try_into().unwrap())
+        {
+            return Err(CatalogError::InvalidData("잘못된 PED8 기반".into()));
+        }
+        let mut spec = decode(&bytes[6..6 + size])?;
+        let values: Vec<_> = bytes[6 + size..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| f32::from_le_bytes(*v))
+            .collect();
+        spec.set_masks(
+            photo_core::masks::Masks::from_values(&values)
+                .ok_or_else(|| CatalogError::InvalidData("잘못된 마스크".into()))?,
+        );
+        if encode(&spec) != bytes {
+            return Err(CatalogError::InvalidData("비정규 PED8".into()));
+        }
+        return Ok(spec);
+    }
+    if bytes.starts_with(b"PED7") {
+        let extra = photo_core::color_edit::VALUE_COUNT * 4;
+        if bytes.len() < 6 + 104 + extra || bytes.len() > 6 + 402 + extra {
+            return Err(CatalogError::InvalidData("잘린 PED7".into()));
+        }
+        let size = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        if size + 6 + extra != bytes.len()
+            || ![b"PED1", b"PED2", b"PED3", b"PED4", b"PED5", b"PED6"]
+                .contains(&bytes[6..10].try_into().unwrap())
+        {
+            return Err(CatalogError::InvalidData("잘못된 PED7 기반 형식".into()));
+        }
+        let mut spec = decode(&bytes[6..6 + size])?;
+        let values: Vec<_> = bytes[6 + size..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| f32::from_le_bytes(*v))
+            .collect();
+        spec.set_color_edit(
+            photo_core::color_edit::ColorEdit::from_values(&values)
+                .ok_or_else(|| CatalogError::InvalidData("잘못된 색 편집".into()))?,
+        );
+        if encode(&spec) != bytes {
+            return Err(CatalogError::InvalidData("비정규 PED7".into()));
+        }
+        return Ok(spec);
+    }
     if bytes.starts_with(b"PED6") {
         if ![
             122, 156, 320, 354, 152, 186, 350, 384, 140, 174, 338, 372, 170, 204, 368, 402,
@@ -421,5 +503,36 @@ mod adjustment_tests {
         invalid[110..114].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(decode(&invalid).is_err());
         assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod color_tests {
+    use super::*;
+    /// PED7 왕복·절단·중첩·비정규 값과 기존 바이트 보존을 검증한다.
+    #[test]
+    fn color_payload_is_strict_and_legacy_bytes_survive() {
+        let mut spec = EditSpec::neutral();
+        let legacy = encode(&spec);
+        spec.set_color_edit(
+            photo_core::color_edit::ColorEdit::new([Default::default(); 4], [[0.1; 3]; 3]).unwrap(),
+        );
+        let bytes = encode(&spec);
+        assert_eq!(decode(&bytes).unwrap(), spec);
+        for n in 0..bytes.len() {
+            assert!(decode(&bytes[..n]).is_err());
+        }
+        let mut bad = bytes.clone();
+        bad[6..10].copy_from_slice(b"PED7");
+        assert!(decode(&bad).is_err());
+        let mut bad = bytes.clone();
+        bad.extend([0; 4]);
+        assert!(decode(&bad).is_err());
+        let mut bad = bytes;
+        let n = bad.len();
+        bad[n - 4..].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(decode(&bad).is_err());
+        spec.set_color_edit(Default::default());
+        assert_eq!(encode(&spec), legacy);
     }
 }

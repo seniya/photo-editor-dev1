@@ -59,6 +59,10 @@ const HALO: u32 = 8;
 /// 이 구조체만 갱신해 다시 실행한다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DevelopParams {
+    /// 원본 좌표의 국소 보정.
+    pub masks: photo_core::masks::Masks,
+    /// 렌더 v2 색 편집.
+    pub color_edit: photo_core::color_edit::ColorEdit,
     /// 전체 방향 적용 사진의 수동 렌즈 보정.
     pub lens: photo_core::lens::Lens,
     /// 원본 공간의 밝기/색 노이즈 감소.
@@ -133,6 +137,8 @@ impl Default for DevelopParams {
     /// 보정 없이 원본 해상도로 처리한다.
     fn default() -> Self {
         Self {
+            masks: Default::default(),
+            color_edit: Default::default(),
             lens: Default::default(),
             denoise: Default::default(),
             sharpen: Default::default(),
@@ -155,6 +161,8 @@ impl DevelopParams {
     /// 모든 앱의 화면·썸네일·출력이 같은 편집 필드를 전달하도록 변환한다.
     pub fn from_edit(spec: &photo_core::edit::EditSpec, scale: u32) -> Self {
         Self {
+            masks: spec.masks(),
+            color_edit: spec.color_edit(),
             lens: spec.lens(),
             denoise: spec.denoise(),
             sharpen: spec.sharpen(),
@@ -332,6 +340,10 @@ struct ShaderParams {
     // `#[repr(C)]`는 최대 정렬이 4라 그렇게 맞춰 주지 않으므로 직접 채운다.
     //
     // 스칼라/벡터 및 패딩 208 + HSL 96 + 카메라 곡선 528 = 832바이트다.
+    mask_active: [u32; 4],
+    mask_data: [[f32; 4]; 144],
+    color_active: [u32; 4],
+    color_data: [[f32; 4]; 20],
     _pad2: [u32; 0],
 }
 
@@ -760,6 +772,10 @@ fn build_shader_params(
             }
             None => [0.0; 4],
         }),
+        mask_active: [u32::from(!params.masks.is_empty()), 0, 0, 0],
+        mask_data: params.masks.uniform(),
+        color_active: [u32::from(!params.color_edit.is_identity()), 0, 0, 0],
+        color_data: params.color_edit.uniform(),
         _pad2: [],
     }
 }
@@ -1801,7 +1817,7 @@ mod tests {
         // 렌즈 32바이트·활성 영역 16바이트·노이즈/선명화 각 16바이트를 더한다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 912,
+            size, 3568,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

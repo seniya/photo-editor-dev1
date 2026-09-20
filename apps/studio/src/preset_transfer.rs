@@ -19,6 +19,8 @@ pub struct Entry {
     name: String,
     groups: [bool; 3],
     values: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color_edit: Option<Vec<f32>>,
 }
 impl Entry {
     /// 이동 문서에는 ID/revision을 담지 않고 대상 저장소가 새 ID를 발급한다.
@@ -29,6 +31,7 @@ impl Entry {
             name: self.name.clone(),
             groups: self.groups,
             values: self.values.clone(),
+            color_edit: self.color_edit.clone(),
         }
     }
 }
@@ -47,7 +50,11 @@ impl Package {
     pub fn from_definitions(definitions: &[Definition]) -> Self {
         Self {
             format: "photo-editor-user-presets".into(),
-            version: 1,
+            version: if definitions.iter().any(|d| d.color_edit.is_some()) {
+                2
+            } else {
+                1
+            },
             engine: ENGINE.into(),
             definition_version: 1,
             definitions: definitions
@@ -56,6 +63,7 @@ impl Package {
                     name: d.name.clone(),
                     groups: d.groups,
                     values: d.values.clone(),
+                    color_edit: d.color_edit.clone(),
                 })
                 .collect(),
         }
@@ -64,7 +72,13 @@ impl Package {
     /// 파일 전체를 검증하며 중복/잘못된 항목을 조용히 제외하지 않는다.
     pub fn validate(&self) -> Result<Vec<Definition>, String> {
         if self.format != "photo-editor-user-presets"
-            || self.version != 1
+            || self.version
+                != if self.definitions.iter().any(|d| d.color_edit.is_some()) {
+                    2
+                } else {
+                    1
+                }
+            || (self.version == 1 && self.definitions.iter().any(|d| d.color_edit.is_some()))
             || self.engine != ENGINE
             || self.definition_version != 1
         {

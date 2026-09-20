@@ -37,6 +37,9 @@ mod batch_tests;
 mod batch_xmp;
 mod camera_analysis;
 mod catalog_bundle;
+#[cfg(test)]
+mod color_edit_tests;
+mod color_editor;
 mod command_palette;
 mod curve_editor;
 mod denoise_editor;
@@ -61,6 +64,7 @@ mod lens_editor;
 #[cfg(test)]
 mod lens_tests;
 mod library;
+mod mask_editor;
 mod metrics;
 mod precision;
 mod preset_browser;
@@ -2252,7 +2256,10 @@ impl App {
                     let next=grid.filmstrip(ui_ctx,worker.as_ref(),*busy || dialog_open,focused.as_ref());
                     if !matches!(next,Action::None) {action=next;}
                 }
-                view.ui(ui_ctx,!dialog_open && !*busy);
+                if !dialog_open && !*busy && mask_editor::active(ui_ctx) && let Some(p)=photo.as_ref() {
+                    let m=&p.frame.metadata;
+                    if mask_editor::canvas(ui_ctx,view,spec,(m.active_area.width,m.active_area.height),m.orientation,current.as_ref().map(|p|p.id.as_str()).unwrap_or("")) {action=Action::Changed;}
+                } else {view.ui(ui_ctx,!dialog_open && !*busy);}
             }
             if grid.shown {
                 let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy || dialog_open);
@@ -4556,6 +4563,8 @@ fn ui(
                             });
                         }
                         if category == 1 || category == 4 {
+                            changed |= color_editor::ui(ui, spec);
+                            changed |= mask_editor::controls(ui, spec, true);
                             ui.collapsing("색상 믹서", |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     for (i, name) in HSL_BAND_NAMES.iter().enumerate() {

@@ -261,6 +261,8 @@ fn run() -> Result<(), String> {
         denoise: Default::default(),
         sharpen: Default::default(),
         wb_adjust: [1.0; 4],
+        masks: Default::default(),
+        color_edit: Default::default(),
         camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,

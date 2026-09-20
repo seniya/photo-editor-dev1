@@ -49,6 +49,10 @@ struct Packet {
     #[serde(deserialize_with = "required_curve")]
     camera_curve: Option<Vec<[u16; 3]>>,
     values: Vec<f32>,
+    #[serde(default)]
+    color_edit: Vec<f32>,
+    #[serde(default)]
+    masks: Vec<f32>,
 }
 
 /// 곡선 필드 누락을 null(해제)로 오인하지 않고 명시적 필드를 요구한다.
@@ -66,6 +70,8 @@ pub struct Precision {
     pub(crate) replay_note: Option<String>,
     pub(crate) id: PhotoId,
     pub(crate) base: EditSpec,
+    pub(crate) color_edit: photo_core::color_edit::ColorEdit,
+    pub(crate) masks: photo_core::masks::Masks,
     pub(crate) values: Vec<String>,
     pub(crate) curve: crate::curve_editor::CurveEditor,
     pub(crate) error: Option<String>,
@@ -85,6 +91,8 @@ impl Precision {
             replay_note: None,
             id,
             base,
+            color_edit: base.color_edit(),
+            masks: base.masks(),
             curve: crate::curve_editor::CurveEditor::new(base.camera_look()),
             values: Field::all()
                 .map(|f| f.value(&base).unwrap().to_string())
@@ -110,6 +118,8 @@ impl Precision {
             .collect::<Result<Vec<_>, _>>()?;
         let mut spec = preset::from_values(&self.base, &values)?;
         spec.set_camera_look(self.curve.result()?);
+        spec.set_color_edit(self.color_edit);
+        spec.set_masks(self.masks);
         Ok(spec)
     }
 
@@ -127,7 +137,23 @@ impl Precision {
         let spec = self.result()?;
         serde_json::to_string_pretty(&Packet {
             format: "studio-precision".into(),
-            version: 5,
+            version: if !spec.masks().is_empty() {
+                7
+            } else if spec.color_edit().is_identity() {
+                5
+            } else {
+                6
+            },
+            masks: if spec.masks().is_empty() {
+                vec![]
+            } else {
+                spec.masks().values().to_vec()
+            },
+            color_edit: if spec.color_edit().is_identity() && spec.masks().is_empty() {
+                vec![]
+            } else {
+                spec.color_edit().values().to_vec()
+            },
             engine: diagnostics::version(),
             photo_id: self.id.as_str().into(),
             camera_curve: spec.camera_look().map(|c| c.samples().to_vec()),
@@ -144,10 +170,10 @@ impl Precision {
         let mut packet: Packet = serde_json::from_str(&self.paste)
             .map_err(|_| "‘입력값 복사’로 만든 숫자 묶음을 붙여넣으세요.".to_string())?;
         if packet.format != "studio-precision"
-            || ![1, 2, 3, 4, 5].contains(&packet.version)
+            || ![1, 2, 3, 4, 5, 6, 7].contains(&packet.version)
             || packet.engine != diagnostics::version()
             || packet.values.len()
-                != if packet.version == 5 {
+                != if packet.version >= 5 {
                     44
                 } else if packet.version == 4 {
                     41
@@ -192,7 +218,27 @@ impl Precision {
         if packet.version < 5 {
             packet.values.extend(photo_core::sharpen::NEUTRAL);
         }
+        let color_edit = if packet.version >= 6 {
+            photo_core::color_edit::ColorEdit::from_values(&packet.color_edit)
+                .ok_or("색 편집 payload가 잘못되었습니다.")?
+        } else {
+            if !packet.color_edit.is_empty() {
+                return Err("구버전 묶음에 새 색 편집이 있습니다.".into());
+            }
+            Default::default()
+        };
         preset::from_values(&self.base, &packet.values)?;
+        let masks = if packet.version == 7 {
+            photo_core::masks::Masks::from_values(&packet.masks)
+                .ok_or("마스크 payload가 잘못되었습니다.")?
+        } else {
+            if !packet.masks.is_empty() {
+                return Err("구버전 묶음에 마스크가 있습니다.".into());
+            }
+            Default::default()
+        };
+        self.masks = masks;
+        self.color_edit = color_edit;
         self.curve = crate::curve_editor::CurveEditor::new(curve);
         self.values = packet.values.iter().map(f32::to_string).collect();
         self.changes_only = true;
@@ -275,6 +321,13 @@ impl Precision {
                         let count=(0..44).filter(|i|self.changed(*i)).count();ui.label(format!("변경 {count}개 · 기준 → 입력값"));
                         let curve_changed = self.curve.result().map(|c|c != self.base.camera_look()).unwrap_or(true);
                         if curve_changed { ui.colored_label(theme::ACCENT,"카메라 곡선 변경 포함 · ‘카메라 곡선’에서 점과 해제를 확인하세요."); }
+                        let mut color_spec = self.base;
+                        color_spec.set_color_edit(self.color_edit);
+                        crate::color_editor::ui(ui, &mut color_spec);
+                        self.color_edit = color_spec.color_edit();
+                        color_spec.set_masks(self.masks);
+                        crate::mask_editor::controls(ui,&mut color_spec,false);
+                        self.masks=color_spec.masks();
                         ui.separator();
                         if replay || self.group == Group::Curve {
                             ui.collapsing("숫자 묶음 복사·검토", |ui| self.packet_ui(ui, ctx));

@@ -20,6 +20,8 @@ pub struct Definition {
     pub name: String,
     pub groups: [bool; 3],
     pub values: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_edit: Option<Vec<f32>>,
 }
 impl Definition {
     /// 공개 필드 중 명암/WB/HSL만 선택하고 구도와 곡선은 항상 제외한다.
@@ -39,6 +41,8 @@ impl Definition {
             revision: 1,
             name: name.trim().into(),
             groups,
+            color_edit: (groups[2] && !spec.color_edit().is_identity())
+                .then(|| spec.color_edit().values().to_vec()),
             values: vec![],
         };
         definition.values = Field::all()
@@ -73,7 +77,20 @@ impl Definition {
                 _ => original + f32::from(strength) / 100.0 * (*value - original),
             };
         }
-        Ok(preset::from_values(base, &target)?)
+        let mut result = preset::from_values(base, &target)?;
+        if let Some(values) = &self.color_edit {
+            if !self.groups[2] {
+                return Err("색 그룹이 없는 새 색 편집입니다.".into());
+            }
+            let color = photo_core::color_edit::ColorEdit::from_values(values)
+                .ok_or("색 편집 값이 잘못되었습니다.")?;
+            result.set_color_edit(
+                base.color_edit()
+                    .blend(color, strength)
+                    .ok_or("혼합 곡선이 8점을 넘습니다. 0% 또는 100% 강도를 사용하세요.")?,
+            );
+        }
+        Ok(result)
     }
 
     /// 목록 메타데이터와 실제 목표값을 모두 검증한다.
@@ -105,7 +122,16 @@ pub struct Collection {
 impl Collection {
     /// 알 수 없는 형식과 ID/이름 중복을 거부하며 손상된 항목만 조용히 삭제하지 않는다.
     fn validate(&self) -> Result<(), String> {
-        if self.version != 1 || self.next_id == 0 || self.definitions.len() > 64 {
+        if self.version
+            != if self.definitions.iter().any(|d| d.color_edit.is_some()) {
+                2
+            } else {
+                1
+            }
+            || (self.version == 1 && self.definitions.iter().any(|d| d.color_edit.is_some()))
+            || self.next_id == 0
+            || self.definitions.len() > 64
+        {
             return Err("사용자 사전 설정 버전 또는 64개 상한을 확인하세요.".into());
         }
         for (i, d) in self.definitions.iter().enumerate() {
@@ -259,6 +285,11 @@ impl Store {
             }
             Change::Reload => unreachable!(),
         }
+        state.version = if state.definitions.iter().any(|d| d.color_edit.is_some()) {
+            2
+        } else {
+            1
+        };
         state.validate()?;
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {

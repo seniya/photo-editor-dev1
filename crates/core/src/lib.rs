@@ -54,3 +54,7 @@ pub mod sharpen;
 pub mod copy_edits;
 
 pub mod preset;
+
+pub mod color_edit;
+
+pub mod masks;

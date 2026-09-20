@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-20 · v1 `dev` / 후속 `followup/roadmap-108-110`
+> 기준일: 2026-09-20 · v1 `dev` / 후속 `followup/roadmap-111-115`
 > 상위: [project.md](product/project.md) · 결정 기록: [docs/adr/](adr) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 오너 사용 카메라는 **Sony α7 IV(소니 알파7 M4, ILCE-7M4)**다. 2026-09-12 오너가 직접 확인했다.
@@ -17,7 +17,8 @@
 
 ## 0. 한 문단 요약
 
-2026-09-20 로드맵110까지 개발 요청을 실행 중이다. v1 후보는
+2026-09-20 로드맵115까지 개발 요청을 실행 중이다. 111 자유 곡선·그레이딩과112 제한 수동 마스크의 저장/화면/GPU 연결을 구현했다. 관련 CPU/Vulkan·저장·이력과 앱 LibRaw 전체 검사, Sony/DJI/합성60MP 세 형식 출력을 통과했다. Windows/새 색공간/타사진 마스크 이동은 잔여다. [검증](validation/color-masks.md). [계약](adr/ADR-0102-버전별-자유-곡선과-선형-RGB-그레이딩.md).
+이전110까지의 근거: v1 후보는
 `dcdbcec9a0d96210bb27456f82deeb5e8f3f701b`, 후속 개발선은 `followup/roadmap-108-110`이다.
 108 밝기 구간 진단 구현·관련 Linux 검사 완료. 실제 Sony 실패 표본·E2c 기준값·Windows
 실측은 오너9/72 대기다. [근거](validation/quality-diagnostics.md). 109는 공유 임시 작업 예약을 구현했다(전체 RSS 상한 아님). 110은 공통 undo 안내·DB7 영속 이력·선택 복원·사진 간 저장 작업 되돌리기의 개발/범위별 Linux 검증을 완료했다.

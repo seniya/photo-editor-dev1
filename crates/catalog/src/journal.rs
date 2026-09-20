@@ -29,7 +29,7 @@ pub struct EditOperation {
     pub revision: i64,
 }
 
-const MAX_BYTES: usize = 64 * 1024;
+const MAX_BYTES: usize = 512 * 1024;
 
 /// 일관되지 않은 이력은 현재 편집과 함께 저장하지 않는다.
 fn invalid() -> CatalogError {
@@ -191,7 +191,7 @@ impl Catalog {
             },
         };
         // 단순 저장도 기존 저널을 이어가며 외부 변경/손상은 원문을 제한 격리한다.
-        let old: Option<(i64,Vec<u8>)> = tx.query_row("SELECT revision,payload FROM edit_history WHERE photo_id=?1 AND length(payload)<=65536", [&id.0], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let old: Option<(i64,Vec<u8>)> = tx.query_row("SELECT revision,payload FROM edit_history WHERE photo_id=?1 AND length(payload)<=524288", [&id.0], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
         let decoded = old
             .as_ref()
             .filter(|(r, _)| *r == revision)

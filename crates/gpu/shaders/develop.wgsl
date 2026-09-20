@@ -121,6 +121,10 @@ struct Params {
     // 끝에 두면 패딩 위치가 한 곳(`_pad3`)으로 모여 맞추기 쉽다.
     hsl: array<vec4<f32>, 6>,
     camera_look: array<vec4<f32>, 33>,
+    mask_active: vec4<u32>,
+    mask_data: array<vec4<f32>,144>,
+    color_active: vec4<u32>,
+    color_data: array<vec4<f32>, 20>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -1360,6 +1364,98 @@ fn lens_radius_squared(uv: vec2<f32>) -> f32 {
 }
 
 /// 한 출력 픽셀의 센서 현상과 사용자 보정을 수행한다.
+// 디테일 분리 패스에서도 같은 렌즈 역표본 좌표를 계산한다.
+fn mask_source_uv(gid:vec2<u32>)->vec2<f32> {
+    let dims=vec2<f32>(params.active_area.zw);
+    if params.lens_geometry.w==0.0 {
+        return (vec2<f32>(params.tile_origin + gid*params.scale - params.active_area.xy)+vec2<f32>(0.5))/dims;
+    }
+    let output_size=max(params.active_area.zw/params.scale,vec2<u32>(1u));
+    let index=(params.tile_origin-params.active_area.xy)/params.scale+gid;
+    let q=(vec2<f32>(index)+vec2<f32>(0.5))/vec2<f32>(output_size);
+    let center=params.lens_geometry.yz;
+    let p=center+(q-center)*(1.0+params.lens_geometry.x*lens_radius_squared(q));
+    let pixel=clamp(p*dims-vec2<f32>(0.5),vec2<f32>(0.0),dims-vec2<f32>(1.0));
+    return (pixel+vec2<f32>(0.5))/dims;
+}
+
+// 마스크의 정규 고정 payload를 읽는다.
+fn mask_value(i:u32)->f32 {return params.mask_data[i/4u][i%4u];}
+// CPU와 같은 연속 페더를 계산한다.
+fn mask_feather(distance:f32,hardness:f32)->f32 {
+    let t=clamp((1.0-distance)/max(1.0-hardness,0.0001),0.0,1.0);return t*t*(3.0-2.0*t);
+}
+// 원본 좌표에서 선형/방사/브러시 선분을 순서대로 합성한다.
+fn mask_weight(p:vec2<f32>,start:u32)->f32 {
+    let kind=mask_value(start);
+    if kind==0.0 || mask_value(start+1u)==0.0 {return 0.0;}
+    let a=vec2<f32>(mask_value(start+4u),mask_value(start+5u));
+    let b=vec2<f32>(mask_value(start+6u),mask_value(start+7u));
+    let d=b-a;let len=max(dot(d,d),0.000001);var weight=0.0;
+    if kind==1.0 {
+        let t=clamp(dot(p-a,d)/len,0.0,1.0);
+        let v=clamp((t-0.5)/max(mask_value(start+8u),0.0001)+0.5,0.0,1.0);weight=v*v*(3.0-2.0*v);
+    }
+    if kind==2.0 {weight=mask_feather(length(p-a)/sqrt(len),1.0-mask_value(start+8u));}
+    if kind==3.0 {
+        let n=u32(mask_value(start+12u));
+        for(var i=0u;i<n;i++) {
+            let j=start+16u+i*8u;
+            let a=vec2<f32>(mask_value(j),mask_value(j+1u));let b=vec2<f32>(mask_value(j+2u),mask_value(j+3u));let d=b-a;
+            let t=clamp(dot(p-a,d)/max(dot(d,d),1e-12),0.0,1.0);
+            let opacity=mask_value(j+6u);
+            let coverage=mask_feather(length(p-a-t*d)/mask_value(j+4u),mask_value(j+5u))*abs(opacity);
+            if opacity>=0.0 {weight+=coverage*(1.0-weight);} else {weight*=1.0-coverage;}
+        }
+    }
+    if mask_value(start+2u)!=0.0 {weight=1.0-weight;}
+    return weight*mask_value(start+3u);
+}
+// 렌더 v3: 국소 노출과 적/청 EV를 색 보정 뒤에 적용한다.
+fn apply_masks(input:vec3<f32>,p:vec2<f32>)->vec3<f32> {
+    if params.mask_active.x==0u {return input;}
+    var rgb=input;
+    for(var i=0u;i<4u;i++) {
+        let start=i*144u;let w=mask_weight(p,start);let ev=mask_value(start+9u);
+        rgb*=exp2(vec3<f32>(ev+mask_value(start+10u),ev,ev+mask_value(start+11u))*w);
+    }
+    return rgb;
+}
+
+// 고정 vec4 payload의 스칼라를 읽는다.
+fn color_value(i: u32) -> f32 { return params.color_data[i / 4u][i % 4u]; }
+// 검증된 최대 8점의 선형 보간. HDR/음수는 끝점 이동량을 연장한다.
+fn free_curve(x: f32, channel: u32) -> f32 {
+    let start = channel * 17u;
+    let n = u32(color_value(start));
+    if n == 0u { return x; }
+    if x <= 0.0 { return x + color_value(start + 2u); }
+    if x >= 1.0 { return x + color_value(start + 2u*n) - 1.0; }
+    for (var i=1u; i<n; i++) {
+        let ax = color_value(start+1u+(i-1u)*2u);
+        let ay = color_value(start+2u+(i-1u)*2u);
+        let bx = color_value(start+1u+i*2u);
+        let by = color_value(start+2u+i*2u);
+        if x <= bx {
+            if ax == ay && bx == by { return x; }
+            return ay + (x-ax)/(bx-ax)*(by-ay);
+        }
+    }
+    return x;
+}
+// 마스터/RGB 곡선 뒤 합이 1인 연속 영역 가중치로 RGB EV를 적용한다.
+fn apply_color_edit(input: vec3<f32>) -> vec3<f32> {
+    if params.color_active.x == 0u { return input; }
+    var rgb = vec3<f32>(free_curve(free_curve(input.r,0u),1u),free_curve(free_curve(input.g,0u),2u),free_curve(free_curve(input.b,0u),3u));
+    let y = clamp(dot(rgb,LUMA_709),0.0,1.0);
+    let weights = vec3<f32>((1.0-y)*(1.0-y),2.0*y*(1.0-y),y*y);
+    for (var c=0u; c<3u; c++) {
+        let ev = weights.x*color_value(68u+c)+weights.y*color_value(71u+c)+weights.z*color_value(74u+c);
+        rgb[c] *= exp2(ev);
+    }
+    return rgb;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= params.tile_size.x || gid.y >= params.tile_size.y {
@@ -1433,6 +1529,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // 밴드 가중치가 의도한 색에 걸린다. 채도를 올리면 색역 밖으로 나갈 수 있고
     // 그것은 뒤의 색역 맞춤이 처리한다.
     srgb_linear = apply_hsl(srgb_linear);
+    srgb_linear = apply_color_edit(srgb_linear);
+    srgb_linear = apply_masks(srgb_linear,mask_source_uv(gid.xy));
 
     // 화이트 레벨을 넘는 밝기를 표현 범위로 눌러 담는다. 색역 맞춤 **앞**이어야 한다 —
     // 색역 맞춤은 목표 휘도를 0~1로 자르므로, 1을 넘는 휘도가 먼저 정리되어야 혼합

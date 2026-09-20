@@ -73,6 +73,7 @@ impl CopyGroups {
             result.set_black_point(source.black_point());
         }
         if self.hsl {
+            result.set_color_edit(source.color_edit());
             for (i, v) in source.hsl().iter().enumerate() {
                 result.set_hsl_band(i, v[0], v[1], v[2]);
             }

@@ -81,6 +81,10 @@ pub const HEADROOM_MAX: f32 = 4.0;
 /// 파이프라인 파라미터로 변환한다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EditSpec {
+    /// 원본 좌표의 제한 비파괴 마스크.
+    masks: crate::masks::Masks,
+    /// 후속 렌더 v2의 자유 곡선과 영역별 그레이딩.
+    color_edit: crate::color_edit::ColorEdit,
     /// 전체 사진 기준 수동 렌즈 보정.
     lens: crate::lens::Lens,
     /// 원본 공간의 수동 노이즈 감소.
@@ -128,11 +132,41 @@ pub struct EditSpec {
 }
 
 impl EditSpec {
+    /// 전체 마스크 명세를 반환한다.
+    pub fn masks(&self) -> crate::masks::Masks {
+        self.masks
+    }
+    /// 검증된 마스크 집합을 원자 교체한다.
+    pub fn set_masks(&mut self, value: crate::masks::Masks) {
+        self.masks = value;
+    }
+
+    /// 자유 곡선과 그레이딩 명세를 반환한다.
+    pub fn color_edit(&self) -> crate::color_edit::ColorEdit {
+        self.color_edit
+    }
+    /// 검증된 색 편집 명세를 원자 교체한다.
+    pub fn set_color_edit(&mut self, value: crate::color_edit::ColorEdit) {
+        self.color_edit = value;
+    }
+    /// 구형 편집은 v1, 새 색 편집은 명시적으로 v2 렌더를 사용한다.
+    pub fn render_version(&self) -> u32 {
+        if !self.masks.is_empty() {
+            3
+        } else if self.color_edit.is_identity() {
+            1
+        } else {
+            2
+        }
+    }
+
     /// 아무 보정도 적용하지 않은 편집 명세를 만든다.
     ///
     /// 임포트 직후의 사진이 갖는 초기 상태이며, `Default`와 동일한 값을 돌려준다.
     pub fn neutral() -> Self {
         Self {
+            masks: Default::default(),
+            color_edit: Default::default(),
             lens: crate::lens::Lens::default(),
             denoise: Default::default(),
             sharpen: Default::default(),
@@ -361,7 +395,9 @@ impl EditSpec {
     /// 참이면 렌더링 계층이 보정 단계를 건너뛸 수 있어, 임포트 직후 그리드를 그릴 때
     /// 불필요한 연산을 피할 수 있다.
     pub fn is_neutral(&self) -> bool {
-        self.sharpen == crate::sharpen::Sharpen::default()
+        self.masks.is_empty()
+            && self.color_edit.is_identity()
+            && self.sharpen == crate::sharpen::Sharpen::default()
             && self.denoise == crate::denoise::Denoise::default()
             && self.lens == crate::lens::Lens::default()
             && self.adjustments == Self::neutral().adjustments

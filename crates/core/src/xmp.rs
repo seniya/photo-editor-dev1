@@ -115,6 +115,30 @@ pub fn to_xmp(spec: &EditSpec) -> String {
     // 색상 밴드는 한 줄에 하나씩, 밴드 이름을 태그에 넣는다. 사람이 열어 볼 수 있는
     // 파일이므로 `Hsl0`보다 `HslRed`가 낫다.
     let mut hsl = hsl_elements(spec);
+    if !spec.masks().is_empty() {
+        let values = spec
+            .masks()
+            .values()
+            .iter()
+            .map(f32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        hsl.push_str(&format!(
+            "   <{NS_PREFIX}:MasksV1>{values}</{NS_PREFIX}:MasksV1>\n"
+        ));
+    }
+    if !spec.color_edit().is_identity() {
+        let values = spec
+            .color_edit()
+            .values()
+            .iter()
+            .map(f32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        hsl.push_str(&format!(
+            "   <{NS_PREFIX}:ColorEditV2>{values}</{NS_PREFIX}:ColorEditV2>\n"
+        ));
+    }
     if spec.denoise() != crate::denoise::Denoise::default() {
         let values = spec
             .denoise()
@@ -265,6 +289,34 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
 
     let mut spec = EditSpec::neutral();
     let mut found = false;
+    let tag = format!("{NS_PREFIX}:MasksV1");
+    if let Some(raw) = find_property(text, &tag) {
+        let values = raw
+            .split_whitespace()
+            .map(|v| parse_number(&tag, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        spec.set_masks(crate::masks::Masks::from_values(&values).ok_or(
+            XmpError::InvalidValue {
+                property: tag,
+                value: raw,
+            },
+        )?);
+        found = true;
+    }
+    let tag = format!("{NS_PREFIX}:ColorEditV2");
+    if let Some(raw) = find_property(text, &tag) {
+        let values = raw
+            .split_whitespace()
+            .map(|v| parse_number(&tag, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let edit =
+            crate::color_edit::ColorEdit::from_values(&values).ok_or(XmpError::InvalidValue {
+                property: tag,
+                value: raw,
+            })?;
+        spec.set_color_edit(edit);
+        found = true;
+    }
     let look_name = format!("{NS_PREFIX}:CameraLookV1");
     if let Some(raw) = find_property(text, &look_name) {
         let values: Result<Vec<u16>, _> = raw.split_whitespace().map(str::parse).collect();
