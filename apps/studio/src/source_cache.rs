@@ -182,14 +182,13 @@ impl Cache {
             return Ok(frame);
         }
         self.misses += 1;
-        let started = Instant::now();
         check_cancel(cancelled)?;
-        phase("RAW 디코딩");
         phase("공유 자원 대기");
         let lease =
             crate::work_budget::global().acquire(crate::work_budget::DECODE_BYTES, cancelled)?;
         check_cancel(cancelled)?;
         phase("RAW 디코딩");
+        let started = Instant::now();
         let frame = decode(&key.path);
         drop(lease);
         self.decode_ms = started.elapsed().as_secs_f64() * 1000.;

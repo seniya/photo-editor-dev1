@@ -484,6 +484,10 @@ mod tests {
         app.handle(Action::ExportClose);
         assert!(app.export_selection.is_none());
         assert_eq!(app.spec, last_spec);
+        assert!(
+            app.pending_edit().is_none(),
+            "저장된 이력을 다시 미저장으로 표시하지 않는다"
+        );
         app.handle(Action::ExportBatch);
         app.export_options.format = crate::export::Format::Png;
         app.export_options.long_edge = 320;

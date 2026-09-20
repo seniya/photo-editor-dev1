@@ -288,6 +288,8 @@ fn capture_workspaces() {
                     .iter()
                     .take(2)
                     .map(|photo| crate::library::Save {
+                        journal: None,
+                        operation: None,
                         photo: photo.clone(),
                         spec: source.apply(&photo.spec).unwrap(),
                         selection: photo.selection.clone(),

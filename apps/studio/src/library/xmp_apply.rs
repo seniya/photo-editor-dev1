@@ -761,6 +761,8 @@ mod integration_tests {
         spec.set_exposure_ev(2.25);
         worker
             .request(Command::Save(Save {
+                journal: None,
+                operation: None,
                 photo: photo.clone(),
                 spec,
                 selection: photo.selection.clone(),

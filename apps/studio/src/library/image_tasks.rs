@@ -570,6 +570,8 @@ mod tests {
         let saved = save_edit(
             &mut catalog,
             Save {
+                journal: None,
+                operation: None,
                 photo: photo.clone(),
                 spec,
                 selection: photo.selection.clone(),
@@ -785,6 +787,8 @@ mod tests {
         save_edit(
             &mut catalog,
             Save {
+                journal: None,
+                operation: None,
                 photo: photo.clone(),
                 spec,
                 selection: photo.selection.clone(),

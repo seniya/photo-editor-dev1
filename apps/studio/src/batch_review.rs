@@ -161,6 +161,8 @@ impl Guard {
             offset: app.grid.offset,
             filter: app.grid.filter.clone(),
             current: app.current.as_ref().map(|photo| Save {
+                journal: None,
+                operation: None,
                 photo: photo.clone(),
                 spec: app.spec,
                 selection: app.selection.clone(),
@@ -394,6 +396,8 @@ pub fn prepare(catalog: &Catalog, job: Job) -> Result<Review, String> {
         }
         let spec = job.source.apply(&photo.spec)?;
         saves.push(Save {
+            journal: None,
+            operation: None,
             selection: photo.selection.clone(),
             photo,
             spec,
@@ -1170,6 +1174,8 @@ mod tests {
                 &catalog,
                 Job {
                     current: Some(Save {
+                        journal: None,
+                        operation: None,
                         photo: photo.clone(),
                         spec: photo.spec,
                         selection: photo.selection.clone()

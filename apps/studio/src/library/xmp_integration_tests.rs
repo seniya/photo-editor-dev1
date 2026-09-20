@@ -46,6 +46,8 @@ fn xmp_corpus_commands_restart_probe() {
             let started = Instant::now();
             worker
                 .request(Command::Save(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec,
                     selection: photo.selection.clone(),

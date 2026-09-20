@@ -29,6 +29,8 @@ fn partial_batch_and_conflicting_undo_preserve_new_edits() {
     let saves = photos
         .iter()
         .map(|p| Save {
+            journal: None,
+            operation: None,
             photo: p.clone(),
             spec,
             selection: p.selection.clone(),
@@ -83,6 +85,8 @@ fn batch_worker_resumes_xmp_sync() {
     worker
         .request(Command::Batch {
             saves: vec![Save {
+                journal: None,
+                operation: None,
                 photo,
                 spec,
                 selection: Selection::default(),

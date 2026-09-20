@@ -11,6 +11,7 @@ use photo_core::edit::EditSpec;
 #[derive(Default)]
 pub struct State {
     pub shown: bool,
+    restore_review: Option<(u64, usize)>,
     id: Option<PhotoId>,
     timeline: Option<Timeline>,
     selected: usize,
@@ -107,10 +108,26 @@ impl State {
             self.report = None;
             self.report_error = None;
             self.compare_current = false;
+            self.restore_review = None;
         }
         if self.timeline.is_none() {
             self.shown = false;
         }
+    }
+
+    /// 검토한 위치/세대/현재 값이 그대로일 때만 명시 복원 값을 준다.
+    pub fn restore_value(
+        &self,
+        history: &History,
+        id: &PhotoId,
+        current: EditSpec,
+    ) -> Option<EditSpec> {
+        let (revision, index) = self.restore_review?;
+        let timeline = history.timeline(id, current)?;
+        if self.id.as_ref() != Some(id) || timeline.revision != revision || index != self.selected {
+            return None;
+        }
+        timeline.specs.get(index).copied().filter(|s| *s != current)
     }
 
     /// 현재 사진의 정확한 보존 명세가 있을 때만 창을 연다.
@@ -530,7 +547,16 @@ impl State {
                 ui.label(format!("현재 위치 {} / {} · undo {} · redo {}", t.cursor, t.specs.len()-1,
                     if t.cursor > 0 { "가능" } else { "없음" },
                     if t.cursor+1 < t.specs.len() { "가능" } else { "없음" }));
-                ui.weak("세션 내 최근 100조작·100사진. 드래그 중간 값은 병합됩니다.\n저장 시점·완전한 작업 기록이 아닙니다. 닫은 뒤 Ctrl+Z/Y로 한 단계씩 이동하세요.");
+                ui.weak("최근 100조작·100사진. 저장/이동/정상 종료 시 이력을 함께 보존합니다.\n강제 종료 전 미저장 입력은 복구되지 않습니다. Ctrl+Z/Y는 현재 사진만 이동합니다.");
+                if ui.add_enabled(self.selected != t.cursor, egui::Button::new("선택 시점 복원 검토")).clicked() {
+                    self.restore_review = Some((t.revision, self.selected));
+                    self.compare_current = true;
+                    self.page = Page::Detail;
+                }
+                if self.restore_review == Some((t.revision, self.selected)) {
+                    ui.weak("선택→현재 차이를 확인하세요. 적용은 새 한 작업이며 undo 가능합니다.");
+                    if ui.button("검토한 시점 적용").clicked() { action = Action::HistoryRestore; }
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.page,Page::Browse,"이력 목록");
                     ui.selectable_value(&mut self.page,Page::Detail,"선택 상세");
@@ -1267,5 +1293,55 @@ mod tests {
             frame(&ctx, &mut state, vec![key(egui::Key::Escape, true)]),
             Action::None
         ));
+    }
+    /// 선택은 읽기이며 명시 복원 검토의 세대가 바뀌면 적용 후보를 폐기한다.
+    #[test]
+    fn restore_review_rejects_changed_generation_and_keeps_selection_read_only() {
+        let (mut history, id, current) = fixture();
+        let mut state = State::default();
+        state.sync(&history, Some(&id), current);
+        state.selected = 0;
+        assert!(state.restore_value(&history, &id, current).is_none());
+        let revision = state.timeline.as_ref().unwrap().revision;
+        state.restore_review = Some((revision, 0));
+        assert_eq!(
+            state.restore_value(&history, &id, current),
+            Some(EditSpec::neutral())
+        );
+        let mut changed = current;
+        changed.set_exposure_ev(2.);
+        history.observe(&id, changed, false);
+        assert!(state.restore_value(&history, &id, changed).is_none());
+    }
+    /// 명시 복원은 앱의 새 한 작업이며 별점을 유지하고 Ctrl+Z로 되돌릴 수 있다.
+    #[test]
+    fn explicit_restore_is_one_undo_and_preserves_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("photo.raw");
+        std::fs::write(&raw, b"raw").unwrap();
+        let photo = photo_catalog::Catalog::open(&dir.path().join("db"))
+            .unwrap()
+            .register(&raw, &Default::default())
+            .unwrap();
+        let mut app = crate::App::new(None);
+        app.current = Some(photo.clone());
+        app.grid.shown = false;
+        app.selection.rating = 4;
+        app.history.observe(&photo.id, app.spec, false);
+        app.spec.set_exposure_ev(1.);
+        app.history.observe(&photo.id, app.spec, false);
+        let current = app.spec;
+        app.history_review
+            .sync(&app.history, Some(&photo.id), current);
+        app.history_review.shown = true;
+        app.history_review.selected = 0;
+        app.history_review.restore_review =
+            Some((app.history_review.timeline.as_ref().unwrap().revision, 0));
+        app.handle(Action::HistoryRestore);
+        assert_eq!(app.spec, EditSpec::neutral());
+        assert_eq!(app.selection.rating, 4);
+        app.handle(Action::Undo);
+        assert_eq!(app.spec, current);
+        assert_eq!(app.selection.rating, 4);
     }
 }

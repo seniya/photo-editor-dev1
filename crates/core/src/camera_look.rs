@@ -59,19 +59,28 @@ pub struct LookEstimate {
 /// 참조의 최대 RGB 값으로 나눈 네 구간의 표본 오차와 포화 관측.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LookBand {
+    /// 이 구간의 검증 픽셀 수.
     pub pixels: usize,
+    /// 중립과 참조의 RGB 평균 절대차.
     pub mae_before: f32,
+    /// 후보와 참조의 RGB 평균 절대차.
     pub mae_after: f32,
+    /// 중립에서 한 채널 이상 255인 픽셀 수.
     pub clipped_before: usize,
+    /// 후보에서 한 채널 이상 255인 픽셀 수.
     pub clipped_after: usize,
+    /// 참조에서 한 채널 이상 255인 픽셀 수.
     pub clipped_reference: usize,
 }
 
 /// 원본의 관측 범위와 검증 블록 통계. 빈 구간은 표본 0으로 명시한다.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LookDiagnostics {
+    /// 참조 최대 RGB 값의 64단계별 구간.
     pub bands: [LookBand; 4],
+    /// 검증 원본의 채널별 최소값.
     pub observed_min: [u8; 3],
+    /// 검증 원본의 채널별 최대값.
     pub observed_max: [u8; 3],
 }
 
@@ -99,9 +108,9 @@ pub fn diagnose(
         if ((i % width) / 8 + (i / width) / 8).is_multiple_of(2) {
             continue;
         }
-        for c in 0..3 {
-            result.observed_min[c] = result.observed_min[c].min(s[c]);
-            result.observed_max[c] = result.observed_max[c].max(s[c]);
+        for (c, value) in s.iter().copied().enumerate() {
+            result.observed_min[c] = result.observed_min[c].min(value);
+            result.observed_max[c] = result.observed_max[c].max(value);
         }
         let band = &mut result.bands[usize::from(*r.iter().max()?) / 64];
         band.pixels += 1;

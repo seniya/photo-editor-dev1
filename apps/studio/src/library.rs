@@ -57,6 +57,8 @@ struct ImageEpochs {
 /// 편집 당시 버전과 값을 함께 보낸다. UI 값을 작업 중 다시 읽지 않는다.
 #[derive(Clone, Debug)]
 pub struct Save {
+    pub journal: Option<photo_catalog::EditJournal>,
+    pub operation: Option<String>,
     pub photo: Photo,
     pub spec: EditSpec,
     pub selection: Selection,
@@ -64,6 +66,8 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    GlobalHistory,
+    GlobalHistoryApply(Vec<super::global_history::Row>),
     XmpScopeCheck {
         rebuild: bool,
         request: u64,
@@ -175,6 +179,8 @@ pub enum Command {
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    GlobalHistory(Result<Vec<super::global_history::Row>, String>),
+    GlobalHistoryApplied(Vec<super::global_history::Row>, Vec<Photo>),
     XmpScopeChecked {
         rebuild: bool,
         request: u64,
@@ -877,6 +883,18 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::GlobalHistory => {
+                    output.send(Event::GlobalHistory(super::global_history::review(
+                        &catalog,
+                    )));
+                    Ok(())
+                }
+                Command::GlobalHistoryApply(rows) => {
+                    let (rows, photos) = super::global_history::apply(&mut catalog, rows);
+                    output.send(Event::GlobalHistoryApplied(rows, photos));
+                    resume_sync = true;
+                    Ok(())
+                }
                 Command::XmpScopeCheck { rebuild, request } => {
                     let result = catalog
                         .review_change_token()
@@ -2172,11 +2190,13 @@ fn publish_page(
 /// 저장 실패는 사진 전환보다 먼저 반환해 이전 사진의 미저장 값을 유지한다.
 fn save_edit(catalog: &mut Catalog, save: Save) -> Result<Photo, String> {
     catalog
-        .save(
+        .save_with_journal(
             &save.photo.id,
             save.photo.revision,
             &save.spec,
             &save.selection,
+            save.journal.as_ref(),
+            save.operation.as_deref(),
         )
         .map_err(|e| e.to_string())?;
     catalog.load(&save.photo.id).map_err(|e| e.to_string())
@@ -2585,8 +2605,8 @@ fn metadata(_path: &Path) -> Result<PhotoMetadata, String> {
     Err("RAW 가져오기는 --features libraw 빌드가 필요합니다.".into())
 }
 
-/// 임베디드 JPEG를 우선하고 사용할 수 없으면 센서 폴백을 명시한다.
-#[cfg(feature = "libraw")]
+/// 테스트에서 임베디드 JPEG 우선과 센서 폴백 경로를 비교한다.
+#[cfg(all(feature = "libraw", test))]
 fn thumbnail(path: &Path, edited: Option<EditSpec>) -> Result<Thumb, String> {
     image(path, edited, THUMB_EDGE)
 }
@@ -3118,12 +3138,25 @@ pub(crate) fn batch_save(
     let mut photos = Vec::new();
     let mut failed = Vec::new();
     let mut undo = Vec::new();
-    for save in saves {
+    let operation = catalog.new_edit_operation();
+    for mut save in saves {
         let before = save.photo.clone();
+        match &operation {
+            Ok(id) => save.operation = Some(id.clone()),
+            Err(error) => {
+                failed.push(super::batch_review::Failure {
+                    photo: before,
+                    error: error.to_string(),
+                });
+                continue;
+            }
+        }
         match save_edit(catalog, save) {
             Ok(photo) => {
                 if !undoing {
                     undo.push(Save {
+                        journal: None,
+                        operation: None,
                         photo: photo.clone(),
                         spec: before.spec,
                         selection: before.selection,
@@ -3253,6 +3286,8 @@ mod tests {
             spec.set_exposure_ev(0.5);
             worker
                 .request(Command::Save(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec,
                     selection: photo.selection.clone(),
@@ -3347,6 +3382,8 @@ mod tests {
             spec.set_exposure_ev(spec.exposure_ev() + 0.125);
             worker
                 .request(Command::Save(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec,
                     selection: photo.selection.clone(),
@@ -3570,6 +3607,8 @@ mod tests {
             .request(Command::Open {
                 path: photo.path.with_extension("XMP"),
                 save: Some(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec,
                     selection: Selection::default(),
@@ -3591,6 +3630,8 @@ mod tests {
             .request(Command::Open {
                 path: photo.path.with_file_name("missing.raw"),
                 save: Some(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec,
                     selection: Selection::default(),
@@ -3618,6 +3659,8 @@ mod tests {
             .request(Command::Open {
                 path: photo.path.with_file_name("missing.raw"),
                 save: Some(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec,
                     selection: Selection::default(),

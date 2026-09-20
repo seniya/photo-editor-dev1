@@ -161,6 +161,8 @@ impl Grid {
         }
         if changed && selection != photo.selection {
             return Action::Select(Box::new(crate::library::Save {
+                journal: None,
+                operation: None,
                 photo: photo.clone(),
                 spec: photo.spec,
                 selection,

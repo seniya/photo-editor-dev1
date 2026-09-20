@@ -676,6 +676,16 @@ fn bundle_backup_waits_for_edit_and_restores_through_worker() {
         .unwrap();
     wait_for_edit(&mut app);
     let restored = destination.join("catalog.sqlite");
+    let stored_history = Catalog::open(&db).unwrap().load(&photo_id).unwrap().history;
+    assert!(stored_history.is_some());
+    assert_eq!(
+        Catalog::open(&restored)
+            .unwrap()
+            .load(&photo_id)
+            .unwrap()
+            .history,
+        stored_history
+    );
     assert_eq!(app.catalog_path.as_deref(), Some(restored.as_path()));
     assert_eq!(
         Catalog::open(&restored)
@@ -1914,7 +1924,7 @@ fn history_lazy_cache_forget_and_restart_preserve_edit() {
     let mut resumed = App::new(None);
     resumed.accept_opened(stored, None);
     assert_eq!(resumed.history_review.logical_bytes(), 0);
-    assert!(resumed.history.undo(&id).is_none());
+    assert_eq!(resumed.history.undo(&id).unwrap().exposure_ev(), 0.8);
     app.handle(Action::HistoryOpen);
     assert!(app.history_review.shown);
     app.handle(Action::HistoryClose);
@@ -2027,4 +2037,100 @@ fn histogram_pending_and_ready_keep_plot_geometry() {
         });
     }
     assert!(positions.windows(2).all(|pair| pair[0] == pair[1]));
+}
+
+/// 정상 저장/재열기에서 redo 위치와 사진별 undo를 복원하고 새 분기는 redo를 자른다.
+#[test]
+fn persistent_history_reopens_cursor_and_branches() {
+    let (_dir, db, mut app) = fixture();
+    app.grid.shown = false;
+    let id = app.current.as_ref().unwrap().id.clone();
+    app.history.observe(&id, app.spec, false);
+    app.spec.set_exposure_ev(0.8);
+    app.history.observe(&id, app.spec, false);
+    let middle = app.spec;
+    app.spec.set_contrast(0.25);
+    app.history.observe(&id, app.spec, false);
+    app.handle(Action::Undo);
+    assert_eq!(app.spec, middle);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    let photo = Catalog::open(&db).unwrap().load(&id).unwrap();
+    assert_eq!(photo.history.as_ref().unwrap().cursor, 1);
+    app.history = Default::default();
+    app.accept_opened(photo, None);
+    assert!(app.history_availability(true).reason.is_none());
+    app.handle(Action::Redo);
+    assert_eq!(app.spec.contrast(), 0.25);
+    app.handle(Action::Undo);
+    app.spec.set_exposure_ev(1.2);
+    app.history.observe(&id, app.spec, false);
+    assert!(app.history_availability(true).reason.is_some());
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    assert_eq!(
+        Catalog::open(&db)
+            .unwrap()
+            .load(&id)
+            .unwrap()
+            .history
+            .unwrap()
+            .specs
+            .len(),
+        3
+    );
+}
+
+/// 도구 잠금/사진 없음/새 입력 직후 공통 undo 상태와 실행이 일치한다.
+#[test]
+fn undo_availability_rechecks_latest_input_and_candidate() {
+    let (_dir, _db, mut app) = fixture();
+    app.grid.shown = false;
+    assert!(app.history_availability(false).reason.is_some());
+    let id = app.current.as_ref().unwrap().id.clone();
+    app.history.observe(&id, app.spec, false);
+    app.spec.set_exposure_ev(0.6);
+    assert!(app.history_availability(false).reason.is_none());
+    app.handle(Action::Undo);
+    assert_eq!(app.spec, EditSpec::neutral());
+    app.busy = true;
+    assert!(app.history_availability(true).reason.is_some());
+    app.handle(Action::Redo);
+    assert_eq!(app.spec, EditSpec::neutral());
+    app.busy = false;
+    app.handle(Action::Redo);
+    assert_eq!(app.spec.exposure_ev(), 0.6);
+}
+
+/// 사진 간 저장 작업은 명시 확인 뒤 실행되고 재시작 이력과 현재 편집을 갱신한다.
+#[test]
+fn global_history_review_is_explicit_and_durable() {
+    let (_dir, db, mut app) = fixture();
+    app.grid.shown = false;
+    let original = app.spec;
+    app.spec.set_exposure_ev(1.);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    // 실제 draw가 없는 fixture도 저장된 이력으로 맞춘다.
+    let photo = Catalog::open(&db)
+        .unwrap()
+        .load(&app.current.as_ref().unwrap().id)
+        .unwrap();
+    app.accept_opened(photo, None);
+    app.handle(Action::GlobalHistoryOpen);
+    wait_for_edit(&mut app);
+    assert!(app.global_history.shown);
+    assert_eq!(app.global_history.rows.len(), 1);
+    assert_eq!(app.spec.exposure_ev(), 1.);
+    app.handle(Action::GlobalHistoryApply);
+    wait_for_edit(&mut app);
+    assert_eq!(app.spec, original);
+    assert_eq!(
+        Catalog::open(&db)
+            .unwrap()
+            .load(&app.current.as_ref().unwrap().id)
+            .unwrap()
+            .spec,
+        original
+    );
 }

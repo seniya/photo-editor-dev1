@@ -1167,6 +1167,8 @@ fn has_search(filter: &Filter) -> bool {
 /// 현상 화면을 열지 않고 선별 값을 바꾸는 요청 스냅숏을 만든다.
 fn library_save(photo: &Photo, selection: photo_catalog::Selection) -> super::library::Save {
     super::library::Save {
+        journal: None,
+        operation: None,
         photo: photo.clone(),
         spec: photo.spec,
         selection,

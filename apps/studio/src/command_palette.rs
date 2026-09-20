@@ -4,6 +4,8 @@ use egui::{Context, Id, Key, Modifiers};
 
 #[derive(Clone, Copy, Default)]
 pub struct Availability {
+    pub undo: crate::history::Availability,
+    pub redo: crate::history::Availability,
     pub busy: bool,
     pub blocked: bool,
     pub developing: bool,
@@ -18,6 +20,7 @@ pub struct Availability {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Command {
     HistoryOpen,
+    GlobalHistory,
     Browse,
     Import,
     Library,
@@ -114,6 +117,11 @@ const COMMANDS: &[(Command, &str, &str)] = &[
         "현재 사진 보정 이력…",
         "history 이력 읽기",
     ),
+    (
+        Command::GlobalHistory,
+        "사진 간 작업 되돌리기…",
+        "global undo 영속 작업",
+    ),
 ];
 
 impl Command {
@@ -141,10 +149,10 @@ impl Command {
             Self::Import => !state.importing,
             Self::Develop => state.photo,
             Self::ExportBatch => state.selected,
+            Self::Undo => state.photo && state.developing && state.undo.reason.is_none(),
+            Self::Redo => state.photo && state.developing && state.redo.reason.is_none(),
             Self::Save
             | Self::Export
-            | Self::Undo
-            | Self::Redo
             | Self::Copy
             | Self::Presets
             | Self::Precision
@@ -159,6 +167,7 @@ impl Command {
     fn action(self) -> Action {
         match self {
             Self::HistoryOpen => Action::HistoryOpen,
+            Self::GlobalHistory => Action::GlobalHistoryOpen,
             Self::Browse => Action::Browse,
             Self::Import => Action::Import,
             Self::Library => Action::Library,
@@ -293,10 +302,17 @@ pub fn ui(ctx: &Context, availability: Availability) -> Action {
                 for (position, &index) in indices.iter().enumerate() {
                     let (command, label, _) = COMMANDS[index];
                     let enabled = command.enabled(availability);
-                    let response = ui.add_enabled(
-                        enabled,
-                        egui::Button::new(label).selected(position == state.selected),
-                    );
+                    let reason = match command {
+                        Command::Undo => availability.undo.reason,
+                        Command::Redo => availability.redo.reason,
+                        _ => None,
+                    };
+                    let response = ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(label).selected(position == state.selected),
+                        )
+                        .on_disabled_hover_text(reason.unwrap_or("현재 작업을 마친 뒤 실행하세요"));
                     if position == state.selected && (up || down || input.changed()) {
                         response.scroll_to_me(None);
                     }

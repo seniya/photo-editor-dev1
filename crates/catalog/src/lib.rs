@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 pub mod cache;
 mod codec;
+mod journal;
+pub use journal::{EditJournal, EditOperation};
 mod integrity;
 pub use integrity::{DatabaseCheck, DatabaseIntegrity};
 mod recovery;
@@ -261,6 +263,10 @@ pub struct Photo {
     pub sync_state: String,
     /// 마지막 XMP 판독·동기화 오류. 정본 편집의 저장 실패와 구분한다.
     pub sync_error: Option<String>,
+    /// 개별 열기에서만 읽는 제한 영속 이력. 목록 조회는 비워 둔다.
+    pub history: Option<EditJournal>,
+    /// 손상/외부 revision 불일치 이력은 정본 편집과 분리한다.
+    pub history_warning: Option<String>,
 }
 
 /// 카탈로그 연결. 스레드 간 공유하지 않고 작업 스레드가 소유한다.
@@ -270,7 +276,7 @@ pub struct Catalog {
 }
 
 const APPLICATION_ID: i64 = 1346913329;
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 /// 한 SQLite 트랜잭션이 오래 writer 잠금을 잡지 않도록 제한한 등록 장수다.
 pub const REGISTER_CHUNK_LIMIT: usize = 32;
 const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
@@ -308,6 +314,7 @@ impl Catalog {
             migrate_sort(&tx)?;
             tx.execute_batch(include_str!("migrations/0005_explore.sql"))?;
             tx.execute_batch(include_str!("migrations/0006_import.sql"))?;
+            tx.execute_batch(include_str!("migrations/0007_history.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -346,6 +353,7 @@ impl Catalog {
                 }
                 tx.execute_batch(include_str!("migrations/0006_import.sql"))?;
             }
+            tx.execute_batch(include_str!("migrations/0007_history.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
             catalog.migration_backup = Some(backup);
@@ -502,31 +510,7 @@ impl Catalog {
         spec: &EditSpec,
         selection: &Selection,
     ) -> Result<i64> {
-        validate_selection(selection)?;
-        let next = expected_revision
-            .checked_add(1)
-            .filter(|_| expected_revision >= 0)
-            .ok_or_else(|| CatalogError::InvalidData("편집 버전 범위 오류".into()))?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let count = tx.execute(
-            "UPDATE edits SET payload=?3,revision=?4 WHERE photo_id=?1 AND revision=?2",
-            params![id.0, expected_revision, codec::encode(spec), next],
-        )?;
-        if count != 1 {
-            return Err(CatalogError::Conflict);
-        }
-        tx.execute(
-            "UPDATE selections SET rating=?2,flag=?3,label=?4 WHERE photo_id=?1",
-            params![id.0, selection.rating, selection.flag, selection.label],
-        )?;
-        tx.execute(
-            "UPDATE xmp_sync SET state='pending',last_error=NULL WHERE photo_id=?1",
-            [&id.0],
-        )?;
-        tx.commit()?;
-        Ok(next)
+        self.save_with_journal(id, expected_revision, spec, selection, None, None)
     }
 
     /// 최초 등록 직후에만 XMP의 편집과 원문 기준을 가져온다. 재실행은 DB를 우선한다.
@@ -600,7 +584,12 @@ impl Catalog {
             .connection
             .query_row(&sql, [&id.0], read_photo)
             .optional()?;
-        photo.ok_or(CatalogError::NotFound)
+        let mut photo = photo.ok_or(CatalogError::NotFound)?;
+        match self.edit_journal(id, photo.revision, &photo.spec) {
+            Ok(history) => photo.history = history,
+            Err(error) => photo.history_warning = Some(error.to_string()),
+        }
+        Ok(photo)
     }
 
     /// 안정된 경로·ID 순서로 제한된 페이지를 읽는다. 파일 I/O나 RAW 디코딩은 하지 않는다.
@@ -1082,6 +1071,8 @@ fn read_photo(row: &rusqlite::Row<'_>) -> rusqlite::Result<Photo> {
         online: row.get(11)?,
         sync_state: row.get(12)?,
         sync_error: row.get(13)?,
+        history: None,
+        history_warning: None,
     })
 }
 

@@ -56,6 +56,116 @@ impl History {
         }
     }
 
+    /// 저장값으로 재시작 이력을 복원한다. 손상 검증은 catalog가 수행한다.
+    pub fn restore(
+        &mut self,
+        id: &PhotoId,
+        current: EditSpec,
+        journal: Option<&photo_catalog::EditJournal>,
+    ) {
+        self.entries.remove(id);
+        self.observe(id, current, false);
+        if let Some(journal) = journal.filter(|j| j.validate(&current).is_ok()) {
+            let entry = self.entries.get_mut(id).unwrap();
+            entry.undo = journal.specs[..journal.cursor].iter().copied().collect();
+            entry.redo = journal.specs[journal.cursor + 1..]
+                .iter()
+                .rev()
+                .copied()
+                .collect();
+        }
+    }
+
+    /// 프레임 관측 전 저장도 마지막 명시 입력을 빠뜨리지 않고 제한 저널로 만든다.
+    pub fn journal(&self, id: &PhotoId, current: EditSpec) -> photo_catalog::EditJournal {
+        let Some(entry) = self.entries.get(id) else {
+            return photo_catalog::EditJournal {
+                cursor: 0,
+                specs: vec![current],
+            };
+        };
+        let mut specs: Vec<_> = entry
+            .undo
+            .iter()
+            .copied()
+            .chain(std::iter::once(entry.current))
+            .collect();
+        let cursor;
+        if entry.current == current {
+            cursor = specs.len() - 1;
+            specs.extend(entry.redo.iter().rev().copied());
+        } else {
+            if entry.dragging {
+                specs.pop();
+            }
+            specs.push(current);
+            if specs.len() > 101 {
+                specs.remove(0);
+            }
+            cursor = specs.len() - 1;
+        }
+        photo_catalog::EditJournal { cursor, specs }
+    }
+
+    /// 매 프레임 전체 저널을 복제하지 않고 저장 위치/내용 변경을 비교한다.
+    pub fn needs_save(
+        &self,
+        id: &PhotoId,
+        current: EditSpec,
+        saved: Option<&photo_catalog::EditJournal>,
+    ) -> bool {
+        let Some(entry) = self.entries.get(id) else {
+            return false;
+        };
+        if entry.current != current {
+            return saved != Some(&self.journal(id, current));
+        }
+        let Some(saved) = saved else {
+            return !entry.undo.is_empty() || !entry.redo.is_empty();
+        };
+        entry.undo.len() != saved.cursor
+            || !entry
+                .undo
+                .iter()
+                .chain(std::iter::once(&entry.current))
+                .chain(entry.redo.iter().rev())
+                .eq(saved.specs.iter())
+    }
+
+    /// 도구모음·명령 검색·실행 직전이 같은 가능 여부와 이유를 사용한다.
+    pub fn availability(
+        &self,
+        id: Option<&PhotoId>,
+        current: EditSpec,
+        blocked: bool,
+        redo: bool,
+    ) -> Availability {
+        if id.is_none() {
+            return Availability {
+                reason: Some("열린 사진이 없습니다"),
+            };
+        }
+        if blocked {
+            return Availability {
+                reason: Some("작업 또는 후보 검토를 마친 뒤 실행하세요"),
+            };
+        }
+        let enabled = self.entries.get(id.unwrap()).is_some_and(|entry| {
+            if redo {
+                entry.current == current && !entry.redo.is_empty()
+            } else {
+                !entry.undo.is_empty() || (entry.current != current && !entry.dragging)
+            }
+        });
+        Availability {
+            reason: (!enabled).then_some(if redo {
+                "다시 실행할 보정이 없습니다"
+            } else {
+                "되돌릴 보정이 없습니다"
+            }),
+        }
+    }
+
     /// 일치하는 현재 사진의 보존 명세만 복제하며 조회로 LRU나 undo를 바꾸지 않는다.
     pub fn timeline(&self, id: &PhotoId, current: EditSpec) -> Option<Timeline> {
         let e = self.entries.get(id)?;
@@ -103,6 +213,12 @@ impl History {
         e.revision = self.revision;
         Some(next)
     }
+}
+
+/// 공통 이력 명령 상태. 텍스트 입력 보호는 기존 키보드 라우팅에서 처리한다.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Availability {
+    pub reason: Option<&'static str>,
 }
 
 /// 최대 101개 보존 위치. cursor는 현재 명세이고 이후 위치는 redo 순서다.

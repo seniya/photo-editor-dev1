@@ -50,6 +50,7 @@ mod export_queue;
 #[cfg(all(test, feature = "libraw"))]
 mod export_tests;
 mod fonts;
+mod global_history;
 mod gpu_check;
 mod grid;
 mod grid_keyboard;
@@ -243,6 +244,7 @@ struct App {
     export_retry: Option<Result<Vec<export_queue::RetryRow>, String>>,
     export_progress: String,
     history: history::History,
+    global_history: global_history::State,
     history_review: history_review::State,
     clipboard: Option<EditSpec>,
     copy_groups: photo_core::copy_edits::CopyGroups,
@@ -339,6 +341,7 @@ impl App {
             export_retry: None,
             export_progress: String::new(),
             history: Default::default(),
+            global_history: Default::default(),
             history_review: Default::default(),
             clipboard: None,
             copy_groups: Default::default(),
@@ -458,8 +461,23 @@ impl App {
     fn pending_edit(&self) -> Option<library::Save> {
         self.current
             .as_ref()
-            .filter(|p| p.spec != self.spec || p.selection != self.selection)
+            .filter(|p| {
+                p.spec != self.spec
+                    || p.selection != self.selection
+                    || self
+                        .history
+                        .needs_save(&p.id, self.spec, p.history.as_ref())
+            })
             .map(|photo| library::Save {
+                journal: Some({
+                    let mut journal = self.history.journal(&photo.id, self.spec);
+                    if journal.specs.len() == 1 && photo.spec != self.spec {
+                        journal.specs.insert(0, photo.spec);
+                        journal.cursor = 1;
+                    }
+                    journal
+                }),
+                operation: None,
                 photo: photo.clone(),
                 spec: self.spec,
                 selection: self.selection.clone(),
@@ -684,6 +702,38 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::GlobalHistory(result) => {
+                self.busy = false;
+                self.global_history.shown = true;
+                match result {
+                    Ok(rows) => {
+                        self.global_history.rows = rows;
+                        self.global_history.message.clear();
+                    }
+                    Err(error) => self.global_history.message = error,
+                }
+            }
+            library::Event::GlobalHistoryApplied(rows, photos) => {
+                self.busy = false;
+                self.global_history.rows = rows;
+                self.global_history.message = format!(
+                    "{}사진 저장 완료. 각 사진의 결과를 확인하세요.",
+                    photos.len()
+                );
+                for photo in photos {
+                    self.history
+                        .restore(&photo.id, photo.spec, photo.history.as_ref());
+                    if self.current.as_ref().is_some_and(|p| p.id == photo.id) {
+                        self.spec = photo.spec;
+                        self.selection = photo.selection.clone();
+                        self.current = Some(photo.clone());
+                        self.dirty = true;
+                        self.history_review = Default::default();
+                        self.snapshot = Default::default();
+                    }
+                    self.grid.saved(&photo);
+                }
+            }
             library::Event::IntegrityInspected(result) => {
                 self.busy = false;
                 if let Ok(report) = &result {
@@ -1171,6 +1221,8 @@ impl App {
                         .applied(&definition, strength);
                 }
                 for photo in &photos {
+                    self.history
+                        .restore(&photo.id, photo.spec, photo.history.as_ref());
                     self.grid.saved(photo);
                     if self.current.as_ref().is_some_and(|p| p.id == photo.id) {
                         self.spec = photo.spec;
@@ -1462,6 +1514,16 @@ impl App {
                 self.grid.saved(&photo);
                 // Open 요청 앞의 저장 응답은 Opened/Error가 올 때까지 busy를 유지한다.
                 if self.current.as_ref().is_some_and(|p| p.id == photo.id) {
+                    if self.spec == photo.spec {
+                        self.history.observe(&photo.id, self.spec, false);
+                    }
+                    if self.spec == photo.spec
+                        && photo.history.as_ref()
+                            != Some(&self.history.journal(&photo.id, self.spec))
+                    {
+                        self.history
+                            .restore(&photo.id, photo.spec, photo.history.as_ref());
+                    }
                     self.selection = photo.selection.clone();
                     self.current = Some(photo);
                 }
@@ -2034,8 +2096,26 @@ impl App {
         );
     }
 
+    /// 화면과 실행기가 같은 이력 명령 상태를 조회한다.
+    fn history_availability(&self, redo: bool) -> history::Availability {
+        self.history.availability(
+            self.current.as_ref().map(|p| &p.id),
+            self.spec,
+            self.busy
+                || self.history_review.shown
+                || self.presets.draft.is_some()
+                || self.presets.precision.is_some()
+                || self
+                    .snapshot
+                    .can_preview(self.current.as_ref().map(|p| &p.id), self.spec),
+            redo,
+        )
+    }
+
     /// UI를 구성하고 사용자 요청과 그릴 것을 함께 반환한다.
     fn run_ui(&mut self) -> Option<(Action, egui::FullOutput)> {
+        let undo_available = self.history_availability(false);
+        let redo_available = self.history_availability(true);
         // 이력 창을 열기 전과 닫힌 동안에는 조회 명세/검색 자료를 생성하지 않는다.
         if self.history_review.shown {
             self.history_review.sync(
@@ -2101,6 +2181,7 @@ impl App {
             copy_groups,
             snapshot,
             history_review,
+            global_history,
             presets,
             replay,
             view,
@@ -2117,11 +2198,12 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            let blocking_tools = history_review.shown || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
+            ui_ctx.data_mut(|data| { data.insert_temp(egui::Id::new("undo-availability"), undo_available); data.insert_temp(egui::Id::new("redo-availability"), redo_available); });
+            let blocking_tools = global_history.shown || history_review.shown || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
             begin_keyboard_tools(ui_ctx, blocking_tools);
             workspace_keyboard::surface(ui_ctx, "presets", presets.draft.is_some());
             source_navigation.ui(ui_ctx, *busy);
-            let dialog_open = history_review.shown || command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = global_history.shown || history_review.shown || command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             if dialog_open { ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("source-navigation"), false)); }
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
@@ -2291,6 +2373,8 @@ impl App {
             if !matches!(next,Action::None) {action=next;}
             let next = batch_review.ui(ui_ctx, *busy, batch_undo.len());
             if !matches!(next,Action::None) {action=next;}
+            let next = global_history.ui(ui_ctx, *busy);
+            if !matches!(next,Action::None) { action=next; }
             let next = history_review.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
             let next = batch_history.ui(ui_ctx, *busy);
@@ -2309,6 +2393,7 @@ impl App {
             if !matches!(next,Action::None) {action=next;}
             workspace_keyboard::help(ui_ctx, grid.shown);
             let command = command_palette::ui(ui_ctx, command_palette::Availability {
+                undo: undo_available, redo: redo_available,
                 busy: *busy, blocked: blocking_tools || workspace_keyboard::help_open(ui_ctx),
                 developing: !grid.shown, photo: photo.is_some(), selected: !grid.selected.is_empty(),
                 clipboard: clipboard.is_some(), importing: grid.importing,
@@ -2328,6 +2413,41 @@ impl App {
 
     /// 사용자 요청을 처리한다.
     fn handle(&mut self, action: Action) {
+        if matches!(action, Action::GlobalHistoryClose) && !self.busy {
+            self.global_history.shown = false;
+            return;
+        }
+        if self.global_history.shown
+            && !matches!(
+                action,
+                Action::None | Action::GlobalHistoryOpen | Action::GlobalHistoryApply
+            )
+        {
+            return;
+        }
+        if matches!(action, Action::Undo | Action::Redo)
+            && let Some(reason) = self
+                .history_availability(matches!(action, Action::Redo))
+                .reason
+        {
+            self.info(reason.into());
+            return;
+        }
+        if matches!(action, Action::HistoryRestore) {
+            if !self.busy
+                && let Some(photo) = &self.current
+                && let Some(spec) =
+                    self.history_review
+                        .restore_value(&self.history, &photo.id, self.spec)
+            {
+                self.history.observe(&photo.id, self.spec, false);
+                self.spec = spec;
+                self.history.observe(&photo.id, self.spec, false);
+                self.history_review = Default::default();
+                self.dirty = true;
+            }
+            return;
+        }
         // 읽기 진입도 기존 후보 도구를 취소하는 공통 경로에 들어가기 전에 차단한다.
         if matches!(action, Action::HistoryOpen)
             && (self.grid.shown || self.presets.draft.is_some() || self.presets.precision.is_some())
@@ -3194,7 +3314,31 @@ impl App {
                     self.info("먼저 보정을 복사하세요.".into());
                 }
             }
-            Action::HistoryClose | Action::HistoryForget => {}
+            Action::GlobalHistoryClose => {}
+            Action::GlobalHistoryOpen => {
+                if self.pending_edit().is_some() {
+                    self.info("현재 보정을 먼저 저장한 뒤 사진 간 작업을 검토하세요.".into());
+                    return;
+                }
+                self.global_history.shown = true;
+                if self.request(library::Command::GlobalHistory) {
+                    self.busy = true;
+                }
+            }
+            Action::GlobalHistoryApply => {
+                if self.pending_edit().is_some() {
+                    self.fail("검토 후 미저장 보정이 생겼습니다. 먼저 저장하세요.".into());
+                    return;
+                }
+                if self.global_history.shown
+                    && self.request(library::Command::GlobalHistoryApply(
+                        self.global_history.rows.clone(),
+                    ))
+                {
+                    self.busy = true;
+                }
+            }
+            Action::HistoryClose | Action::HistoryForget | Action::HistoryRestore => {}
             Action::HistoryOpen => {
                 if !self.grid.shown
                     && self.presets.draft.is_none()
@@ -3208,6 +3352,7 @@ impl App {
             }
             Action::Undo | Action::Redo => {
                 if let Some(photo) = &self.current {
+                    self.history.observe(&photo.id, self.spec, false);
                     let value = if matches!(action, Action::Undo) {
                         self.history.undo(&photo.id)
                     } else {
@@ -3433,8 +3578,11 @@ impl App {
         self.busy = false;
         self.after_save = AfterSave::None;
         self.spec = photo.spec;
+        self.history
+            .restore(&photo.id, photo.spec, photo.history.as_ref());
         self.selection = photo.selection.clone();
         self.path_input = photo.path.to_string_lossy().into_owned();
+        let history_warning = photo.history_warning.clone();
         let warning = photo.sync_state == "conflict";
         self.current = Some(photo);
         self.photo = opened;
@@ -3444,7 +3592,11 @@ impl App {
             self.view = state.view();
         }
         self.dirty = true;
-        if warning {
+        if let Some(warning) = history_warning {
+            self.fail(format!(
+                "현재 편집은 복원했습니다. 이력은 격리했습니다: {warning}"
+            ));
+        } else if warning {
             self.fail(
                 "XMP를 완전히 읽지 못했습니다. 원문을 보존하고 카탈로그 편집을 열었습니다.".into(),
             );
@@ -3879,6 +4031,10 @@ enum AfterSave {
 #[derive(Debug, Clone)]
 enum Action {
     HistoryOpen,
+    HistoryRestore,
+    GlobalHistoryOpen,
+    GlobalHistoryApply,
+    GlobalHistoryClose,
     HistoryClose,
     HistoryForget,
     SnapshotCapture,
@@ -4182,7 +4338,19 @@ fn ui(
                             ui.separator();
                         }
                         let response = if label == "↶" || label == "↷" {
-                            theme::history_button(ui, label == "↷")
+                            let key = if label == "↷" {
+                                "redo-availability"
+                            } else {
+                                "undo-availability"
+                            };
+                            let state = ctx
+                                .data(|d| d.get_temp::<history::Availability>(egui::Id::new(key)))
+                                .unwrap_or_default();
+                            ui.add_enabled_ui(state.reason.is_none(), |ui| {
+                                theme::history_button(ui, label == "↷")
+                            })
+                            .inner
+                            .on_disabled_hover_text(state.reason.unwrap_or(help))
                         } else {
                             ui.button(label)
                         };
