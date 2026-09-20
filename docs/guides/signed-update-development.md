@@ -1,6 +1,6 @@
 # 서명된 업데이트의 개발 검증
 
-독립 설치 프로그램은 아직 없다. 기존104의 Windows 패키지와 정책/키 선택은 오너70에 남아 있다.
+[개발용 독립 설치 EXE 빌더](development-installer.md)를 추가했다. 실제 Windows 설치는 미판정이다. 기존104의 Windows 패키지와 정책/키 선택은 오너70에 남아 있다.
 개발 도구는 Python3.11+와 OpenSSL이 있는 환경에서만 실행한다. CI는 사용하지 않는다.
 
 Windows PowerShell에서 격리된 시험 파일로 검증:

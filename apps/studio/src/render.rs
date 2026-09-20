@@ -508,7 +508,10 @@ fn render_export(
         super::export::output_size(gw, gh, edge),
         scratch,
     )?;
-    let lease =
+    let (output_w, output_h) = super::export::output_size(gw, gh, edge);
+    let retained =
+        super::resident_budget::global().reserve(u64::from(output_w) * u64::from(output_h) * 4)?;
+    let _lease =
         super::work_budget::global().acquire(reservation, &|| cancel.load(Ordering::Relaxed))?;
     #[cfg(test)]
     let stage = std::time::Instant::now();
@@ -565,7 +568,7 @@ fn render_export(
     }
     result.map(|value| super::work_budget::Retained {
         value,
-        lease: Some(lease),
+        lease: Some(retained),
     })
 }
 

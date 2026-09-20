@@ -318,6 +318,7 @@ fn capture_workspaces() {
                         lens: false,
                         denoise: false,
                         sharpen: false,
+                        masks: false,
                     },
                     items: vec![
                         crate::batch_history::Item {

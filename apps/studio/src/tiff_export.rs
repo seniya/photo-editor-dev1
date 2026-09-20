@@ -53,7 +53,8 @@ pub fn render(
     let params = DevelopParams::from_edit(spec, 1);
     let scratch = super::render::export_scratch_budget(frame, params, edge, true, cancel)?;
     let reservation = budget_with_scratch(frame.data().len() as u64 * 2, w, h, scratch)?;
-    let lease =
+    let retained = super::resident_budget::global().reserve(u64::from(w) * u64::from(h) * 12)?;
+    let _lease =
         super::work_budget::global().acquire(reservation, &|| cancel.load(Ordering::Relaxed))?;
     check_cancel(cancel)?;
     let mut rgb = Vec::new();
@@ -100,7 +101,7 @@ pub fn render(
             height: h,
             rgb,
         },
-        lease: Some(lease),
+        lease: Some(retained),
     })
 }
 
@@ -176,6 +177,8 @@ pub fn write(
 ) -> Result<(u32, u32), String> {
     budget(0, pixels.width, pixels.height)?;
     check_cancel(cancel)?;
+    let _scratch =
+        super::work_budget::global().acquire(SCRATCH, &|| cancel.load(Ordering::Relaxed))?;
     if edge > 65535
         || pixels.rgb.len() as u64 != u64::from(pixels.width) * u64::from(pixels.height) * 3
         || pixels

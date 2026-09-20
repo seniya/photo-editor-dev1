@@ -28,10 +28,10 @@ pub struct Lease<'a> {
     bytes: u64,
 }
 
-/// 반환된 출력 버퍼가 인코더/호출자에게 이동해도 임시 예약의 수명을 유지한다.
+/// 반환된 출력 버퍼가 인코더/호출자에게 이동해도 상주 예약의 수명을 유지한다.
 pub struct Retained<T> {
     pub value: T,
-    pub lease: Option<Lease<'static>>,
+    pub lease: Option<crate::resident_budget::Lease<'static>>,
 }
 
 impl<T> std::ops::Deref for Retained<T> {
@@ -135,16 +135,16 @@ mod tests {
     /// 렌더가 반환된 뒤 인코더 실패가 나도 버퍼와 함께 예약을 유지·반납한다.
     #[test]
     fn returned_pixels_keep_lease_through_encoder_failure() {
-        let budget = Box::leak(Box::new(Budget::new(8)));
+        let budget = Box::leak(Box::new(crate::resident_budget::Budget::new(8)));
         let pixels = Retained {
             value: crate::library::Pixels {
                 width: 1,
                 height: 1,
                 rgba: vec![0; 4],
             },
-            lease: Some(budget.acquire(8, &|| false).unwrap()),
+            lease: Some(budget.reserve(8).unwrap()),
         };
-        assert_eq!(budget.state.lock().unwrap().used, 8);
+        assert_eq!(budget.used(), 8);
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("existing.png");
         std::fs::write(&destination, b"preserve").unwrap();
@@ -157,7 +157,7 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(budget.state.lock().unwrap().used, 0);
+        assert_eq!(budget.used(), 0);
         assert_eq!(std::fs::read(destination).unwrap(), b"preserve");
     }
 

@@ -25,3 +25,10 @@
 set_pixels_per_point는 다음 프레임 zoom 변경을 유발하므로 실제 native_pixels_per_point
 입력으로 고쳤다. 이를 Windows 실기 통과로 해석하지 않는다.
 [sRGB/BT.2020 비교와 미채택 근거](working-color-space-comparison.md). [Windows 절차](../guides/color-masks.md).
+
+## 108~116 잔여 요청 후속
+
+마스크 명시 복사·사전 설정/이동v3·작업 공간v9·일괄 변경/이력을 추가했다.
+[검증·실제 RAW/60MP 출력](roadmap-108-116-followup.md),
+[복사 계약](../adr/ADR-0106-정규화-마스크-명시-복사와-사전-설정.md).
+앞선 타사진 복사 미지원은 당시 기록이며 현재는 원본 정규화 좌표의 전체 교체를 지원한다.

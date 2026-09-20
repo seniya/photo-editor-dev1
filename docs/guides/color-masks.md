@@ -1,11 +1,11 @@
 # 후속 색 편집·마스크 — Windows 오너 검증
 
-v1과 분리된 `followup/roadmap-111-115` 브랜치다. 실사용 DB를 복사해 별도 카탈로그로 연다.
+v1과 분리된 `followup/roadmap-108-116` 브랜치다. 실사용 DB를 복사해 별도 카탈로그로 연다.
 기존 [Windows 실행 안내](run-studio.md)에서 같은 커밋을 빌드한다.
 
 ```powershell
 git fetch origin
-git switch followup/roadmap-111-115
+git switch followup/roadmap-108-116
 git pull --ff-only
 cargo run -p studio --features libraw
 ```
@@ -20,7 +20,10 @@ cargo run -p studio --features libraw
    표시 모드로 돌아갈 때 Escape로 그리기를 끈다. 사진을 이동하면 그리기는 자동 해제되며
    눌린 포인터가 다음 사진에 선분을 만들지 않는지 확인한다.
 5. 정밀 입력값 복사/검토·재현 JSON·저장/재시작·영속 이력 복원·백업 복원 후 값을 비교한다.
-   새 마스크의 다른 사진 복사/프리셋 이동은 지원하지 않고 대상 마스크를 보존한다.
+   일괄 도구에서 ‘마스크 전체 교체’를 명시 선택하면 원본 상대 위치로 네 슬롯을 교체한다.
+   기본 제외는 대상 마스크를 보존하며, 빈 원본을 명시 복사하면 대상 마스크를 지운다.
+   사용자 사전 설정 저장의 ‘마스크 포함’도 확인한다. 0%는 대상 유지, 1~100%는 원본
+   형태로 교체하고 효과 강도를 조절한다. 정의 내보내기/가져오기와 일괄 취소를 검사한다.
 6. PNG/JPEG/TIFF와 화면, 60MP 사진·800×600·DPI100/150/200·IME를 비교한다.
    실행 커밋·GPU/Dx12·파일 해시와 기대/실제 결과를 남긴다.
 

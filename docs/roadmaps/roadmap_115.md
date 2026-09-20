@@ -1,6 +1,6 @@
 # Roadmap 115 — 독립 설치 프로그램과 안전한 업데이트
 
-> 작성: 2026-09-20 · 상태: 개발 서명/staging 구현 / 독립 설치·자동 업데이트 미완료
+> 작성: 2026-09-20 · 상태: 개발 서명/staging·독립 설치 빌더 구현 / 실제 설치·자동 업데이트 미완료
 > 상위: [107](roadmap_107.md) · 선행: 104 실제 패키지/배포 정책·W6, 오너70
 
 ## 분석과 범위
@@ -35,3 +35,9 @@ Linux에서는 manifest/해시/고지·실패 fixture, Windows에서는 실제 �
 [Windows 개발 절차](../guides/signed-update-development.md).
 A의 실배포 정책/키·104 W6 선행은 미완료다. 이 도구를B 독립 설치 프로그램 또는D/E의
 앱+DB 복귀/자동 업데이트UI 완료로 표시하지 않는다. 실제 게시/키 교체·폐기 자동화도 잔여다.
+
+## 2026-09-20 잔여 개발 요청 후속
+
+개발용 독립 NSIS 설치 빌더를 구현했다. 검증된 Windows 패키지의 사본을 재검사하며 사용자 권한/새 버전 폴더/설치 완료 marker/명시 파일 제거를 컴파일한다. 실제 NSIS fixture EXE 생성/실패 검사 통과. 실제 Windows 패키지 설치/제거·정책/서명 고지·자동 업데이트 UI·앱+DB 복귀는 남는다. 실행은 guides/development-installer.md와 ADR0107 참조.
+
+공통 [검증·잔여](../validation/roadmap-108-116-followup.md).

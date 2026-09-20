@@ -38,3 +38,9 @@ A/B의 기존 코퍼스/빌드 capability를 대조했다. Canon CR3는 실제hv
 [근거·잔여](../validation/support-expansion.md). Nikon HE/손실 DNG·자동 렌즈·새 디코더/
 내장GPU 지원은 확대하지 않았다. C는 고정Rawler0.8.0을5개 동일 원본에서 비교했다. HE 실패·센서/캘리브레이션 차이로
 미채택이며 전체 품질/취소/Windows 비교는 잔여다. E/F 캘리브레이션, G Windows도 미완료다.
+
+## 2026-09-20 잔여 개발 요청 후속
+
+기존 LibRaw/Nikon HE 미지원·Rawler 미채택 근거를 유지한다. 실제 코퍼스 회귀 검사는 통과했지만 새로운 HE/손실 DNG/렌즈 표본과 광학 정답은 확보되지 않았다. 자동 렌즈를 검증 없이 계수 전사하지 않는다. E/F와 새 디코더 통합/Windows 내장GPU는 잔여다.
+
+공통 [검증·잔여](../validation/roadmap-108-116-followup.md).

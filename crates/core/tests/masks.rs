@@ -3,6 +3,51 @@ use photo_core::{
     masks::{Mask, Masks},
     xmp,
 };
+
+/// 원본 상대 좌표 복사는 명시 선택 때만 교체하고 대상의 구도·전역 편집은 보존한다.
+#[test]
+fn explicit_copy_replaces_masks_and_empty_source_clears() {
+    use photo_core::copy_edits::CopyGroups;
+    let mut source = EditSpec::neutral();
+    source.set_masks(Masks([
+        Mask::new(1).unwrap(),
+        Mask::default(),
+        Mask::default(),
+        Mask::default(),
+    ]));
+    let mut target = EditSpec::neutral();
+    target.set_exposure_ev(1.25);
+    target.set_masks(Masks([
+        Mask::new(2).unwrap(),
+        Mask::default(),
+        Mask::default(),
+        Mask::default(),
+    ]));
+    target.set_adjustments([0., 0., 0.1, 0.2, 0.9, 0.8, 4.]);
+    assert_eq!(
+        CopyGroups::default().apply(&source, &target).masks(),
+        target.masks()
+    );
+    let groups = CopyGroups {
+        wb: false,
+        tone: false,
+        hsl: false,
+        masks: true,
+        ..Default::default()
+    };
+    assert!(groups.any());
+    let result = groups.apply(&source, &target);
+    assert_eq!(result.masks(), source.masks());
+    assert_eq!(result.adjustments(), target.adjustments());
+    assert_eq!(result.exposure_ev(), target.exposure_ev());
+    assert_eq!(xmp::from_xmp(&xmp::to_xmp(&result)).unwrap(), result);
+    assert!(
+        groups
+            .apply(&EditSpec::neutral(), &target)
+            .masks()
+            .is_empty()
+    );
+}
 /// 선형/방사/반전/비활성 및 중립 EV의 기준을 검사한다.
 #[test]
 fn analytic_masks_identity_inverse_and_storage() {

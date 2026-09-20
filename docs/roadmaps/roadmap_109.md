@@ -56,3 +56,9 @@ B는 재현할 Windows 미달 자료 대기다. D는 전체 RawFrame 필요 계�
 Linux 기본 studio463개/별도 상주3개, LibRaw workspace906개, studio LibRaw clippy 통과.
 LibRaw 명령205.14s·studio harness163.96s, 로그 `target/task-timing/roadmap-108-116/`의
 `resident-libraw.log`, `resident-clippy.log`에 있다. 부분 디코딩/Windows·확대 표본은 잔여다.
+
+## 2026-09-20 잔여 개발 요청 후속
+
+공유 센서/프리뷰와 반환 출력 픽셀의 상주 수명 예약을 연결했다. 반환 후 인코딩의 임시 작업 공간도 별도 예약한다. 218회 Sony/DJI 왕복과 합성60MP2회, 세 형식 출력 통과. UI 텍스처/JPEG/DB/드라이버를 포함한 전체 회계, 부분 디코딩, 실제 Windows 확대 표본 판정은 미완료다.
+
+공통 [검증·잔여](../validation/roadmap-108-116-followup.md).

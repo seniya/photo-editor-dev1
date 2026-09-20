@@ -1,4 +1,82 @@
 use super::*;
+
+/// 마스크 전용 정의의 강도·재시작·이동·작업 공간 참조와 잘못된 버전을 검사한다.
+#[test]
+fn mask_preset_transfer_restart_strength_and_corruption() {
+    use photo_core::masks::{Mask, Masks};
+    let mut source = EditSpec::neutral();
+    source.set_masks(Masks([
+        Mask::new(1).unwrap(),
+        Mask::default(),
+        Mask::default(),
+        Mask::default(),
+    ]));
+    let mut base = EditSpec::neutral();
+    base.set_masks(Masks([
+        Mask::new(2).unwrap(),
+        Mask::default(),
+        Mask::default(),
+        Mask::default(),
+    ]));
+    base.set_exposure_ev(1.5);
+    let mut definition = user_presets::Definition::capture("하늘 위치".into(), [false; 3], &source);
+    definition.masks = Some(source.masks().values().to_vec());
+    assert_eq!(definition.apply(&base, 0).unwrap(), base);
+    assert_eq!(
+        definition.apply(&base, 100).unwrap().masks(),
+        source.masks()
+    );
+    let half = definition.apply(&base, 50).unwrap();
+    assert_eq!(half.exposure_ev(), base.exposure_ev());
+    assert_eq!(half.masks().0[0].values()[3], 0.5);
+    let package = preset_transfer::Package::from_definitions(&[definition.clone()]);
+    let mut json = serde_json::to_value(&package).unwrap();
+    assert_eq!(json["version"], 3);
+    assert_eq!(package.validate().unwrap()[0], definition);
+    json["version"] = 2.into();
+    assert!(
+        serde_json::from_value::<preset_transfer::Package>(json)
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("catalog.sqlite");
+    let (mut store, _) = user_presets::Store::open(&db);
+    let saved = store
+        .change(user_presets::Change::Add(definition.clone()))
+        .unwrap();
+    let loaded = user_presets::Store::open(&db).1.unwrap();
+    assert_eq!(loaded.definitions, saved.definitions);
+    let bytes = store.portable_bytes().unwrap();
+    let restored =
+        user_presets::restore_portable(&bytes, &dir.path().join("restored.sqlite")).unwrap();
+    let collection: user_presets::Collection = serde_json::from_slice(&restored).unwrap();
+    assert_eq!(
+        collection.definitions[0].apply(&base, 100).unwrap().masks(),
+        source.masks()
+    );
+    let mut preferences = user_preset_browser::Preferences::default();
+    preferences.toggle(&definition);
+    preferences.applied(&definition, 50);
+    assert!(preferences.valid());
+    let source_history = batch_history::Source::capture(Some(&batch_review::Source::User {
+        definition: definition.clone(),
+        strength: 50,
+    }));
+    assert!(
+        source_history
+            .retry(&[definition.clone()], None, "", Default::default())
+            .is_ok()
+    );
+    definition.masks.as_mut().unwrap()[0] = 9.;
+    assert!(definition.apply(&base, 0).is_err());
+    assert!(store.change(user_presets::Change::Add(definition)).is_err());
+    assert_eq!(
+        user_presets::Store::open(&db).1.unwrap().definitions,
+        saved.definitions
+    );
+}
 /// 新 색 편집의 정밀 묶음·구버전·프리셋 이동·이력과 UI 렌더를 검사한다.
 #[test]
 fn color_precision_presets_history_and_ui() {

@@ -182,6 +182,7 @@ fn denoise_only_batch_source_is_valid() {
         lens: false,
         denoise: false,
         sharpen: false,
+        masks: false,
     };
     assert!(!empty.any());
     for groups in [

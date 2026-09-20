@@ -709,6 +709,83 @@ mod tests {
         sharpen::Sharpen,
     };
 
+    /// 116의 기준선으로 현재 의존성 캐시와 매번 재계산을 같은 GPU/픽셀에서 비교한다.
+    #[test]
+    #[ignore = "로드맵116 release 의존성 캐시 측정; Windows/Tauri 실측과 별개"]
+    fn dependency_cache_decision_probe() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let pipeline = DevelopPipeline::new(&ctx);
+        let frame = fixture(769, 513);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: 769,
+            height: 513,
+        };
+        let mut targets = Vec::new();
+        for _ in 0..2 {
+            let upload = pipeline.upload(&ctx, &frame, tile, 1).unwrap();
+            targets.push(
+                pipeline
+                    .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+                    .unwrap(),
+            );
+        }
+        let mut times = [Vec::new(), Vec::new()];
+        let mut recomputed = [0_u64; 4];
+        for step in 0..25 {
+            let params = DevelopParams {
+                denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+                sharpen: Sharpen::new([0.7, 2., 0.]).unwrap(),
+                exposure_ev: step as f32 * 0.01,
+                ..Default::default()
+            };
+            targets[0].clear_detail_cache();
+            // 교대 순서로 실행하여 항상 두 번째 경로가 유리한 측정 편향을 줄인다.
+            for index in [step % 2, 1 - step % 2] {
+                let start = std::time::Instant::now();
+                pipeline
+                    .render_frame(&ctx, &frame.metadata, params, &targets[index])
+                    .unwrap();
+                ctx.device()
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: None,
+                    })
+                    .unwrap();
+                if step > 0 {
+                    times[index].push(start.elapsed().as_secs_f64() * 1000.);
+                }
+            }
+            let runs = targets[0].detail_cache.lock().unwrap().dispatches;
+            assert_eq!(runs, [1; 4]);
+            for (total, count) in recomputed.iter_mut().zip(runs) {
+                *total += count;
+            }
+            let a = pipeline.read_frame(&ctx, &targets[0]).unwrap();
+            let b = pipeline.read_frame(&ctx, &targets[1]).unwrap();
+            assert_eq!(a, b, "step {step}");
+        }
+        let cache = targets[1].detail_cache.lock().unwrap();
+        assert_eq!(cache.dispatches, [1, 1, 1, 25]);
+        for (index, values) in times.iter_mut().enumerate() {
+            values.sort_by(f64::total_cmp);
+            println!(
+                "dependency-cache mode={} samples={} p50_ms={:.3} p95_ms={:.3} cache_bytes={} dispatches={:?}",
+                if index == 0 { "recompute" } else { "reuse" },
+                values.len(),
+                values[11],
+                values[22],
+                cache.bytes(),
+                if index == 0 {
+                    recomputed
+                } else {
+                    cache.dispatches
+                }
+            );
+        }
+    }
+
     /// 시험용 노이즈 셰이더만 교체하며 제품 파이프라인과 같은 바인딩/출력 형식을 유지한다.
     fn candidate_pipeline(ctx: &GpuContext, replacement: &str) -> DevelopPipeline {
         let pipeline = DevelopPipeline::new_linear(ctx);

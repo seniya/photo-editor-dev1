@@ -66,3 +66,6 @@ warm 통계는 각 첫 회를 뺀187개, nearest-rank 백분위수다. 총376왕
 Linux 기본 studio463개/별도 상주3개, LibRaw workspace906개, studio LibRaw clippy 통과.
 LibRaw 명령205.14s·studio harness163.96s, 로그 `target/task-timing/roadmap-108-116/`의
 `resident-libraw.log`, `resident-clippy.log`에 있다. 부분 디코딩/Windows·확대 표본은 잔여다.
+
+반환 출력의 예약은 후속 통합에서 상주 예산으로 분리했으며 인코딩은 별도 임시 예약이다.
+[최종 소유권·실제 표본 검증](roadmap-108-116-followup.md)을 따른다.

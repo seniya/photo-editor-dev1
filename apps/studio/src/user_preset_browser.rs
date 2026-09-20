@@ -9,6 +9,8 @@ pub struct Reference {
     pub revision: u32,
     pub name: String,
     pub groups: [bool; 3],
+    #[serde(default)]
+    pub masks: bool,
 }
 impl Reference {
     /// 삭제·이름 변경 뒤에도 과거 선택을 설명할 수 있도록 제한된 메타데이터만 남긴다.
@@ -18,6 +20,7 @@ impl Reference {
             revision: definition.revision,
             name: definition.name.clone(),
             groups: definition.groups,
+            masks: definition.masks.is_some(),
         }
     }
 
@@ -36,7 +39,7 @@ impl Reference {
             && self.name.len() <= 80
             && self.name.trim() == self.name
             && !self.name.chars().any(char::is_control)
-            && self.groups.iter().any(|v| *v)
+            && (self.masks || self.groups.iter().any(|v| *v))
     }
 }
 
@@ -257,7 +260,7 @@ mod tests {
             let (mut stale, _) = Store::open(&db);
             store.save(&state).unwrap();
             let loaded = Store::open(&db).1.unwrap().unwrap();
-            assert_eq!(loaded.version, 8);
+            assert_eq!(loaded.version, 9);
             assert_eq!(loaded.user_preset_browser, state.user_preset_browser);
             let before = std::fs::read(&path).unwrap();
             assert!(stale.save(&State::default()).is_err());

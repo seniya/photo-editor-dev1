@@ -85,11 +85,17 @@ impl Source {
     /// 출처별로 유지되는 값과 명시적으로 복사되는 구도를 설명한다.
     fn preservation_label(&self) -> &'static str {
         match self {
+            Self::Clipboard { groups, .. } if groups.masks => {
+                "마스크 전체를 원본 상대 위치로 교체합니다. 사진별 미리보기에서 위치를 확인하세요."
+            }
+            Self::User { definition, .. } if definition.masks.is_some() => {
+                "마스크 전체를 원본 상대 위치로 교체합니다. 강도는 마스크 효과에 적용하며 0%는 대상을 유지합니다."
+            }
             Self::Clipboard { groups, .. } if groups.crop => {
                 "카메라 곡선·선별과 선택하지 않은 그룹은 유지합니다. 구도는 명시한 선택대로 복사합니다."
             }
             Self::Clipboard { .. } => "카메라 곡선·구도·선별과 선택하지 않은 그룹은 유지합니다.",
-            _ => "곡선·구도·선별은 유지합니다. 사진별 바뀌는 숫자를 확인하세요.",
+            _ => "카메라 곡선·구도·선별은 유지합니다. 사진별 바뀌는 숫자를 확인하세요.",
         }
     }
 }
@@ -104,6 +110,7 @@ fn groups_label(groups: CopyGroups) -> String {
         (groups.lens, "수동 렌즈"),
         (groups.denoise, "노이즈 감소"),
         (groups.sharpen, "선명화"),
+        (groups.masks, "마스크 전체 교체·원본 상대 위치"),
     ]
     .into_iter()
     .filter_map(|(selected, label)| selected.then_some(label))
@@ -335,7 +342,9 @@ fn photo_label(ui: &mut egui::Ui, photo: &Photo, status: &str) {
 
 /// 실제 값이 달라지는 그룹만 요약하고 0%/항등은 변경 없음으로 표시한다.
 fn changed_groups(save: &Save) -> String {
-    let mut groups = [false; 7];
+    let mut groups = [false; 9];
+    groups[7] = save.photo.spec.color_edit() != save.spec.color_edit();
+    groups[8] = save.photo.spec.masks() != save.spec.masks();
     for (index, field) in Field::all().enumerate() {
         if field.value(&save.photo.spec) != field.value(&save.spec) {
             match index {
@@ -360,6 +369,8 @@ fn changed_groups(save: &Save) -> String {
             "수동 렌즈",
             "노이즈 감소",
             "선명화",
+            "색 곡선·그레이딩",
+            "마스크",
         ])
         .filter_map(|(on, label)| on.then_some(label))
         .collect();
@@ -848,6 +859,7 @@ mod tests {
             lens: true,
             denoise: true,
             sharpen: true,
+            masks: false,
         };
 
         app.handle(Action::PasteBatch);
@@ -877,6 +889,63 @@ mod tests {
         assert_eq!(stored.spec, expected);
         assert_eq!(stored.selection, selection);
         assert_eq!(app.batch_undo.len(), 2);
+    }
+
+    /// 마스크 전용 일괄 복사를 검토·저장·XMP·이력에 연결하고 단일 되돌리기를 보존한다.
+    #[test]
+    fn mask_only_batch_review_storage_history_and_undo() {
+        let (_dir, catalog, mut app) = fixture();
+        let mut source = EditSpec::neutral();
+        let mut masks = photo_core::masks::Masks::default();
+        masks.0[0] = photo_core::masks::Mask::new(2).unwrap();
+        source.set_masks(masks);
+        app.clipboard = Some(source);
+        app.clipboard_source = "마스크 원본".into();
+        app.copy_groups = CopyGroups {
+            wb: false,
+            tone: false,
+            hsl: false,
+            masks: true,
+            ..Default::default()
+        };
+        app.handle(Action::PasteBatch);
+        until(&mut app, |app| !app.busy);
+        let review = app.batch_review.review.as_ref().unwrap();
+        assert_eq!(review.saves.len(), 2);
+        assert_eq!(changed_groups(&review.saves[0]), "변경: 마스크");
+        assert!(review.source.preservation_label().contains("전체"));
+        let before = app.current.clone().unwrap();
+        assert!(catalog.load(&before.id).unwrap().spec.masks().is_empty());
+        app.handle(Action::BatchConfirm);
+        until(&mut app, |app| !app.busy);
+        let saved = catalog.load(&before.id).unwrap();
+        assert_eq!(saved.spec.masks(), masks);
+        assert_eq!(
+            photo_core::xmp::from_xmp(&photo_core::xmp::to_xmp(&saved.spec))
+                .unwrap()
+                .masks(),
+            masks
+        );
+        let history_source = crate::batch_history::Source::capture(Some(&Source::Clipboard {
+            name: app.clipboard_source.clone(),
+            spec: Box::new(source),
+            groups: app.copy_groups,
+        }));
+        assert!(
+            history_source
+                .retry(&[], Some(source), &app.clipboard_source, app.copy_groups)
+                .is_ok()
+        );
+        let mut changed = app.copy_groups;
+        changed.masks = false;
+        assert!(
+            history_source
+                .retry(&[], Some(source), &app.clipboard_source, changed)
+                .is_err()
+        );
+        app.handle(Action::UndoBatch);
+        until(&mut app, |app| !app.busy);
+        assert_eq!(catalog.load(&before.id).unwrap().spec, before.spec);
     }
 
     /// 검토 뒤 클립보드나 그룹이 바뀌면 오래된 복사 효과를 확정·재검토하지 않는다.

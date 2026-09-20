@@ -46,3 +46,9 @@ A/B/C/E의 자유 곡선·세 영역 RGB EV, PED7/XMP/정밀·재현 v6, 복사/
 D의 [sRGB/BT.2020 합성 비교](../validation/working-color-space-comparison.md)에서 중립 왕복과
 채널 편집의 원색 의존성을 확인했다. 개선 근거가 없어 새 작업 공간은 미채택이다.
 D 실제 차트/사진의 품질과 F Windows 통합 판정은 미완료다. 111 전체 완료로 표시하지 않는다.
+
+## 2026-09-20 잔여 개발 요청 후속
+
+일괄 변경 표시에 새 색 곡선/그레이딩을 추가했다. Sony/DJI·합성60MP 출력 재검증 통과. 새 작업 색공간 실제 차트/사진 품질과 Windows F는 자료 대기다. 기존 sRGB를 유지한다.
+
+공통 [검증·잔여](../validation/roadmap-108-116-followup.md).

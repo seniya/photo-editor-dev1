@@ -21,6 +21,8 @@ pub struct Entry {
     values: Vec<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color_edit: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    masks: Option<Vec<f32>>,
 }
 impl Entry {
     /// 이동 문서에는 ID/revision을 담지 않고 대상 저장소가 새 ID를 발급한다.
@@ -32,6 +34,7 @@ impl Entry {
             groups: self.groups,
             values: self.values.clone(),
             color_edit: self.color_edit.clone(),
+            masks: self.masks.clone(),
         }
     }
 }
@@ -50,7 +53,9 @@ impl Package {
     pub fn from_definitions(definitions: &[Definition]) -> Self {
         Self {
             format: "photo-editor-user-presets".into(),
-            version: if definitions.iter().any(|d| d.color_edit.is_some()) {
+            version: if definitions.iter().any(|d| d.masks.is_some()) {
+                3
+            } else if definitions.iter().any(|d| d.color_edit.is_some()) {
                 2
             } else {
                 1
@@ -64,6 +69,7 @@ impl Package {
                     groups: d.groups,
                     values: d.values.clone(),
                     color_edit: d.color_edit.clone(),
+                    masks: d.masks.clone(),
                 })
                 .collect(),
         }
@@ -73,7 +79,9 @@ impl Package {
     pub fn validate(&self) -> Result<Vec<Definition>, String> {
         if self.format != "photo-editor-user-presets"
             || self.version
-                != if self.definitions.iter().any(|d| d.color_edit.is_some()) {
+                != if self.definitions.iter().any(|d| d.masks.is_some()) {
+                    3
+                } else if self.definitions.iter().any(|d| d.color_edit.is_some()) {
                     2
                 } else {
                     1

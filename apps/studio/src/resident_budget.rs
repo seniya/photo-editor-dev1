@@ -39,7 +39,7 @@ impl State {
 
 impl Budget {
     /// 독립 테스트와 프로세스 공유 예약에 같은 회계를 사용한다.
-    fn new(limit: u64) -> Self {
+    pub(crate) fn new(limit: u64) -> Self {
         Self {
             limit,
             state: Mutex::new(State::default()),
@@ -82,12 +82,20 @@ impl Budget {
         Ok(())
     }
 
+    /// 수명 테스트에서 소멸 센서를 정리한 현재 논리 예약을 확인한다.
+    #[cfg(test)]
+    pub(crate) fn used(&self) -> u64 {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.reap();
+        state.used
+    }
+
     /// 경로 없는 수명 회계와 드라이버/OS 비포함 범위를 보고한다.
     pub fn report(&self) -> String {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.reap();
         format!(
-            "resident_budget used={} peak={} limit={} sensors={} rejected={}; logical sensor/preview reservations; excludes UI textures/driver/RSS; export buffers retain transient lease",
+            "resident_budget used={} peak={} limit={} sensors={} rejected={}; logical sensor/preview/export-buffer reservations; excludes UI textures/driver/RSS",
             s.used,
             s.peak,
             self.limit,

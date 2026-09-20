@@ -22,6 +22,9 @@ pub struct Definition {
     pub values: Vec<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_edit: Option<Vec<f32>>,
+    /// 명시적으로 선택한 원본 정규화 마스크. None이면 대상 마스크 보존.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masks: Option<Vec<f32>>,
 }
 impl Definition {
     /// 공개 필드 중 명암/WB/HSL만 선택하고 구도와 곡선은 항상 제외한다.
@@ -44,6 +47,7 @@ impl Definition {
             color_edit: (groups[2] && !spec.color_edit().is_identity())
                 .then(|| spec.color_edit().values().to_vec()),
             values: vec![],
+            masks: None,
         };
         definition.values = Field::all()
             .enumerate()
@@ -55,7 +59,7 @@ impl Definition {
 
     /// 목표 전체를 먼저 검증하고 기준과 비누적 보간한다. 제외 값은 대상 사진 것을 보존한다.
     pub fn apply(&self, base: &EditSpec, strength: u8) -> Result<EditSpec, String> {
-        if strength > 100 || !self.groups.iter().any(|v| *v) {
+        if strength > 100 || (!self.groups.iter().any(|v| *v) && self.masks.is_none()) {
             return Err("보정 그룹과 0~100% 강도를 확인하세요.".into());
         }
         let original: Vec<_> = Field::all().map(|f| f.value(base).unwrap()).collect();
@@ -90,6 +94,19 @@ impl Definition {
                     .ok_or("혼합 곡선이 8점을 넘습니다. 0% 또는 100% 강도를 사용하세요.")?,
             );
         }
+        if let Some(values) = &self.masks {
+            let mut masks = photo_core::masks::Masks::from_values(values)
+                .ok_or("마스크 명세가 잘못되었습니다.")?;
+            if strength > 0 {
+                for mask in &mut masks.0 {
+                    let mut values = mask.values();
+                    values[3] *= f32::from(strength) / 100.;
+                    *mask = photo_core::masks::Mask::from_values(&values)
+                        .ok_or("마스크 강도가 잘못되었습니다.")?;
+                }
+                result.set_masks(masks);
+            }
+        }
         Ok(result)
     }
 
@@ -123,7 +140,9 @@ impl Collection {
     /// 알 수 없는 형식과 ID/이름 중복을 거부하며 손상된 항목만 조용히 삭제하지 않는다.
     fn validate(&self) -> Result<(), String> {
         if self.version
-            != if self.definitions.iter().any(|d| d.color_edit.is_some()) {
+            != if self.definitions.iter().any(|d| d.masks.is_some()) {
+                3
+            } else if self.definitions.iter().any(|d| d.color_edit.is_some()) {
                 2
             } else {
                 1
@@ -285,7 +304,9 @@ impl Store {
             }
             Change::Reload => unreachable!(),
         }
-        state.version = if state.definitions.iter().any(|d| d.color_edit.is_some()) {
+        state.version = if state.definitions.iter().any(|d| d.masks.is_some()) {
+            3
+        } else if state.definitions.iter().any(|d| d.color_edit.is_some()) {
             2
         } else {
             1
@@ -343,6 +364,7 @@ pub struct Browser {
     pub definitions: Vec<Definition>,
     pub name: String,
     pub groups: [bool; 3],
+    pub include_masks: bool,
     pub open: bool,
     pub delete: Option<u64>,
     pub error: Option<String>,
@@ -354,7 +376,9 @@ impl Browser {
         let mut action = Action::None;
         ui.collapsing("저장·이름·이동 관리", |ui| {
             ui.label("이 카탈로그의 사용자 설정");
-            ui.weak("렌즈·곡선·구도·선별은 유지합니다. 다른 사진의 같은 색을 보증하지 않습니다.");
+            ui.weak(
+                "렌즈·카메라 곡선·구도·선별은 유지합니다. 다른 사진의 같은 색을 보증하지 않습니다.",
+            );
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
@@ -379,13 +403,21 @@ impl Browser {
                     ui.checkbox(group, label);
                 }
             });
+            ui.checkbox(
+                &mut self.include_masks,
+                "마스크 포함 · 대상 마스크 전체 교체",
+            );
+            if self.include_masks {
+                ui.weak("원본 상대 위치로 적용 · 강도는 마스크 효과에 적용 · 0%는 대상 유지");
+            }
             ui.horizontal(|ui| {
                 if ui.button("현재 보정 저장").clicked() {
-                    action = Action::UserPreset(Change::Add(Definition::capture(
-                        self.name.clone(),
-                        self.groups,
-                        &draft.base,
-                    )));
+                    let mut definition =
+                        Definition::capture(self.name.clone(), self.groups, &draft.base);
+                    if self.include_masks {
+                        definition.masks = Some(draft.base.masks().values().to_vec());
+                    }
+                    action = Action::UserPreset(Change::Add(definition));
                 }
                 if ui.button("목록 다시 읽기").clicked() {
                     action = Action::UserPreset(Change::Reload);
@@ -452,6 +484,9 @@ impl Browser {
                     }
                 });
                 if draft.user.as_ref() == Some(definition) {
+                    if definition.masks.is_some() {
+                        ui.weak("마스크 전체 교체 · 원본 상대 위치 · 0%는 대상 유지");
+                    }
                     ui.horizontal(|ui| {
                         if ui.button("이름 변경").clicked() {
                             action = Action::UserPreset(Change::Rename(

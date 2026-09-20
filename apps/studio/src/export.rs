@@ -248,6 +248,11 @@ pub fn write(
     {
         return Err("출력 픽셀 배열 오류".into());
     }
+    let scratch_bytes = (pixels.rgba.len() as u64)
+        .saturating_mul(2)
+        .saturating_add(64 * 1024 * 1024);
+    let _scratch =
+        super::work_budget::global().acquire(scratch_bytes, &|| cancel.load(Ordering::Relaxed))?;
     let pixels = resize(pixels, options.long_edge, cancel)?;
     publish(destination, cancel, |file| {
         encode(
