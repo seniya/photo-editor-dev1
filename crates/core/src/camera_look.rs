@@ -52,6 +52,101 @@ pub struct LookEstimate {
     pub error_before: f32,
     /// 곡선을 적용한 결과와 참조의 차이.
     pub error_after: f32,
+    /// 검증 블록의 밝기별 진단. 채택 임계값이나 최종 렌더 판정이 아니다.
+    pub diagnostics: LookDiagnostics,
+}
+
+/// 참조의 최대 RGB 값으로 나눈 네 구간의 표본 오차와 포화 관측.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LookBand {
+    pub pixels: usize,
+    pub mae_before: f32,
+    pub mae_after: f32,
+    pub clipped_before: usize,
+    pub clipped_after: usize,
+    pub clipped_reference: usize,
+}
+
+/// 원본의 관측 범위와 검증 블록 통계. 빈 구간은 표본 0으로 명시한다.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LookDiagnostics {
+    pub bands: [LookBand; 4],
+    pub observed_min: [u8; 3],
+    pub observed_max: [u8; 3],
+}
+
+/// 같은 ROI의 검증 블록만 비교한다. 최종 GPU 출력에도 같은 입력 계약으로 사용할 수 있다.
+pub fn diagnose(
+    source: &[[u8; 3]],
+    candidate: &[[u8; 3]],
+    reference: &[[u8; 3]],
+    width: usize,
+) -> Option<LookDiagnostics> {
+    if width == 0
+        || source.is_empty()
+        || source.len() > 65536
+        || !source.len().is_multiple_of(width)
+        || source.len() != candidate.len()
+        || source.len() != reference.len()
+    {
+        return None;
+    }
+    let mut result = LookDiagnostics {
+        observed_min: [255; 3],
+        ..Default::default()
+    };
+    for (i, ((s, a), r)) in source.iter().zip(candidate).zip(reference).enumerate() {
+        if ((i % width) / 8 + (i / width) / 8).is_multiple_of(2) {
+            continue;
+        }
+        for c in 0..3 {
+            result.observed_min[c] = result.observed_min[c].min(s[c]);
+            result.observed_max[c] = result.observed_max[c].max(s[c]);
+        }
+        let band = &mut result.bands[usize::from(*r.iter().max()?) / 64];
+        band.pixels += 1;
+        band.clipped_before += usize::from(s.contains(&255));
+        band.clipped_after += usize::from(a.contains(&255));
+        band.clipped_reference += usize::from(r.contains(&255));
+        for c in 0..3 {
+            band.mae_before += f32::from(s[c].abs_diff(r[c]));
+            band.mae_after += f32::from(a[c].abs_diff(r[c]));
+        }
+    }
+    if result.bands.iter().all(|b| b.pixels == 0) {
+        return None;
+    }
+    for band in &mut result.bands {
+        if band.pixels > 0 {
+            band.mae_before /= (band.pixels * 3) as f32;
+            band.mae_after /= (band.pixels * 3) as f32;
+        }
+    }
+    Some(result)
+}
+
+impl LookDiagnostics {
+    /// 사용자 복사용 비식별 보고서에 표본 수와 계산 경계를 포함한다.
+    pub fn report(&self) -> String {
+        let mut text = format!(
+            "검증 블록 RGB8 진단 · 최종 GPU 출력/E2c 판정 아님\n관측 범위 {:?}..{:?}\n",
+            self.observed_min, self.observed_max
+        );
+        for (i, b) in self.bands.iter().enumerate() {
+            text.push_str(&format!(
+                "참조 최대 RGB {}..{}: n={}, MAE {:.3}→{:.3}, 포화 픽셀 {}/{}/{} (전/후/참조)\n",
+                i * 64,
+                i * 64 + 63,
+                b.pixels,
+                b.mae_before,
+                b.mae_after,
+                b.clipped_before,
+                b.clipped_after,
+                b.clipped_reference
+            ));
+        }
+        text
+    }
 }
 
 /// 같은 방향·구도의 두 작은 RGB 이미지로 곡선을 추정한다.
@@ -162,7 +257,15 @@ pub fn estimate(source: &[[u8; 3]], reference: &[[u8; 3]], width: usize) -> Opti
     if before < 2.0 || after > 15.0 || after > before * 0.8 {
         return None;
     }
+    let candidate: Vec<_> = source
+        .iter()
+        .map(|p| {
+            std::array::from_fn(|c| (look.map(f32::from(p[c]) / 255.0, c) * 255.0).round() as u8)
+        })
+        .collect();
+    let diagnostics = diagnose(source, &candidate, reference, width)?;
     Some(LookEstimate {
+        diagnostics,
         look,
         error_before: before,
         error_after: after,
@@ -211,6 +314,33 @@ mod tests {
         assert!(estimate(&source, &[[90; 3]; 4096], 64).is_none());
         let reversed: Vec<_> = source.iter().map(|p| [255 - p[0]; 3]).collect();
         assert!(estimate(&source, &reversed, 64).is_none());
+    }
+
+    /// 전체 개선에 가려진 밝은 영역 악화와 새 포화를 독립적으로 드러낸다.
+    #[test]
+    fn diagnostics_exposes_bright_regression_and_empty_bands() {
+        let source: Vec<_> = (0..4096)
+            .map(|i| if i % 5 == 0 { [240; 3] } else { [20; 3] })
+            .collect();
+        let reference: Vec<_> = source
+            .iter()
+            .map(|p| if p[0] == 240 { *p } else { [60; 3] })
+            .collect();
+        let candidate: Vec<_> = source
+            .iter()
+            .map(|p| if p[0] == 240 { [255; 3] } else { [60; 3] })
+            .collect();
+        let report = diagnose(&source, &candidate, &reference, 64).unwrap();
+        assert_eq!(report.bands[0].mae_after, 0.);
+        assert_eq!(report.bands[3].mae_before, 0.);
+        assert_eq!(report.bands[3].mae_after, 15.);
+        assert_eq!(report.bands[3].clipped_after, report.bands[3].pixels);
+        assert_eq!(report.bands[1].pixels, 0);
+        assert_eq!(report.observed_min, [20; 3]);
+        assert_eq!(report.observed_max, [240; 3]);
+        assert!(diagnose(&source, &candidate[..20], &reference, 64).is_none());
+        assert!(diagnose(&source, &candidate, &reference, 0).is_none());
+        assert!(report.report().contains("E2c 판정 아님"));
     }
 
     /// 저장된 역전 곡선이나 끝점 손상을 거부한다.

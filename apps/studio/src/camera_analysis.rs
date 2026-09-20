@@ -120,6 +120,13 @@ impl State {
                         "표본 RGB 평균 차이 {:.2} → {:.2}",
                         estimate.error_before, estimate.error_after
                     ));
+                    ui.collapsing("밝기 구간별 진단", |ui| {
+                        let report = estimate.diagnostics.report();
+                        ui.label(&report);
+                        if ui.button("진단 복사").clicked() {
+                            ui.ctx().copy_text(report);
+                        }
+                    });
                     ui.weak("카메라 JPEG를 참고한 근사이며 색 정확도 판정이 아닙니다.");
                     if ui.button("이 색감 적용").clicked() {
                         action = Action::ApplyCamera;
@@ -167,6 +174,7 @@ mod tests {
                 look,
                 error_before: 20.,
                 error_after: 3.,
+                diagnostics: Default::default(),
             },
         )
     }

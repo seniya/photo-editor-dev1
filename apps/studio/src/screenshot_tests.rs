@@ -1059,6 +1059,7 @@ fn capture_analysis_review() {
                             look,
                             error_before: 25.,
                             error_after: 4.,
+                            diagnostics: Default::default(),
                         })
                     } else {
                         Err("카메라 JPEG를 읽을 수 없습니다. 기존 편집은 유지했습니다.".into())

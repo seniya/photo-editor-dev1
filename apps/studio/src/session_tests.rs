@@ -211,6 +211,7 @@ fn camera_match_result_is_scoped_and_durable() {
         look,
         error_before: 30.0,
         error_after: 4.0,
+        diagnostics: Default::default(),
     };
     app.spec.set_exposure_ev(0.75);
     let generation = app
