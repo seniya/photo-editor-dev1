@@ -20,7 +20,7 @@
 2026-09-20 로드맵110까지 개발 요청을 실행 중이다. v1 후보는
 `dcdbcec9a0d96210bb27456f82deeb5e8f3f701b`, 후속 개발선은 `followup/roadmap-108-110`이다.
 108 밝기 구간 진단 구현·관련 Linux 검사 완료. 실제 Sony 실패 표본·E2c 기준값·Windows
-실측은 오너9/72 대기다. [근거](validation/quality-diagnostics.md). 109/110은 계속 진행한다.
+실측은 오너9/72 대기다. [근거](validation/quality-diagnostics.md). 109는 공유 임시 작업 예약을 구현했다(전체 RSS 상한 아님). 110은 계속 진행한다.
 
 2026-09-20 오너의 명시적인 계획 요청으로 [107 통합 계획](roadmaps/roadmap_107.md)과
 [108~116 세부 로드맵](product/project.md#5-남은-로드맵)을 작성했다. 출시 차단 보완과

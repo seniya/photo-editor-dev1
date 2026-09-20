@@ -471,12 +471,14 @@ fn render_export(
     let tile_edge = (if spec.lens().is_identity() { 1024 } else { 512 })
         .min(DevelopPipeline::max_output_tile(ctx, 1));
     let scratch = export_scratch_budget(frame, params, tile_edge, false, cancel)?;
-    export_budget_with_scratch(
+    let reservation = export_budget_with_scratch(
         frame.data().len() as u64 * 2,
         (w, h),
         super::export::output_size(gw, gh, edge),
         scratch,
     )?;
+    let _lease =
+        super::work_budget::global().acquire(reservation, &|| cancel.load(Ordering::Relaxed))?;
     #[cfg(test)]
     let stage = std::time::Instant::now();
     let mut rgba = Vec::new();

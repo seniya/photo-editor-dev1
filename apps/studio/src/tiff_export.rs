@@ -52,7 +52,9 @@ pub fn render(
     let edge = 512.min(DevelopPipeline::max_output_tile(ctx, 1));
     let params = DevelopParams::from_edit(spec, 1);
     let scratch = super::render::export_scratch_budget(frame, params, edge, true, cancel)?;
-    budget_with_scratch(frame.data().len() as u64 * 2, w, h, scratch)?;
+    let reservation = budget_with_scratch(frame.data().len() as u64 * 2, w, h, scratch)?;
+    let _lease =
+        super::work_budget::global().acquire(reservation, &|| cancel.load(Ordering::Relaxed))?;
     check_cancel(cancel)?;
     let mut rgb = Vec::new();
     rgb.try_reserve_exact(w as usize * h as usize * 3)

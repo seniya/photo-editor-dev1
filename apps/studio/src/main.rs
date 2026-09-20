@@ -92,6 +92,7 @@ mod tiff_tests;
 mod user_preset_browser;
 mod user_presets;
 mod view;
+mod work_budget;
 mod workflow;
 mod workspace;
 mod workspace_keyboard;

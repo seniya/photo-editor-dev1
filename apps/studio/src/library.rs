@@ -2594,6 +2594,17 @@ fn thumbnail(path: &Path, edited: Option<EditSpec>) -> Result<Thumb, String> {
 /// 요구한 긴 변에 맞는 JPEG를 선택하고 보정 사진은 센서 현상으로 보낸다.
 #[cfg(feature = "libraw")]
 fn image(path: &Path, edited: Option<EditSpec>, edge: u32) -> Result<Thumb, String> {
+    image_cancelable(path, edited, edge, &|| false)
+}
+
+/// 이미지 작업의 자원 대기는 원래 요청 세대의 취소를 확인한다.
+#[cfg(feature = "libraw")]
+fn image_cancelable(
+    path: &Path,
+    edited: Option<EditSpec>,
+    edge: u32,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Thumb, String> {
     use photo_raw::RawDecoder;
     let mut raw = photo_raw::LibRawFile::open(path).map_err(|e| e.to_string())?;
     let metadata = raw.metadata().map_err(|e| e.to_string())?;
@@ -2614,6 +2625,8 @@ fn image(path: &Path, edited: Option<EditSpec>, edge: u32) -> Result<Thumb, Stri
             edge,
         )));
     }
+    let _lease =
+        super::work_budget::global().acquire(super::work_budget::DECODE_BYTES, cancelled)?;
     raw.unpack()
         .map(|frame| Thumb::Sensor {
             frame: Arc::new(frame),

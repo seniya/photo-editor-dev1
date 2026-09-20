@@ -108,9 +108,12 @@ impl Resources {
             Some(image) => Thumb::Cached(image),
             None => {
                 let edited = (!photo.spec.is_neutral()).then_some(photo.spec);
-                if edge == THUMB_EDGE {
-                    thumbnail(&photo.path, edited)?
-                } else {
+                #[cfg(feature = "libraw")]
+                {
+                    super::image_cancelable(&photo.path, edited, edge, cancelled)?
+                }
+                #[cfg(not(feature = "libraw"))]
+                {
                     image(&photo.path, edited, edge)?
                 }
             }
