@@ -629,7 +629,16 @@ fn chunks(meta: &RawMetadata, p: DevelopParams, tile: Tile) -> Result<Vec<(Tile,
             width: right.saturating_sub(x).max(1),
             height: bottom.saturating_sub(y).max(1),
         };
-        if r.width <= EDGE && r.height <= EDGE {
+        // 조밀 배치는 원본 영역이, 희소 배치는 표본 블록 작업면(선형 K×출력)이 한 변 EDGE 안이어야
+        // 한다. 희소 배치는 원본 영역이 커도 작업면이 작으므로 더 큰 작업 영역으로 묶는다.
+        let fits = match sparse_halo(p) {
+            0 => r.width <= EDGE && r.height <= EDGE,
+            h => {
+                let k = 2 * h + 1 + sparse_lens(p);
+                t.width.saturating_mul(k) <= EDGE && t.height.saturating_mul(k) <= EDGE
+            }
+        };
+        if fits {
             out.push((t, r));
             continue;
         }
@@ -1750,12 +1759,43 @@ mod tests {
                 parts.iter().map(|(t, _)| t.pixel_count()).sum::<u64>(),
                 tile.pixel_count()
             );
-            assert!(
-                parts
+            // 작업면(조밀은 원본 영역, 희소는 표본 블록)이 한 변 EDGE 안이다.
+            assert!(parts.iter().all(|(t, r)| {
+                surface_sizes(p, *t, *r)
                     .iter()
-                    .all(|(_, r)| r.width <= EDGE && r.height <= EDGE)
-            );
+                    .all(|(w, h)| *w <= EDGE && *h <= EDGE)
+            }));
+            if sparse_halo(p) == 0 {
+                assert!(
+                    parts
+                        .iter()
+                        .all(|(_, r)| r.width <= EDGE && r.height <= EDGE)
+                );
+            }
         }
+        // 희소 배치는 원본 영역이 EDGE를 넘어도 작업면이 작으면 나누지 않는다.
+        let wide = fixture(4000, 40);
+        let p = DevelopParams {
+            scale: 10,
+            denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+            ..Default::default()
+        };
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 4,
+        };
+        let parts = chunks(&wide.metadata, p, tile).unwrap();
+        assert_eq!(parts.len(), 2, "선형 작업면 3×400을 반씩 나눠 3×200 두 개");
+        assert!(parts.iter().all(|(_, r)| r.width > EDGE));
+        FORCE_DENSE.with(|f| f.set(true));
+        assert_eq!(
+            chunks(&wide.metadata, p, tile).unwrap().len(),
+            4,
+            "조밀은 원본 1024 기준"
+        );
+        FORCE_DENSE.with(|f| f.set(false));
         assert!(Cache::default().make_room(CACHE_BYTES + 1).is_err());
     }
     /// 캐시에 모두 들어가는 여러 작업 영역은 한 번만 완료를 기다리고, 결과는 대기 표시 없이 공개된다.
