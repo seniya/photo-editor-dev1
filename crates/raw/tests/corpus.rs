@@ -413,7 +413,10 @@ fn lossy_dng_decodes_when_libjpeg_is_linked() {
     };
     let mut file = LibRawFile::open(&lossy).expect("손실 DNG도 메타데이터는 열려야 한다");
     let meta = file.metadata().expect("메타데이터");
-    assert_eq!((meta.make.as_str(), meta.model.as_str()), ("Canon", "EOS 5D Mark III"));
+    assert_eq!(
+        (meta.make.as_str(), meta.model.as_str()),
+        ("Canon", "EOS 5D Mark III")
+    );
     // 손실 압축 DNG는 Adobe 변환기가 데모자이킹한 뒤 저장한다.
     assert!(!meta.cfa.needs_demosaic(), "손실 DNG는 색 분리 데이터다");
 
@@ -426,7 +429,9 @@ fn lossy_dng_decodes_when_libjpeg_is_linked() {
         return;
     }
 
-    let frame = file.unpack().expect("libjpeg 빌드는 손실 DNG를 언팩해야 한다");
+    let frame = file
+        .unpack()
+        .expect("libjpeg 빌드는 손실 DNG를 언팩해야 한다");
     assert_eq!(frame.channels(), 4);
     assert_eq!(frame.metadata.colors, 3);
     assert_eq!(
@@ -454,7 +459,10 @@ fn lossy_dng_decodes_when_libjpeg_is_linked() {
         );
     }
     assert_eq!(sums[3], 0, "네 번째 채널은 쓰이지 않는다");
-    assert!(zero_rgb * 1000 < n, "검은 화소가 0.1%를 넘으면 타일 해제 누락이다: {zero_rgb}");
+    assert!(
+        zero_rgb * 1000 < n,
+        "검은 화소가 0.1%를 넘으면 타일 해제 누락이다: {zero_rgb}"
+    );
 
     // 같은 원본의 무손실판과 장면이 대응해야 한다. 무손실판은 CFA 원본이라 LibRaw의
     // 유효 영역(5796×3870)이 Adobe 기본 자르기를 적용한 손실판(5760×3840)보다 조금 크다.
