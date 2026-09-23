@@ -43,6 +43,8 @@ pub(super) struct Bindings {
     pub(super) group: wgpu::BindGroup,
     /// 이 묶음이 준비된 슬롯별 참조. 렌더 명세의 참조와 다르면 렌더를 거부한다.
     pub(super) ids: [Option<RasterId>; MASK_COUNT],
+    /// 슬롯별로 실제 격자를 올렸는지(래스터가 아니거나 누락이면 `false`).
+    pub(super) present: [bool; MASK_COUNT],
     /// 슬롯별 격자 텍스처의 논리 바이트 합(1×1 대체 텍스처 포함).
     pub(super) bytes: u64,
     // 바인드 그룹이 참조하는 동안 텍스처를 살려 둔다.
@@ -63,14 +65,18 @@ impl Bindings {
         let max = device.limits().max_texture_dimension_2d;
         let mut textures = Vec::with_capacity(MASK_COUNT);
         let mut bytes = 0;
-        for (id, raster) in ids.iter().zip(rasters) {
+        let mut present = [false; MASK_COUNT];
+        for (slot, (id, raster)) in ids.iter().zip(rasters).enumerate() {
             let grid = match (id, raster) {
                 (None, Some(_)) => {
                     return Err(GpuError::DeviceUnavailable(
                         "래스터가 아닌 마스크 슬롯에 격자를 줄 수 없습니다.".into(),
                     ));
                 }
-                (Some(_), Some(grid)) => Some(*grid),
+                (Some(_), Some(grid)) => {
+                    present[slot] = true;
+                    Some(*grid)
+                }
                 _ => None,
             };
             let (width, height, data) = match grid {
@@ -152,6 +158,7 @@ impl Bindings {
         Ok(Self {
             group,
             ids,
+            present,
             bytes,
             _textures: textures,
         })

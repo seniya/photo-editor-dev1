@@ -118,6 +118,66 @@ impl RasterMask {
         self.alpha.iter().all(|&a| a == 0)
     }
 
+    /// 칸 중심 `((x+0.5)/폭, (y+0.5)/높이)`에서 0..1 값을 계산해 격자를 만든다.
+    pub fn from_fn(
+        width: u32,
+        height: u32,
+        f: impl Fn([f32; 2]) -> f32,
+    ) -> Result<Self, RasterMaskError> {
+        let mut mask = Self::empty(width, height)?;
+        for y in 0..height {
+            for x in 0..width {
+                let p = [
+                    (x as f32 + 0.5) / width as f32,
+                    (y as f32 + 0.5) / height as f32,
+                ];
+                mask.alpha[(y * width + x) as usize] = quantize(f(p));
+            }
+        }
+        Ok(mask)
+    }
+
+    /// 벡터 브러시 선분과 같은 규칙으로 한 선분을 칠한다: `[ax, ay, bx, by, 반경, 경도,
+    /// 불투명도]`, 불투명도가 음수면 지운다. 거리는 벡터 브러시처럼 정규 좌표에서 잰다.
+    /// 영향 범위(선분 경계 상자+반경) 밖 칸은 건드리지 않는다. 값이 유효하지 않으면 `false`.
+    pub fn paint_segment(&mut self, segment: [f32; 7]) -> bool {
+        let [ax, ay, bx, by, radius, hardness, opacity] = segment;
+        if segment.iter().any(|v| !v.is_finite())
+            || !(0.001..=1.0).contains(&radius)
+            || !(0.0..=1.0).contains(&hardness)
+            || !(-1.0..=1.0).contains(&opacity)
+        {
+            return false;
+        }
+        let (w, h) = (self.width as f32, self.height as f32);
+        let x0 = ((ax.min(bx) - radius) * w - 0.5).floor().max(0.) as u32;
+        let x1 = (((ax.max(bx) + radius) * w - 0.5).ceil().max(0.) as u32).min(self.width - 1);
+        let y0 = ((ay.min(by) - radius) * h - 0.5).floor().max(0.) as u32;
+        let y1 = (((ay.max(by) + radius) * h - 0.5).ceil().max(0.) as u32).min(self.height - 1);
+        let (dx, dy) = (bx - ax, by - ay);
+        let len = (dx * dx + dy * dy).max(1e-12);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let p = [(x as f32 + 0.5) / w, (y as f32 + 0.5) / h];
+                let t = (((p[0] - ax) * dx + (p[1] - ay) * dy) / len).clamp(0., 1.);
+                let distance = (p[0] - ax - t * dx).hypot(p[1] - ay - t * dy) / radius;
+                if distance >= 1. {
+                    continue;
+                }
+                let coverage = crate::masks::Mask::feather(distance, hardness) * opacity.abs();
+                let cell = &mut self.alpha[(y * self.width + x) as usize];
+                let old = f32::from(*cell) / 255.;
+                let new = if opacity >= 0. {
+                    old + coverage * (1. - old)
+                } else {
+                    old * (1. - coverage)
+                };
+                *cell = quantize(new);
+            }
+        }
+        true
+    }
+
     /// 원본 정규 좌표 `p`(0..1)의 불투명도를 0..1로 쌍선형 표본화한다.
     ///
     /// 칸 중심이 `(i+0.5)/폭`에 있고, 가장자리 밖은 가장자리 값을 유지한다. GPU 경로가
@@ -220,6 +280,11 @@ impl RasterMask {
         }
         Ok(decoded)
     }
+}
+
+/// 0..1 값을 반올림한 8비트 칸 값으로 바꾼다(범위 밖은 자른다).
+fn quantize(v: f32) -> u8 {
+    (v.clamp(0., 1.) * 255.).round() as u8
 }
 
 #[cfg(test)]

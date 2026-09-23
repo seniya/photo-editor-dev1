@@ -195,3 +195,42 @@ fn raster_masks_use_xmp_v2_tag() {
     let both = text.replacen("<pdev:MasksV2>", &format!("{line}\n   <pdev:MasksV2>"), 1);
     assert!(xmp::from_xmp(&both).is_err());
 }
+
+/// 벡터 브러시를 격자로 옮겨 래스터 슬롯으로 바꾸면 격자 해상도만큼의 오차 안에서 같은
+/// 가중치가 되고, 격자에 직접 칠한 선분도 벡터 브러시와 같은 규칙을 따른다.
+#[test]
+fn brush_conversion_and_raster_painting_match_vector_brush() {
+    use photo_core::raster_mask::RasterMask;
+    let segment = [0.2, 0.3, 0.8, 0.6, 0.12, 0.4, 0.9];
+    let mut values = Mask::new(3).unwrap().stroke(segment).unwrap().values();
+    values[2] = 1.; // 반전
+    values[3] = 0.7; // 강도
+    values[9] = -0.5;
+    let brush = Mask::from_values(&values).unwrap();
+    let grid = brush.coverage_grid(400, 300).unwrap();
+    let raster = brush.to_raster([4; 32]);
+    assert_eq!(raster.raster_id(), Some([4; 32]));
+    assert_eq!(raster.values()[2..4], [1., 0.7]);
+    assert_eq!(raster.values()[9], -0.5);
+    let mut painted = RasterMask::empty(400, 300).unwrap();
+    assert!(painted.paint_segment(segment));
+    let mut worst: f32 = 0.;
+    for y in 0..30 {
+        for x in 0..40 {
+            let p = [(x as f32 + 0.5) / 40., (y as f32 + 0.5) / 30.];
+            let expected = brush.weight(p);
+            worst = worst.max((raster.weight_with(p, Some(&grid)) - expected).abs());
+            worst = worst.max((raster.weight_with(p, Some(&painted)) - expected).abs());
+        }
+    }
+    assert!(worst < 0.02, "최대 차이 {worst}");
+    assert!(Mask::default().coverage_grid(4, 4).is_none());
+    assert!(raster.coverage_grid(4, 4).is_none());
+    assert_eq!(Mask::default().to_raster([1; 32]), Mask::default());
+    // 지우개는 칠한 값을 줄이고, 잘못된 선분은 격자를 바꾸지 않는다.
+    let before = painted.clone();
+    assert!(!painted.paint_segment([0.5, 0.5, 0.5, 0.5, 0.0, 0.5, 1.]));
+    assert_eq!(painted, before);
+    assert!(painted.paint_segment([0.2, 0.3, 0.8, 0.6, 0.12, 1.0, -1.]));
+    assert!(painted.alpha().iter().all(|a| *a == 0));
+}

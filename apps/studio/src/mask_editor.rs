@@ -1,7 +1,80 @@
 //! 원본 좌표의 제한 마스크 입력. 사진 위 포인터와 정밀 수치는 같은 명세를 쓴다.
+//!
+//! 래스터 슬롯(종류4)은 격자를 카탈로그 내용 주소 저장소에 두고 명세에는 주소만 담는다
+//! (ADR-0114). 칠하는 동안에는 초안 격자에만 쓰고, 포인터를 놓을 때 격자를 먼저 저장한 뒤
+//! 명세의 주소를 바꾼다. Esc는 초안을 버리고 동작 이전 명세로 되돌린다.
 use photo_core::{
     edit::EditSpec, geometry::Geometry, lens::LensTransform, masks::Mask, orientation::Orientation,
+    raster_mask::RasterMask,
 };
+use std::sync::{Arc, Mutex};
+
+/// 칠하는 중인 래스터 격자. 포인터를 놓기 전까지 명세·카탈로그에 반영하지 않는다.
+struct Draft {
+    photo: String,
+    slot: usize,
+    grid: RasterMask,
+}
+
+/// 한 창에 포인터가 하나이므로 초안도 하나다. 테스트 빌드는 병렬 테스트끼리 섞이지 않도록
+/// 스레드마다 따로 둔다.
+fn draft() -> &'static Mutex<Option<Draft>> {
+    #[cfg(test)]
+    {
+        thread_local! {
+            static LOCAL: &'static Mutex<Option<Draft>> = Box::leak(Box::new(Mutex::new(None)));
+        }
+        LOCAL.with(|d| *d)
+    }
+    #[cfg(not(test))]
+    {
+        static DRAFT: Mutex<Option<Draft>> = Mutex::new(None);
+        &DRAFT
+    }
+}
+
+/// 초안 잠금. 중독은 초안을 버려 이전 명세를 유지한다.
+fn draft_lock() -> std::sync::MutexGuard<'static, Option<Draft>> {
+    draft().lock().unwrap_or_else(|e| {
+        let mut guard = e.into_inner();
+        *guard = None;
+        guard
+    })
+}
+
+/// 현재 사진의 활성 센서 크기를 기록한다. 새 래스터 격자 크기를 정하는 데 쓴다.
+pub fn set_sensor_size(ctx: &egui::Context, size: (u32, u32)) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-sensor-size"), size));
+}
+
+/// 기록된 활성 센서 크기.
+fn sensor_size(ctx: &egui::Context) -> Option<(u32, u32)> {
+    ctx.data(|d| d.get_temp::<(u32, u32)>(egui::Id::new("mask-sensor-size")))
+}
+
+/// 래스터 슬롯의 격자를 등록부/카탈로그에서 찾는다. 없으면 `None`.
+fn slot_grid(spec: &EditSpec, slot: usize) -> Option<Arc<RasterMask>> {
+    spec.masks().0[slot].raster_id()?;
+    let mut single = *spec;
+    let mut masks = photo_core::masks::Masks::default();
+    masks.0[slot] = spec.masks().0[slot];
+    single.set_masks(masks);
+    crate::mask_grids::resolve(&single)
+        .ok()
+        .and_then(|(grids, _)| grids[slot].clone())
+}
+
+/// 격자를 저장하고 슬롯을 그 격자를 참조하도록 바꾼다. 실패하면 슬롯을 그대로 둔다.
+fn store_slot(
+    masks: &mut photo_core::masks::Masks,
+    slot: usize,
+    mask: Mask,
+    grid: RasterMask,
+) -> Result<(), String> {
+    let id = crate::mask_grids::store(grid)?;
+    masks.0[slot] = mask.to_raster(id);
+    Ok(())
+}
 
 /// 세션 내 선택 도구를 반환한다. 작업 공간에 영속화하지 않는다.
 pub fn active(ctx: &egui::Context) -> bool {
@@ -27,10 +100,24 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
         });
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::new("mask-selected"), selected));
+        let size = sensor_size(ui.ctx()).filter(|_| allow_draw);
+        let mut error = None;
         ui.horizontal_wrapped(|ui| {
             for (kind, name) in [(1, "선형"), (2, "방사형"), (3, "브러시")] {
                 if ui.button(name).clicked() {
                     masks.0[selected] = Mask::new(kind).unwrap();
+                }
+            }
+            if let Some(size) = size
+                && ui
+                    .button("래스터")
+                    .on_hover_text("선분 상한 없이 칠하는 격자 마스크")
+                    .clicked()
+            {
+                let (w, h) = crate::mask_grids::grid_size(size);
+                let grid = RasterMask::empty(w, h).expect("격자 크기 상한 안");
+                if let Err(e) = store_slot(&mut masks, selected, Mask::new(3).unwrap(), grid) {
+                    error = Some(e);
                 }
             }
             if ui.button("삭제").clicked() {
@@ -38,6 +125,7 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
             }
         });
         let mut v = masks.0[selected].values();
+        let raster = v[0] == photo_core::masks::RASTER_KIND as f32;
         if v[0] != 0. {
             let mut enabled = v[1] != 0.;
             let mut invert = v[2] != 0.;
@@ -45,14 +133,19 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
             ui.checkbox(&mut invert, "반전");
             v[1] = u32::from(enabled) as f32;
             v[2] = u32::from(invert) as f32;
-            for (i, label) in [
-                (3, "강도"),
-                (4, "시작 X"),
-                (5, "시작 Y"),
-                (6, "끝 X"),
-                (7, "끝 Y"),
-                (8, "페더"),
-            ] {
+            let fields: &[(usize, &str)] = if raster {
+                &[(3, "강도")]
+            } else {
+                &[
+                    (3, "강도"),
+                    (4, "시작 X"),
+                    (5, "시작 Y"),
+                    (6, "끝 X"),
+                    (7, "끝 Y"),
+                    (8, "페더"),
+                ]
+            };
+            for &(i, label) in fields {
                 crate::theme::adjustment(
                     ui,
                     label,
@@ -70,6 +163,32 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
             } else {
                 ui.colored_label(crate::theme::ERROR, "시작과 끝을 다르게 지정하세요.");
             }
+            if raster {
+                // 화면 갱신마다 카탈로그를 열지 않도록 등록부만 본다. 화면 현상이 격자를 찾으면
+                // 등록부에 올라온다.
+                let grid = masks.0[selected]
+                    .raster_id()
+                    .and_then(|id| crate::mask_grids::cached(&id));
+                match grid {
+                    Some(grid) => {
+                        ui.weak(format!("격자 {}×{}", grid.width(), grid.height()));
+                        if ui.button("격자 비우기").clicked() {
+                            let empty = RasterMask::empty(grid.width(), grid.height())
+                                .expect("기존 격자 크기");
+                            let mask = masks.0[selected];
+                            if let Err(e) = store_slot(&mut masks, selected, mask, empty) {
+                                error = Some(e);
+                            }
+                        }
+                    }
+                    None => {
+                        ui.colored_label(
+                            crate::theme::ERROR,
+                            "격자를 찾을 수 없습니다. 화면에는 적용되지 않고 출력은 거부됩니다.",
+                        );
+                    }
+                }
+            }
             if v[0] == 3. {
                 ui.label(format!("사용 선분 {}/16", v[12]));
                 if ui.button("브러시 지우기").clicked() {
@@ -77,6 +196,22 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
                     v[16..].fill(0.);
                     masks.0[selected] = Mask::from_values(&v).unwrap();
                 }
+                if let Some(size) = size
+                    && ui
+                        .button("래스터로 변환")
+                        .on_hover_text("현재 브러시를 격자로 옮겨 선분 상한 없이 이어 칠합니다")
+                        .clicked()
+                {
+                    let (w, h) = crate::mask_grids::grid_size(size);
+                    let mask = masks.0[selected];
+                    if let Some(grid) = mask.coverage_grid(w, h)
+                        && let Err(e) = store_slot(&mut masks, selected, mask, grid)
+                    {
+                        error = Some(e);
+                    }
+                }
+            }
+            if v[0] == 3. || raster {
                 let mut settings = ui
                     .ctx()
                     .data(|d| d.get_temp::<[f32; 3]>(egui::Id::new("mask-brush")))
@@ -93,6 +228,12 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
                     d.insert_temp(egui::Id::new("mask-brush"), settings);
                     d.insert_temp(egui::Id::new("mask-erase"), erase);
                 });
+            }
+            let canvas_error = ui
+                .ctx()
+                .data_mut(|d| d.remove_temp::<String>(egui::Id::new("mask-canvas-error")));
+            if let Some(e) = error.as_ref().or(canvas_error.as_ref()) {
+                ui.colored_label(crate::theme::ERROR, e);
             }
             if allow_draw {
                 let mut drawing = active(ui.ctx());
@@ -142,6 +283,7 @@ pub fn canvas(
     let previous_photo = ctx.data(|d| d.get_temp::<String>(identity));
     let changed_photo = previous_photo.as_deref().is_some_and(|old| old != photo_id);
     if previous_photo.as_deref() != Some(photo_id) {
+        *draft_lock() = None;
         ctx.data_mut(|d| {
             d.remove::<(photo_core::masks::Masks, [f32; 2])>(egui::Id::new("mask-stroke"));
             d.insert_temp(identity, photo_id.to_string());
@@ -176,6 +318,7 @@ pub fn canvas(
                 {
                     spec.set_masks(base);
                 }
+                *draft_lock() = None;
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-draw"), false));
                 return;
             }
@@ -238,6 +381,46 @@ pub fn canvas(
                                     crate::theme::ERROR,
                                 );
                             }
+                        } else if v[0] == photo_core::masks::RASTER_KIND as f32 {
+                            let settings = ctx
+                                .data(|d| d.get_temp::<[f32; 3]>(egui::Id::new("mask-brush")))
+                                .unwrap_or([0.05, 0.5, 1.]);
+                            let erase = ctx
+                                .data(|d| d.get_temp::<bool>(egui::Id::new("mask-erase")))
+                                .unwrap_or(false);
+                            let mut guard = draft_lock();
+                            if guard
+                                .as_ref()
+                                .is_none_or(|d| d.photo != photo_id || d.slot != slot)
+                            {
+                                *guard = slot_grid(spec, slot).map(|grid| Draft {
+                                    photo: photo_id.to_string(),
+                                    slot,
+                                    grid: (*grid).clone(),
+                                });
+                            }
+                            match guard.as_mut() {
+                                Some(d) => {
+                                    d.grid.paint_segment([
+                                        last[0],
+                                        last[1],
+                                        p[0],
+                                        p[1],
+                                        settings[0],
+                                        settings[1],
+                                        settings[2] * if erase { -1. } else { 1. },
+                                    ]);
+                                }
+                                None => {
+                                    ui.painter().text(
+                                        area.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "마스크 격자를 찾을 수 없습니다.",
+                                        egui::FontId::proportional(16.),
+                                        crate::theme::ERROR,
+                                    );
+                                }
+                            }
                         } else if v[0] != 0. {
                             let (_, start) = ctx
                                 .data(|d| {
@@ -250,19 +433,47 @@ pub fn canvas(
                             }
                         }
                         spec.set_masks(masks);
+                        let continuous =
+                            v[0] == 3. || v[0] == photo_core::masks::RASTER_KIND as f32;
                         ctx.data_mut(|d| {
-                            d.insert_temp(stroke_id, (base, if v[0] == 3. { p } else { last }))
+                            d.insert_temp(stroke_id, (base, if continuous { p } else { last }))
                         });
                     }
                 }
             }
+            // 포인터를 놓으면 초안 격자를 먼저 저장한 뒤 명세의 주소를 바꾼다.
+            if response.drag_stopped() || response.clicked() {
+                let finished = draft_lock()
+                    .take()
+                    .filter(|d| d.photo == photo_id && d.slot == slot);
+                if let Some(d) = finished {
+                    let mut masks = spec.masks();
+                    let mask = masks.0[slot];
+                    match store_slot(&mut masks, slot, mask, d.grid) {
+                        Ok(()) => spec.set_masks(masks),
+                        Err(e) => ctx.data_mut(|data| {
+                            data.insert_temp(egui::Id::new("mask-canvas-error"), e)
+                        }),
+                    }
+                }
+            }
             // 동일한 역변환으로 선택 마스크를 화면에 겹친다. 출력 명세에는 오버레이가 없다.
+            // 래스터 슬롯은 칠하는 중이면 초안을, 아니면 등록부의 격자를 표본화한다.
             let painter = ui.painter().with_clip_rect(area);
+            let guard = draft_lock();
+            let cached = spec.masks().0[slot]
+                .raster_id()
+                .and_then(|id| crate::mask_grids::cached(&id));
+            let grid = guard
+                .as_ref()
+                .filter(|d| d.photo == photo_id && d.slot == slot)
+                .map(|d| &d.grid)
+                .or(cached.as_deref());
             for y in 0..24 {
                 for x in 0..32 {
                     let q = [(x as f32 + 0.5) / 32., (y as f32 + 0.5) / 24.];
                     if let Some(p) = source_point(q, size, orientation, spec) {
-                        let w = spec.masks().0[slot].weight(p);
+                        let w = spec.masks().0[slot].weight_with(p, grid);
                         if w > 0.01 {
                             let r = egui::Rect::from_min_size(
                                 egui::pos2(
@@ -280,6 +491,7 @@ pub fn canvas(
                     }
                 }
             }
+            drop(guard);
             if response.drag_stopped() || response.clicked() {
                 ctx.data_mut(|d| d.remove::<(photo_core::masks::Masks, [f32; 2])>(stroke_id));
             }
@@ -385,6 +597,102 @@ mod tests {
             );
             assert_eq!(spec, before);
         }
+    }
+
+    /// 래스터 슬롯은 칠하는 동안 명세를 바꾸지 않고, 놓을 때 격자를 카탈로그에 먼저 저장한 뒤
+    /// 주소를 바꾼다. Esc는 초안을 버리고 명세를 그대로 둔다. 선분 상한이 없다.
+    #[test]
+    fn raster_slot_paints_draft_and_commits_on_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        crate::mask_grids::set_catalog(Some(db.clone()));
+        let empty = crate::mask_grids::store(RasterMask::empty(60, 60).unwrap()).unwrap();
+        let mut spec = EditSpec::neutral();
+        let mut masks = spec.masks();
+        masks.0[0] = Mask::new(3).unwrap().to_raster(empty);
+        spec.set_masks(masks);
+        let ctx = egui::Context::default();
+        let press = |pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        };
+        let release = |pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        };
+        frame(&ctx, &mut spec, 1., vec![], "photo-a");
+        let area = crate::view::canvas(&ctx).unwrap();
+        let (start, end) = (
+            area.center() - egui::vec2(100., 0.),
+            area.center() + egui::vec2(100., 0.),
+        );
+        // 여러 번 긋는 동작도 선분 상한(16) 없이 이어진다.
+        for stroke in 0..20 {
+            let y = egui::vec2(0., stroke as f32 - 10.);
+            let before = spec;
+            frame(
+                &ctx,
+                &mut spec,
+                1.,
+                vec![egui::Event::PointerMoved(start + y), press(start + y)],
+                "photo-a",
+            );
+            frame(
+                &ctx,
+                &mut spec,
+                1.,
+                vec![egui::Event::PointerMoved(end + y)],
+                "photo-a",
+            );
+            assert_eq!(spec, before, "칠하는 동안에는 명세가 그대로다");
+            frame(&ctx, &mut spec, 1., vec![release(end + y)], "photo-a");
+        }
+        let id = spec.masks().0[0].raster_id().unwrap();
+        assert_ne!(id, empty);
+        let grid = crate::mask_grids::cached(&id).unwrap();
+        assert!(spec.masks().0[0].weight_with([0.5, 0.5], Some(&grid)) > 0.9);
+        let stored = photo_catalog::Catalog::open(&db)
+            .unwrap()
+            .mask_raster(&photo_catalog::MaskRasterId(id))
+            .unwrap();
+        assert_eq!(stored.as_ref(), Some(&*grid), "저장된 격자만 참조한다");
+        // Esc는 초안을 버리고 명세를 바꾸지 않는다.
+        let before = spec;
+        let low = egui::vec2(0., 150.);
+        frame(
+            &ctx,
+            &mut spec,
+            1.,
+            vec![egui::Event::PointerMoved(start + low), press(start + low)],
+            "photo-a",
+        );
+        frame(
+            &ctx,
+            &mut spec,
+            1.,
+            vec![egui::Event::PointerMoved(end + low)],
+            "photo-a",
+        );
+        frame(
+            &ctx,
+            &mut spec,
+            1.,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            "photo-a",
+        );
+        assert_eq!(spec, before);
+        assert!(draft_lock().is_none());
+        crate::mask_grids::set_catalog(None);
     }
 
     /// 같은 포인터가 눌린 채로 사진이 바뀌어도 새 사진에는 선분을 만들지 않는다.

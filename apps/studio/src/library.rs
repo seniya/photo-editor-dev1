@@ -684,6 +684,7 @@ fn run(
     }
     let mut catalog = Catalog::open(&path).map_err(|e| e.to_string())?;
     let mut active_path = path.clone();
+    super::mask_grids::set_catalog(Some(active_path.clone()));
     if let Some(backup) = catalog.migration_backup() {
         println!("카탈로그 이행 전 백업: {}", backup.display());
     }
@@ -1188,6 +1189,7 @@ fn run(
                                 xmp_apply.reset();
                                 catalog = restored_catalog;
                                 active_path = catalog_path.clone();
+                                super::mask_grids::set_catalog(Some(active_path.clone()));
                                 let (store, user_state) =
                                     super::user_presets::Store::open(&catalog_path);
                                 user_store = store;
@@ -1546,6 +1548,7 @@ fn run(
                                 xmp_apply.reset();
                                 catalog = restored;
                                 active_path = destination.clone();
+                                super::mask_grids::set_catalog(Some(active_path.clone()));
                                 let (store, result) =
                                     super::user_presets::Store::open(&destination);
                                 user_store = store;

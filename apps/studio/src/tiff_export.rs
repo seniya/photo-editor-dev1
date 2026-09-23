@@ -60,6 +60,10 @@ pub fn render(
     let _lease =
         super::work_budget::global().acquire(reservation, &|| cancel.load(Ordering::Relaxed))?;
     check_cancel(cancel)?;
+    // 출력은 누락 격자로 다른 결과를 만들지 않도록 모든 격자를 요구한다.
+    let grids = super::mask_grids::required(spec)?;
+    let grid_refs: [Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT] =
+        std::array::from_fn(|i| grids[i].as_deref());
     let mut rgb = Vec::new();
     rgb.try_reserve_exact(w as usize * h as usize * 3)
         .map_err(|_| "TIFF 현상 메모리 할당 실패")?;
@@ -74,7 +78,7 @@ pub fn render(
                 height: edge.min(h - y),
             };
             let bytes = pipeline
-                .render_tile_cancellable(ctx, frame, params, tile, &|| {
+                .render_tile_with_masks(ctx, frame, params, tile, &grid_refs, &|| {
                     cancel.load(Ordering::Relaxed)
                 })
                 .map_err(|e| e.to_string())?;

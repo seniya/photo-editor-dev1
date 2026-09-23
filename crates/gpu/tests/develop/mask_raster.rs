@@ -59,6 +59,8 @@ fn raster_mask_matches_cpu_sampling_on_direct_and_detail_paths() {
         .set_mask_rasters(ctx, &targets, masks, &[None, Some(&grid), None, None])
         .expect("격자 업로드");
     assert!(targets.mask_raster_byte_size() >= 15);
+    assert!(targets.mask_rasters_ready(masks));
+    assert!(!targets.mask_rasters_ready(Masks::default()));
     for denoise in [false, true] {
         let mut params = DevelopParams { masks, ..base };
         if denoise {
@@ -99,6 +101,10 @@ fn raster_mask_missing_mismatch_and_misuse() {
     pipeline
         .set_mask_rasters(ctx, &targets, masks, &[None; 4])
         .expect("누락 격자 준비");
+    assert!(
+        !targets.mask_rasters_ready(masks),
+        "누락 격자는 준비 완료가 아니다"
+    );
     pipeline
         .render_frame(ctx, &f.metadata, DevelopParams { masks, ..base }, &targets)
         .expect("누락 격자 렌더");
@@ -125,4 +131,28 @@ fn raster_mask_missing_mismatch_and_misuse() {
         .expect("마스크 없는 렌더");
     let plain = pipeline.read_frame(ctx, &targets).expect("읽기");
     assert_eq!(missing, plain);
+    // 단일 타일 출력 경로도 같은 격자 규칙을 따른다.
+    let full = RasterMask::from_alpha(1, 1, vec![255]).unwrap();
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: 16,
+        height: 16,
+    };
+    let bright = pipeline
+        .render_tile_with_masks(
+            ctx,
+            &f,
+            DevelopParams { masks, ..base },
+            tile,
+            &[None, Some(&full), None, None],
+            &|| false,
+        )
+        .expect("단일 타일 래스터");
+    assert_close(
+        bright[(8 * 16 + 8) * 4],
+        expected_byte(0.5),
+        2,
+        "+1EV 전체 격자",
+    );
 }

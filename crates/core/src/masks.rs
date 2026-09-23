@@ -145,6 +145,31 @@ impl Mask {
             values: values.try_into().ok()?,
         })
     }
+    /// 활성·반전·강도·EV를 유지한 채 주어진 격자를 참조하는 래스터 슬롯으로 바꾼다.
+    /// 빈 슬롯은 그대로 둔다.
+    pub fn to_raster(self, id: RasterId) -> Self {
+        if self.values[0] == 0. {
+            return self;
+        }
+        let mut values = Self::raster(id).values;
+        values[1..4].copy_from_slice(&self.values[1..4]);
+        values[9..12].copy_from_slice(&self.values[9..12]);
+        Self { values }
+    }
+    /// 벡터 슬롯의 덮음(활성·반전·강도를 뺀 0..1)을 칸 중심에서 표본화해 격자로 옮긴다.
+    /// 반전·강도는 슬롯 값으로 남으므로 [`Self::to_raster`]와 함께 쓰면 같은 가중치가 된다.
+    /// 빈 슬롯·래스터 슬롯은 `None`이다.
+    pub fn coverage_grid(self, width: u32, height: u32) -> Option<crate::raster_mask::RasterMask> {
+        if self.values[0] == 0. || self.raster_id().is_some() {
+            return None;
+        }
+        let mut plain = self.values;
+        plain[1] = 1.;
+        plain[2] = 0.;
+        plain[3] = 1.;
+        let plain = Self { values: plain };
+        crate::raster_mask::RasterMask::from_fn(width, height, |p| plain.weight(p)).ok()
+    }
     /// 래스터 슬롯이면 참조 주소를 돌려준다.
     pub fn raster_id(self) -> Option<RasterId> {
         if self.values[0] != RASTER_KIND as f32 {
@@ -189,7 +214,7 @@ impl Mask {
         Self::from_values(&v)
     }
     /// 부드러운 경계 함수를 계산한다. 경도1도 최소 페더로 나눗셈0을 피한다.
-    fn feather(distance: f32, hardness: f32) -> f32 {
+    pub(crate) fn feather(distance: f32, hardness: f32) -> f32 {
         let t = ((1. - distance) / (1. - hardness).max(0.0001)).clamp(0., 1.);
         t * t * (3. - 2. * t)
     }

@@ -40,6 +40,8 @@ pub struct OpenPhoto {
     pub orientation: Orientation,
     /// 마지막 현상 소요 시간 (ms).
     pub last_render_ms: f64,
+    /// 마지막 화면 현상에서 찾지 못해 덮음 0으로 그린 래스터 마스크 슬롯 수.
+    pub missing_mask_rasters: usize,
     /// 타깃과 캐시가 해제된 뒤 공유 논리 예약을 반납한다.
     resource_lease: super::resident_budget::Lease<'static>,
 }
@@ -106,6 +108,7 @@ impl OpenPhoto {
         Ok(Self {
             prepared_lens: Default::default(),
             prepared_denoise_active: false,
+            missing_mask_rasters: 0,
             prepared_viewport: None,
             requested_viewport: None,
             prepared_sharpen: Default::default(),
@@ -130,6 +133,7 @@ impl OpenPhoto {
         Ok(Self {
             prepared_lens: self.prepared_lens,
             prepared_denoise_active: self.prepared_denoise_active,
+            missing_mask_rasters: self.missing_mask_rasters,
             prepared_viewport: self.prepared_viewport,
             requested_viewport: self.requested_viewport,
             prepared_sharpen: self.prepared_sharpen,
@@ -229,6 +233,9 @@ impl OpenPhoto {
             self.prepared_sharpen = spec.sharpen();
             self.prepared_denoise_active = !spec.denoise().is_identity();
         }
+        // 화면은 누락 격자를 덮음 0으로 그리고 개수를 알린다(출력 경로는 거부한다).
+        self.missing_mask_rasters =
+            super::mask_grids::prepare(ctx, pipeline, &self.targets, spec, false)?;
         if !spec.denoise().is_identity() || !spec.sharpen().is_identity() {
             let current = self
                 .targets
@@ -517,6 +524,10 @@ fn render_export(
         super::work_budget::global().acquire(reservation, &|| cancel.load(Ordering::Relaxed))?;
     #[cfg(test)]
     let stage = std::time::Instant::now();
+    // 출력은 누락 격자로 다른 결과를 만들지 않도록 모든 격자를 요구한다.
+    let grids = super::mask_grids::required(spec)?;
+    let grid_refs: [Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT] =
+        std::array::from_fn(|i| grids[i].as_deref());
     let mut rgba = Vec::new();
     rgba.try_reserve_exact(w as usize * h as usize * 4)
         .map_err(|_| "원본 현상 메모리 할당 실패")?;
@@ -534,7 +545,7 @@ fn render_export(
                 height: th,
             };
             let data = pipeline
-                .render_tile_cancellable(ctx, frame, params, tile, &|| {
+                .render_tile_with_masks(ctx, frame, params, tile, &grid_refs, &|| {
                     cancel.load(Ordering::Relaxed)
                 })
                 .map_err(|e| e.to_string())?;
@@ -705,6 +716,8 @@ pub fn preview(
     let targets = pipeline
         .create_targets(ctx, &frame.metadata, &plan.render_tiles(), &uploads)
         .map_err(|e| e.to_string())?;
+    // 썸네일·축소 출력도 저장 결과이므로 누락 격자를 허용하지 않는다.
+    super::mask_grids::prepare(ctx, pipeline, &targets, spec, true)?;
     pipeline
         .render_frame(ctx, &frame.metadata, params, &targets)
         .map_err(|e| e.to_string())?;
@@ -736,6 +749,77 @@ pub fn preview(
 #[cfg(all(test, feature = "libraw"))]
 mod tests {
     use super::*;
+
+    /// 래스터 마스크 격자가 썸네일·원본 출력·화면 현상에 같은 주소로 적용되고, 격자가 없으면
+    /// 출력 경로는 거부하며 화면은 덮음 0으로 그리고 누락 수를 알린다.
+    #[test]
+    fn raster_mask_grids_reach_thumbnail_export_and_preview() {
+        use photo_core::masks::{Mask, Masks};
+        use photo_core::raster_mask::RasterMask;
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let pipeline = DevelopPipeline::new(&ctx);
+        let frame = crate::detail_tests::frame(320, 200);
+        let dir = tempfile::tempdir().unwrap();
+        super::super::mask_grids::set_catalog(Some(dir.path().join("catalog.sqlite")));
+        // 왼쪽 절반만 덮는 격자.
+        let grid = RasterMask::from_fn(64, 40, |p| if p[0] < 0.5 { 1. } else { 0. }).unwrap();
+        let id = super::super::mask_grids::store(grid).unwrap();
+        let mut values = Mask::raster(id).values();
+        values[9] = 1.5;
+        let mut spec = EditSpec::neutral();
+        let mut masks = Masks::default();
+        masks.0[2] = Mask::from_values(&values).unwrap();
+        spec.set_masks(masks);
+        let plain = thumbnail(&ctx, &pipeline, &frame, &EditSpec::neutral()).unwrap();
+        let masked = thumbnail(&ctx, &pipeline, &frame, &spec).unwrap();
+        let luma = |px: &super::super::library::Pixels, x: u32, y: u32| {
+            let i = ((y * px.width + x) * 4) as usize;
+            px.rgba[i] as u32 + px.rgba[i + 1] as u32 + px.rgba[i + 2] as u32
+        };
+        let (w, h) = (masked.width, masked.height);
+        assert!(
+            luma(&masked, w / 5, h / 2) > luma(&plain, w / 5, h / 2) + 20,
+            "덮은 쪽이 밝아진다"
+        );
+        assert_eq!(
+            luma(&masked, w * 4 / 5, h / 2),
+            luma(&plain, w * 4 / 5, h / 2),
+            "덮지 않은 쪽은 그대로다"
+        );
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let full = render_export(&ctx, &pipeline, &frame, &spec, 0, &stop).unwrap();
+        let full_plain =
+            render_export(&ctx, &pipeline, &frame, &EditSpec::neutral(), 0, &stop).unwrap();
+        assert!(
+            luma(&full, full.width / 5, full.height / 2)
+                > luma(&full_plain, full.width / 5, full.height / 2) + 20
+        );
+        // 화면 현상은 같은 격자를 올리고 누락이 없다.
+        let mut photo = OpenPhoto::build(
+            &ctx,
+            &pipeline,
+            PathBuf::from("synthetic"),
+            frame.clone(),
+            320,
+        )
+        .unwrap();
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        assert_eq!(photo.missing_mask_rasters, 0);
+        assert!(photo.targets.mask_rasters_ready(spec.masks()));
+        // 다른 카탈로그로 바뀌면 격자를 찾지 못한다: 출력은 거부, 화면은 누락 수를 알린다.
+        super::super::mask_grids::set_catalog(Some(dir.path().join("other.sqlite")));
+        assert!(thumbnail(&ctx, &pipeline, &frame, &spec).is_err());
+        assert!(render_export(&ctx, &pipeline, &frame, &spec, 0, &stop).is_err());
+        let mut other = spec;
+        let mut masks = other.masks();
+        masks.0[2] = masks.0[2].with_raster_id([1; 32]).unwrap();
+        other.set_masks(masks);
+        photo.render(&ctx, &pipeline, &other).unwrap();
+        assert_eq!(photo.missing_mask_rasters, 1);
+        super::super::mask_grids::set_catalog(None);
+    }
 
     /// 편집 썸네일이 노출·색 보정을 전달하며 중립 썸네일을 재사용하지 않는다.
     #[test]

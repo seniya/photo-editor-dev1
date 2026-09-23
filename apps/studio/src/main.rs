@@ -65,6 +65,7 @@ mod lens_editor;
 mod lens_tests;
 mod library;
 mod mask_editor;
+mod mask_grids;
 mod memory_snapshot;
 mod metrics;
 mod precision;
@@ -2258,6 +2259,7 @@ impl App {
                     let next=grid.filmstrip(ui_ctx,worker.as_ref(),*busy || dialog_open,focused.as_ref());
                     if !matches!(next,Action::None) {action=next;}
                 }
+                if let Some(p)=photo.as_ref() {let a=&p.frame.metadata.active_area;mask_editor::set_sensor_size(ui_ctx,(a.width,a.height));}
                 if !dialog_open && !*busy && mask_editor::active(ui_ctx) && let Some(p)=photo.as_ref() {
                     let m=&p.frame.metadata;
                     if mask_editor::canvas(ui_ctx,view,spec,(m.active_area.width,m.active_area.height),m.orientation,current.as_ref().map(|p|p.id.as_str()).unwrap_or("")) {action=Action::Changed;}

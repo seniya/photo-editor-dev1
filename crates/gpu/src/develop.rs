@@ -500,6 +500,18 @@ impl DevelopTargets {
             .bytes
     }
 
+    /// 명세의 래스터 참조가 모두 실제 격자로 준비되어 있는지 반환한다. 누락 격자로
+    /// 준비된 슬롯이 있으면 `false`라서 호출 측이 격자를 얻은 뒤 다시 준비할 수 있다.
+    pub fn mask_rasters_ready(&self, masks: photo_core::masks::Masks) -> bool {
+        let bindings = self.mask_rasters.lock().unwrap_or_else(|e| e.into_inner());
+        bindings.check(masks).is_ok()
+            && bindings
+                .ids
+                .iter()
+                .zip(bindings.present)
+                .all(|(id, present)| id.is_none() || present)
+    }
+
     /// 렌더 명세와 격자 참조를 대조하고 바인드 그룹을 돌려준다.
     fn mask_group(&self, masks: photo_core::masks::Masks) -> Result<wgpu::BindGroup, GpuError> {
         let bindings = self.mask_rasters.lock().unwrap_or_else(|e| e.into_inner());
@@ -1679,11 +1691,35 @@ impl DevelopPipeline {
         tile: Tile,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>, GpuError> {
+        self.render_tile_with_masks(
+            ctx,
+            frame,
+            params,
+            tile,
+            &[None; photo_core::masks::MASK_COUNT],
+            cancelled,
+        )
+    }
+
+    /// 래스터 마스크 격자를 함께 받아 한 타일을 현상한다. 격자 규칙은
+    /// [`Self::set_mask_rasters`]와 같다.
+    pub fn render_tile_with_masks(
+        &self,
+        ctx: &GpuContext,
+        frame: &RawFrame,
+        params: DevelopParams,
+        tile: Tile,
+        rasters: &[Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, GpuError> {
         if cancelled() {
             return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
         }
         let upload = self.upload_for_params(ctx, frame, tile, params)?;
         let targets = self.create_targets(ctx, &frame.metadata, &[tile], &[upload])?;
+        if params.masks.has_raster() {
+            self.set_mask_rasters(ctx, &targets, params.masks, rasters)?;
+        }
         self.render_frame_cancellable(ctx, &frame.metadata, params, &targets, cancelled)?;
         if cancelled() {
             return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
