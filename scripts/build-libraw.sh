@@ -26,6 +26,8 @@ readonly PREFIX="${1:-${REPO_ROOT}/vendor/libraw-install}"
 readonly WORK_DIR="${REPO_ROOT}/vendor/build"
 readonly TARBALL="${WORK_DIR}/LibRaw-${LIBRAW_VERSION}.tar.gz"
 readonly SRC_DIR="${WORK_DIR}/LibRaw-${LIBRAW_VERSION}"
+# sudo 없이 소스 빌드한 libjpeg (scripts/build-libjpeg.sh). 있으면 손실 압축 DNG를 켠다.
+readonly JPEG_PREFIX="${LIBJPEG_INSTALL_DIR:-${REPO_ROOT}/vendor/libjpeg-install}"
 
 # ─── 유틸 ───────────────────────────────────────────────────────────────────
 
@@ -67,6 +69,16 @@ pushd "${SRC_DIR}" > /dev/null
 # USE_X3FTOOLS: Foveon(X3F) 파일 지원. 내장 X3F 라이브러리는 BSD 스타일 라이선스라
 # CDDL 선택과 충돌하지 않는다(ADR-0003 D6에 저작자 표시 의무 기재). 켜지 않으면
 # Sigma 카메라 파일을 아예 열 수 없다.
+# vendor/ 의 정적 libjpeg가 있으면 헤더/라이브러리 경로를 넘긴다. 없으면 시스템 libjpeg를
+# configure가 스스로 찾는다(없으면 jpeg=off로 빌드되고 아래 검증기가 경고한다).
+EXTRA_CPPFLAGS=""
+EXTRA_LDFLAGS=""
+if [[ -f "${JPEG_PREFIX}/lib/libjpeg.a" ]]; then
+    echo "vendor libjpeg 사용: ${JPEG_PREFIX}"
+    EXTRA_CPPFLAGS="-I${JPEG_PREFIX}/include"
+    EXTRA_LDFLAGS="-L${JPEG_PREFIX}/lib"
+fi
+
 ./configure \
     --prefix="${PREFIX}" \
     --disable-openmp \
@@ -74,7 +86,8 @@ pushd "${SRC_DIR}" > /dev/null
     --disable-examples \
     --enable-static \
     --disable-shared \
-    CPPFLAGS="-DUSE_X3FTOOLS"
+    CPPFLAGS="-DUSE_X3FTOOLS ${EXTRA_CPPFLAGS}" \
+    LDFLAGS="${EXTRA_LDFLAGS}"
 
 log "빌드"
 make -j"$(nproc 2>/dev/null || echo 4)"
@@ -130,7 +143,7 @@ int main() {
     // W3 카메라 매트릭스의 '압축 DNG' 필수 케이스에 영향을 준다.
     if (!(caps & LIBRAW_CAPS_JPEG)) {
         std::printf("  [경고] libjpeg 미포함 — 손실 압축 DNG 디코딩 불가\n");
-        std::printf("          해결: sudo apt install libjpeg-dev 후 재빌드\n");
+        std::printf("          해결: ./scripts/build-libjpeg.sh 후 재빌드 (sudo 불필요)\n");
     }
 
     if (violations > 0) {
@@ -154,7 +167,7 @@ fi
 
 # shellcheck disable=SC2086  # LINK_FLAGS는 여러 인자로 분리되어야 한다
 g++ -O2 -I "${PREFIX}/include" "${VERIFY_SRC}" -o "${WORK_DIR}/verify_caps" \
-    -L"${PREFIX}/lib" ${LINK_FLAGS} -lstdc++ -lm \
+    -L"${PREFIX}/lib" ${EXTRA_LDFLAGS} ${LINK_FLAGS} -lstdc++ -lm \
     || die "검증기 컴파일 실패"
 
 "${WORK_DIR}/verify_caps" || die "빌드 구성 검증 실패 — ADR-0003 D5 위반"

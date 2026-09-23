@@ -79,3 +79,13 @@ file = "Hasselblad_CFV-50c.3FR"
 sha256 = "e27ff177519298fe7bae64506b975190789dc0e6ad70bea58be7c78fd094eae0"
 bytes = 72417280
 
+# 2026-09-23 추가: 손실 압축 DNG 검증(OWNER-ACTIONS #2의 sudo 없는 대체 경로)
+[[sample]]
+file = "Adobe_5D3_lossy.DNG"
+sha256 = "159326856c29073e845c3c5a9ecf98c6474f43ca15798a88ad5e2baecd0664b7"
+bytes = 6193902
+
+[[sample]]
+file = "Adobe_5D3_lossless.DNG"
+sha256 = "3118116735d4f6dd01fd9d6a80ee9aac52a2c2debdc6dcd112bd5e3059044a55"
+bytes = 23206642

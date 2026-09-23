@@ -397,6 +397,79 @@ fn om_orf_is_12bit() {
     assert_eq!(frame.metadata.black_level.per_channel, [1, 0, 1, 1]);
 }
 
+/// Adobe DNG Converter 손실 압축 DNG — JPEG 타일로 저장된 색 분리(linear) 데이터다.
+///
+/// libjpeg가 링크된 빌드에서만 열린다. 개발 머신은 `scripts/build-libjpeg.sh`로
+/// libjpeg를 vendor에 빌드하고, Windows 소스 컴파일 경로는 아직 libjpeg를 링크하지 않는다.
+/// 그래서 빌드 구성에 따라 기대를 나눈다 — 켜졌으면 반드시 디코딩되고, 꺼졌으면
+/// 조용히 빈 영상을 내지 않고 **오류로 거부**되어야 한다.
+#[test]
+fn lossy_dng_decodes_when_libjpeg_is_linked() {
+    let (Some(lossy), Some(lossless)) = (
+        sample("Adobe_5D3_lossy.DNG"),
+        sample("Adobe_5D3_lossless.DNG"),
+    ) else {
+        return;
+    };
+    let mut file = LibRawFile::open(&lossy).expect("손실 DNG도 메타데이터는 열려야 한다");
+    let meta = file.metadata().expect("메타데이터");
+    assert_eq!((meta.make.as_str(), meta.model.as_str()), ("Canon", "EOS 5D Mark III"));
+    // 손실 압축 DNG는 Adobe 변환기가 데모자이킹한 뒤 저장한다.
+    assert!(!meta.cfa.needs_demosaic(), "손실 DNG는 색 분리 데이터다");
+
+    if !photo_raw::BuildInfo::query().supports_lossy_dng() {
+        assert!(
+            file.unpack().is_err(),
+            "libjpeg 없는 빌드는 손실 DNG를 오류로 거부해야 한다"
+        );
+        eprintln!("참고: libjpeg 미포함 빌드 — 손실 DNG 거부만 확인했다");
+        return;
+    }
+
+    let frame = file.unpack().expect("libjpeg 빌드는 손실 DNG를 언팩해야 한다");
+    assert_eq!(frame.channels(), 4);
+    assert_eq!(frame.metadata.colors, 3);
+    assert_eq!(
+        (frame.metadata.sensor_width, frame.metadata.sensor_height),
+        (5760, 3840)
+    );
+    // 실제로 압축이 풀렸는지 본다. 해제에 실패한 타일은 0으로 남는다.
+    let data = frame.data();
+    let mut sums = [0u64; 4];
+    let mut zero_rgb = 0u64;
+    for px in data.chunks_exact(4) {
+        for c in 0..4 {
+            sums[c] += u64::from(px[c]);
+        }
+        if px[0] == 0 && px[1] == 0 && px[2] == 0 {
+            zero_rgb += 1;
+        }
+    }
+    let n = (data.len() / 4) as u64;
+    for (c, sum) in sums.iter().take(3).enumerate() {
+        let mean = *sum / n;
+        assert!(
+            (1000..20000).contains(&mean),
+            "채널 {c} 평균 {mean}이 실제 장면 범위를 벗어났다"
+        );
+    }
+    assert_eq!(sums[3], 0, "네 번째 채널은 쓰이지 않는다");
+    assert!(zero_rgb * 1000 < n, "검은 화소가 0.1%를 넘으면 타일 해제 누락이다: {zero_rgb}");
+
+    // 같은 원본의 무손실판과 장면이 대응해야 한다. 무손실판은 CFA 원본이라 LibRaw의
+    // 유효 영역(5796×3870)이 Adobe 기본 자르기를 적용한 손실판(5760×3840)보다 조금 크다.
+    // 손실판이 무손실판 유효 영역 안에 들어가고 각 변 차이가 1% 이내인지 확인한다.
+    let mut base = LibRawFile::open(&lossless).expect("무손실 DNG");
+    let base_meta = base.metadata().expect("무손실 메타데이터");
+    assert!(base_meta.cfa.needs_demosaic(), "무손실판은 CFA 원본이다");
+    let (bw, bh) = (base_meta.active_area.width, base_meta.active_area.height);
+    assert!(bw >= 5760 && bh >= 3840, "무손실 유효 영역 {bw}x{bh}");
+    assert!(
+        (bw - 5760) * 100 <= bw && (bh - 3840) * 100 <= bh,
+        "두 판의 치수 차이가 1%를 넘는다: {bw}x{bh}"
+    );
+}
+
 /// Leica SL2 DNG — 2D 블랙 패턴과 GB/RG 베이어 배열.
 ///
 /// 스칼라 블랙이 0이라 패턴을 놓치면 차감이 전혀 일어나지 않는다.

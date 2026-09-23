@@ -274,7 +274,11 @@ fn main() {
     // 있음)에서 링크 오류가 났다.
     //
     // 그래서 LibRaw가 스스로 설치하는 pkg-config 파일을 근거로 삼는다.
-    for dep in libraw_link_deps(&lib) {
+    let deps = libraw_link_deps(&lib);
+    if deps.iter().any(|d| d == "jpeg") {
+        link_vendored_libjpeg();
+    }
+    for dep in deps {
         println!("cargo:rustc-link-lib={dep}");
     }
 
@@ -284,6 +288,32 @@ fn main() {
         "macos" | "ios" => println!("cargo:rustc-link-lib=c++"),
         "windows" => { /* MSVC는 표준 라이브러리를 자동 링크한다 */ }
         _ => println!("cargo:rustc-link-lib=stdc++"),
+    }
+}
+
+/// `scripts/build-libjpeg.sh`가 설치한 정적 libjpeg의 검색 경로를 링커에 넘긴다.
+///
+/// LibRaw의 `libraw.pc`는 `-ljpeg`만 적고 경로를 적지 않는다. 시스템 패키지를 설치할 수
+/// 없는 개발 머신은 libjpeg를 `vendor/libjpeg-install`에 빌드하므로 그 경로를 알려 준다.
+/// 설치본이 없으면 시스템 기본 경로의 libjpeg를 링커가 찾는다.
+#[cfg(feature = "libraw")]
+fn link_vendored_libjpeg() {
+    println!("cargo:rerun-if-env-changed=LIBJPEG_INSTALL_DIR");
+    let dir = match std::env::var("LIBJPEG_INSTALL_DIR") {
+        Ok(dir) => std::path::PathBuf::from(dir),
+        Err(_) => {
+            let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+            manifest
+                .parent()
+                .and_then(|p| p.parent())
+                .expect("워크스페이스 루트를 찾을 수 없다")
+                .join("vendor/libjpeg-install")
+        }
+    };
+    let lib = dir.join("lib");
+    if lib.join("libjpeg.a").exists() || lib.join("jpeg.lib").exists() {
+        println!("cargo:rerun-if-changed={}", lib.display());
+        println!("cargo:rustc-link-search=native={}", lib.display());
     }
 }
 
