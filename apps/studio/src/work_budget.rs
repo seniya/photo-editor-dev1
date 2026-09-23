@@ -151,9 +151,14 @@ impl Drop for Lease<'_> {
 }
 
 /// 모든 작업 스레드가 하나의 임시 작업 예산을 공유한다.
+///
+/// 검사 빌드는 병렬 검사들이 한 프로세스에서 이 예산을 나눠 써서, 실제 RAW 검사들의
+/// 768MiB 디코딩 예약이 줄을 서는 동안 짧은 대기 제한 검사가 실패했다(로드맵117·118).
+/// 상주 예산과 같이 검사 빌드에서만 전역 한도를 8배로 둔다. 대기·거절 계약은 지역
+/// 예산 검사로 확인한다.
 pub fn global() -> &'static Budget {
     static BUDGET: OnceLock<Budget> = OnceLock::new();
-    BUDGET.get_or_init(|| Budget::new(LIMIT))
+    BUDGET.get_or_init(|| Budget::new(if cfg!(test) { LIMIT * 8 } else { LIMIT }))
 }
 
 #[cfg(test)]

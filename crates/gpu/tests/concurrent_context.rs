@@ -55,3 +55,70 @@ fn concurrent_context_creation_and_drop_do_not_crash() {
         }
     }
 }
+
+/// 기존 디바이스에서 할당·파이프라인 생성이 계속되는 동안 새 컨텍스트를 반복해 만든다.
+///
+/// 2026-09-23 studio LibRaw 검사 교착 코어: 새 인스턴스 생성과 기존 디바이스 작업이 NVIDIA
+/// 드라이버 내부 뮤텍스를 반대 순서로 잡았다. 인스턴스를 프로세스에서 공유한 뒤에는 새
+/// 컨텍스트가 디바이스만 만든다. 이 합성 부하는 공유 전 코드에서도 교착을 재현하지 못했다
+/// (8회 0건). 공유 인스턴스 경로에서 동시 사용이 멈추지 않는지만 지킨다.
+#[test]
+fn new_contexts_while_existing_devices_work_do_not_deadlock() {
+    let Some(busy) = GpuContext::for_tests() else {
+        return;
+    };
+    let busy = Arc::new(busy);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let workers: Vec<_> = (0..3)
+        .map(|i| {
+            let (busy, stop) = (Arc::clone(&busy), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let module = busy
+                    .device()
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: None,
+                        source: wgpu::ShaderSource::Wgsl(
+                            "@compute @workgroup_size(1) fn main() {}".into(),
+                        ),
+                    });
+                let mut n = 0u32;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _texture = busy.device().create_texture(&wgpu::TextureDescriptor {
+                        label: None,
+                        size: wgpu::Extent3d {
+                            width: 1024 + i * 64 + n % 7,
+                            height: 1024,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba32Float,
+                        usage: wgpu::TextureUsages::STORAGE_BINDING,
+                        view_formats: &[],
+                    });
+                    let _pipeline =
+                        busy.device()
+                            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                                label: None,
+                                layout: None,
+                                module: &module,
+                                entry_point: Some("main"),
+                                compilation_options: Default::default(),
+                                cache: None,
+                            });
+                    n += 1;
+                }
+            })
+        })
+        .collect();
+    for _ in 0..12 {
+        let ctx = GpuContext::new().expect("새 컨텍스트");
+        ctx.queue().submit(std::iter::empty());
+        drop(ctx);
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for worker in workers {
+        worker.join().expect("작업 스레드가 패닉 없이 끝나야 한다");
+    }
+}

@@ -39,6 +39,71 @@ pub(super) fn neutral_source() -> String {
     )
 }
 
+/// 희소 배치의 좌표 함수. 표본 원점·배율은 현재 작업 영역의 현상 파라미터를 따른다.
+const SPARSE_WGSL: &str = "
+// 희소 텍셀 gid가 담는 원본 좌표: 표본 i의 블록 안 a번째(-off 기준), 활성 영역에 복제 고정.
+fn sparse_position(gid: vec2<u32>, k: u32, off: u32) -> vec2<u32> {
+    let i = gid / vec2<u32>(k);
+    let a = gid % vec2<u32>(k);
+    let s = vec2<i32>(params.tile_origin + i * params.scale);
+    let lo = vec2<i32>(params.active_area.xy);
+    let hi = vec2<i32>(params.active_area.xy + params.active_area.zw - vec2<u32>(1u));
+    return vec2<u32>(clamp(s + vec2<i32>(a) - vec2<i32>(i32(off)), lo, hi));
+}
+// 원본 좌표를 가장 가까운 표본의 블록 텍셀로 되돌린다. |원본-표본| <= off < 배율/2가 전제다.
+fn sparse_texel(row: u32, col: u32, k: u32, off: u32) -> vec2<i32> {
+    let p = vec2<i32>(vec2<u32>(col, row));
+    let origin = vec2<i32>(params.tile_origin);
+    let scale = i32(params.scale);
+    let i = (p - origin + vec2<i32>(scale / 2)) / vec2<i32>(scale);
+    let s = origin + i * scale;
+    return i * i32(k) + (p - s) + vec2<i32>(i32(off));
+}
+";
+
+/// 희소 배치 halo. 렌즈 보정이 없고 표본 블록(2h+1)이 배율보다 작을 때만 쓴다.
+/// h는 노이즈 3×3 반경1과 선명화 반경의 합이다. 0이면 원본 전체를 계산하는 조밀 배치다.
+pub(super) fn sparse_halo(p: DevelopParams) -> u32 {
+    #[cfg(test)]
+    if FORCE_DENSE.with(std::cell::Cell::get) {
+        return 0;
+    }
+    let sharpen = if p.sharpen.is_identity() {
+        0
+    } else {
+        p.sharpen.values()[1] as u32
+    };
+    let halo = 1 + sharpen;
+    if p.lens.is_identity() && 2 * halo + 1 < p.scale.max(1) {
+        halo
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 검사에서 같은 입력을 조밀 배치로 다시 계산해 희소 배치와 바이트 대조한다.
+    static FORCE_DENSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 한 작업 영역의 선형·노이즈 작업면 크기. 희소 배치는 출력 표본 수에 비례한다.
+fn surface_sizes(p: DevelopParams, tile: Tile, region: Tile) -> [(u32, u32); 2] {
+    match sparse_halo(p) {
+        0 => [(region.width, region.height); 2],
+        h => [
+            ((2 * h + 1) * tile.width, (2 * h + 1) * tile.height),
+            ((2 * h - 1) * tile.width, (2 * h - 1) * tile.height),
+        ],
+    }
+}
+
+/// 새 작업 영역에 필요한 논리 바이트(선형·노이즈·준비 결과 RGBA32Float).
+fn fresh_bytes(p: DevelopParams, tile: Tile, region: Tile) -> u64 {
+    let [(lw, lh), (dw, dh)] = surface_sizes(p, tile, region);
+    (u64::from(lw) * u64::from(lh) + u64::from(dw) * u64::from(dh)) * 16 + tile.pixel_count() * 16
+}
+
 #[derive(Clone, Copy)]
 enum Stage {
     Linear,
@@ -50,23 +115,36 @@ enum Stage {
 /// 각 단계가 참조하는 이웃을 RGBA32Float textureLoad로 치환한다. 필터 합산 순서는 유지한다.
 fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
     let mut text = include_str!("../../shaders/develop.wgsl").to_owned();
+    // detail.pad.x = 희소 halo h(0이면 조밀). 희소 배치는 출력 표본마다 원본 이웃 블록을
+    // 모은다: 선형은 K=2h+1, 노이즈는 2h-1 한 변. 블록끼리 겹치지 않으므로(K<배율)
+    // 원본 좌표에서 가장 가까운 표본으로 블록을 되찾는다. ADR-0115.
     text.push_str("\nstruct DetailParams { origin: vec2<u32>, size: vec2<u32>, offset: vec2<u32>, pad: vec2<u32>, }\n@group(1) @binding(0) var prior: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> detail: DetailParams;\n");
-    let load = "fn lens_linear_sample(row: u32, col: u32) -> vec3<f32> { return textureLoad(prior, vec2<i32>(vec2<u32>(col,row)-detail.origin), 0).rgb; }";
+    text.push_str(SPARSE_WGSL);
+    // 조밀 배치는 작업 영역 원점 기준, 희소 배치는 표본 블록 기준으로 이전 단계를 읽는다.
+    let load = |name: &str, k: &str, off: &str| {
+        format!(
+            "fn {name}(row: u32, col: u32) -> vec3<f32> {{ if detail.pad.x > 0u {{ return textureLoad(prior, sparse_texel(row, col, {k}, {off}), 0).rgb; }} return textureLoad(prior, vec2<i32>(vec2<u32>(col,row)-detail.origin), 0).rgb; }}"
+        )
+    };
     match stage {
         Stage::Linear | Stage::Denoise => {
             if matches!(stage, Stage::Denoise) {
-                text = replace_function(&text, "lens_linear_sample", load);
+                text = replace_function(
+                    &text,
+                    "lens_linear_sample",
+                    &load("lens_linear_sample", "2u*detail.pad.x+1u", "detail.pad.x"),
+                );
             }
-            let call = if matches!(stage, Stage::Linear) {
-                "lens_linear_sample"
+            let (call, k, off) = if matches!(stage, Stage::Linear) {
+                ("lens_linear_sample", "2u*detail.pad.x+1u", "detail.pad.x")
             } else {
-                "denoise_sample"
+                ("denoise_sample", "2u*detail.pad.x-1u", "detail.pad.x-1u")
             };
             text = replace_function(
                 &text,
                 "main",
                 &format!(
-                    "fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{ if any(gid.xy >= detail.size) {{ return; }} let pos = detail.origin + gid.xy; textureStore(output, vec2<i32>(gid.xy), vec4<f32>({call}(pos.y,pos.x),1.0)); }}"
+                    "fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{ if any(gid.xy >= detail.size) {{ return; }} var pos = detail.origin + gid.xy; if detail.pad.x > 0u {{ pos = sparse_position(gid.xy, {k}, {off}); }} textureStore(output, vec2<i32>(gid.xy), vec4<f32>({call}(pos.y,pos.x),1.0)); }}"
                 ),
             );
         }
@@ -74,7 +152,7 @@ fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
             text = replace_function(
                 &text,
                 "denoise_sample",
-                &load.replace("lens_linear_sample", "denoise_sample"),
+                &load("denoise_sample", "2u*detail.pad.x-1u", "detail.pad.x-1u"),
             );
             let end = text.find("    // 선택한 외관 곡선은").unwrap();
             let begin = text.find("fn main(").unwrap();
@@ -242,6 +320,7 @@ impl Pass {
         output: &wgpu::Texture,
         size: [u32; 2],
         masks: Option<&wgpu::BindGroup>,
+        halo: u32,
     ) {
         let detail = [
             region.x,
@@ -250,7 +329,7 @@ impl Pass {
             region.height,
             offset[0],
             offset[1],
-            0,
+            halo,
             0,
         ];
         let detail_buffer = create_init_buffer(
@@ -322,6 +401,8 @@ struct Entry {
     tile: Tile,
     region: Tile,
     key: DevelopParams,
+    /// 선형·노이즈 작업면의 배치(희소 halo, 0은 조밀). 배치가 다르면 재사용하지 않는다.
+    halo: u32,
     linear: Option<wgpu::Texture>,
     denoised: Option<wgpu::Texture>,
     prepared: wgpu::Texture,
@@ -331,10 +412,15 @@ struct Entry {
 impl Entry {
     /// 텍스처 논리 바이트만 합산한다. 드라이버 RSS와 구분한다.
     fn bytes(&self) -> u64 {
-        self.tile.pixel_count() * 16
-            + self.region.pixel_count()
-                * 16
-                * (u64::from(self.linear.is_some()) + u64::from(self.denoised.is_some()))
+        [
+            Some(&self.prepared),
+            self.linear.as_ref(),
+            self.denoised.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|t| u64::from(t.width()) * u64::from(t.height()) * 16)
+        .sum()
     }
 }
 #[derive(Default)]
@@ -525,7 +611,7 @@ pub(super) fn memory_estimate(
     let mut bytes = 0u64;
     for tile in tiles {
         for (part, region) in chunks(meta, p, *tile)? {
-            bytes = bytes.saturating_add(part.pixel_count() * 16 + region.pixel_count() * 32);
+            bytes = bytes.saturating_add(fresh_bytes(p, part, region));
         }
     }
     Ok(bytes.min(CACHE_BYTES))
@@ -672,14 +758,17 @@ impl Pipeline {
                     .iter()
                     .position(|e| e.index == index && e.tile == tile && e.region == region);
                 let old = position.and_then(|i| cache.entries.remove(i));
+                let halo = sparse_halo(p);
+                let same_layout = |e: &Entry| e.halo == halo;
                 let ready = old.as_ref().is_some_and(|e| e.key == key);
                 let keep_linear = old
                     .as_ref()
-                    .is_some_and(|e| linear_key(e.key) == linear_key(key));
+                    .is_some_and(|e| same_layout(e) && linear_key(e.key) == linear_key(key));
                 let keep_denoise = old
                     .as_ref()
-                    .is_some_and(|e| denoise_key(e.key) == denoise_key(key));
-                let fresh = region.pixel_count() * 32 + tile.pixel_count() * 16;
+                    .is_some_and(|e| same_layout(e) && denoise_key(e.key) == denoise_key(key));
+                let fresh = fresh_bytes(p, tile, region);
+                let [(lw, lh), (dw, dh)] = surface_sizes(p, tile, region);
                 let needed = match &old {
                     None => fresh,
                     Some(e) if ready => e.bytes(),
@@ -697,12 +786,14 @@ impl Pipeline {
                         tile,
                         region,
                         key,
+                        halo,
                         linear: None,
                         denoised: None,
                         prepared: texture(ctx, tile.width, tile.height),
                         pending: false,
                     }
                 };
+                entry.halo = halo;
                 if !ready {
                     cache.misses += 1;
                     if !keep_linear {
@@ -731,37 +822,47 @@ impl Pipeline {
                 if !ready {
                     if entry.linear.is_none() && entry.denoised.is_none() {
                         cache.dispatches[0] += 1;
-                        let output = texture(ctx, region.width, region.height);
+                        let output = texture(ctx, lw, lh);
                         self.linear.encode(
                             ctx,
                             &mut encoder,
                             targets,
                             target,
                             &uniform,
-                            region,
+                            Tile {
+                                width: lw,
+                                height: lh,
+                                ..region
+                            },
                             [0, 0],
                             &self.dummy,
                             &output,
-                            [region.width, region.height],
+                            [lw, lh],
                             None,
+                            halo,
                         );
                         entry.linear = Some(output);
                     }
                     if entry.denoised.is_none() {
                         cache.dispatches[1] += 1;
-                        let output = texture(ctx, region.width, region.height);
+                        let output = texture(ctx, dw, dh);
                         self.denoise.encode(
                             ctx,
                             &mut encoder,
                             targets,
                             target,
                             &uniform,
-                            region,
+                            Tile {
+                                width: dw,
+                                height: dh,
+                                ..region
+                            },
                             [0, 0],
                             entry.linear.as_ref().unwrap(),
                             &output,
-                            [region.width, region.height],
+                            [dw, dh],
                             None,
+                            halo,
                         );
                         entry.denoised = Some(output);
                     }
@@ -778,6 +879,7 @@ impl Pipeline {
                         &entry.prepared,
                         [tile.width, tile.height],
                         None,
+                        halo,
                     );
                 }
                 let offset = [
@@ -797,6 +899,7 @@ impl Pipeline {
                     &target.output,
                     [tile.width, tile.height],
                     Some(masks),
+                    halo,
                 );
                 ctx.queue().submit(Some(encoder.finish()));
                 entry.key = key;
@@ -1165,7 +1268,7 @@ mod tests {
             thumbnail: None,
         };
         let data = (0..width * height)
-            .map(|i| (4000 + (i * 7919) % 45000) as u16)
+            .map(|i| (4000 + i.wrapping_mul(7919) % 45000) as u16)
             .collect();
         RawFrame::new(metadata, data, width).unwrap()
     }
@@ -1256,6 +1359,149 @@ mod tests {
                 assert!(cache.bytes() <= CACHE_BYTES);
             }
         }
+    }
+
+    /// 희소 배치(출력 표본 주변만 계산)는 조밀 배치와 바이트 단위로 같고 동결한 이전
+    /// 단일 셰이더와도 허용 오차 안이다. 활성 영역 가장자리·타일 원점 오프셋·여러 작업 영역을
+    /// 포함하며, 배치가 바뀌는 값 변경(선명화 반경·배율)에서 작업면을 잘못 재사용하지 않는다.
+    #[test]
+    fn sparse_layout_matches_dense_and_legacy() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let mut frame = fixture(1203, 997);
+        frame.metadata.active_area = ActiveArea {
+            left: 3,
+            top: 2,
+            width: 1195,
+            height: 991,
+        };
+        let variants = [
+            (Denoise::new([0.6, 0.7, 0.3]).unwrap(), Sharpen::default()),
+            (
+                Denoise::new([0.6, 0.7, 0.3]).unwrap(),
+                Sharpen::new([1.4, 1., 0.01]).unwrap(),
+            ),
+            (
+                Denoise::new([0.2, 0.3, 0.8]).unwrap(),
+                Sharpen::new([0.7, 2., 0.]).unwrap(),
+            ),
+            (Denoise::default(), Sharpen::new([1.2, 3., 0.02]).unwrap()),
+        ];
+        for linear in [false, true] {
+            let old = DevelopPipeline::legacy(&ctx, linear);
+            let new = DevelopPipeline::with_output(&ctx, linear);
+            for scale in [4, 5, 6, 8, 10] {
+                let tile = Tile {
+                    x: 3 + scale,
+                    y: 2 + 2 * scale,
+                    width: (1195 - scale) / scale,
+                    height: (991 - 2 * scale) / scale,
+                };
+                let upload = new.upload(&ctx, &frame, tile, scale).unwrap();
+                let targets = new
+                    .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+                    .unwrap();
+                let dense_upload = new.upload(&ctx, &frame, tile, scale).unwrap();
+                let dense_targets = new
+                    .create_targets(&ctx, &frame.metadata, &[tile], &[dense_upload])
+                    .unwrap();
+                let old_upload = old.upload(&ctx, &frame, tile, scale).unwrap();
+                let old_targets = old
+                    .create_targets(&ctx, &frame.metadata, &[tile], &[old_upload])
+                    .unwrap();
+                let mut sparse_seen = 0;
+                for (denoise, sharpen) in variants {
+                    let params = DevelopParams {
+                        scale,
+                        denoise,
+                        sharpen,
+                        exposure_ev: 0.1,
+                        ..Default::default()
+                    };
+                    sparse_seen += u32::from(sparse_halo(params) > 0);
+                    // 같은 타깃을 이어 쓰며 배치 전환 시 재사용 판단을 검사한다.
+                    new.render_frame(&ctx, &frame.metadata, params, &targets)
+                        .unwrap();
+                    FORCE_DENSE.with(|f| f.set(true));
+                    new.render_frame(&ctx, &frame.metadata, params, &dense_targets)
+                        .unwrap();
+                    FORCE_DENSE.with(|f| f.set(false));
+                    old.render_direct(
+                        &ctx,
+                        &frame.metadata,
+                        params,
+                        &old_targets,
+                        &old_targets.mask_group(params.masks).unwrap(),
+                    )
+                    .unwrap();
+                    let a = new.read_frame(&ctx, &targets).unwrap().remove(0);
+                    let b = new.read_frame(&ctx, &dense_targets).unwrap().remove(0);
+                    let c = old.read_frame(&ctx, &old_targets).unwrap().remove(0);
+                    assert!(
+                        a == b,
+                        "sparse/dense linear={linear} scale={scale} halo={}",
+                        sparse_halo(params)
+                    );
+                    if linear {
+                        let max = a
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .zip(c.as_chunks::<4>().0.iter())
+                            .map(|(a, b)| (f32::from_le_bytes(*a) - f32::from_le_bytes(*b)).abs())
+                            .fold(0.0_f32, f32::max);
+                        assert!(max <= 2e-5, "legacy linear scale={scale} max={max}");
+                    } else {
+                        let max = a.iter().zip(&c).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                        assert!(max <= 1, "legacy RGBA8 scale={scale} max={max}");
+                    }
+                }
+                assert_eq!(
+                    sparse_seen,
+                    match scale {
+                        4 | 5 => 1,
+                        6 => 2,
+                        8 => 3,
+                        _ => 4,
+                    },
+                    "scale={scale}"
+                );
+                let cache = targets.detail_cache.lock().unwrap();
+                assert!(cache.bytes() <= CACHE_BYTES);
+            }
+        }
+    }
+
+    /// 희소 배치는 출력 표본 수에 비례하는 작업면만 잡아 조밀 배치보다 훨씬 작다.
+    #[test]
+    fn sparse_layout_shrinks_working_surfaces() {
+        let frame = fixture(5472, 3648);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: 5472 / 5,
+            height: 3648 / 5,
+        };
+        let params = DevelopParams {
+            scale: 5,
+            denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(sparse_halo(params), 1);
+        let sparse = memory_estimate(&frame.metadata, &[tile], params).unwrap();
+        FORCE_DENSE.with(|f| f.set(true));
+        let dense = memory_estimate(&frame.metadata, &[tile], params).unwrap();
+        FORCE_DENSE.with(|f| f.set(false));
+        assert!(sparse * 2 < dense, "sparse={sparse} dense={dense}");
+        let lens = DevelopParams {
+            lens: photo_core::lens::Lens::new([0.1, 0.5, 0.5, 0., 1., 0.5]).unwrap(),
+            ..params
+        };
+        assert!(!lens.lens.is_identity());
+        assert_eq!(sparse_halo(lens), 0, "렌즈 역표본은 조밀 배치");
+        let native = DevelopParams { scale: 1, ..params };
+        assert_eq!(sparse_halo(native), 0);
     }
 
     /// 대형 원본도 작업면 상한과 출력 화소 수를 유지한다.

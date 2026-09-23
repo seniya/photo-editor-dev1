@@ -26,6 +26,34 @@ fn lifecycle_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// 프로세스 공용 wgpu 인스턴스. 같은 설정(백엔드·Dx12 컴파일러)이면 재사용하고 해제하지 않는다.
+///
+/// 2026-09-23 검사 교착 코어에서, 한 스레드의 새 인스턴스 생성
+/// (`vkEnumerateInstanceExtensionProperties`가 NVIDIA EGL 코어를 초기화)과 다른 스레드들의
+/// 기존 디바이스 작업(`vkAllocateMemory`·`vkCreateComputePipelines`)이 드라이버 내부 뮤텍스를
+/// 서로 반대 순서로 잡아 멈췄다. 수명 락은 생성끼리만 직렬화하므로 이 경우를 막지 못한다.
+/// 앱도 썸네일·출력 작업자가 UI 사용 중에 두 번째 컨텍스트를 만든다. 인스턴스 생성을 첫
+/// 컨텍스트 한 번으로 줄이면, 이후 컨텍스트는 이미 초기화된 드라이버에서 디바이스만 만든다.
+/// ADR-0116.
+static SHARED_INSTANCE: Mutex<Option<(String, wgpu::Instance)>> = Mutex::new(None);
+
+/// 설정 키가 같은 공용 인스턴스를 돌려주고, 없으면 만든다. 수명 락 안에서 호출한다.
+fn shared_instance(key: String, descriptor: &wgpu::InstanceDescriptor) -> wgpu::Instance {
+    let mut shared = SHARED_INSTANCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((existing, instance)) = shared.as_ref()
+        && *existing == key
+    {
+        eprintln!("GPU 시작: 공용 인스턴스 재사용");
+        return instance.clone();
+    }
+    let instance = startup_step("인스턴스", || wgpu::Instance::new(descriptor));
+    // 설정이 바뀐 경우 이전 인스턴스는 다른 컨텍스트가 쥔 사본으로만 남는다.
+    *shared = Some((key, instance.clone()));
+    instance
+}
+
 /// 시작 중 막힌 구간을 리디렉션된 로그에도 즉시 남긴다. 완료 표시는 정상 반환 뒤에만 쓴다.
 pub fn startup_step<T>(label: &str, work: impl FnOnce() -> T) -> T {
     use std::io::Write;
@@ -194,7 +222,7 @@ impl GpuContext {
         let backends = descriptor.backends;
         // 인스턴스 생성부터 디바이스 요청까지 다른 스레드의 생성·해제와 겹치지 않게 한다.
         let _lifecycle = lifecycle_lock();
-        let instance = startup_step("인스턴스", || wgpu::Instance::new(&descriptor));
+        let instance = shared_instance(format!("{backends:?}/{compiler}"), &descriptor);
         let adapters = startup_step("어댑터 열거", || instance.enumerate_adapters(backends));
         if adapters.is_empty() {
             return Err(GpuError::NoAdapter);
