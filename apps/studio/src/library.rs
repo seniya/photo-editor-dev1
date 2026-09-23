@@ -4160,7 +4160,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
         // 공개 매니페스트의 고정된 file 행만 검사한다. 로컬 오너 표본 추가가
-        // 기존 13장 기준선의 개수/경로 기대값을 바꾸지 않아야 한다.
+        // 기존 15장 기준선(2026-09-23 Adobe 손실/무손실 DNG 추가)의 개수/경로 기대값을 바꾸지 않아야 한다.
         let baseline: std::collections::HashSet<_> =
             include_str!("../../../assets/test-raw/manifest.toml")
                 .lines()
@@ -4168,7 +4168,7 @@ mod tests {
                 .collect();
         assert_eq!(
             baseline.len(),
-            13,
+            15,
             "공개 코퍼스 변경 시 기대 경로 수도 갱신할 것"
         );
         let mut scan = scan_for(&corpus);
@@ -4207,11 +4207,11 @@ mod tests {
             }
             total += 1;
         }
-        assert_eq!((total, camera, sensor), (13, 11, 2));
-        assert_eq!(catalog.count().unwrap(), 13);
+        assert_eq!((total, camera, sensor), (15, 13, 2));
+        assert_eq!(catalog.count().unwrap(), 15);
     }
 
-    /// 실제 혼합 RAW 13종을 제한 chunk로 등록하고 재등록에서 ID·편집/XMP 초기값을 유지한다.
+    /// 실제 혼합 RAW 15종을 제한 chunk로 등록하고 재등록에서 ID·편집/XMP 초기값을 유지한다.
     #[cfg(feature = "libraw")]
     #[test]
     fn corpus_chunk_import_is_resumable_and_stable() {
@@ -4242,11 +4242,11 @@ mod tests {
                 requests.push(import_request(&path).unwrap());
             }
         }
-        assert_eq!(requests.len(), 13);
+        assert_eq!(requests.len(), 15);
         let repeated = requests.clone();
         let first = catalog.register_many(requests).unwrap();
         assert!(first.failures.is_empty());
-        assert_eq!(first.photos.len(), 13);
+        assert_eq!(first.photos.len(), 15);
         assert!(first.photos.iter().all(|photo| photo.revision == 1));
         let ids: std::collections::HashSet<_> =
             first.photos.iter().map(|photo| photo.id.clone()).collect();
@@ -4262,7 +4262,7 @@ mod tests {
                 .collect::<std::collections::HashSet<_>>(),
             ids
         );
-        assert_eq!(catalog.count().unwrap(), 13);
+        assert_eq!(catalog.count().unwrap(), 15);
     }
 
     /// 디코딩할 수 없는 원본도 검증된 캐시로 표시하며 오래된 편집/오프라인 캐시는 사용하지 않는다.

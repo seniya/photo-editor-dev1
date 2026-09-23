@@ -8,6 +8,8 @@ mod journal;
 pub use journal::{EditJournal, EditOperation};
 mod integrity;
 pub use integrity::{DatabaseCheck, DatabaseIntegrity};
+mod mask_store;
+pub use mask_store::{MAX_ENCODED_BYTES, MaskRasterCheck, MaskRasterId};
 mod recovery;
 pub mod review_budget;
 mod review_scope;
@@ -276,7 +278,7 @@ pub struct Catalog {
 }
 
 const APPLICATION_ID: i64 = 1346913329;
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 /// 한 SQLite 트랜잭션이 오래 writer 잠금을 잡지 않도록 제한한 등록 장수다.
 pub const REGISTER_CHUNK_LIMIT: usize = 32;
 const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
@@ -315,6 +317,7 @@ impl Catalog {
             tx.execute_batch(include_str!("migrations/0005_explore.sql"))?;
             tx.execute_batch(include_str!("migrations/0006_import.sql"))?;
             tx.execute_batch(include_str!("migrations/0007_history.sql"))?;
+            tx.execute_batch(include_str!("migrations/0008_mask_rasters.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -354,6 +357,7 @@ impl Catalog {
                 tx.execute_batch(include_str!("migrations/0006_import.sql"))?;
             }
             tx.execute_batch(include_str!("migrations/0007_history.sql"))?;
+            tx.execute_batch(include_str!("migrations/0008_mask_rasters.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
             catalog.migration_backup = Some(backup);

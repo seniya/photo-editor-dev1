@@ -6,13 +6,21 @@ use std::time::{Duration, Instant};
 const LIMIT: u64 = 1024 * 1024 * 1024;
 /// LibRaw 내부 상한과 반환 센서의 순간 중복을 보수적으로 예약한다.
 pub const DECODE_BYTES: u64 = 768 * 1024 * 1024;
+/// 순서를 앞지를 수 있는 작은 요청의 크기 상한(임베디드 JPEG 해독 등).
+const SMALL_REQUEST: u64 = 64 * 1024 * 1024;
+/// 작은 요청 차선의 동시 합계 상한. 차선이 가득 차도 `LIMIT - SMALL_LANE` 이하 요청은
+/// 다른 큰 예약이 반납되면 반드시 들어갈 수 있으므로 굶지 않는다.
+const SMALL_LANE: u64 = 128 * 1024 * 1024;
 
 #[derive(Default)]
 struct State {
     used: u64,
     peak: u64,
     sequence: u64,
-    queue: VecDeque<u64>,
+    /// 대기 순서의 (티켓, 요청 바이트).
+    queue: VecDeque<(u64, u64)>,
+    /// 작은 요청 차선으로 앞질러 들어간 예약의 합계.
+    small_used: u64,
     waited_ms: u64,
     canceled: u64,
 }
@@ -26,6 +34,8 @@ pub struct Budget {
 pub struct Lease<'a> {
     budget: &'a Budget,
     bytes: u64,
+    /// 작은 요청 차선으로 들어왔는지. 반납 때 차선 합계에서도 뺀다.
+    small: bool,
 }
 
 /// 반환된 출력 버퍼가 인코더/호출자에게 이동해도 상주 예약의 수명을 유지한다.
@@ -60,6 +70,10 @@ impl Budget {
     }
 
     /// FIFO 대기로 기아를 막고, 대기 취소는 티켓을 제거한다. 중첩 예약은 금지한다.
+    ///
+    /// 64MiB 이하의 작은 요청은 합계 128MiB 차선 안에서 순서를 앞지를 수 있다. 작은
+    /// 임베디드 JPEG 해독이 768MiB 센서 해독 뒤에서 기다리지 않게 하려는 것이다. 맨 앞
+    /// 대기 요청이 `LIMIT - SMALL_LANE`보다 크면 차선을 쓰지 않아 그 요청도 굶지 않는다.
     pub fn acquire(&self, bytes: u64, cancelled: &dyn Fn() -> bool) -> Result<Lease<'_>, String> {
         if bytes > self.limit || bytes == 0 {
             return Err("공유 임시 작업 예산을 넘습니다. 출력 크기를 줄여 주세요.".into());
@@ -68,16 +82,27 @@ impl Budget {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let ticket = state.sequence;
         state.sequence = state.sequence.wrapping_add(1);
-        state.queue.push_back(ticket);
+        state.queue.push_back((ticket, bytes));
         loop {
             if cancelled() {
-                state.queue.retain(|t| *t != ticket);
+                state.queue.retain(|(t, _)| *t != ticket);
                 state.canceled += 1;
                 self.changed.notify_all();
                 return Err("자원 대기 취소됨".into());
             }
-            if state.queue.front() == Some(&ticket) && bytes <= self.limit - state.used {
-                state.queue.pop_front();
+            let fits = bytes <= self.limit - state.used;
+            let first = state.queue.front().map(|(t, _)| *t) == Some(ticket);
+            let head_bytes = state.queue.front().map_or(0, |(_, b)| *b);
+            let small = !first
+                && fits
+                && bytes <= SMALL_REQUEST
+                && state.small_used + bytes <= SMALL_LANE
+                && head_bytes <= self.limit.saturating_sub(SMALL_LANE);
+            if (first && fits) || small {
+                state.queue.retain(|(t, _)| *t != ticket);
+                if small {
+                    state.small_used += bytes;
+                }
                 state.used += bytes;
                 state.peak = state.peak.max(state.used);
                 state.waited_ms = state
@@ -87,6 +112,7 @@ impl Budget {
                 return Ok(Lease {
                     budget: self,
                     bytes,
+                    small,
                 });
             }
             state = self
@@ -117,6 +143,9 @@ impl Drop for Lease<'_> {
     fn drop(&mut self) {
         let mut s = self.budget.state.lock().unwrap_or_else(|e| e.into_inner());
         s.used -= self.bytes;
+        if self.small {
+            s.small_used -= self.bytes;
+        }
         self.budget.changed.notify_all();
     }
 }
@@ -173,6 +202,76 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(budget.state.lock().unwrap().used, 0);
         let _again = budget.acquire(8, &|| false).unwrap();
+    }
+
+    /// 작은 요청은 막힌 큰 요청을 앞지르되 차선 상한을 지키고, 차선이 차면 순서를 기다린다.
+    #[test]
+    fn small_requests_use_bounded_lane_ahead_of_blocked_head() {
+        const MIB: u64 = 1024 * 1024;
+        let budget = Budget::new(LIMIT);
+        let decode = budget.acquire(DECODE_BYTES, &|| false).unwrap();
+        std::thread::scope(|scope| {
+            // 두 번째 센서 해독은 768+768 > 1024라 맨 앞에서 기다린다.
+            let head = scope.spawn(|| budget.acquire(DECODE_BYTES, &|| false).map(drop));
+            while budget.state.lock().unwrap().queue.is_empty() {
+                std::thread::yield_now();
+            }
+            // 작은 JPEG 해독 두 개는 기다리지 않고 들어간다(합계 128MiB 차선).
+            let a = budget.acquire(64 * MIB, &|| false).unwrap();
+            let b = budget.acquire(64 * MIB, &|| false).unwrap();
+            assert!(a.small && b.small);
+            // 차선이 가득 차면 세 번째 작은 요청은 순서를 기다린다.
+            let entered = AtomicBool::new(false);
+            std::thread::scope(|inner| {
+                let c = inner.spawn(|| {
+                    let lease = budget.acquire(MIB, &|| false).unwrap();
+                    entered.store(true, Ordering::SeqCst);
+                    drop(lease);
+                });
+                std::thread::sleep(Duration::from_millis(60));
+                assert!(
+                    !entered.load(Ordering::SeqCst),
+                    "차선 상한을 넘으면 안 된다"
+                );
+                drop((a, b));
+                c.join().unwrap();
+            });
+            // 차선이 비고 첫 해독이 반납되면 맨 앞 요청이 들어간다.
+            drop(decode);
+            head.join().unwrap().unwrap();
+        });
+        let state = budget.state.lock().unwrap();
+        assert_eq!((state.used, state.small_used), (0, 0));
+        assert!(state.peak <= LIMIT);
+    }
+
+    /// 차선보다 큰 작은-아닌 요청이나, 차선을 허용하면 굶을 수 있는 큰 맨 앞 요청 뒤에서는 앞지르지 않는다.
+    #[test]
+    fn lane_is_closed_behind_requests_that_could_starve() {
+        const MIB: u64 = 1024 * 1024;
+        let budget = Budget::new(LIMIT);
+        let hold = budget.acquire(MIB, &|| false).unwrap();
+        std::thread::scope(|scope| {
+            // 전체 예산을 요구하는 맨 앞 요청(예: 큰 TIFF 출력).
+            let head = scope.spawn(|| budget.acquire(LIMIT, &|| false).map(drop));
+            while budget.state.lock().unwrap().queue.is_empty() {
+                std::thread::yield_now();
+            }
+            let entered = AtomicBool::new(false);
+            std::thread::scope(|inner| {
+                let small = inner.spawn(|| {
+                    let lease = budget.acquire(MIB, &|| false).unwrap();
+                    entered.store(true, Ordering::SeqCst);
+                    drop(lease);
+                });
+                std::thread::sleep(Duration::from_millis(60));
+                assert!(!entered.load(Ordering::SeqCst));
+                drop(hold);
+                head.join().unwrap().unwrap();
+                small.join().unwrap();
+            });
+        });
+        assert_eq!(budget.state.lock().unwrap().used, 0);
     }
 
     /// 대기 취소 뒤 후속 요청이 진행하고 실제 동시 예약은 상한을 지킨다.

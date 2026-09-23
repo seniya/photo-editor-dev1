@@ -442,7 +442,7 @@ fn lossy_dng_decodes_when_libjpeg_is_linked() {
     let data = frame.data();
     let mut sums = [0u64; 4];
     let mut zero_rgb = 0u64;
-    for px in data.chunks_exact(4) {
+    for px in data.as_chunks::<4>().0 {
         for c in 0..4 {
             sums[c] += u64::from(px[c]);
         }
@@ -467,7 +467,7 @@ fn lossy_dng_decodes_when_libjpeg_is_linked() {
     // 같은 원본의 무손실판과 장면이 대응해야 한다. 무손실판은 CFA 원본이라 LibRaw의
     // 유효 영역(5796×3870)이 Adobe 기본 자르기를 적용한 손실판(5760×3840)보다 조금 크다.
     // 손실판이 무손실판 유효 영역 안에 들어가고 각 변 차이가 1% 이내인지 확인한다.
-    let mut base = LibRawFile::open(&lossless).expect("무손실 DNG");
+    let base = LibRawFile::open(&lossless).expect("무손실 DNG");
     let base_meta = base.metadata().expect("무손실 메타데이터");
     assert!(base_meta.cfa.needs_demosaic(), "무손실판은 CFA 원본이다");
     let (bw, bh) = (base_meta.active_area.width, base_meta.active_area.height);

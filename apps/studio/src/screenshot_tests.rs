@@ -615,6 +615,8 @@ fn capture_workspaces() {
                         photos: 50_000,
                         missing_required_rows: 0,
                         foreign_key_errors: 0,
+                        mask_raster_rows: 0,
+                        mask_raster_invalid: 0,
                         issues: Vec::new(),
                         issues_truncated: false,
                         scope_token: "0123456789abcdef".repeat(4),

@@ -32,7 +32,8 @@ fn capture_tz_child() {
         );
         assert_eq!(
             capture.time.offset_minutes.is_some(),
-            !["Canon_5D_", "DJI_", "Sigma_", "Hasselblad_"]
+            // Adobe_는 Canon 5D Mark III 원본을 변환한 DNG라 원본처럼 오프셋이 없다.
+            !["Canon_5D_", "DJI_", "Sigma_", "Hasselblad_", "Adobe_"]
                 .iter()
                 .any(|prefix| name.starts_with(prefix)),
             "{name}: 오프셋 회귀"

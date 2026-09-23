@@ -76,6 +76,11 @@ pub struct DatabaseSummary {
     pub photos: u64,
     pub missing_required_rows: u64,
     pub foreign_key_errors: u64,
+    /// 전체 검사의 래스터 마스크 행/손상 수. 이전 보고서에는 없으므로 기본값 0이다.
+    #[serde(default)]
+    pub mask_raster_rows: u64,
+    #[serde(default)]
+    pub mask_raster_invalid: u64,
     pub issues: Vec<String>,
     pub issues_truncated: bool,
     pub scope_token: String,
@@ -397,6 +402,8 @@ pub fn inspect(
         photos: db.photo_count,
         missing_required_rows: db.missing_required_rows,
         foreign_key_errors: db.foreign_key_errors,
+        mask_raster_rows: db.mask_raster_rows,
+        mask_raster_invalid: db.mask_raster_invalid,
         issues: db.issues,
         issues_truncated: db.issues_truncated,
         scope_token: db.scope_token,
@@ -634,12 +641,14 @@ fn text_report(report: &Report, hash: &str) -> String {
         report.scope
     );
     text.push_str(&format!(
-        "database_check: {} healthy={} photos={} missing_required={} foreign_keys={}\nscope_token: {}\nraw_counts: {:?}\nxmp_counts: {:?}\nfindings_omitted: {}\n\n",
+        "database_check: {} healthy={} photos={} missing_required={} foreign_keys={} mask_rasters={} mask_rasters_invalid={}\nscope_token: {}\nraw_counts: {:?}\nxmp_counts: {:?}\nfindings_omitted: {}\n\n",
         report.database.check,
         report.database.healthy,
         report.database.photos,
         report.database.missing_required_rows,
         report.database.foreign_key_errors,
+        report.database.mask_raster_rows,
+        report.database.mask_raster_invalid,
         report.database.scope_token,
         report.raw_counts,
         report.xmp_counts,
@@ -808,6 +817,8 @@ mod tests {
                     photos: 100,
                     missing_required_rows: 1,
                     foreign_key_errors: 0,
+                    mask_raster_rows: 0,
+                    mask_raster_invalid: 0,
                     issues: vec!["긴 DB 경고".repeat(20)],
                     issues_truncated: false,
                     scope_token: "0".repeat(64),

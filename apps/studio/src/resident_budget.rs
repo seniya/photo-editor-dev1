@@ -189,9 +189,13 @@ impl Drop for Lease<'_> {
 }
 
 /// 모든 원본 작업자와 프리뷰/후보가 하나의 상주 예산을 공유한다.
+///
+/// 검사 빌드는 병렬로 도는 여러 검사가 한 프로세스의 전역 예산을 나눠 쓰므로 한도를 8배로
+/// 넓힌다. 한 검사의 대형 센서가 다른 검사의 코퍼스 해독 때문에 거절되는 격리 실패를 막기
+/// 위해서이며, 입장·거절 규칙 자체는 지역 [`Budget::new`] 검사가 확인한다.
 pub fn global() -> &'static Budget {
     static BUDGET: OnceLock<Budget> = OnceLock::new();
-    BUDGET.get_or_init(|| Budget::new(LIMIT))
+    BUDGET.get_or_init(|| Budget::new(if cfg!(test) { LIMIT * 8 } else { LIMIT }))
 }
 
 #[cfg(test)]

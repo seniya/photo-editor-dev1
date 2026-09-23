@@ -25,6 +25,10 @@ pub struct DatabaseIntegrity {
     pub xmp_count: u64,
     pub missing_required_rows: u64,
     pub foreign_key_errors: u64,
+    /// 전체 검사에서 확인한 래스터 마스크 행 수. 빠른 검사에서는 0이다.
+    pub mask_raster_rows: u64,
+    /// 해시·정규 인코딩·크기가 맞지 않는 래스터 마스크 행 수.
+    pub mask_raster_invalid: u64,
     pub issues: Vec<String>,
     pub issues_truncated: bool,
     pub scope_token: String,
@@ -37,6 +41,7 @@ impl DatabaseIntegrity {
             && self.schema_version == SCHEMA_VERSION
             && self.missing_required_rows == 0
             && self.foreign_key_errors == 0
+            && self.mask_raster_invalid == 0
             && self.issues.is_empty()
     }
 }
@@ -75,6 +80,11 @@ impl Catalog {
             [],
             |row| row.get(0),
         )?)?;
+        // 래스터 행은 모두 해독해야 하므로 사용자가 명시한 전체 검사에서만 확인한다.
+        let rasters = match check {
+            DatabaseCheck::Quick => crate::MaskRasterCheck::default(),
+            DatabaseCheck::Full => self.check_mask_rasters()?,
+        };
         let scope_token = scope_token(self)?;
         Ok(DatabaseIntegrity {
             check,
@@ -87,6 +97,8 @@ impl Catalog {
             xmp_count,
             missing_required_rows,
             foreign_key_errors,
+            mask_raster_rows: rasters.rows,
+            mask_raster_invalid: rasters.invalid,
             issues,
             issues_truncated,
             scope_token,
