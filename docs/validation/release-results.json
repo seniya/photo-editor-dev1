@@ -337,7 +337,7 @@
       "trigger": "Sony α7 IV 촬영 원본부터 밝은 사진에 카메라 색감 맞추기 적용",
       "impact": "많은 일반 사진은 개선되지만 해당 조건에서는 과도한 밝기",
       "evidence": [
-        "docs/state/20260906_140051.md"
+        "docs/research/research-agenda.md#sony-bright"
       ],
       "next": "밝은 문제 RAW·편집 값 확보 후 구간별 오차/클리핑 조사"
     },

@@ -1,7 +1,7 @@
 # v1 출시 준비 대조 — 로드맵105
 
 2026-09-19 · **개발 측 No-Go / 오너 결정 대기**. 외부 배포하지 않았다.
-[작업/시간](../state/20260919_230927.md), [실제 기록](release-results.json),
+작업/시간, [실제 기록](release-results.json),
 [Windows 실행 순서](../guides/v1-owner-validation.md).
 
 | 조건 | 이번 준비/검증 | 남은 근거 |

@@ -1,6 +1,6 @@
 # 디테일 단계 분리 — 검증 근거
 
-2026-09-12 · [로드맵 32](../roadmaps/roadmap_32.md) · [ADR-0060](../adr/ADR-0060-디테일-필터-단계-분리와-제한-캐시.md)
+2026-09-12 · 로드맵 32 · [ADR-0060](../adr/ADR-0060-디테일-필터-단계-분리와-제한-캐시.md)
 
 ## 환경과 범위
 
@@ -65,7 +65,7 @@ Release, 실제 RAW, 파이프라인 컴파일 제외, 콜드 1회와 변경 종
 이전 31의 DJI 맞춤은 195×130/p95 10.996ms였다. 32는 표시 해상도도 함께 개선했다.
 첫 128MiB 캐시에서는 DJI 선명화/노이즈 166.856/171.743ms로 작업면 퇴출이 반복됐다.
 384MiB와 보정 의존성별 보관으로 개선했으나 모든 조작 16ms 달성은 아니다.
-콜드 준비와 노이즈 변경은 [로드맵 33](../roadmaps/roadmap_33.md)으로 이어간다.
+콜드 준비와 노이즈 변경은 로드맵 33으로 이어간다.
 로그: `preview-cost.log`, `preview-cache-policy.log`. 동일 명세 반복만 측정한 별도
 `preview-first.log`의 5.579ms를 연속 노이즈 응답성으로 인용하지 않는다.
 
@@ -101,7 +101,7 @@ Linux offscreen egui 실제 RAW 렌더링이다. 1440×900 100%, 최소 800×600
 최종 release 4a3c81a의 Vulkan 점검도 완료했다(준비 1.402초, 프로세스 1.59초).
 `--version`은 4a3c81a50b97/linux-x86_64/libraw=true를 보고했다.
 Windows RTX 5080의 원인 확정과 성공 판정은 [오너 #40](../OWNER-ACTIONS.md#40-windows-xmp-클릭-후-멈춤재실행-실패)에 남겨 둔다.
-[PowerShell 실행·ARW 절차](../guides/detail-pipeline.md). 자동 백엔드 변경은 하지 않는다.
+PowerShell 실행·ARW 절차. 자동 백엔드 변경은 하지 않는다.
 
 Linux 관련 재현 예시(소요가 긴 ignored 검사는 필요한 경우에만 실행):
 

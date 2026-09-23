@@ -2,10 +2,10 @@
 
 - **상태**: 채택 (Accepted)
 - **일자**: 2026-09-04
-- **관련 문서**: [roadmap_02 §5](../roadmaps/roadmap_02.md) (G1) · [ADR-0001](ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) · [ADR-0003](ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) · [OWNER-ACTIONS #8](../OWNER-ACTIONS.md)
+- **관련 문서**: roadmap_02 §5 (G1) · [ADR-0001](ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) · [ADR-0003](ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) · [OWNER-ACTIONS #8](../OWNER-ACTIONS.md)
 
 > **2026-09-05 적용 범위 정리**: egui는 현재 최소 UI이며 ADR-0012에 따라 Phase 2에서도 유지한다. Tauri로 바꿀 일정은 확정하지 않는다. 아래 패키지·버전 비교·성능은 당시 선택 근거이고, 현재 버전은 Cargo.lock과 STATUS.md를 따른다. Windows 소스 직접 컴파일도 현재 지원한다.
-> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: [roadmap_03](../roadmaps/roadmap_03.md).
+> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: roadmap_03.
 
 ---
 
@@ -136,7 +136,7 @@ egui는 자기 wgpu 인스턴스로 그리는 것이 기본이다. 그렇게 두
 
 하이라이트 여유의 효과가 화면에서 보인다. +4.70 EV로 날아간 사진에서 여유를 2.60으로
 올리자 하늘이 파랗게 돌아오고 등의 형태와 눈의 질감이 살아났다 — 측정 하네스가 말한
-것과 같다([highlight-detail.md](../validation/highlight-detail.md)).
+것과 같다(highlight-detail.md).
 
 ### 7.1 Tauri는 미룬 것이지 버린 것이 아니다
 

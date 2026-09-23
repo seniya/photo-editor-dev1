@@ -1,6 +1,6 @@
 # XMP 사이드카 — 호환 범위와 형식
 
-> 최종 갱신: 2026-09-06 · 관련: [roadmap_02 §3.7](../roadmaps/roadmap_02.md) (E1·E4) · 구현: `photo_core::xmp`
+> 최종 갱신: 2026-09-06 · 관련: roadmap_02 §3.7 (E1·E4) · 구현: `photo_core::xmp`
 
 ---
 

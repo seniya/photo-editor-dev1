@@ -1,6 +1,6 @@
 # 데모자이킹 화질 측정 — 방법과 기준선
 
-> 최종 갱신: 2026-09-05 · 관련: [roadmap_02 §3.2](../roadmaps/roadmap_02.md) (E3) · [ADR-0009](../adr/ADR-0009-베이어-방향성-데모자이킹.md) · [ADR-0010](../adr/ADR-0010-X-Trans-전용-데모자이킹.md) · 도구: `apps/qualitycheck`
+> 최종 갱신: 2026-09-05 · 관련: roadmap_02 §3.2 (E3) · [ADR-0009](../adr/ADR-0009-베이어-방향성-데모자이킹.md) · [ADR-0010](../adr/ADR-0010-X-Trans-전용-데모자이킹.md) · 도구: `apps/qualitycheck`
 > 자매 문서: [color-accuracy.md](color-accuracy.md) — 같은 원리를 색에 적용한 것
 
 > 읽는 순서: §5~7은 전용 X-Trans 도입 전 기준선, §9~10은 알고리즘 변경 이력이다.

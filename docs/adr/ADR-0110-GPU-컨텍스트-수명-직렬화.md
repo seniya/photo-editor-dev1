@@ -2,7 +2,7 @@
 
 - 날짜: 2026-09-23
 - 상태: 채택
-- 관련: [117](../roadmaps/roadmap_117.md), [research-agenda 110](../research/research-agenda.md#110-저장-통합과-검증-실패-기록)
+- 관련: 117, [research-agenda 110](../research/research-agenda.md#110-저장-통합과-검증-실패-기록)
 
 ## 배경
 

@@ -1,7 +1,7 @@
 # 16-bit TIFF 출력 검증
 
 2026-09-10 Linux/Vulkan·GTX 1070 개발 검증. [계약 ADR-0057](../adr/ADR-0057-선형-float-현상과-16-bit-sRGB-TIFF.md),
-[Windows 절차](../guides/tiff-export.md), [로드맵 29](../roadmaps/roadmap_29.md).
+Windows 절차, 로드맵 29.
 Windows D3D12/외부 편집기 호환은 오너 #37 대기다.
 
 ## 구현과 정밀도

@@ -16,7 +16,7 @@ Cargo가 워크스페이스에서 해석한 피처는 보수적 상위 집합일
 08의 UI 설정 직렬화에 serde/serde_json을 직접 연결하고 itoa/serde_json/zmij가 잠금 파일에
 추가되었다. 2026-09-06 Linux의 Windows 대상 재수집은 외부 **160개**, `resolved-plan-only`로
 통과했다. 새 세 패키지의 원본 archive/checksum·고지도 수집했다. 실제 Windows 실행본의
-관측 링크/피처나 법률 판정은 아니다. 상세 [08 검증](../validation/workspace-resume.md).
+관측 링크/피처나 법률 판정은 아니다. 상세 08 검증.
 
 크레이트 archive에 빠진 egui 계열 등 16개 패키지의 루트 원문은
 [보완 목록](notice-supplements.json)의 정확한 VCS 커밋·원문 URL·SHA256으로 보존한다.

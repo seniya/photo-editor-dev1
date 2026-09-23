@@ -1,6 +1,6 @@
 # ADR-0054 — 제한 chunk 가져오기와 5만 장 카탈로그 운영
 
-> 2026-09-09 · Accepted · [로드맵 27](../roadmaps/roadmap_27.md)
+> 2026-09-09 · Accepted · 로드맵 27
 
 ## 배경
 

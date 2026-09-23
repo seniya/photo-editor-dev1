@@ -1,6 +1,6 @@
 # ADR-0050 — 제한된 XMP 일괄 검토와 정본 우선 정합
 
-> 2026-09-08 · Accepted · [로드맵 23](../roadmaps/roadmap_23.md)
+> 2026-09-08 · Accepted · 로드맵 23
 
 ## 배경
 
