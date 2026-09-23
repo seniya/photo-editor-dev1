@@ -608,6 +608,8 @@ fn black_pattern_cells(meta: &RawMetadata) -> ([u32; 2], Vec<f32>) {
     match &meta.black_level.pattern {
         // 균일한 패턴은 위치 정보를 담고 있지 않으므로 스칼라와 같다.
         Some(p) if p.uniform_value().is_some() => ([0, 0], vec![0.0f32]),
+        // CFA 색마다 값이 하나인 패턴은 채널별 보정으로 접는다(`cfa_black_fold`).
+        Some(_) if cfa_black_fold(meta).is_some() => ([0, 0], vec![0.0f32]),
         Some(p) if p.values().len() <= MAX_PATTERN_CELLS => (
             [p.cols(), p.rows()],
             p.values().iter().map(|v| *v as f32).collect(),
@@ -626,9 +628,77 @@ fn black_pattern_cells(meta: &RawMetadata) -> ([u32; 2], Vec<f32>) {
 /// (Leica SL2, DJI FC6310) **차감이 사라지고 검은 부분이 들린다.** 오류가 나지 않는
 /// 종류의 결함이므로 값의 출처를 여기 한곳으로 모았다.
 fn effective_black_scalar(meta: &RawMetadata) -> f32 {
+    if let Some((scalar, _)) = cfa_black_fold(meta) {
+        return scalar as f32;
+    }
     meta.black_level
         .uniform_base()
         .unwrap_or(meta.black_level.global) as f32
+}
+
+/// 셰이더에 넘길 채널별 블랙 보정. 패턴을 접었으면 색별 차이를 더한 값이다.
+fn effective_black_per_channel(meta: &RawMetadata) -> [f32; 4] {
+    let per_channel =
+        cfa_black_fold(meta).map_or(meta.black_level.per_channel, |(_, folded)| folded);
+    per_channel.map(|value| value as f32)
+}
+
+/// 위치별 블랙 패턴이 CFA 색만으로 결정되면 `(스칼라, 채널별 보정)`으로 접는다.
+///
+/// DJI FC6310의 2x2 `[3198, 3193, 3193, 3198]`은 RGGB에서 R·B 3198, G 3193이다.
+/// 데모자이킹 경로는 모든 표본을 그 자리의 실제 CFA 색으로 읽으므로(`black_at`의
+/// `color`), 색별 값이 같으면 위치 조회 없이 같은 차감이 된다. 실측에서 20MP 1/4
+/// NR 전체 재계산이 72.6→39.9ms였다(로드맵120 D2).
+///
+/// 셰이더는 `f32(기준) + f32(보정)`을 더한다. 모든 값이 2^24 미만인 정수이면 두
+/// 경로 모두 정확히 같은 f32가 되어 결과가 바이트 단위로 같다. 이미 색이 분리된
+/// 입력은 한 위치에서 세 색을 모두 읽어 이 전제가 깨지므로 접지 않는다.
+pub(crate) fn cfa_black_fold(meta: &RawMetadata) -> Option<(u32, [u32; 4])> {
+    const EXACT: u64 = 1 << 24;
+    #[cfg(test)]
+    if tests::NO_BLACK_FOLD.with(std::cell::Cell::get) {
+        return None;
+    }
+    let pattern = meta.black_level.pattern.as_ref()?;
+    if !meta.cfa.needs_demosaic() || pattern.uniform_value().is_some() {
+        return None;
+    }
+    let (rows, cols) = (pattern.rows() as usize, pattern.cols() as usize);
+    let (cfa_size, cfa_cells) = flatten_cfa(&meta.cfa);
+    let (cfa_cols, cfa_rows) = (cfa_size[0] as usize, cfa_size[1] as usize);
+    if rows == 0 || cols == 0 || pattern.values().len() != rows * cols {
+        return None;
+    }
+    let mut by_color = [None::<u32>; 4];
+    // 두 주기의 최소공배수 격자를 훑으면 모든 (패턴 칸, CFA 칸) 조합을 한 번씩 본다.
+    for row in 0..lcm(rows, cfa_rows) {
+        for col in 0..lcm(cols, cfa_cols) {
+            let color = cfa_cells[(row % cfa_rows) * cfa_cols + col % cfa_cols] as usize;
+            let value = pattern.values()[(row % rows) * cols + col % cols];
+            match by_color[color] {
+                Some(seen) if seen != value => return None,
+                _ => by_color[color] = Some(value),
+            }
+        }
+    }
+    let base = by_color.iter().flatten().copied().min()?;
+    let mut per_channel = meta.black_level.per_channel;
+    for (offset, value) in per_channel.iter_mut().zip(by_color) {
+        *offset = offset.checked_add(value.unwrap_or(base) - base)?;
+        if u64::from(*offset) >= EXACT {
+            return None;
+        }
+    }
+    (u64::from(base) < EXACT).then_some((base, per_channel))
+}
+
+/// 두 양수의 최소공배수.
+fn lcm(a: usize, b: usize) -> usize {
+    /// 유클리드 호제법으로 최대공약수를 구한다.
+    fn gcd(a: usize, b: usize) -> usize {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    a / gcd(a, b) * b
 }
 
 /// 방향 적용 중심을 센서 정규화 좌표로 옮기며 픽셀 거리와 방사 계수는 유지한다.
@@ -777,12 +847,7 @@ fn build_shader_params(
         exposure_ev: params.exposure_ev,
         needs_demosaic: u32::from(meta.cfa.needs_demosaic()),
         _pad: [0, 0],
-        black_per_channel: [
-            meta.black_level.per_channel[0] as f32,
-            meta.black_level.per_channel[1] as f32,
-            meta.black_level.per_channel[2] as f32,
-            meta.black_level.per_channel[3] as f32,
-        ],
+        black_per_channel: effective_black_per_channel(meta),
         source_origin: [target.source_origin.0, target.source_origin.1],
         source_size: [target.source_size.0, target.source_size.1],
         scale: params.effective_scale(),
@@ -1835,6 +1900,165 @@ fn bytemuck_f32(data: &[f32]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use photo_core::raw_frame::{ActiveArea, BlackLevel, BlackPattern, ColorCalibration};
+
+    thread_local! {
+        /// 검사에서 CFA 색별 블랙 접기를 끄고 위치별 조회 경로로 다시 계산한다.
+        pub(super) static NO_BLACK_FOLD: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    /// 주어진 CFA·블랙 패턴을 가진 작은 합성 프레임.
+    fn black_frame(cfa: CfaPattern, pattern: BlackPattern, per_channel: [u32; 4]) -> RawFrame {
+        let (width, height) = (96, 72);
+        let metadata = RawMetadata {
+            make: "Test".into(),
+            model: "black-fold".into(),
+            orientation: photo_core::orientation::Orientation::NORMAL,
+            sensor_width: width,
+            sensor_height: height,
+            active_area: ActiveArea {
+                left: 0,
+                top: 0,
+                width,
+                height,
+            },
+            cfa,
+            colors: 3,
+            black_level: BlackLevel {
+                global: 0,
+                per_channel,
+                pattern: Some(pattern),
+            },
+            white_level: 16383,
+            color: ColorCalibration {
+                white_balance_applied: false,
+                camera_multipliers: [1.9, 1., 1.6, 1.],
+                reference_multipliers: [1.; 4],
+                rgb_from_camera: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+            },
+            thumbnail: None,
+        };
+        let data = (0..width * height)
+            .map(|i| (3000 + i.wrapping_mul(7919) % 13000) as u16)
+            .collect();
+        RawFrame::new(metadata, data, width).unwrap()
+    }
+
+    /// RGGB 베이어 패턴.
+    fn rggb() -> CfaPattern {
+        CfaPattern::Bayer([
+            CfaColor::Red,
+            CfaColor::Green,
+            CfaColor::Green,
+            CfaColor::Blue,
+        ])
+    }
+
+    /// CFA 색마다 값이 하나인 패턴만 접고, 두 녹색이 다르거나 색 분리 입력이면 접지 않는다.
+    #[test]
+    fn cfa_black_fold_accepts_only_color_determined_patterns() {
+        let dji = BlackPattern::new(2, 2, vec![3198, 3193, 3193, 3198]).unwrap();
+        let frame = black_frame(rggb(), dji.clone(), [0, 1, 2, 0]);
+        assert_eq!(cfa_black_fold(&frame.metadata), Some((3193, [5, 1, 7, 0])));
+        assert_eq!(black_pattern_cells(&frame.metadata).0, [0, 0]);
+        assert_eq!(effective_black_scalar(&frame.metadata), 3193.);
+        assert_eq!(
+            effective_black_per_channel(&frame.metadata),
+            [5., 1., 7., 0.]
+        );
+        // 4x4 패턴도 CFA 색으로 결정되면 접는다.
+        let tiled = BlackPattern::new(4, 4, [10, 20, 20, 30].repeat(4)).unwrap();
+        let tiled = BlackPattern::new(
+            4,
+            4,
+            (0..16)
+                .map(|i| tiled.values()[(i / 4 % 2) * 2 + i % 4 % 2])
+                .collect(),
+        )
+        .unwrap();
+        assert_eq!(
+            cfa_black_fold(&black_frame(rggb(), tiled, [0; 4]).metadata),
+            Some((10, [0, 10, 20, 0]))
+        );
+        let split_green = BlackPattern::new(2, 2, vec![600, 601, 602, 600]).unwrap();
+        assert_eq!(
+            cfa_black_fold(&black_frame(rggb(), split_green, [0; 4]).metadata),
+            None
+        );
+        let odd = BlackPattern::new(1, 3, vec![5, 6, 7]).unwrap();
+        assert_eq!(
+            cfa_black_fold(&black_frame(rggb(), odd, [0; 4]).metadata),
+            None
+        );
+        assert_eq!(
+            cfa_black_fold(&black_frame(CfaPattern::NoCfa, dji.clone(), [0; 4]).metadata),
+            None
+        );
+        let huge = BlackPattern::new(2, 2, vec![(1 << 24) + 1, 1, 1, (1 << 24) + 1]).unwrap();
+        assert_eq!(
+            cfa_black_fold(&black_frame(rggb(), huge, [0; 4]).metadata),
+            None
+        );
+        // 비용 모델도 접힌 패턴을 스칼라와 같이 본다.
+        assert_eq!(
+            crate::tiling::RenderCost::of(&frame.metadata).ms_per_megapixel(),
+            crate::tiling::RenderCost::of(
+                &black_frame(rggb(), BlackPattern::new(2, 2, vec![7; 4]).unwrap(), [0; 4]).metadata
+            )
+            .ms_per_megapixel()
+        );
+    }
+
+    /// 접은 결과가 위치별 조회 경로와 RGBA8·선형 출력, NR·선명화·배율에서 바이트 단위로 같다.
+    #[test]
+    fn cfa_black_fold_matches_positional_pixels() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let frames = [
+            black_frame(
+                rggb(),
+                BlackPattern::new(2, 2, vec![3198, 3193, 3193, 3198]).unwrap(),
+                [0, 0, 0, 0],
+            ),
+            black_frame(
+                rggb(),
+                BlackPattern::new(2, 2, vec![510, 500, 500, 490]).unwrap(),
+                [3, 1, 0, 0],
+            ),
+        ];
+        let params = [
+            DevelopParams::default(),
+            DevelopParams {
+                scale: 2,
+                exposure_ev: 0.4,
+                denoise: photo_core::denoise::Denoise::new([0.5, 0.4, 0.6]).unwrap(),
+                sharpen: photo_core::sharpen::Sharpen::new([0.6, 1., 0.]).unwrap(),
+                ..Default::default()
+            },
+        ];
+        for linear in [false, true] {
+            let pipeline = DevelopPipeline::with_output(&ctx, linear);
+            for frame in &frames {
+                assert!(cfa_black_fold(&frame.metadata).is_some());
+                for p in params {
+                    let scale = p.scale.max(1);
+                    let tile = crate::Tile {
+                        x: 0,
+                        y: 0,
+                        width: 96 / scale,
+                        height: 72 / scale,
+                    };
+                    let folded = pipeline.render_tile(&ctx, frame, p, tile).unwrap();
+                    NO_BLACK_FOLD.with(|f| f.set(true));
+                    let positional = pipeline.render_tile(&ctx, frame, p, tile);
+                    NO_BLACK_FOLD.with(|f| f.set(false));
+                    assert_eq!(folded, positional.unwrap(), "linear={linear} scale={scale}");
+                }
+            }
+        }
+    }
 
     /// 원점 타일은 offset이 0이어야 한다.
     #[test]

@@ -1135,7 +1135,12 @@ mod tests {
     fn detail_stage_cost_probe() {
         let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
         let pipeline = DevelopPipeline::new(&ctx);
-        let (width, height, scale) = (5472, 3648, 5);
+        // `DETAIL_PROBE_SCALE`로 배율을 바꿔 Bayer 짝수 배율(예: 20MP 1/4)도 잰다.
+        let scale = std::env::var("DETAIL_PROBE_SCALE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(5);
+        let (width, height) = (5472, 3648);
         let frame = fixture(width, height);
         let tile = Tile {
             x: 0,

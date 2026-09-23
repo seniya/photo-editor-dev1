@@ -585,7 +585,10 @@ fn source_roundtrip_probe() {
             baseline.insert(name, hash);
         }
         println!(
-            "source_roundtrip round={rounds} name={name} load_ms={load_ms:.3} prepare_ms={prepare_ms:.3} develop_ms={develop_ms:.3} gpu_bytes={} {}",
+            "source_roundtrip round={rounds} name={name} scale={} active={}x{} load_ms={load_ms:.3} prepare_ms={prepare_ms:.3} develop_ms={develop_ms:.3} gpu_bytes={} {}",
+            photo.plan.scale(),
+            photo.frame.metadata.active_area.width,
+            photo.frame.metadata.active_area.height,
             photo.targets.resident_byte_size(),
             cache.report()
         );
