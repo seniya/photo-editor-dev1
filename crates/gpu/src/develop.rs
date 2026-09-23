@@ -503,8 +503,14 @@ impl DevelopTargets {
     /// 명세의 래스터 참조가 모두 실제 격자로 준비되어 있는지 반환한다. 누락 격자로
     /// 준비된 슬롯이 있으면 `false`라서 호출 측이 격자를 얻은 뒤 다시 준비할 수 있다.
     pub fn mask_rasters_ready(&self, masks: photo_core::masks::Masks) -> bool {
+        self.mask_rasters_ready_tagged(masks, 0)
+    }
+
+    /// [`Self::mask_rasters_ready`]에 화면 전용 초안 세대(`tag`, 0은 참조 격자)까지 대조한다.
+    pub fn mask_rasters_ready_tagged(&self, masks: photo_core::masks::Masks, tag: u64) -> bool {
         let bindings = self.mask_rasters.lock().unwrap_or_else(|e| e.into_inner());
-        bindings.check(masks).is_ok()
+        bindings.tag == tag
+            && bindings.check(masks).is_ok()
             && bindings
                 .ids
                 .iter()
@@ -857,7 +863,21 @@ impl DevelopPipeline {
         masks: photo_core::masks::Masks,
         rasters: &[Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT],
     ) -> Result<(), GpuError> {
-        let bindings = mask_raster::Bindings::new(ctx, &self.mask_layout, masks, rasters)?;
+        self.set_mask_rasters_tagged(ctx, targets, masks, rasters, 0)
+    }
+
+    /// [`Self::set_mask_rasters`]와 같되, 참조 주소와 다른 화면 전용 격자(칠하는 중인 초안)를
+    /// 올렸음을 `tag`(0이 아닌 세대)로 표시한다. 출력 경로는 이 함수를 쓰지 않는다.
+    pub fn set_mask_rasters_tagged(
+        &self,
+        ctx: &GpuContext,
+        targets: &DevelopTargets,
+        masks: photo_core::masks::Masks,
+        rasters: &[Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT],
+        tag: u64,
+    ) -> Result<(), GpuError> {
+        let mut bindings = mask_raster::Bindings::new(ctx, &self.mask_layout, masks, rasters)?;
+        bindings.tag = tag;
         *targets
             .mask_rasters
             .lock()

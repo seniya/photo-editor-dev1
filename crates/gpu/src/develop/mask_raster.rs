@@ -47,6 +47,9 @@ pub(super) struct Bindings {
     pub(super) present: [bool; MASK_COUNT],
     /// 슬롯별 격자 텍스처의 논리 바이트 합(1×1 대체 텍스처 포함).
     pub(super) bytes: u64,
+    /// 저장되지 않은 화면 전용 격자(칠하는 중인 초안)의 세대. 0이면 참조 격자 그대로다.
+    /// 참조 주소가 같아도 세대가 다르면 준비되지 않은 것으로 본다.
+    pub(super) tag: u64,
     // 바인드 그룹이 참조하는 동안 텍스처를 살려 둔다.
     _textures: Vec<wgpu::Texture>,
 }
@@ -160,6 +163,7 @@ impl Bindings {
             ids,
             present,
             bytes,
+            tag: 0,
             _textures: textures,
         })
     }

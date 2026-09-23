@@ -2082,6 +2082,13 @@ impl App {
             self.history.observe(&photo.id, self.spec, dragging);
         }
         self.rebuild_if_window_changed();
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|l| mask_editor::take_draft_changed(&l.egui_ctx))
+        {
+            self.dirty = true;
+        }
         self.render_if_dirty();
         self.request_histogram();
         let shown = self.present(output);
@@ -3762,6 +3769,11 @@ impl App {
             return;
         }
         let visible = self.display_spec();
+        // 칠하는 중인 래스터 초안은 화면 미리보기에만 반영한다(저장·출력·썸네일은 무시).
+        let mask_draft = self
+            .current
+            .as_ref()
+            .and_then(|p| mask_editor::paint_draft(p.id.as_str()));
         if let Some(worker) = &self.preview_worker {
             let source = self.preview_source.clone().or_else(|| {
                 self.photo
@@ -3785,6 +3797,7 @@ impl App {
                         .map_or(0, |p| p.targets.resident_byte_size()),
                     queued: std::time::Instant::now(),
                     input: self.pending_input,
+                    mask_draft,
                 });
                 self.preview_pending = true;
                 self.dirty = false;
@@ -3795,7 +3808,10 @@ impl App {
             return;
         };
         if let Some(photo) = self.photo.as_mut()
-            && let Err(e) = photo.render(ctx, pipeline, &visible)
+            && let Err(e) = {
+                photo.mask_draft = mask_draft;
+                photo.render(ctx, pipeline, &visible)
+            }
         {
             // 실패한 임시 후보를 저장하지 않고 다음 프레임에 확정 편집으로 복귀한다.
             self.dirty = self.presets.draft.take().is_some() | self.suspend_precision_preview();

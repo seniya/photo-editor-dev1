@@ -10,10 +10,47 @@ use photo_core::{
 use std::sync::{Arc, Mutex};
 
 /// 칠하는 중인 래스터 격자. 포인터를 놓기 전까지 명세·카탈로그에 반영하지 않는다.
+/// 화면 미리보기는 [`paint_draft`]로 이 격자를 받아 GPU에 올린다(저장·출력은 무시).
 struct Draft {
     photo: String,
     slot: usize,
-    grid: RasterMask,
+    /// 칠하기 시작할 때 슬롯이 참조하던 주소.
+    base: photo_core::masks::RasterId,
+    /// 마지막 획의 세대(0이 아님).
+    generation: u64,
+    grid: Arc<RasterMask>,
+}
+
+/// 초안 세대 발급기. 프로세스 전체에서 단조 증가하므로 사진·슬롯이 바뀌어도 겹치지 않는다.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// 다음 초안 세대.
+fn next_generation() -> u64 {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 현재 사진의 칠하는 중인 초안을 화면 미리보기용으로 돌려준다.
+pub fn paint_draft(photo_id: &str) -> Option<crate::mask_grids::PaintDraft> {
+    draft_lock()
+        .as_ref()
+        .filter(|d| d.photo == photo_id)
+        .map(|d| crate::mask_grids::PaintDraft {
+            slot: d.slot,
+            base: d.base,
+            generation: d.generation,
+            grid: d.grid.clone(),
+        })
+}
+
+/// 초안이 바뀌어(칠함·버림·확정) 화면을 다시 그려야 하는지 한 번 읽고 지운다.
+pub fn take_draft_changed(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("mask-draft-changed")))
+        .unwrap_or(false)
+}
+
+/// 초안 변경을 알린다.
+fn mark_draft_changed(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-draft-changed"), true));
 }
 
 /// 한 창에 포인터가 하나이므로 초안도 하나다. 테스트 빌드는 병렬 테스트끼리 섞이지 않도록
@@ -283,7 +320,9 @@ pub fn canvas(
     let previous_photo = ctx.data(|d| d.get_temp::<String>(identity));
     let changed_photo = previous_photo.as_deref().is_some_and(|old| old != photo_id);
     if previous_photo.as_deref() != Some(photo_id) {
-        *draft_lock() = None;
+        if draft_lock().take().is_some() {
+            mark_draft_changed(ctx);
+        }
         ctx.data_mut(|d| {
             d.remove::<(photo_core::masks::Masks, [f32; 2])>(egui::Id::new("mask-stroke"));
             d.insert_temp(identity, photo_id.to_string());
@@ -318,7 +357,9 @@ pub fn canvas(
                 {
                     spec.set_masks(base);
                 }
-                *draft_lock() = None;
+                if draft_lock().take().is_some() {
+                    mark_draft_changed(ctx);
+                }
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-draw"), false));
                 return;
             }
@@ -393,15 +434,22 @@ pub fn canvas(
                                 .as_ref()
                                 .is_none_or(|d| d.photo != photo_id || d.slot != slot)
                             {
-                                *guard = slot_grid(spec, slot).map(|grid| Draft {
-                                    photo: photo_id.to_string(),
-                                    slot,
-                                    grid: (*grid).clone(),
+                                *guard = slot_grid(spec, slot).and_then(|grid| {
+                                    Some(Draft {
+                                        photo: photo_id.to_string(),
+                                        slot,
+                                        base: spec.masks().0[slot].raster_id()?,
+                                        generation: next_generation(),
+                                        grid: Arc::new((*grid).clone()),
+                                    })
                                 });
                             }
                             match guard.as_mut() {
                                 Some(d) => {
-                                    d.grid.paint_segment([
+                                    d.generation = next_generation();
+                                    mark_draft_changed(ctx);
+                                    // 미리보기 작업자가 이전 세대를 들고 있으면 여기서 복사된다.
+                                    Arc::make_mut(&mut d.grid).paint_segment([
                                         last[0],
                                         last[1],
                                         p[0],
@@ -447,9 +495,11 @@ pub fn canvas(
                     .take()
                     .filter(|d| d.photo == photo_id && d.slot == slot);
                 if let Some(d) = finished {
+                    mark_draft_changed(ctx);
                     let mut masks = spec.masks();
                     let mask = masks.0[slot];
-                    match store_slot(&mut masks, slot, mask, d.grid) {
+                    let grid = Arc::try_unwrap(d.grid).unwrap_or_else(|shared| (*shared).clone());
+                    match store_slot(&mut masks, slot, mask, grid) {
                         Ok(()) => spec.set_masks(masks),
                         Err(e) => ctx.data_mut(|data| {
                             data.insert_temp(egui::Id::new("mask-canvas-error"), e)
@@ -467,7 +517,7 @@ pub fn canvas(
             let grid = guard
                 .as_ref()
                 .filter(|d| d.photo == photo_id && d.slot == slot)
-                .map(|d| &d.grid)
+                .map(|d| &*d.grid)
                 .or(cached.as_deref());
             for y in 0..24 {
                 for x in 0..32 {
@@ -649,7 +699,22 @@ mod tests {
                 "photo-a",
             );
             assert_eq!(spec, before, "칠하는 동안에는 명세가 그대로다");
+            // 화면 미리보기는 칠하는 중인 초안을 기준 주소와 새 세대로 받는다.
+            assert!(take_draft_changed(&ctx));
+            let preview = paint_draft("photo-a").expect("초안");
+            assert_eq!(
+                (preview.slot, preview.base),
+                (0, before.masks().0[0].raster_id().unwrap())
+            );
+            assert!(preview.applies(&spec));
+            assert!(paint_draft("photo-b").is_none());
             frame(&ctx, &mut spec, 1., vec![release(end + y)], "photo-a");
+            assert!(take_draft_changed(&ctx), "확정도 다시 그리게 한다");
+            assert!(paint_draft("photo-a").is_none());
+            assert!(
+                !preview.applies(&spec),
+                "확정 뒤 이전 초안은 적용되지 않는다"
+            );
         }
         let id = spec.masks().0[0].raster_id().unwrap();
         assert_ne!(id, empty);
@@ -692,6 +757,10 @@ mod tests {
         );
         assert_eq!(spec, before);
         assert!(draft_lock().is_none());
+        assert!(
+            take_draft_changed(&ctx),
+            "Esc도 초안 없는 화면으로 되돌린다"
+        );
         crate::mask_grids::set_catalog(None);
     }
 

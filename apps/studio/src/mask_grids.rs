@@ -207,8 +207,28 @@ fn resolve_in(registry: &Mutex<Registry>, spec: &EditSpec) -> Result<Resolved, S
     Ok((out, missing))
 }
 
+/// 칠하는 중인 저장 전 격자. 화면 미리보기만 이 격자로 그리고 저장·출력은 무시한다.
+#[derive(Clone)]
+pub struct PaintDraft {
+    /// 칠하는 슬롯.
+    pub slot: usize,
+    /// 칠하기 시작할 때 슬롯이 참조하던 주소. 명세의 슬롯 주소가 이와 같을 때만 적용한다.
+    pub base: RasterId,
+    /// 획이 바뀔 때마다 늘어나는 0이 아닌 세대. GPU 재업로드 판단에 쓴다.
+    pub generation: u64,
+    pub grid: Arc<RasterMask>,
+}
+
+impl PaintDraft {
+    /// 이 초안이 명세의 슬롯에 적용되는지.
+    pub fn applies(&self, spec: &EditSpec) -> bool {
+        self.slot < MASK_COUNT && spec.masks().0[self.slot].raster_id() == Some(self.base)
+    }
+}
+
 /// 같은 주소를 쓰는 타깃이 이미 완전히 준비되어 있으면 아무것도 하지 않는다. 그렇지 않으면
 /// 격자를 찾아 올린다. `require`이면 누락 격자가 있을 때 오류로 거부한다(출력 경로).
+/// `draft`는 화면 경로에서만 주며, 적용되면 해당 슬롯을 초안 격자로 바꿔 올린다.
 /// 반환값은 누락 슬롯 수다(화면 경고용).
 pub fn prepare(
     ctx: &GpuContext,
@@ -216,17 +236,26 @@ pub fn prepare(
     targets: &DevelopTargets,
     spec: &EditSpec,
     require: bool,
+    draft: Option<&PaintDraft>,
 ) -> Result<usize, String> {
-    if targets.mask_rasters_ready(spec.masks()) {
+    let draft = draft.filter(|d| !require && d.generation != 0 && d.applies(spec));
+    let tag = draft.map_or(0, |d| d.generation);
+    if targets.mask_rasters_ready_tagged(spec.masks(), tag) {
         return Ok(0);
     }
-    let (grids, missing) = resolve(spec)?;
+    let (mut grids, mut missing) = resolve(spec)?;
     if require && missing > 0 {
         return Err("참조한 래스터 마스크 격자를 찾을 수 없습니다.".into());
     }
+    if let Some(d) = draft {
+        if grids[d.slot].is_none() {
+            missing -= 1;
+        }
+        grids[d.slot] = Some(d.grid.clone());
+    }
     let refs: [Option<&RasterMask>; MASK_COUNT] = std::array::from_fn(|i| grids[i].as_deref());
     pipeline
-        .set_mask_rasters(ctx, targets, spec.masks(), &refs)
+        .set_mask_rasters_tagged(ctx, targets, spec.masks(), &refs, tag)
         .map_err(|e| format!("마스크 격자 준비: {e}"))?;
     Ok(missing)
 }

@@ -42,6 +42,10 @@ pub struct OpenPhoto {
     pub last_render_ms: f64,
     /// 마지막 화면 현상에서 찾지 못해 덮음 0으로 그린 래스터 마스크 슬롯 수.
     pub missing_mask_rasters: usize,
+    /// 칠하는 중인 저장 전 격자(화면 전용). 호출 측이 현상 직전에 넣는다.
+    pub mask_draft: Option<super::mask_grids::PaintDraft>,
+    /// 마지막 현상에 반영한 초안 세대(0은 초안 없음). 명세가 같아도 세대가 다르면 다시 그린다.
+    rendered_draft: u64,
     /// 타깃과 캐시가 해제된 뒤 공유 논리 예약을 반납한다.
     resource_lease: super::resident_budget::Lease<'static>,
 }
@@ -109,6 +113,8 @@ impl OpenPhoto {
             prepared_lens: Default::default(),
             prepared_denoise_active: false,
             missing_mask_rasters: 0,
+            mask_draft: None,
+            rendered_draft: 0,
             prepared_viewport: None,
             requested_viewport: None,
             prepared_sharpen: Default::default(),
@@ -134,6 +140,8 @@ impl OpenPhoto {
             prepared_lens: self.prepared_lens,
             prepared_denoise_active: self.prepared_denoise_active,
             missing_mask_rasters: self.missing_mask_rasters,
+            mask_draft: None,
+            rendered_draft: self.rendered_draft,
             prepared_viewport: self.prepared_viewport,
             requested_viewport: self.requested_viewport,
             prepared_sharpen: self.prepared_sharpen,
@@ -179,7 +187,13 @@ impl OpenPhoto {
             return Err("미리보기 요청 취소됨".into());
         }
         let scale = lens_display_scale(&self.frame, self.built_for_width, spec);
+        let draft = self
+            .mask_draft
+            .as_ref()
+            .filter(|d| d.applies(spec))
+            .map_or(0, |d| d.generation);
         if self.rendered_spec == Some(*spec)
+            && self.rendered_draft == draft
             && self.plan.scale() == scale
             && self.prepared_viewport == self.requested_viewport
         {
@@ -234,8 +248,14 @@ impl OpenPhoto {
             self.prepared_denoise_active = !spec.denoise().is_identity();
         }
         // 화면은 누락 격자를 덮음 0으로 그리고 개수를 알린다(출력 경로는 거부한다).
-        self.missing_mask_rasters =
-            super::mask_grids::prepare(ctx, pipeline, &self.targets, spec, false)?;
+        self.missing_mask_rasters = super::mask_grids::prepare(
+            ctx,
+            pipeline,
+            &self.targets,
+            spec,
+            false,
+            self.mask_draft.as_ref(),
+        )?;
         if !spec.denoise().is_identity() || !spec.sharpen().is_identity() {
             let current = self
                 .targets
@@ -278,6 +298,7 @@ impl OpenPhoto {
             .map_err(|e| format!("현상: {e}"))?;
         self.last_render_ms = start.elapsed().as_secs_f64() * 1000.0;
         self.rendered_spec = Some(*spec);
+        self.rendered_draft = draft;
         Ok(())
     }
 }
@@ -717,7 +738,7 @@ pub fn preview(
         .create_targets(ctx, &frame.metadata, &plan.render_tiles(), &uploads)
         .map_err(|e| e.to_string())?;
     // 썸네일·축소 출력도 저장 결과이므로 누락 격자를 허용하지 않는다.
-    super::mask_grids::prepare(ctx, pipeline, &targets, spec, true)?;
+    super::mask_grids::prepare(ctx, pipeline, &targets, spec, true, None)?;
     pipeline
         .render_frame(ctx, &frame.metadata, params, &targets)
         .map_err(|e| e.to_string())?;
@@ -818,6 +839,82 @@ mod tests {
         other.set_masks(masks);
         photo.render(&ctx, &pipeline, &other).unwrap();
         assert_eq!(photo.missing_mask_rasters, 1);
+        super::super::mask_grids::set_catalog(None);
+    }
+
+    /// 칠하는 중인 초안은 화면 현상에만 세대별로 반영되고, 출력은 저장된 격자만 쓰며,
+    /// 초안을 거두면 참조 격자의 화면으로 돌아간다. 다른 주소의 초안은 무시한다.
+    #[test]
+    fn paint_draft_updates_preview_only() {
+        use super::super::mask_grids::PaintDraft;
+        use photo_core::masks::{Mask, Masks};
+        use photo_core::raster_mask::RasterMask;
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let pipeline = DevelopPipeline::new(&ctx);
+        let frame = crate::detail_tests::frame(320, 200);
+        let dir = tempfile::tempdir().unwrap();
+        super::super::mask_grids::set_catalog(Some(dir.path().join("catalog.sqlite")));
+        let empty = RasterMask::empty(64, 40).unwrap();
+        let id = super::super::mask_grids::store(empty).unwrap();
+        let mut values = Mask::raster(id).values();
+        values[9] = 1.5;
+        let mut spec = EditSpec::neutral();
+        let mut masks = Masks::default();
+        masks.0[0] = Mask::from_values(&values).unwrap();
+        spec.set_masks(masks);
+        let mut photo = OpenPhoto::build(
+            &ctx,
+            &pipeline,
+            PathBuf::from("synthetic"),
+            frame.clone(),
+            320,
+        )
+        .unwrap();
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        let committed = pipeline.read_frame(&ctx, &photo.targets).unwrap();
+        let covered = Arc::new(RasterMask::from_fn(64, 40, |_| 1.).unwrap());
+        let draft = |generation, base| PaintDraft {
+            slot: 0,
+            base,
+            generation,
+            grid: covered.clone(),
+        };
+        photo.mask_draft = Some(draft(7, id));
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        let painted = pipeline.read_frame(&ctx, &photo.targets).unwrap();
+        assert_ne!(painted, committed, "초안 격자가 화면에 보인다");
+        assert!(photo.targets.mask_rasters_ready_tagged(spec.masks(), 7));
+        assert!(!photo.targets.mask_rasters_ready(spec.masks()));
+        // 같은 명세·세대는 다시 그리지 않고, 새 세대는 다시 그린다.
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        assert_eq!(photo.last_render_ms, 0.0);
+        photo.mask_draft = Some(draft(8, id));
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        assert!(photo.targets.mask_rasters_ready_tagged(spec.masks(), 8));
+        // 출력은 초안을 모른다: 저장된 빈 격자 그대로다.
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let exported = render_export(&ctx, &pipeline, &frame, &spec, 0, &stop).unwrap();
+        let plain = render_export(&ctx, &pipeline, &frame, &EditSpec::neutral(), 0, &stop).unwrap();
+        assert_eq!(exported.rgba, plain.rgba);
+        // 다른 주소를 기준으로 한 초안은 무시한다.
+        photo.mask_draft = Some(draft(9, [3; 32]));
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        assert_eq!(
+            pipeline.read_frame(&ctx, &photo.targets).unwrap(),
+            committed
+        );
+        assert!(photo.targets.mask_rasters_ready(spec.masks()));
+        // 초안을 거두면 참조 격자 화면으로 돌아간다.
+        photo.mask_draft = Some(draft(10, id));
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        photo.mask_draft = None;
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        assert_eq!(
+            pipeline.read_frame(&ctx, &photo.targets).unwrap(),
+            committed
+        );
         super::super::mask_grids::set_catalog(None);
     }
 
