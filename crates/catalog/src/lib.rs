@@ -1138,6 +1138,37 @@ mod tests {
         }
     }
 
+    /// PED9는 래스터 참조가 있을 때만 쓰며 태그와 내용이 어긋나면 거부한다.
+    #[test]
+    fn ped9_is_reserved_for_raster_references() {
+        use photo_core::masks::{Mask, Masks};
+        let mut raster = EditSpec::neutral();
+        raster.set_masks(Masks([
+            Mask::default(),
+            Mask::raster([3; 32]),
+            Mask::default(),
+            Mask::default(),
+        ]));
+        let mut vector = EditSpec::neutral();
+        vector.set_masks(Masks([
+            Mask::new(1).unwrap(),
+            Mask::default(),
+            Mask::default(),
+            Mask::default(),
+        ]));
+        let raster_bytes = codec::encode(&raster);
+        let vector_bytes = codec::encode(&vector);
+        assert!(raster_bytes.starts_with(b"PED9") && vector_bytes.starts_with(b"PED8"));
+        assert_eq!(codec::decode(&raster_bytes).unwrap(), raster);
+        // 태그만 바꾼 PED8(래스터 포함)·PED9(벡터만)는 비정규로 거부한다.
+        let mut swapped = raster_bytes.clone();
+        swapped[..4].copy_from_slice(b"PED8");
+        assert!(codec::decode(&swapped).is_err());
+        let mut swapped = vector_bytes.clone();
+        swapped[..4].copy_from_slice(b"PED9");
+        assert!(codec::decode(&swapped).is_err());
+    }
+
     /// NaN과 범위 밖 payload를 중립으로 고치지 않고 오류로 보고한다.
     #[test]
     fn edit_payload_rejects_nonfinite_and_out_of_range_values() {

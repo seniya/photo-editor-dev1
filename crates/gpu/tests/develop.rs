@@ -16,6 +16,8 @@ use photo_gpu::{DevelopParams, DevelopPipeline, GpuContext, GpuError, Tile};
 
 #[path = "develop/lens.rs"]
 mod lens_tests;
+#[path = "develop/mask_raster.rs"]
+mod mask_raster_tests;
 
 /// 프로세스당 하나만 만드는 공유 컨텍스트.
 ///

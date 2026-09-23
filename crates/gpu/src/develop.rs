@@ -15,6 +15,7 @@
 mod detail;
 #[cfg(all(test, feature = "reference-tests"))]
 mod detail_reference_tests;
+mod mask_raster;
 
 use photo_core::raw_frame::{CfaColor, CfaPattern, RawFrame, RawMetadata};
 
@@ -479,6 +480,8 @@ pub struct DevelopTargets {
     _black: wgpu::Buffer,
     /// 사진 타깃 수명에 묶인 제한 디테일 캐시.
     detail_cache: std::sync::Mutex<detail::Cache>,
+    /// 래스터 마스크 격자. 편집마다 바뀔 수 있어 타일 그룹과 따로 교체한다.
+    mask_rasters: std::sync::Mutex<mask_raster::Bindings>,
     metadata: RawMetadata,
     display_only: bool,
 }
@@ -487,6 +490,21 @@ impl DevelopTargets {
     /// 화면 출력은 남겨 둔 채 교체 전에 재계산 가능한 중간 캐시만 비운다.
     pub fn clear_detail_cache(&self) {
         *self.detail_cache.lock().unwrap_or_else(|e| e.into_inner()) = detail::Cache::default();
+    }
+
+    /// 현재 준비된 래스터 마스크 격자 텍스처 바이트(대체 1×1 포함).
+    pub fn mask_raster_byte_size(&self) -> u64 {
+        self.mask_rasters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bytes
+    }
+
+    /// 렌더 명세와 격자 참조를 대조하고 바인드 그룹을 돌려준다.
+    fn mask_group(&self, masks: photo_core::masks::Masks) -> Result<wgpu::BindGroup, GpuError> {
+        let bindings = self.mask_rasters.lock().unwrap_or_else(|e| e.into_inner());
+        bindings.check(masks)?;
+        Ok(bindings.group.clone())
     }
 
     /// 센서/출력과 별도로 보관 중인 디테일 캐시 바이트를 반환한다.
@@ -522,6 +540,7 @@ impl DevelopTargets {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .bytes()
+            + self.mask_raster_byte_size()
     }
     /// 담고 있는 타일 수.
     pub fn tile_count(&self) -> usize {
@@ -787,6 +806,10 @@ fn build_shader_params(
 pub struct DevelopPipeline {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
+    /// 래스터 마스크 격자(그룹 2) 레이아웃. 직접 경로와 톤 단계가 공유한다.
+    mask_layout: wgpu::BindGroupLayout,
+    /// 직접 경로는 그룹 1을 쓰지 않으므로 빈 그룹으로 자리를 채운다.
+    empty_group: wgpu::BindGroup,
     output_format: wgpu::TextureFormat,
     detail: std::sync::OnceLock<detail::Pipeline>,
 }
@@ -809,7 +832,25 @@ impl DevelopPipeline {
     /// 창이나 원본 없이 모든 디테일 셰이더 컴파일을 명시적으로 점검한다.
     pub fn prepare_detail(&self, ctx: &GpuContext) {
         self.detail
-            .get_or_init(|| detail::Pipeline::new(ctx, self.output_format));
+            .get_or_init(|| detail::Pipeline::new(ctx, self.output_format, &self.mask_layout));
+    }
+
+    /// 명세의 래스터 마스크 슬롯에 격자를 올린다. 격자가 `None`인 래스터 슬롯은 누락으로
+    /// 보고 덮음 0으로 그린다(CPU 기준과 같음). 이후 렌더는 같은 래스터 참조의 명세만
+    /// 허용하므로, 명세의 래스터 참조가 바뀌면 이 함수를 다시 불러야 한다.
+    pub fn set_mask_rasters(
+        &self,
+        ctx: &GpuContext,
+        targets: &DevelopTargets,
+        masks: photo_core::masks::Masks,
+        rasters: &[Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT],
+    ) -> Result<(), GpuError> {
+        let bindings = mask_raster::Bindings::new(ctx, &self.mask_layout, masks, rasters)?;
+        *targets
+            .mask_rasters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = bindings;
+        Ok(())
     }
 
     /// 할당 전에 렌즈/CFA halo 포함 업로드 바이트를 계산한다.
@@ -959,9 +1000,19 @@ impl DevelopPipeline {
             ],
         });
 
+        let empty_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("develop unused group"),
+            entries: &[],
+        });
+        let empty_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("develop unused group"),
+            layout: &empty_layout,
+            entries: &[],
+        });
+        let mask_layout = mask_raster::layout(device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("develop pipeline layout"),
-            bind_group_layouts: &[&layout],
+            bind_group_layouts: &[&layout, &empty_layout, &mask_layout],
             push_constant_ranges: &[],
         });
 
@@ -977,6 +1028,8 @@ impl DevelopPipeline {
         Self {
             pipeline,
             layout,
+            mask_layout,
+            empty_group,
             output_format,
             detail: std::sync::OnceLock::new(),
         }
@@ -1339,6 +1392,12 @@ impl DevelopPipeline {
             _cfa: cfa_buffer,
             _black: black_buffer,
             detail_cache: std::sync::Mutex::new(detail::Cache::default()),
+            mask_rasters: std::sync::Mutex::new(mask_raster::Bindings::new(
+                ctx,
+                &self.mask_layout,
+                Default::default(),
+                &[None; photo_core::masks::MASK_COUNT],
+            )?),
             metadata: meta.clone(),
             display_only: false,
         })
@@ -1384,13 +1443,14 @@ impl DevelopPipeline {
         if cancelled() {
             return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
         }
+        let masks = targets.mask_group(params.masks)?;
         if !params.denoise.is_identity() || !params.sharpen.is_identity() {
             let pipeline = self
                 .detail
-                .get_or_init(|| detail::Pipeline::new(ctx, self.output_format));
-            return pipeline.render(ctx, meta, params, targets, cancelled);
+                .get_or_init(|| detail::Pipeline::new(ctx, self.output_format, &self.mask_layout));
+            return pipeline.render(ctx, meta, params, targets, &masks, cancelled);
         }
-        self.render_direct(ctx, meta, params, targets)
+        self.render_direct(ctx, meta, params, targets, &masks)
     }
 
     /// 중립/이전 기준 셰이더는 중간 디테일 자원 없이 직접 실행한다.
@@ -1400,6 +1460,7 @@ impl DevelopPipeline {
         meta: &RawMetadata,
         params: DevelopParams,
         targets: &DevelopTargets,
+        masks: &wgpu::BindGroup,
     ) -> Result<(), GpuError> {
         let device = ctx.device();
         let queue = ctx.queue();
@@ -1436,6 +1497,8 @@ impl DevelopPipeline {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(1, &self.empty_group, &[]);
+            pass.set_bind_group(mask_raster::GROUP, masks, &[]);
             for target in &targets.tiles {
                 pass.set_bind_group(0, &target.bind_group, &[]);
                 pass.dispatch_workgroups(

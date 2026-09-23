@@ -129,7 +129,14 @@ struct Pass {
 
 impl Pass {
     /// 명시적 공통 바인딩을 사용해 각 단계의 미사용 리소스 최적화와 호출 인터페이스를 분리한다.
-    fn new(ctx: &GpuContext, stage: Stage, format: wgpu::TextureFormat, label: &str) -> Self {
+    /// 래스터 마스크를 적용하는 톤 단계만 `masks` 레이아웃(그룹 2)을 받는다.
+    fn new(
+        ctx: &GpuContext,
+        stage: Stage,
+        format: wgpu::TextureFormat,
+        label: &str,
+        masks: Option<&wgpu::BindGroupLayout>,
+    ) -> Self {
         let device = ctx.device();
         let started = std::time::Instant::now();
         println!("GPU 단계 준비: {label}");
@@ -193,9 +200,11 @@ impl Pass {
                 },
             ],
         });
+        let mut layouts = vec![&layout, &prior_layout];
+        layouts.extend(masks);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(label),
-            bind_group_layouts: &[&layout, &prior_layout],
+            bind_group_layouts: &layouts,
             push_constant_ranges: &[],
         });
         let shader = device.create_shader_module(shader_descriptor(stage, format));
@@ -232,6 +241,7 @@ impl Pass {
         prior: &wgpu::Texture,
         output: &wgpu::Texture,
         size: [u32; 2],
+        masks: Option<&wgpu::BindGroup>,
     ) {
         let detail = [
             region.x,
@@ -299,6 +309,9 @@ impl Pass {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.set_bind_group(1, &input, &[]);
+        if let Some(masks) = masks {
+            pass.set_bind_group(super::mask_raster::GROUP, masks, &[]);
+        }
         pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
     }
 }
@@ -545,27 +558,34 @@ pub(super) struct Pipeline {
 }
 impl Pipeline {
     /// 단계별 컴파일 시간을 출력한다. Dx12도 같은 작은 컴파일 단위를 사용한다.
-    pub(super) fn new(ctx: &GpuContext, format: wgpu::TextureFormat) -> Self {
+    pub(super) fn new(
+        ctx: &GpuContext,
+        format: wgpu::TextureFormat,
+        masks: &wgpu::BindGroupLayout,
+    ) -> Self {
         Self {
             linear: Pass::new(
                 ctx,
                 Stage::Linear,
                 wgpu::TextureFormat::Rgba32Float,
                 "원본 선형",
+                None,
             ),
             denoise: Pass::new(
                 ctx,
                 Stage::Denoise,
                 wgpu::TextureFormat::Rgba32Float,
                 "노이즈 감소",
+                None,
             ),
             detail: Pass::new(
                 ctx,
                 Stage::Detail,
                 wgpu::TextureFormat::Rgba32Float,
                 "선명화·렌즈",
+                None,
             ),
-            tone: Pass::new(ctx, Stage::Tone, format, "톤·출력"),
+            tone: Pass::new(ctx, Stage::Tone, format, "톤·출력", Some(masks)),
             dummy: texture(ctx, 1, 1),
         }
     }
@@ -582,6 +602,7 @@ impl Pipeline {
         meta: &RawMetadata,
         p: DevelopParams,
         targets: &DevelopTargets,
+        masks: &wgpu::BindGroup,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), GpuError> {
         let mut cache = targets
@@ -596,7 +617,7 @@ impl Pipeline {
                 cache.prefer_linear = false;
             }
         }
-        let result = self.render_chunks(ctx, meta, p, targets, cancelled, &mut cache);
+        let result = self.render_chunks(ctx, meta, p, targets, masks, cancelled, &mut cache);
         // 성공이든 실패든 제출한 작업은 끝까지 기다려 작업면 메모리를 예산 안에서 놓는다.
         // 실패·취소 경로에서는 완료를 확인하지 않은 결과를 공개하지 않는다.
         match result {
@@ -615,12 +636,14 @@ impl Pipeline {
     }
 
     /// 모든 작업 영역을 인코딩·제출한다. 완료 대기는 예산이 찰 때만 [`Cache::complete`]로 한다.
+    #[allow(clippy::too_many_arguments)]
     fn render_chunks(
         &self,
         ctx: &GpuContext,
         meta: &RawMetadata,
         p: DevelopParams,
         targets: &DevelopTargets,
+        masks: &wgpu::BindGroup,
         cancelled: &dyn Fn() -> bool,
         cache: &mut Cache,
     ) -> Result<(), GpuError> {
@@ -720,6 +743,7 @@ impl Pipeline {
                             &self.dummy,
                             &output,
                             [region.width, region.height],
+                            None,
                         );
                         entry.linear = Some(output);
                     }
@@ -737,6 +761,7 @@ impl Pipeline {
                             entry.linear.as_ref().unwrap(),
                             &output,
                             [region.width, region.height],
+                            None,
                         );
                         entry.denoised = Some(output);
                     }
@@ -752,6 +777,7 @@ impl Pipeline {
                         entry.denoised.as_ref().unwrap(),
                         &entry.prepared,
                         [tile.width, tile.height],
+                        None,
                     );
                 }
                 let offset = [
@@ -770,6 +796,7 @@ impl Pipeline {
                     &entry.prepared,
                     &target.output,
                     [tile.width, tile.height],
+                    Some(masks),
                 );
                 ctx.queue().submit(Some(encoder.finish()));
                 entry.key = key;
@@ -954,7 +981,8 @@ mod tests {
     /// 시험용 노이즈 셰이더만 교체하며 제품 파이프라인과 같은 바인딩/출력 형식을 유지한다.
     fn candidate_pipeline(ctx: &GpuContext, replacement: &str) -> DevelopPipeline {
         let pipeline = DevelopPipeline::new_linear(ctx);
-        let mut stages = Pipeline::new(ctx, wgpu::TextureFormat::Rgba32Float);
+        let mut stages =
+            Pipeline::new(ctx, wgpu::TextureFormat::Rgba32Float, &pipeline.mask_layout);
         let text = source(Stage::Denoise, wgpu::TextureFormat::Rgba32Float).replace(
             "let sample = lens_linear_sample(u32(pos.y), u32(pos.x));",
             replacement,
@@ -1185,8 +1213,14 @@ mod tests {
                         }
                         _ => {}
                     }
-                    old.render_direct(&ctx, &frame.metadata, params, &old_targets)
-                        .unwrap();
+                    old.render_direct(
+                        &ctx,
+                        &frame.metadata,
+                        params,
+                        &old_targets,
+                        &old_targets.mask_group(params.masks).unwrap(),
+                    )
+                    .unwrap();
                     new.render_frame(&ctx, &frame.metadata, params, &targets)
                         .unwrap();
                     let expected = [
@@ -1347,8 +1381,14 @@ mod tests {
         let old_targets = old
             .create_targets(&ctx, &frame.metadata, &[tile], &[old_upload])
             .unwrap();
-        old.render_direct(&ctx, &frame.metadata, p, &old_targets)
-            .unwrap();
+        old.render_direct(
+            &ctx,
+            &frame.metadata,
+            p,
+            &old_targets,
+            &old_targets.mask_group(p.masks).unwrap(),
+        )
+        .unwrap();
         let reference = old.read_frame(&ctx, &old_targets).unwrap().remove(0);
         let actual = new.read_frame(&ctx, &targets).unwrap().remove(0);
         assert!(

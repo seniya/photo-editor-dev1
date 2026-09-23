@@ -8,10 +8,20 @@ pub const SEGMENTS: usize = 16;
 pub const MASK_VALUES: usize = 144;
 /// 전체 정규 payload 길이.
 pub const VALUE_COUNT: usize = MASK_COUNT * MASK_VALUES;
+/// 래스터 마스크 종류 값.
+pub const RASTER_KIND: u32 = 4;
+/// 래스터 내용 주소의 payload 시작 위치(선분 영역 시작).
+const RASTER_ID_AT: usize = 16;
 
-/// 헤더: 종류(0없음/1선형/2방사/3브러시), 활성, 반전, 강도, ax,ay,bx,by,
+/// 래스터 격자의 내용 주소(정규 인코딩의 SHA-256). core는 해시를 계산하지 않고 값만 옮긴다.
+pub type RasterId = [u8; 32];
+
+/// 헤더: 종류(0없음/1선형/2방사/3브러시/4래스터), 활성, 반전, 강도, ax,ay,bx,by,
 /// 페더, 노출EV, 빨강EV, 파랑EV, 선분 수, 예약0×3.
 /// 선분: ax,ay,bx,by,반경,경도,불투명도(음수=지우기),예약0.
+/// 래스터(종류4)는 기하 값·선분 수가 0이고, 선분 영역 앞 16칸에 내용 주소(SHA-256)를
+/// 16비트 정수 16개(빅엔디언 순서)로 담는다. f32는 2^24까지 정수를 정확히 표현하므로
+/// 왕복이 손실 없다. 격자 자체는 카탈로그 내용 주소 저장소에 있다(ADR-0114).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mask {
     values: [f32; MASK_VALUES],
@@ -56,6 +66,9 @@ impl Mask {
         if values[0] == 0. {
             return values.iter().all(|v| *v == 0.).then_some(Self::default());
         }
+        if values[0] == RASTER_KIND as f32 {
+            return Self::raster_from_values(values);
+        }
         if ![1., 2., 3.].contains(&values[0])
             || ![0., 1.].contains(&values[1])
             || ![0., 1.].contains(&values[2])
@@ -92,6 +105,57 @@ impl Mask {
         Some(Self {
             values: values.try_into().ok()?,
         })
+    }
+    /// 내용 주소를 참조하는 중립 래스터 마스크를 만든다(활성·강도1·보정0).
+    pub fn raster(id: RasterId) -> Self {
+        let mut values = [0.; MASK_VALUES];
+        values[0] = RASTER_KIND as f32;
+        values[1] = 1.;
+        values[3] = 1.;
+        for (i, pair) in id.as_chunks::<2>().0.iter().enumerate() {
+            values[RASTER_ID_AT + i] = f32::from(u16::from_be_bytes([pair[0], pair[1]]));
+        }
+        Self { values }
+    }
+    /// 보정 값(활성/반전/강도/EV)은 유지하고 참조 격자만 바꾼다. 래스터가 아니면 `None`.
+    pub fn with_raster_id(self, id: RasterId) -> Option<Self> {
+        self.raster_id()?;
+        let mut values = Self::raster(id).values;
+        values[1..4].copy_from_slice(&self.values[1..4]);
+        values[9..12].copy_from_slice(&self.values[9..12]);
+        Self::from_values(&values)
+    }
+    /// 종류4의 정규 조건: 기하·선분 수·예약 0, 주소 칸은 0..=65535 정수, 나머지 0.
+    fn raster_from_values(values: &[f32]) -> Option<Self> {
+        if ![0., 1.].contains(&values[1])
+            || ![0., 1.].contains(&values[2])
+            || !(0.0..=1.0).contains(&values[3])
+            || values[4..9].iter().any(|v| *v != 0.)
+            || !(-5.0..=5.0).contains(&values[9])
+            || values[10..12].iter().any(|v| !(-2.0..=2.0).contains(v))
+            || values[12..16].iter().any(|v| *v != 0.)
+            || values[RASTER_ID_AT..RASTER_ID_AT + 16]
+                .iter()
+                .any(|v| !(0.0..=65535.0).contains(v) || v.fract() != 0.)
+            || values[RASTER_ID_AT + 16..].iter().any(|v| *v != 0.)
+        {
+            return None;
+        }
+        Some(Self {
+            values: values.try_into().ok()?,
+        })
+    }
+    /// 래스터 슬롯이면 참조 주소를 돌려준다.
+    pub fn raster_id(self) -> Option<RasterId> {
+        if self.values[0] != RASTER_KIND as f32 {
+            return None;
+        }
+        let mut id = [0; 32];
+        for i in 0..16 {
+            let word = self.values[RASTER_ID_AT + i] as u16;
+            id[i * 2..i * 2 + 2].copy_from_slice(&word.to_be_bytes());
+        }
+        Some(id)
     }
     /// 정밀 입력/영속 저장의 전체 값을 반환한다.
     pub fn values(self) -> [f32; MASK_VALUES] {
@@ -130,7 +194,13 @@ impl Mask {
         t * t * (3. - 2. * t)
     }
     /// 원본 좌표에서 활성/반전/불투명도/지우기를 적용한 가중치를 계산한다.
+    /// 래스터 슬롯은 격자 없이 덮음 0으로 본다([`Self::weight_with`] 참고).
     pub fn weight(self, p: [f32; 2]) -> f32 {
+        self.weight_with(p, None)
+    }
+    /// 래스터 슬롯의 격자를 받아 가중치를 계산한다. 격자가 없으면 덮음 0이며,
+    /// 누락을 사용자에게 알리는 것은 호출 측 책임이다(조용히 다른 격자로 대체하지 않는다).
+    pub fn weight_with(self, p: [f32; 2], raster: Option<&crate::raster_mask::RasterMask>) -> f32 {
         let v = self.values;
         if v[0] == 0. || v[1] == 0. {
             return 0.;
@@ -146,6 +216,7 @@ impl Mask {
                 a * a * (3. - 2. * a)
             }
             2 => Self::feather((p[0] - v[4]).hypot(p[1] - v[5]) / len.sqrt(), 1. - v[8]),
+            RASTER_KIND => raster.map_or(0., |r| r.sample(p)),
             _ => 0.,
         };
         if v[0] == 3. {
@@ -174,7 +245,16 @@ impl Mask {
     }
     /// 한 슬롯의 국소 노출/색 EV를 선형 RGB에 적용한다.
     pub fn apply(self, p: [f32; 2], rgb: [f32; 3]) -> [f32; 3] {
-        let w = self.weight(p);
+        self.apply_with(p, rgb, None)
+    }
+    /// 래스터 격자를 받아 국소 노출/색 EV를 적용한다.
+    pub fn apply_with(
+        self,
+        p: [f32; 2],
+        rgb: [f32; 3],
+        raster: Option<&crate::raster_mask::RasterMask>,
+    ) -> [f32; 3] {
+        let w = self.weight_with(p, raster);
         let v = self.values;
         [
             rgb[0] * ((v[9] + v[10]) * w).exp2(),
@@ -208,11 +288,28 @@ impl Masks {
         std::array::from_fn(|i| self.0[i / MASK_VALUES].values[i % MASK_VALUES])
     }
     /// CPU 기준의 순서 있는 국소 합성을 수행한다.
-    pub fn apply(self, p: [f32; 2], mut rgb: [f32; 3]) -> [f32; 3] {
-        for mask in self.0 {
-            rgb = mask.apply(p, rgb);
+    pub fn apply(self, p: [f32; 2], rgb: [f32; 3]) -> [f32; 3] {
+        self.apply_with(p, rgb, &[None; MASK_COUNT])
+    }
+    /// 슬롯별 래스터 격자를 받아 순서 있는 국소 합성을 수행한다.
+    pub fn apply_with(
+        self,
+        p: [f32; 2],
+        mut rgb: [f32; 3],
+        rasters: &[Option<&crate::raster_mask::RasterMask>; MASK_COUNT],
+    ) -> [f32; 3] {
+        for (mask, raster) in self.0.into_iter().zip(rasters) {
+            rgb = mask.apply_with(p, rgb, *raster);
         }
         rgb
+    }
+    /// 래스터 슬롯이 하나라도 있는지 반환한다(PED9/MasksV2 선택 기준).
+    pub fn has_raster(self) -> bool {
+        self.0.iter().any(|m| m.raster_id().is_some())
+    }
+    /// 슬롯 순서의 래스터 참조를 돌려준다.
+    pub fn raster_ids(self) -> [Option<RasterId>; MASK_COUNT] {
+        self.0.map(Mask::raster_id)
     }
     /// GPU uniform을 위한 vec4 배열을 만든다.
     pub fn uniform(self) -> [[f32; 4]; VALUE_COUNT / 4] {

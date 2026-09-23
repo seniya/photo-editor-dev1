@@ -1,4 +1,4 @@
-//! 카탈로그 편집 명세. PED1~6의 곡선·구도·렌즈·노이즈·선명화를 엄격하게 읽는다.
+//! 카탈로그 편집 명세. PED1~9의 곡선·구도·렌즈·노이즈·선명화를 엄격하게 읽는다.
 use crate::{CatalogError, Result};
 use photo_core::edit::EditSpec;
 
@@ -8,7 +8,13 @@ pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
         let mut base = *spec;
         base.set_masks(Default::default());
         let legacy = encode(&base);
-        let mut bytes = b"PED8".to_vec();
+        // 래스터 참조가 있으면 PED9다. 이전 앱은 PED9를 모르는 형식으로 거부한다(ADR-0114).
+        let tag = if spec.masks().has_raster() {
+            b"PED9"
+        } else {
+            b"PED8"
+        };
+        let mut bytes = tag.to_vec();
         bytes.extend_from_slice(&(legacy.len() as u16).to_le_bytes());
         bytes.extend_from_slice(&legacy);
         for value in spec.masks().values() {
@@ -101,10 +107,12 @@ pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
 
 /// 길이·버전·유한 값·허용 범위를 확인하고 잘못된 DB 값을 조용히 클램프하지 않는다.
 pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
-    if bytes.starts_with(b"PED8") {
+    // PED8(벡터 마스크)과 PED9(래스터 참조 포함)는 같은 배치다. 어느 쪽인지는 정규
+    // 재인코딩 비교가 강제한다: 래스터를 담은 PED8·래스터 없는 PED9는 거부된다.
+    if bytes.starts_with(b"PED8") || bytes.starts_with(b"PED9") {
         let extra = photo_core::masks::VALUE_COUNT * 4;
         if bytes.len() < 6 + 104 + extra || bytes.len() > 6 + 716 + extra {
-            return Err(CatalogError::InvalidData("잘린 PED8".into()));
+            return Err(CatalogError::InvalidData("잘린 PED8/9".into()));
         }
         let size = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
         if size + 6 + extra != bytes.len()
@@ -113,7 +121,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
             ]
             .contains(&bytes[6..10].try_into().unwrap())
         {
-            return Err(CatalogError::InvalidData("잘못된 PED8 기반".into()));
+            return Err(CatalogError::InvalidData("잘못된 PED8/9 기반".into()));
         }
         let mut spec = decode(&bytes[6..6 + size])?;
         let values: Vec<_> = bytes[6 + size..]
@@ -127,7 +135,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
                 .ok_or_else(|| CatalogError::InvalidData("잘못된 마스크".into()))?,
         );
         if encode(&spec) != bytes {
-            return Err(CatalogError::InvalidData("비정규 PED8".into()));
+            return Err(CatalogError::InvalidData("비정규 PED8/9".into()));
         }
         return Ok(spec);
     }

@@ -8,8 +8,9 @@ const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const X: &str = "adobe:ns:meta/";
-const EDIT_NAMES: [&str; 20] = [
+const EDIT_NAMES: [&str; 21] = [
     "MasksV1",
+    "MasksV2",
     "ColorEditV2",
     "LensV1",
     "DenoiseV1",
@@ -195,7 +196,7 @@ fn read_state(parsed: &Parsed<'_>) -> Result<State, String> {
                 .is_some_and(|name| EDIT_NAMES.contains(&name))
         {
             let components: Vec<_> = value.split_whitespace().collect();
-            let expected = if key == "pdev:MasksV1" {
+            let expected = if key == "pdev:MasksV1" || key == "pdev:MasksV2" {
                 photo_core::masks::VALUE_COUNT
             } else if key == "pdev:ColorEditV2" {
                 photo_core::color_edit::VALUE_COUNT

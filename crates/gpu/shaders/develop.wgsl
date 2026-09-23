@@ -1379,13 +1379,31 @@ fn mask_source_uv(gid:vec2<u32>)->vec2<f32> {
     return (pixel+vec2<f32>(0.5))/dims;
 }
 
+// 래스터 마스크 슬롯(종류4)의 R8 격자. 래스터가 아닌 슬롯은 0인 1×1 텍스처다.
+@group(2) @binding(0) var mask_raster0: texture_2d<f32>;
+@group(2) @binding(1) var mask_raster1: texture_2d<f32>;
+@group(2) @binding(2) var mask_raster2: texture_2d<f32>;
+@group(2) @binding(3) var mask_raster3: texture_2d<f32>;
+@group(2) @binding(4) var mask_raster_sampler: sampler;
+
+// CPU RasterMask::sample과 같은 칸 중심·가장자리 유지 쌍선형 표본(하드웨어 선형 필터).
+fn mask_raster_sample(slot:u32,p:vec2<f32>)->f32 {
+    let q=clamp(p,vec2<f32>(0.0),vec2<f32>(1.0));
+    switch slot {
+        case 0u: {return textureSampleLevel(mask_raster0,mask_raster_sampler,q,0.0).r;}
+        case 1u: {return textureSampleLevel(mask_raster1,mask_raster_sampler,q,0.0).r;}
+        case 2u: {return textureSampleLevel(mask_raster2,mask_raster_sampler,q,0.0).r;}
+        default: {return textureSampleLevel(mask_raster3,mask_raster_sampler,q,0.0).r;}
+    }
+}
+
 // 마스크의 정규 고정 payload를 읽는다.
 fn mask_value(i:u32)->f32 {return params.mask_data[i/4u][i%4u];}
 // CPU와 같은 연속 페더를 계산한다.
 fn mask_feather(distance:f32,hardness:f32)->f32 {
     let t=clamp((1.0-distance)/max(1.0-hardness,0.0001),0.0,1.0);return t*t*(3.0-2.0*t);
 }
-// 원본 좌표에서 선형/방사/브러시 선분을 순서대로 합성한다.
+// 원본 좌표에서 선형/방사/브러시 선분/래스터 격자를 순서대로 합성한다.
 fn mask_weight(p:vec2<f32>,start:u32)->f32 {
     let kind=mask_value(start);
     if kind==0.0 || mask_value(start+1u)==0.0 {return 0.0;}
@@ -1397,6 +1415,7 @@ fn mask_weight(p:vec2<f32>,start:u32)->f32 {
         let v=clamp((t-0.5)/max(mask_value(start+8u),0.0001)+0.5,0.0,1.0);weight=v*v*(3.0-2.0*v);
     }
     if kind==2.0 {weight=mask_feather(length(p-a)/sqrt(len),1.0-mask_value(start+8u));}
+    if kind==4.0 {weight=mask_raster_sample(start/144u,p);}
     if kind==3.0 {
         let n=u32(mask_value(start+12u));
         for(var i=0u;i<n;i++) {

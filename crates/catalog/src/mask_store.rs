@@ -5,8 +5,9 @@
 //! 격자는 한 번만 저장되고, 읽을 때마다 해시·정규 인코딩·머리글 크기를 다시 확인해
 //! 손상된 값을 편집에 쓰지 않는다.
 //!
-//! 편집 명세는 아직 이 키를 참조하지 않는다. 참조가 생기기 전까지 정리는 호출 측이
-//! 넘긴 보존 집합으로만 한다.
+//! 편집 명세는 마스크 슬롯 종류4로 이 키를 참조한다(PED9/MasksV2, ADR-0114). 정리는
+//! 편집을 담는 모든 열(현재 편집·이력·작업 undo·복구 기록·격리 이력·XMP 기준)을
+//! 보수적으로 훑어, 어느 한 곳에라도 주소가 나타나면 남긴다.
 use crate::{Catalog, CatalogError, Result};
 use photo_core::raster_mask::RasterMask;
 use rusqlite::{OptionalExtension, params};
@@ -30,6 +31,61 @@ impl MaskRasterId {
     pub fn hex(&self) -> String {
         self.0.iter().map(|b| format!("{b:02x}")).collect()
     }
+}
+
+/// 편집 payload를 담을 수 있는 모든 (표, 열). 새 표가 생기면 여기와 검사를 함께 갱신한다.
+const REFERENCE_SOURCES: [(&str, &str); 8] = [
+    ("edits", "payload"),
+    ("edit_history", "payload"),
+    ("history_quarantine", "payload"),
+    ("edit_operations", "before_payload"),
+    ("edit_operations", "after_payload"),
+    ("recovery_edits", "payload"),
+    ("recovery_edits", "external_xmp"),
+    ("xmp_sync", "baseline"),
+];
+
+/// 한 주소가 payload에 나타날 수 있는 두 표기.
+///
+/// PED8/9·PJH1은 16개 정수를 f32 LE로, XMP(MasksV2)는 공백으로 이은 십진수로 담는다.
+/// 해독 대신 부분 문자열로 찾으므로 해독되지 않는 격리 이력·외부 편집된 XMP도 참조로
+/// 인정한다. 오탐은 행을 남길 뿐이고 미탐만 데이터 손실이므로 이 방향을 택한다.
+struct Signature {
+    id: MaskRasterId,
+    binary: Vec<u8>,
+    text: String,
+}
+
+impl Signature {
+    /// 마스크 슬롯 정규 표기와 같은 16비트 단어 분해로 두 표기를 만든다.
+    fn new(id: MaskRasterId) -> Self {
+        let words: Vec<f32> =
+            id.0.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| f32::from(u16::from_be_bytes(*p)))
+                .collect();
+        Self {
+            id,
+            binary: words.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            text: words
+                .iter()
+                .map(f32::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+        }
+    }
+}
+
+/// 이진 payload 안에 바늘이 있는지 찾는다.
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty() || haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// 공백 연속을 한 칸으로 줄인 UTF-8 텍스트(외부 도구가 줄바꿈한 XMP 대비).
+fn normalized_text(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// 저장소의 전체 검사 결과. 경로·픽셀 없이 개수만 담는다.
@@ -106,25 +162,58 @@ impl Catalog {
             .transpose()
     }
 
+    /// 명세가 참조하는 격자 중 저장소에 없는 주소를 슬롯 순서로 돌려준다.
+    pub fn missing_mask_rasters(
+        &self,
+        spec: &photo_core::edit::EditSpec,
+    ) -> Result<Vec<MaskRasterId>> {
+        missing(&self.connection, spec)
+    }
+
+    /// 격자를 읽어 슬롯 순서로 돌려준다. 래스터가 아닌 슬롯은 `None`이고,
+    /// 참조 격자가 없거나 손상되었으면 오류다(조용히 빈 마스크로 대체하지 않는다).
+    pub fn mask_rasters_for(
+        &self,
+        spec: &photo_core::edit::EditSpec,
+    ) -> Result<[Option<RasterMask>; photo_core::masks::MASK_COUNT]> {
+        let mut out: [Option<RasterMask>; photo_core::masks::MASK_COUNT] = Default::default();
+        for (slot, id) in spec.masks().raster_ids().into_iter().enumerate() {
+            if let Some(id) = id {
+                out[slot] = Some(self.mask_raster(&MaskRasterId(id))?.ok_or_else(|| {
+                    CatalogError::InvalidData("참조한 래스터 마스크가 없습니다.".into())
+                })?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 편집을 담는 어느 열에서든 참조되는 저장 격자의 주소 집합.
+    pub fn referenced_mask_rasters(&self) -> Result<HashSet<MaskRasterId>> {
+        referenced(&self.connection)
+    }
+
+    /// 어디서도 참조되지 않고 `extra_keep`(예: 앱 밖 사전 설정)에도 없는 행을 지운다.
+    /// 참조 수집과 삭제를 한 쓰기 트랜잭션에서 하므로 동시 저장과 경합하지 않는다.
+    pub fn prune_unreferenced_mask_rasters(
+        &mut self,
+        extra_keep: &HashSet<MaskRasterId>,
+    ) -> Result<usize> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut keep = referenced(&tx)?;
+        keep.extend(extra_keep.iter().copied());
+        let removed = prune(&tx, &keep)?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
     /// `keep`에 없는 행을 지우고 지운 수를 돌려준다. 한 트랜잭션으로 수행한다.
     pub fn prune_mask_rasters(&mut self, keep: &HashSet<MaskRasterId>) -> Result<usize> {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let ids = {
-            let mut statement = tx.prepare("SELECT id FROM mask_rasters")?;
-            statement
-                .query_map([], |r| r.get::<_, Vec<u8>>(0))?
-                .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        let mut removed = 0;
-        for raw in ids {
-            let keep_row = <[u8; 32]>::try_from(raw.as_slice())
-                .is_ok_and(|id| keep.contains(&MaskRasterId(id)));
-            if !keep_row {
-                removed += tx.execute("DELETE FROM mask_rasters WHERE id=?1", [&raw])?;
-            }
-        }
+        let removed = prune(&tx, keep)?;
         tx.commit()?;
         Ok(removed)
     }
@@ -153,9 +242,110 @@ impl Catalog {
     }
 }
 
+/// 저장된 모든 행의 주소. 길이가 틀린 키는 손상 검사가 보고하므로 여기서는 건너뛴다.
+fn stored_ids(connection: &rusqlite::Connection) -> Result<Vec<Vec<u8>>> {
+    let mut statement = connection.prepare("SELECT id FROM mask_rasters")?;
+    let ids = statement
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(ids)
+}
+
+/// `keep`에 없는 행을 호출 측 트랜잭션 안에서 지운다.
+fn prune(connection: &rusqlite::Connection, keep: &HashSet<MaskRasterId>) -> Result<usize> {
+    let mut removed = 0;
+    for raw in stored_ids(connection)? {
+        let keep_row =
+            <[u8; 32]>::try_from(raw.as_slice()).is_ok_and(|id| keep.contains(&MaskRasterId(id)));
+        if !keep_row {
+            removed += connection.execute("DELETE FROM mask_rasters WHERE id=?1", [&raw])?;
+        }
+    }
+    Ok(removed)
+}
+
+/// 모든 참조 열을 한 행씩 흘려 읽으며 아직 찾지 못한 주소만 대조한다.
+fn referenced(connection: &rusqlite::Connection) -> Result<HashSet<MaskRasterId>> {
+    let mut pending: Vec<Signature> = stored_ids(connection)?
+        .into_iter()
+        .filter_map(|raw| <[u8; 32]>::try_from(raw.as_slice()).ok())
+        .map(|id| Signature::new(MaskRasterId(id)))
+        .collect();
+    let mut found = HashSet::new();
+    for (table, column) in REFERENCE_SOURCES {
+        if pending.is_empty() {
+            break;
+        }
+        let mut statement = connection.prepare(&format!(
+            "SELECT {column} FROM {table} WHERE {column} IS NOT NULL"
+        ))?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let bytes = match row.get_ref(0)? {
+                rusqlite::types::ValueRef::Blob(b) | rusqlite::types::ValueRef::Text(b) => b,
+                _ => continue,
+            };
+            let text = normalized_text(bytes);
+            pending.retain(|sig| {
+                let hit = contains(bytes, &sig.binary)
+                    || text.as_deref().is_some_and(|t| t.contains(&sig.text));
+                if hit {
+                    found.insert(sig.id);
+                }
+                !hit
+            });
+            if pending.is_empty() {
+                break;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// 명세의 래스터 참조 중 저장소에 없는 것.
+fn missing(
+    connection: &rusqlite::Connection,
+    spec: &photo_core::edit::EditSpec,
+) -> Result<Vec<MaskRasterId>> {
+    let mut out = Vec::new();
+    for id in spec.masks().raster_ids().into_iter().flatten() {
+        let exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mask_rasters WHERE id=?1)",
+            [&id[..]],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            out.push(MaskRasterId(id));
+        }
+    }
+    Ok(out)
+}
+
+/// 사용자 저장 경로의 계약: 참조하는 격자가 같은 트랜잭션에서 보여야 한다.
+/// XMP 최초 가져오기·복구는 원래 값을 보존해야 하므로 이 검사를 쓰지 않는다.
+pub(crate) fn ensure_mask_rasters(
+    connection: &rusqlite::Connection,
+    spec: &photo_core::edit::EditSpec,
+) -> Result<()> {
+    if missing(connection, spec)?.is_empty() {
+        Ok(())
+    } else {
+        Err(CatalogError::InvalidData(
+            "저장되지 않은 래스터 마스크를 참조합니다.".into(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 편집 payload가 아닌 BLOB 열(격자 자체·해시 등).
+    const NON_EDIT_BLOBS: &[&str] = &[
+        "mask_rasters.id",
+        "mask_rasters.encoded",
+        "source_fingerprints.sha256",
+    ];
 
     /// 임시 디렉터리의 새 카탈로그.
     fn catalog() -> (tempfile::TempDir, Catalog) {
@@ -251,6 +441,165 @@ mod tests {
         assert!(catalog.mask_raster(&b).unwrap().is_none());
         assert_eq!(catalog.prune_mask_rasters(&HashSet::new()).unwrap(), 1);
         assert_eq!(catalog.check_mask_rasters().unwrap().rows, 0);
+    }
+
+    /// 래스터 슬롯 하나를 담은 명세.
+    fn raster_spec(id: MaskRasterId, ev: f32) -> photo_core::edit::EditSpec {
+        let mut spec = photo_core::edit::EditSpec::neutral();
+        let mut values = photo_core::masks::Mask::raster(id.0).values();
+        values[9] = ev;
+        let mut masks = photo_core::masks::Masks::default();
+        masks.0[1] = photo_core::masks::Mask::from_values(&values).unwrap();
+        spec.set_masks(masks);
+        spec
+    }
+
+    /// 등록된 사진 하나와 카탈로그.
+    fn photo() -> (tempfile::TempDir, Catalog, crate::Photo) {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("photo.dng");
+        std::fs::write(&raw, b"raw").unwrap();
+        let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+        let photo = catalog
+            .register(&raw, &crate::PhotoMetadata::default())
+            .unwrap();
+        (dir, catalog, photo)
+    }
+
+    /// 사용자 저장은 저장된 격자만 참조할 수 있고, PED9로 왕복하며 격자를 슬롯별로 읽는다.
+    #[test]
+    fn save_requires_stored_raster_and_roundtrips_as_ped9() {
+        let (_dir, mut catalog, photo) = photo();
+        let mask = gradient(64, 32);
+        let id = MaskRasterId::of(&mask.encode());
+        let spec = raster_spec(id, 1.5);
+        assert!(matches!(
+            catalog.save(&photo.id, photo.revision, &spec, &photo.selection),
+            Err(CatalogError::InvalidData(_))
+        ));
+        assert_eq!(catalog.missing_mask_rasters(&spec).unwrap(), vec![id]);
+        assert_eq!(catalog.put_mask_raster(&mask).unwrap(), id);
+        assert!(catalog.missing_mask_rasters(&spec).unwrap().is_empty());
+        catalog
+            .save(&photo.id, photo.revision, &spec, &photo.selection)
+            .unwrap();
+        let loaded = catalog.load(&photo.id).unwrap();
+        assert_eq!(loaded.spec, spec);
+        let payload: Vec<u8> = catalog
+            .connection
+            .query_row(
+                "SELECT payload FROM edits WHERE photo_id=?1",
+                [photo.id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(payload.starts_with(b"PED9"));
+        let rasters = catalog.mask_rasters_for(&loaded.spec).unwrap();
+        assert!(rasters[0].is_none() && rasters[2].is_none());
+        assert_eq!(rasters[1].as_ref(), Some(&mask));
+    }
+
+    /// 현재 편집에서 빠져도 작업 undo 기록·XMP 기준 텍스트가 참조하면 남기고,
+    /// 모든 참조가 사라진 뒤에만 지운다.
+    #[test]
+    fn prune_unreferenced_scans_every_edit_column() {
+        let (_dir, mut catalog, photo) = photo();
+        let kept = catalog.put_mask_raster(&gradient(8, 8)).unwrap();
+        let orphan = catalog.put_mask_raster(&gradient(9, 8)).unwrap();
+        let xmp_only = catalog.put_mask_raster(&gradient(10, 8)).unwrap();
+        let revision = catalog
+            .save(
+                &photo.id,
+                photo.revision,
+                &raster_spec(kept, 1.),
+                &photo.selection,
+            )
+            .unwrap();
+        // 외부 도구가 줄바꿈해 다시 쓴 XMP도 참조로 인정한다.
+        let xmp = photo_core::xmp::to_xmp(&raster_spec(xmp_only, 0.5)).replace(' ', "\n  ");
+        catalog
+            .connection
+            .execute(
+                "UPDATE xmp_sync SET baseline=?2 WHERE photo_id=?1",
+                rusqlite::params![photo.id.as_str(), xmp.as_bytes()],
+            )
+            .unwrap();
+        assert_eq!(
+            catalog.referenced_mask_rasters().unwrap(),
+            HashSet::from([kept, xmp_only])
+        );
+        assert_eq!(
+            catalog
+                .prune_unreferenced_mask_rasters(&HashSet::new())
+                .unwrap(),
+            1
+        );
+        assert!(catalog.mask_raster(&orphan).unwrap().is_none());
+        // 현재 편집을 비워도 작업 기록(before)·영속 이력이 참조하므로 남는다.
+        catalog
+            .save(
+                &photo.id,
+                revision,
+                &photo_core::edit::EditSpec::neutral(),
+                &photo.selection,
+            )
+            .unwrap();
+        assert!(catalog.referenced_mask_rasters().unwrap().contains(&kept));
+        catalog
+            .connection
+            .execute_batch(
+                "DELETE FROM edit_operations; DELETE FROM edit_history; UPDATE xmp_sync SET baseline=NULL;",
+            )
+            .unwrap();
+        // 사전 설정처럼 DB 밖 보존 집합도 존중한다.
+        assert_eq!(
+            catalog
+                .prune_unreferenced_mask_rasters(&HashSet::from([xmp_only]))
+                .unwrap(),
+            1
+        );
+        assert!(catalog.mask_raster(&kept).unwrap().is_none());
+        assert!(catalog.mask_raster(&xmp_only).unwrap().is_some());
+    }
+
+    /// 편집 payload를 담을 수 있는 BLOB 열이 모두 참조 수집 대상이거나 명시적 제외인지 확인한다.
+    /// 새 표를 추가하고 여기를 갱신하지 않으면 정리가 참조를 놓칠 수 있으므로 실패시킨다.
+    #[test]
+    fn reference_sources_cover_every_blob_column() {
+        let (_dir, catalog) = catalog();
+        let tables: Vec<String> = catalog
+            .connection
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        let mut blobs = HashSet::new();
+        for table in tables {
+            let mut statement = catalog
+                .connection
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .unwrap();
+            let columns: Vec<(String, String)> = statement
+                .query_map([], |r| Ok((r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            for (column, kind) in columns {
+                if kind.eq_ignore_ascii_case("BLOB") {
+                    blobs.insert(format!("{table}.{column}"));
+                }
+            }
+        }
+        let mut expected: HashSet<String> = REFERENCE_SOURCES
+            .iter()
+            .map(|(t, c)| format!("{t}.{c}"))
+            .collect();
+        expected.extend(NON_EDIT_BLOBS.iter().map(|s| s.to_string()));
+        assert_eq!(blobs, expected);
     }
 
     /// v7 DB는 이행 전 백업을 남기고 빈 래스터 저장소를 얻는다. 기존 사진은 그대로다.

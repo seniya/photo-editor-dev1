@@ -173,6 +173,7 @@ impl Catalog {
             .optional()?
             .ok_or(CatalogError::Conflict)?;
         let before_spec = codec::decode(&before)?;
+        crate::mask_store::ensure_mask_rasters(&tx, spec)?;
         let after = codec::encode(spec);
         write_edit(&tx, id, revision, next, &after)?;
         tx.execute(
