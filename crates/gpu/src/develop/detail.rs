@@ -312,6 +312,8 @@ struct Entry {
     linear: Option<wgpu::Texture>,
     denoised: Option<wgpu::Texture>,
     prepared: wgpu::Texture,
+    /// 제출했으나 완료를 확인하지 않은 결과. 재사용·축출 대상에서 빠진다.
+    pending: bool,
 }
 impl Entry {
     /// 텍스처 논리 바이트만 합산한다. 드라이버 RSS와 구분한다.
@@ -328,6 +330,8 @@ pub(super) struct Cache {
     pub(super) hits: u64,
     pub(super) misses: u64,
     dispatches: [u64; 4],
+    /// 완료 대기(CPU-GPU 왕복) 횟수. 묶음 제출의 회귀를 검사에서 확인한다.
+    waits: u64,
     prefer_linear: bool,
     last_key: Option<DevelopParams>,
 }
@@ -337,19 +341,34 @@ impl Cache {
         self.entries.iter().map(Entry::bytes).sum()
     }
     /// 큰 원본 작업면을 먼저 버리고 작은 준비 결과는 가능한 오래 보존한다.
-    fn reserve(&mut self, needed: u64) -> Result<(), GpuError> {
+    ///
+    /// 완료를 기다리지 않은 항목(`pending`)은 GPU가 아직 쓰고 있어 버려도 메모리가 곧바로
+    /// 풀리지 않으므로 건드리지 않는다. 그 항목들만 남아 자리가 없으면 `false`를 돌려주며,
+    /// 호출 측은 [`Self::complete`]로 묶음을 완료시킨 뒤 다시 시도한다.
+    fn make_room(&mut self, needed: u64) -> Result<bool, GpuError> {
         if needed > CACHE_BYTES {
             return Err(GpuError::DeviceUnavailable(
                 "디테일 작업 영역이 384MiB 예산을 넘습니다.".into(),
             ));
         }
+        let pending = self.entries.iter().any(|e| e.pending);
         for preferred in [false, true] {
+            // 기존 순서는 먼저 모든 항목의 덜 필요한 작업면을 버린 뒤에야 더 필요한 쪽을
+            // 버린다. 대기 항목 때문에 첫 단계가 모자라면 더 필요한 작업면을 버리는 대신
+            // 묶음을 완료시켜 대기 항목도 첫 단계의 대상이 되게 한다.
+            if preferred && pending && self.bytes() + needed > CACHE_BYTES {
+                return Ok(false);
+            }
             for index in 0..self.entries.len() {
                 if self.bytes() + needed <= CACHE_BYTES {
                     break;
                 }
+                let prefer_linear = self.prefer_linear;
                 let entry = &mut self.entries[index];
-                if self.prefer_linear == preferred {
+                if entry.pending {
+                    continue;
+                }
+                if prefer_linear == preferred {
                     entry.linear = None;
                 } else {
                     entry.denoised = None;
@@ -357,9 +376,40 @@ impl Cache {
             }
         }
         while self.bytes() + needed > CACHE_BYTES {
-            self.entries.pop_front();
+            let Some(index) = self.entries.iter().position(|e| !e.pending) else {
+                return Ok(false);
+            };
+            self.entries.remove(index);
+        }
+        Ok(true)
+    }
+
+    /// 제출한 작업이 끝날 때까지 기다리고 성공하면 대기 항목을 재사용 가능으로 공개한다.
+    /// 대기에 실패하면 이번 묶음의 결과를 캐시에서 버린다.
+    fn complete(&mut self, ctx: &GpuContext) -> Result<(), GpuError> {
+        if !self.entries.iter().any(|e| e.pending) {
+            return Ok(());
+        }
+        self.waits += 1;
+        let waited = ctx.device().poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        if let Err(e) = waited {
+            self.discard_pending();
+            return Err(GpuError::DeviceUnavailable(format!(
+                "디테일 GPU 대기 실패: {e:?}"
+            )));
+        }
+        for entry in &mut self.entries {
+            entry.pending = false;
         }
         Ok(())
+    }
+
+    /// 완료를 확인하지 못한 결과를 공개하지 않고 버린다.
+    fn discard_pending(&mut self) {
+        self.entries.retain(|e| !e.pending);
     }
 }
 
@@ -520,7 +570,12 @@ impl Pipeline {
         }
     }
 
-    /// 제한된 타일마다 제출·완료 후 캐시를 공개한다. 실패한 결과는 재사용하지 않는다.
+    /// 제한된 타일마다 제출하고, 작업면 예산이 찰 때나 끝에서만 완료를 기다린다.
+    ///
+    /// 이전에는 타일마다 완료를 기다려 20MP·1/5 미리보기에서 32번의 CPU-GPU 왕복이
+    /// 생겼다(로드맵117 A3). 이제 결과를 대기 표시로 캐시 뒤에 붙이고, 축출할 완료 항목이
+    /// 없어 384MiB를 넘게 될 때나 끝에서만 완료시킨다. 대기 항목은 재사용·축출하지 않고
+    /// 실패·취소 때 버리므로, 실패한 결과를 재사용하지 않는다는 계약은 그대로다.
     pub(super) fn render(
         &self,
         ctx: &GpuContext,
@@ -541,6 +596,35 @@ impl Pipeline {
                 cache.prefer_linear = false;
             }
         }
+        let result = self.render_chunks(ctx, meta, p, targets, cancelled, &mut cache);
+        // 성공이든 실패든 제출한 작업은 끝까지 기다려 작업면 메모리를 예산 안에서 놓는다.
+        // 실패·취소 경로에서는 완료를 확인하지 않은 결과를 공개하지 않는다.
+        match result {
+            Ok(()) => cache.complete(ctx)?,
+            Err(e) => {
+                let _ = ctx.device().poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                });
+                cache.discard_pending();
+                return Err(e);
+            }
+        }
+        cache.last_key = Some(key);
+        Ok(())
+    }
+
+    /// 모든 작업 영역을 인코딩·제출한다. 완료 대기는 예산이 찰 때만 [`Cache::complete`]로 한다.
+    fn render_chunks(
+        &self,
+        ctx: &GpuContext,
+        meta: &RawMetadata,
+        p: DevelopParams,
+        targets: &DevelopTargets,
+        cancelled: &dyn Fn() -> bool,
+        cache: &mut Cache,
+    ) -> Result<(), GpuError> {
+        let key = detail_key(p);
         for (index, target) in targets.tiles.iter().enumerate() {
             for (tile, region) in chunks(meta, p, target.tile)? {
                 if cancelled() {
@@ -572,10 +656,19 @@ impl Pipeline {
                 let keep_denoise = old
                     .as_ref()
                     .is_some_and(|e| denoise_key(e.key) == denoise_key(key));
+                let fresh = region.pixel_count() * 32 + tile.pixel_count() * 16;
+                let needed = match &old {
+                    None => fresh,
+                    Some(e) if ready => e.bytes(),
+                    Some(e) if keep_denoise && e.denoised.is_some() => e.bytes(),
+                    Some(_) => fresh,
+                };
+                while !cache.make_room(needed)? {
+                    cache.complete(ctx)?;
+                }
                 let mut entry = if let Some(e) = old {
                     e
                 } else {
-                    cache.reserve(region.pixel_count() * 32 + tile.pixel_count() * 16)?;
                     Entry {
                         index,
                         tile,
@@ -584,6 +677,7 @@ impl Pipeline {
                         linear: None,
                         denoised: None,
                         prepared: texture(ctx, tile.width, tile.height),
+                        pending: false,
                     }
                 };
                 if !ready {
@@ -594,11 +688,6 @@ impl Pipeline {
                     if !keep_denoise {
                         entry.denoised = None;
                     }
-                    cache.reserve(if entry.denoised.is_some() {
-                        entry.bytes()
-                    } else {
-                        region.pixel_count() * 32 + tile.pixel_count() * 16
-                    })?;
                 } else {
                     cache.hits += 1;
                 }
@@ -683,19 +772,11 @@ impl Pipeline {
                     [tile.width, tile.height],
                 );
                 ctx.queue().submit(Some(encoder.finish()));
-                ctx.device()
-                    .poll(wgpu::PollType::Wait {
-                        submission_index: None,
-                        timeout: None,
-                    })
-                    .map_err(|e| {
-                        GpuError::DeviceUnavailable(format!("디테일 GPU 대기 실패: {e:?}"))
-                    })?;
                 entry.key = key;
+                entry.pending = true;
                 cache.entries.push_back(entry);
             }
         }
-        cache.last_key = Some(key);
         Ok(())
     }
 }
@@ -784,6 +865,90 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// 20MP 합성 베이어의 1/5 미리보기에서 단계별 재계산 비용을 캐시 무효화 범위로 분리한다.
+    ///
+    /// 로드맵117 A3의 기준선이다. 전체 재계산·노이즈 변경(선형 재사용)·톤만 변경·NR 끔을
+    /// 각각 반복하고 p50/p95와 작업 영역 수를 출력한다. 픽셀 판정은 다른 검사가 맡는다.
+    #[test]
+    #[ignore = "로드맵117 release NR 단계 비용 측정"]
+    fn detail_stage_cost_probe() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let pipeline = DevelopPipeline::new(&ctx);
+        let (width, height, scale) = (5472, 3648, 5);
+        let frame = fixture(width, height);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: width / scale,
+            height: height / scale,
+        };
+        let upload = pipeline.upload(&ctx, &frame, tile, scale).unwrap();
+        let targets = pipeline
+            .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+            .unwrap();
+        let base = DevelopParams {
+            scale,
+            denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+            ..Default::default()
+        };
+        let render = |params: DevelopParams| {
+            let start = std::time::Instant::now();
+            pipeline
+                .render_frame(&ctx, &frame.metadata, params, &targets)
+                .unwrap();
+            ctx.device()
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                })
+                .unwrap();
+            start.elapsed().as_secs_f64() * 1000.
+        };
+        let chunks = chunks(&frame.metadata, base, tile).unwrap().len();
+        render(base);
+        let report = |mode: &str, times: &mut Vec<f64>| {
+            times.sort_by(f64::total_cmp);
+            let n = times.len();
+            println!(
+                "detail-stage mode={mode} sensor={width}x{height} scale={scale} chunks={chunks} samples={n} p50_ms={:.3} p95_ms={:.3} cache_bytes={}",
+                times[n / 2],
+                times[(n * 95).div_ceil(100) - 1],
+                targets.detail_cache_byte_size()
+            );
+        };
+        let mut full = Vec::new();
+        for _ in 0..12 {
+            targets.clear_detail_cache();
+            full.push(render(base));
+        }
+        report("full", &mut full);
+        let mut denoise = Vec::new();
+        for step in 0..12 {
+            render(base);
+            let mut p = base;
+            p.denoise = Denoise::new([0.4 + 0.01 * (1 + step % 2) as f32, 0.3, 0.6]).unwrap();
+            denoise.push(render(p));
+        }
+        report("denoise_change", &mut denoise);
+        let mut tone = Vec::new();
+        for step in 0..12 {
+            let mut p = base;
+            p.exposure_ev = 0.01 * (step + 1) as f32;
+            tone.push(render(p));
+        }
+        report("tone_only", &mut tone);
+        let mut neutral = Vec::new();
+        for step in 0..12 {
+            let p = DevelopParams {
+                scale,
+                exposure_ev: 0.01 * step as f32,
+                ..Default::default()
+            };
+            neutral.push(render(p));
+        }
+        report("nr_off", &mut neutral);
     }
 
     /// 시험용 노이즈 셰이더만 교체하며 제품 파이프라인과 같은 바인딩/출력 형식을 유지한다.
@@ -1085,8 +1250,51 @@ mod tests {
                     .all(|(_, r)| r.width <= EDGE && r.height <= EDGE)
             );
         }
-        assert!(Cache::default().reserve(CACHE_BYTES + 1).is_err());
+        assert!(Cache::default().make_room(CACHE_BYTES + 1).is_err());
     }
+    /// 캐시에 모두 들어가는 여러 작업 영역은 한 번만 완료를 기다리고, 결과는 대기 표시 없이 공개된다.
+    #[test]
+    fn batched_chunks_wait_once_when_cache_fits() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let frame = fixture(2051, 21);
+        let pipeline = DevelopPipeline::new(&ctx);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: 2051,
+            height: 21,
+        };
+        let p = DevelopParams {
+            denoise: Denoise::new([0.5, 0.4, 0.7]).unwrap(),
+            ..Default::default()
+        };
+        assert!(chunks(&frame.metadata, p, tile).unwrap().len() > 1);
+        let upload = pipeline.upload(&ctx, &frame, tile, 1).unwrap();
+        let targets = pipeline
+            .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+            .unwrap();
+        pipeline
+            .render_frame(&ctx, &frame.metadata, p, &targets)
+            .unwrap();
+        {
+            let cache = targets.detail_cache.lock().unwrap();
+            assert_eq!(cache.waits, 1);
+            assert!(cache.entries.iter().all(|e| !e.pending));
+        }
+        let tone = DevelopParams {
+            exposure_ev: 0.3,
+            ..p
+        };
+        pipeline
+            .render_frame(&ctx, &frame.metadata, tone, &targets)
+            .unwrap();
+        let cache = targets.detail_cache.lock().unwrap();
+        assert_eq!(cache.waits, 2);
+        assert_eq!(cache.hits as usize, cache.entries.len());
+    }
+
     /// 하위 타일 사이 취소는 결과를 반환하지 않으며 다음 요청은 캐시를 안전하게 재사용한다.
     #[test]
     fn split_boundaries_cancel_and_resume_match_legacy() {
@@ -1131,7 +1339,8 @@ mod tests {
                 .to_string()
                 .contains("취소")
         );
-        assert!(targets.detail_cache.lock().unwrap().entries.len() < 3);
+        // 취소 전에 제출한 두 영역은 완료를 확인하지 않았으므로 공개하지 않는다.
+        assert!(targets.detail_cache.lock().unwrap().entries.is_empty());
         new.render_frame(&ctx, &frame.metadata, p, &targets)
             .unwrap();
         let old_upload = old.upload(&ctx, &frame, tile, 1).unwrap();
@@ -1150,7 +1359,7 @@ mod tests {
         );
         assert!(targets.detail_cache_byte_size() <= CACHE_BYTES);
         let mut cache = targets.detail_cache.lock().unwrap();
-        cache.reserve(CACHE_BYTES).unwrap();
+        assert!(cache.make_room(CACHE_BYTES).unwrap());
         assert_eq!(cache.bytes(), 0);
         drop(cache);
         new.render_frame(&ctx, &frame.metadata, p, &targets)

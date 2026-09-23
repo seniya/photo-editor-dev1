@@ -5,6 +5,26 @@
 //! 이 선택의 배경은 ADR-0005에 있다.
 
 use std::fmt;
+use std::mem::ManuallyDrop;
+use std::sync::Mutex;
+
+/// Vulkan 인스턴스·디바이스의 생성과 해제를 프로세스 전역에서 한 번에 하나만 수행한다.
+///
+/// 2026-09 Linux(Vulkan 로더 1.3.275, NVIDIA 535)에서 두 결함을 코어 덤프로 확인했다.
+/// 한 스레드가 `vkCreateInstance`로 ICD를 불러오는 동안 다른 스레드의
+/// `vkEnumerateInstanceExtensionProperties`가 null 함수 포인터를 호출해 SIGSEGV가 났고,
+/// 여러 스레드가 동시에 `vkDestroyDevice`/`vkDestroyInstance`를 호출하면 드라이버 내부
+/// 스레드 join과 로더 뮤텍스가 서로 기다려 멈췄다. 앱은 컨텍스트를 한 번만 만들지만
+/// 테스트 하네스와 작업자 스레드는 겹칠 수 있으므로 수명 경계를 직렬화한다.
+/// 생성·해제 외의 GPU 사용은 이 락을 잡지 않는다.
+static DEVICE_LIFECYCLE: Mutex<()> = Mutex::new(());
+
+/// 수명 락을 얻는다. 다른 스레드의 패닉으로 오염되어도 직렬화 목적은 그대로 유효하다.
+fn lifecycle_lock() -> std::sync::MutexGuard<'static, ()> {
+    DEVICE_LIFECYCLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// 시작 중 막힌 구간을 리디렉션된 로그에도 즉시 남긴다. 완료 표시는 정상 반환 뒤에만 쓴다.
 pub fn startup_step<T>(label: &str, work: impl FnOnce() -> T) -> T {
@@ -93,11 +113,13 @@ pub struct GpuContext {
     /// 인스턴스를 들고 있어야 하는 이유는 **서피스가 인스턴스에서 만들어지기**
     /// 때문이다. 헤드리스 경로에서는 필요 없었으나, 창에 그리려면 같은 인스턴스로
     /// 서피스를 만들어야 어댑터·디바이스와 호환된다.
-    instance: wgpu::Instance,
+    ///
+    /// 네 핸들은 [`Drop`]에서 수명 락을 잡은 채 해제하려고 `ManuallyDrop`으로 둔다.
+    instance: ManuallyDrop<wgpu::Instance>,
     /// 서피스 능력 조회(`get_capabilities`)에 어댑터가 필요하다.
-    adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    adapter: ManuallyDrop<wgpu::Adapter>,
+    device: ManuallyDrop<wgpu::Device>,
+    queue: ManuallyDrop<wgpu::Queue>,
     adapter_name: String,
     driver: String,
     compiler: String,
@@ -114,6 +136,25 @@ impl fmt::Debug for GpuContext {
             .field("backend", &self.backend)
             .field("class", &self.class)
             .finish()
+    }
+}
+
+impl Drop for GpuContext {
+    /// 수명 락을 잡고 큐→디바이스→어댑터→인스턴스 순서로 핸들을 놓는다.
+    ///
+    /// 복제본이 남아 있으면 이 해제는 참조 수만 줄인다. 마지막 복제본의 해제가 실제
+    /// `vkDestroyDevice`/`vkDestroyInstance`를 부르며, 그 호출이 락 안에서 일어난다.
+    /// 컨텍스트보다 오래 사는 텍스처·파이프라인이 마지막 참조를 쥐면 그 해제는 락 밖에서
+    /// 일어날 수 있다. 호출 측은 GPU 자원을 컨텍스트보다 먼저 놓는다.
+    fn drop(&mut self) {
+        let _lifecycle = lifecycle_lock();
+        // SAFETY: 각 필드는 이 drop에서 정확히 한 번만 해제하고 이후 접근하지 않는다.
+        unsafe {
+            ManuallyDrop::drop(&mut self.queue);
+            ManuallyDrop::drop(&mut self.device);
+            ManuallyDrop::drop(&mut self.adapter);
+            ManuallyDrop::drop(&mut self.instance);
+        }
     }
 }
 
@@ -151,6 +192,8 @@ impl GpuContext {
             eprintln!("GPU 시작: Dx12 컴파일러 설정 = {compiler}");
         }
         let backends = descriptor.backends;
+        // 인스턴스 생성부터 디바이스 요청까지 다른 스레드의 생성·해제와 겹치지 않게 한다.
+        let _lifecycle = lifecycle_lock();
         let instance = startup_step("인스턴스", || wgpu::Instance::new(&descriptor));
         let adapters = startup_step("어댑터 열거", || instance.enumerate_adapters(backends));
         if adapters.is_empty() {
@@ -198,10 +241,10 @@ impl GpuContext {
         let limits = device.limits();
 
         Ok(Self {
-            instance,
-            adapter,
-            device,
-            queue,
+            instance: ManuallyDrop::new(instance),
+            adapter: ManuallyDrop::new(adapter),
+            device: ManuallyDrop::new(device),
+            queue: ManuallyDrop::new(queue),
             adapter_name: info.name,
             driver: format!("{} {}", info.driver, info.driver_info),
             compiler,
