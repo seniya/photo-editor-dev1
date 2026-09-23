@@ -40,29 +40,48 @@ pub(super) fn neutral_source() -> String {
 }
 
 /// 희소 배치의 좌표 함수. 표본 원점·배율은 현재 작업 영역의 현상 파라미터를 따른다.
+/// 블록 되찾기는 원본 좌표가 아니라 호출 중인 표본(`sparse_index`, 기준 `sparse_sample`)으로
+/// 한다. 렌즈 보정의 쌍선형 표본 위치는 배율 격자에 있지 않고 블록이 겹칠 수 있기 때문이다.
 const SPARSE_WGSL: &str = "
+var<private> sparse_index: vec2<i32>;
+var<private> sparse_sample: vec2<i32>;
+// 출력 표본 i의 기준 원본 위치. 렌즈가 켜지면 main과 같은 산술로 쌍선형 네 위치의 low를 낸다.
+fn sparse_anchor(i: vec2<u32>) -> vec2<u32> {
+    if params.lens_geometry.w == 0.0 { return params.tile_origin + i * params.scale; }
+    let dims = vec2<f32>(params.active_area.zw);
+    let output_size = max(params.active_area.zw / params.scale, vec2<u32>(1u));
+    let index = (params.tile_origin - params.active_area.xy) / params.scale + i;
+    let q = (vec2<f32>(index) + vec2<f32>(0.5)) / vec2<f32>(output_size);
+    let center = params.lens_geometry.yz;
+    var p = q;
+    if params.lens_geometry.x != 0.0 {
+        p = center + (q - center) * (1.0 + params.lens_geometry.x * lens_radius_squared(q));
+    }
+    let pixel = clamp(p * dims - vec2<f32>(0.5), vec2<f32>(0.0), dims - vec2<f32>(1.0));
+    return params.active_area.xy + vec2<u32>(floor(pixel));
+}
 // 희소 텍셀 gid가 담는 원본 좌표: 표본 i의 블록 안 a번째(-off 기준), 활성 영역에 복제 고정.
+// 이 호출이 계산하는 표본을 기록해 이전 단계 되찾기에 쓴다.
 fn sparse_position(gid: vec2<u32>, k: u32, off: u32) -> vec2<u32> {
     let i = gid / vec2<u32>(k);
     let a = gid % vec2<u32>(k);
-    let s = vec2<i32>(params.tile_origin + i * params.scale);
+    let s = vec2<i32>(sparse_anchor(i));
+    sparse_index = vec2<i32>(i);
+    sparse_sample = s;
     let lo = vec2<i32>(params.active_area.xy);
     let hi = vec2<i32>(params.active_area.xy + params.active_area.zw - vec2<u32>(1u));
     return vec2<u32>(clamp(s + vec2<i32>(a) - vec2<i32>(i32(off)), lo, hi));
 }
-// 원본 좌표를 가장 가까운 표본의 블록 텍셀로 되돌린다. |원본-표본| <= off < 배율/2가 전제다.
+// 원본 좌표를 현재 표본 블록의 텍셀로 되돌린다. 좌표는 기준에서 -off..k-1-off 안이 전제다.
 fn sparse_texel(row: u32, col: u32, k: u32, off: u32) -> vec2<i32> {
     let p = vec2<i32>(vec2<u32>(col, row));
-    let origin = vec2<i32>(params.tile_origin);
-    let scale = i32(params.scale);
-    let i = (p - origin + vec2<i32>(scale / 2)) / vec2<i32>(scale);
-    let s = origin + i * scale;
-    return i * i32(k) + (p - s) + vec2<i32>(i32(off));
+    return sparse_index * i32(k) + (p - sparse_sample) + vec2<i32>(i32(off));
 }
 ";
 
-/// 희소 배치 halo. 렌즈 보정이 없고 표본 블록(2h+1)이 배율보다 작을 때만 쓴다.
-/// h는 노이즈 3×3 반경1과 선명화 반경의 합이다. 0이면 원본 전체를 계산하는 조밀 배치다.
+/// 희소 배치 halo. 표본 블록(선형 2h+1, 렌즈 켬이면 쌍선형 이웃까지 2h+2)이 배율보다
+/// 작아 계산 이득이 있을 때만 쓴다. h는 노이즈 3×3 반경1과 선명화 반경의 합이다.
+/// 0이면 원본 전체를 계산하는 조밀 배치다.
 pub(super) fn sparse_halo(p: DevelopParams) -> u32 {
     #[cfg(test)]
     if FORCE_DENSE.with(std::cell::Cell::get) {
@@ -74,10 +93,23 @@ pub(super) fn sparse_halo(p: DevelopParams) -> u32 {
         p.sharpen.values()[1] as u32
     };
     let halo = 1 + sharpen;
-    if p.lens.is_identity() && 2 * halo + 1 < p.scale.max(1) {
+    if 2 * halo + 1 + sparse_lens(p) < p.scale.max(1) {
         halo
     } else {
         0
+    }
+}
+
+/// 렌즈 보정이 켜져 쌍선형 네 위치를 읽으면 1(블록 한 변이 1 늘어난다).
+fn sparse_lens(p: DevelopParams) -> u32 {
+    u32::from(!p.lens.is_identity())
+}
+
+/// 셰이더에 넘기는 배치 `[h, 렌즈]`. 조밀 배치는 `[0, 0]`이다.
+fn sparse_layout(p: DevelopParams) -> [u32; 2] {
+    match sparse_halo(p) {
+        0 => [0, 0],
+        h => [h, sparse_lens(p)],
     }
 }
 
@@ -91,10 +123,13 @@ thread_local! {
 fn surface_sizes(p: DevelopParams, tile: Tile, region: Tile) -> [(u32, u32); 2] {
     match sparse_halo(p) {
         0 => [(region.width, region.height); 2],
-        h => [
-            ((2 * h + 1) * tile.width, (2 * h + 1) * tile.height),
-            ((2 * h - 1) * tile.width, (2 * h - 1) * tile.height),
-        ],
+        h => {
+            let (kl, kd) = (2 * h + 1 + sparse_lens(p), 2 * h - 1 + sparse_lens(p));
+            [
+                (kl * tile.width, kl * tile.height),
+                (kd * tile.width, kd * tile.height),
+            ]
+        }
     }
 }
 
@@ -132,13 +167,25 @@ fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
                 text = replace_function(
                     &text,
                     "lens_linear_sample",
-                    &load("lens_linear_sample", "2u*detail.pad.x+1u", "detail.pad.x"),
+                    &load(
+                        "lens_linear_sample",
+                        "2u*detail.pad.x+1u+detail.pad.y",
+                        "detail.pad.x",
+                    ),
                 );
             }
             let (call, k, off) = if matches!(stage, Stage::Linear) {
-                ("lens_linear_sample", "2u*detail.pad.x+1u", "detail.pad.x")
+                (
+                    "lens_linear_sample",
+                    "2u*detail.pad.x+1u+detail.pad.y",
+                    "detail.pad.x",
+                )
             } else {
-                ("denoise_sample", "2u*detail.pad.x-1u", "detail.pad.x-1u")
+                (
+                    "denoise_sample",
+                    "2u*detail.pad.x-1u+detail.pad.y",
+                    "detail.pad.x-1u",
+                )
             };
             text = replace_function(
                 &text,
@@ -152,7 +199,11 @@ fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
             text = replace_function(
                 &text,
                 "denoise_sample",
-                &load("denoise_sample", "2u*detail.pad.x-1u", "detail.pad.x-1u"),
+                &load(
+                    "denoise_sample",
+                    "2u*detail.pad.x-1u+detail.pad.y",
+                    "detail.pad.x-1u",
+                ),
             );
             let end = text.find("    // 선택한 외관 곡선은").unwrap();
             let begin = text.find("fn main(").unwrap();
@@ -161,6 +212,15 @@ fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
                 &text[begin..end]
             );
             let main = main.replace("vec4<f32>(0.0, 0.0, 0.0, 1.0)", "vec4<f32>(0.0)");
+            // 희소 배치: 이 표본의 블록에서 노이즈 결과를 읽는다(기준은 쌍선형 low 또는 표본 위치).
+            let marker = "    // 동적 표본 수를";
+            assert!(main.contains(marker), "디테일 main 표본 위치 표식");
+            let main = main.replace(
+                marker,
+                &format!(
+                    "    if detail.pad.x > 0u {{ sparse_index = vec2<i32>(gid.xy); sparse_sample = vec2<i32>(positions[0]); }}\n{marker}"
+                ),
+            );
             text = replace_function(&text, "main", &main);
         }
         Stage::Tone => {
@@ -320,7 +380,7 @@ impl Pass {
         output: &wgpu::Texture,
         size: [u32; 2],
         masks: Option<&wgpu::BindGroup>,
-        halo: u32,
+        layout: [u32; 2],
     ) {
         let detail = [
             region.x,
@@ -329,8 +389,8 @@ impl Pass {
             region.height,
             offset[0],
             offset[1],
-            halo,
-            0,
+            layout[0],
+            layout[1],
         ];
         let detail_buffer = create_init_buffer(
             ctx.device(),
@@ -759,6 +819,7 @@ impl Pipeline {
                     .position(|e| e.index == index && e.tile == tile && e.region == region);
                 let old = position.and_then(|i| cache.entries.remove(i));
                 let halo = sparse_halo(p);
+                let layout = sparse_layout(p);
                 let same_layout = |e: &Entry| e.halo == halo;
                 let ready = old.as_ref().is_some_and(|e| e.key == key);
                 let keep_linear = old
@@ -839,7 +900,7 @@ impl Pipeline {
                             &output,
                             [lw, lh],
                             None,
-                            halo,
+                            layout,
                         );
                         entry.linear = Some(output);
                     }
@@ -862,7 +923,7 @@ impl Pipeline {
                             &output,
                             [dw, dh],
                             None,
-                            halo,
+                            layout,
                         );
                         entry.denoised = Some(output);
                     }
@@ -879,7 +940,7 @@ impl Pipeline {
                         &entry.prepared,
                         [tile.width, tile.height],
                         None,
-                        halo,
+                        layout,
                     );
                 }
                 let offset = [
@@ -899,7 +960,7 @@ impl Pipeline {
                     &target.output,
                     [tile.width, tile.height],
                     Some(masks),
-                    halo,
+                    layout,
                 );
                 ctx.queue().submit(Some(encoder.finish()));
                 entry.key = key;
@@ -994,6 +1055,65 @@ mod tests {
                     cache.dispatches
                 }
             );
+        }
+    }
+
+    /// 렌즈 보정이 켜진 20MP 1/5·1/8 미리보기의 NR 전체 재계산을 희소/조밀 배치로 잰다(로드맵119 C3).
+    #[test]
+    #[ignore = "로드맵119 release 렌즈 켬 희소 배치 비용 측정"]
+    fn detail_lens_sparse_cost_probe() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let pipeline = DevelopPipeline::new(&ctx);
+        let (width, height) = (5472, 3648);
+        let frame = fixture(width, height);
+        for scale in [5, 8] {
+            let tile = Tile {
+                x: 0,
+                y: 0,
+                width: width / scale,
+                height: height / scale,
+            };
+            let params = DevelopParams {
+                scale,
+                denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+                lens: photo_core::lens::Lens::new([-0.05, 0.5, 0.5, 0.6, 1., 0.5]).unwrap(),
+                ..Default::default()
+            };
+            let upload = pipeline
+                .upload_for_params(&ctx, &frame, tile, params)
+                .unwrap();
+            let targets = pipeline
+                .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+                .unwrap();
+            for dense in [true, false] {
+                FORCE_DENSE.with(|f| f.set(dense));
+                let mut times = Vec::new();
+                for _ in 0..13 {
+                    targets.clear_detail_cache();
+                    let start = std::time::Instant::now();
+                    pipeline
+                        .render_frame(&ctx, &frame.metadata, params, &targets)
+                        .unwrap();
+                    ctx.device()
+                        .poll(wgpu::PollType::Wait {
+                            submission_index: None,
+                            timeout: None,
+                        })
+                        .unwrap();
+                    times.push(start.elapsed().as_secs_f64() * 1000.);
+                }
+                times.remove(0);
+                times.sort_by(f64::total_cmp);
+                let n = times.len();
+                println!(
+                    "detail-lens layout={} sensor={width}x{height} scale={scale} samples={n} p50_ms={:.3} p95_ms={:.3} cache_bytes={}",
+                    if dense { "dense" } else { "sparse" },
+                    times[n / 2],
+                    times[(n * 95).div_ceil(100) - 1],
+                    targets.detail_cache_byte_size()
+                );
+            }
+            FORCE_DENSE.with(|f| f.set(false));
         }
     }
 
@@ -1473,6 +1593,103 @@ mod tests {
         }
     }
 
+    /// 렌즈 보정(왜곡·중심 이동·비네팅)이 켜진 희소 배치도 조밀 배치와 바이트 단위로 같다.
+    /// 쌍선형 네 위치가 배율 격자에 있지 않으므로 표본별 기준 위치로 블록을 되찾는 경로를
+    /// 검사한다. 빈 경계(양의 왜곡)·활성 영역 오프셋·타일 원점 오프셋을 포함한다.
+    #[test]
+    fn sparse_layout_with_lens_matches_dense() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let mut frame = fixture(1203, 997);
+        frame.metadata.active_area = ActiveArea {
+            left: 3,
+            top: 2,
+            width: 1195,
+            height: 991,
+        };
+        let lenses = [
+            photo_core::lens::Lens::new([0.1, 0.5, 0.5, 0., 1., 0.5]).unwrap(),
+            photo_core::lens::Lens::new([-0.08, 0.45, 0.55, 0.7, 1., 0.3]).unwrap(),
+            photo_core::lens::Lens::new([0., 0.5, 0.5, 1.2, 0.8, 0.4]).unwrap(),
+        ];
+        let variants = [
+            (Denoise::new([0.6, 0.7, 0.3]).unwrap(), Sharpen::default()),
+            (
+                Denoise::new([0.2, 0.3, 0.8]).unwrap(),
+                Sharpen::new([0.7, 2., 0.]).unwrap(),
+            ),
+        ];
+        for linear in [false, true] {
+            let new = DevelopPipeline::with_output(&ctx, linear);
+            for scale in [5, 6, 8, 10] {
+                let tile = Tile {
+                    x: 3 + scale,
+                    y: 2 + 2 * scale,
+                    width: (1195 - scale) / scale,
+                    height: (991 - 2 * scale) / scale,
+                };
+                let mut sparse_seen = 0;
+                for lens in lenses {
+                    let base = DevelopParams {
+                        scale,
+                        lens,
+                        exposure_ev: 0.1,
+                        ..Default::default()
+                    };
+                    let make = || {
+                        let upload = new.upload_for_params(&ctx, &frame, tile, base).unwrap();
+                        new.create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+                            .unwrap()
+                    };
+                    let (targets, dense_targets) = (make(), make());
+                    for (denoise, sharpen) in variants {
+                        let params = DevelopParams {
+                            denoise,
+                            sharpen,
+                            ..base
+                        };
+                        sparse_seen += u32::from(sparse_halo(params) > 0);
+                        new.render_frame(&ctx, &frame.metadata, params, &targets)
+                            .unwrap();
+                        FORCE_DENSE.with(|f| f.set(true));
+                        new.render_frame(&ctx, &frame.metadata, params, &dense_targets)
+                            .unwrap();
+                        FORCE_DENSE.with(|f| f.set(false));
+                        let a = new.read_frame(&ctx, &targets).unwrap().remove(0);
+                        let b = new.read_frame(&ctx, &dense_targets).unwrap().remove(0);
+                        let differing = if linear {
+                            a.as_chunks::<4>()
+                                .0
+                                .iter()
+                                .zip(b.as_chunks::<4>().0)
+                                .filter(|(x, y)| x != y)
+                                .count()
+                        } else {
+                            a.iter().zip(&b).filter(|(x, y)| x != y).count()
+                        };
+                        assert_eq!(
+                            differing,
+                            0,
+                            "lens sparse/dense linear={linear} scale={scale} halo={} lens={:?}",
+                            sparse_halo(params),
+                            lens.values()
+                        );
+                    }
+                }
+                // 블록 한 변 2h+2 < 배율: 5는 NR만(h=1), 6·8은 NR만, 10은 둘 다.
+                assert_eq!(
+                    sparse_seen,
+                    match scale {
+                        5 | 6 | 8 => 3,
+                        _ => 6,
+                    },
+                    "scale={scale}"
+                );
+            }
+        }
+    }
+
     /// 희소 배치는 출력 표본 수에 비례하는 작업면만 잡아 조밀 배치보다 훨씬 작다.
     #[test]
     fn sparse_layout_shrinks_working_surfaces() {
@@ -1499,7 +1716,16 @@ mod tests {
             ..params
         };
         assert!(!lens.lens.is_identity());
-        assert_eq!(sparse_halo(lens), 0, "렌즈 역표본은 조밀 배치");
+        assert_eq!(
+            sparse_halo(lens),
+            1,
+            "렌즈 켬도 블록(4)이 배율보다 작으면 희소 배치"
+        );
+        // 블록 4²/배율 5²라 이득은 NR만 켠 비렌즈(3²/5²)보다 작다.
+        let lens_sparse = memory_estimate(&frame.metadata, &[tile], lens).unwrap();
+        assert!(lens_sparse < dense, "lens={lens_sparse} dense={dense}");
+        let lens_small = DevelopParams { scale: 4, ..lens };
+        assert_eq!(sparse_halo(lens_small), 0, "블록이 배율 이상이면 조밀 배치");
         let native = DevelopParams { scale: 1, ..params };
         assert_eq!(sparse_halo(native), 0);
     }
