@@ -376,4 +376,79 @@ mod tests {
         set_catalog_in(&shared, Some(PathBuf::from("other.sqlite")));
         assert!(session_ids_in(&shared).is_empty());
     }
+
+    /// 획을 놓을 때마다 누적 격자 하나가 저장되는 방식으로 101단계 이력의 격자 바이트를 잰다.
+    ///
+    /// 로드맵120 D3의 합성 상한이다. 실제 사용 자료가 아니므로 해상도·보관 정책의 근거는
+    /// "획 형태별 범위"까지만이다. 결정적 LCG로 획 위치를 고른다.
+    #[test]
+    #[ignore = "로드맵120 격자 이력 크기 측정"]
+    fn raster_history_growth_probe() {
+        let (width, height) = grid_size((6000, 4000));
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        // (이름, 반경 범위, 경도, 불투명도, 획 하나의 선분 수)
+        let kinds = [
+            ("soft_large", (0.05, 0.12), 0.2, 0.6, 12),
+            ("hard_small", (0.01, 0.03), 0.9, 1.0, 24),
+            ("mixed_erase", (0.02, 0.08), 0.5, 0.8, 16),
+        ];
+        for (name, (r0, r1), hardness, opacity, segments) in kinds {
+            let mut grid = RasterMask::empty(width, height).unwrap();
+            let mut total = 0u64;
+            let mut largest = 0usize;
+            let mut marks = Vec::new();
+            for step in 1..=101 {
+                let radius = r0 + (r1 - r0) * next();
+                let sign = if name == "mixed_erase" && step % 4 == 0 {
+                    -1.
+                } else {
+                    1.
+                };
+                let (mut x, mut y) = (next(), next());
+                for _ in 0..segments {
+                    let (nx, ny) = (
+                        (x + (next() - 0.5) * 0.1).clamp(0., 1.),
+                        (y + (next() - 0.5) * 0.1).clamp(0., 1.),
+                    );
+                    assert!(grid.paint_segment([x, y, nx, ny, radius, hardness, sign * opacity]));
+                    (x, y) = (nx, ny);
+                }
+                let bytes = grid.encode().len();
+                total += bytes as u64;
+                largest = largest.max(bytes);
+                if [1, 10, 50, 101].contains(&step) {
+                    marks.push(format!("step{step}={bytes}"));
+                }
+                // `RASTER_PROBE_DUMP`가 있으면 원 격자를 남겨 다른 압축 방식과 비교한다.
+                if let Ok(dir) = std::env::var("RASTER_PROBE_DUMP")
+                    && [49, 50, 100, 101].contains(&step)
+                {
+                    std::fs::write(format!("{dir}/{name}-{step}.alpha"), grid.alpha()).unwrap();
+                }
+            }
+            println!(
+                "raster_history kind={name} grid={width}x{height} {} largest={largest} history101_bytes={total} x100_photos_bytes={}",
+                marks.join(" "),
+                total * 100
+            );
+        }
+        // 이웃 칸이 모두 다른 최악 입력(RLE 이득 없음).
+        let noise = RasterMask::from_alpha(
+            width,
+            height,
+            (0..width * height)
+                .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+                .collect(),
+        )
+        .unwrap();
+        println!(
+            "raster_history kind=noise_worst grid={width}x{height} bytes={} history101_bytes={}",
+            noise.encode().len(),
+            noise.encode().len() as u64 * 101
+        );
+    }
 }
