@@ -230,14 +230,18 @@ LibRaw의 `cblack`은 이 파일에서 `[0, 0, 0, 0]`이라 층별 값을 주지
 그래서 진단용 출력을 늘리는 것이 실제로 값을 했다 — `raw_dump`에 채널별 통계와
 기준 WB를 추가한 뒤에야 답이 나왔다.
 
-### 3.4 🟡 libjpeg 미포함 — 손실 압축 DNG 미검증
+### 3.4 🟢 손실 압축 DNG — Linux 개발 빌드 검증 (2026-09-23)
 
-현재 Linux autotools 산출물은 `LIBRAW_CAPS_JPEG=off`다. 당시 `libjpeg-dev` 부재로
-configure에서 비활성화됐다. Windows 기본 소스 직접 컴파일 구성도 libjpeg를 연결하지
-않으며, Linux 패키지 설치가 Windows 구성을 바꾸지는 않는다. 손실 압축 DNG는 미검증이다.
+이전 Linux autotools 산출물은 libjpeg 부재로 `LIBRAW_CAPS_JPEG=off`였다. 2026-09-23 sudo 없이
+`scripts/build-libjpeg.sh`로 libjpeg-turbo 3.1.2를 vendor에 정적 빌드하고 LibRaw를 다시 빌드해
+capabilities `0xd0`(zlib+jpeg+x3f)을 확인했다. 실제 Adobe DNG Converter 출력
+`Adobe_5D3_lossy.DNG`(Canon 5D Mark III, raw.pixls.us CC0)는 5760×3840 색 분리 데이터로 해독되고
+(402.6ms, SIMD 없음) 같은 원본의 무손실판 `Adobe_5D3_lossless.DNG`와 같은 장면으로 현상된다.
+회귀 검사 `lossy_dng_decodes_when_libjpeg_is_linked`가 이를 고정한다.
 
-라이선스 문제는 없다(IJG/BSD, ADR-0003 D5). 조치는
-[OWNER-ACTIONS #2](../OWNER-ACTIONS.md#2-libjpeg-개발-패키지-설치)에 있다.
+**Windows 기본 소스 직접 컴파일 구성은 아직 libjpeg를 링크하지 않는다.** 그 빌드에서 같은 검사는
+손실 DNG가 조용히 빈 영상을 내지 않고 오류로 거부되는지만 확인한다. v1 지원 표는 바꾸지 않는다.
+[ADR-0109](../adr/ADR-0109-sudo-없는-libjpeg-빌드와-손실-DNG-검증.md).
 
 ### 3.5 ✅ 이미지 방향(orientation) — 해소 (2026-09-03)
 
@@ -312,7 +316,7 @@ UI인 `studio`는 이미 별도의 방향 적용 경로를 갖는다.
 | Nikon HE/HE* | ⚠️ **디코딩 불가 확인** — 제품 판단 필요 |
 | Sony 최신 압축 ARW | ✅ |
 | Fujifilm X-Trans | ✅ |
-| 압축 DNG | ✅ Leica·DJI 무손실 DNG 통과 / ⏸ **손실** 압축은 libjpeg 필요 |
+| 압축 DNG | ✅ Leica·DJI·Adobe 무손실 DNG 통과 / ✅ Adobe **손실** DNG는 Linux libjpeg 빌드에서 통과(Windows 미링크) |
 | 자동 회귀 테스트 | ✅ 17개 |
 | 실패 시 rawler/RawSpeed 비교 | ⏸ Nikon HE에 대해 문헌 조사만 수행 |
 

@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-20 · v1 `dev` / 후속 `followup/roadmap-108-116`
+> 기준일: 2026-09-23 · v1 `dev` / 후속 `followup/roadmap-108-116`
 > 상위: [project.md](product/project.md) · 결정 기록: [docs/adr/](adr) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 오너 사용 카메라는 **Sony α7 IV(소니 알파7 M4, ILCE-7M4)**다. 2026-09-12 오너가 직접 확인했다.
@@ -16,6 +16,16 @@
 ---
 
 ## 0. 한 문단 요약
+
+2026-09-23 오너 요청으로 외부 입력 없이 가능한 잔여 개발 [117](roadmaps/roadmap_117.md) A1~A5를 진행했다.
+A1 sudo 없는 libjpeg vendor 빌드로 LibRaw `0xd0`·실제 Adobe 손실 DNG 해독을 확인했다(Windows 경로 미링크).
+A2 110의 병렬 SIGSEGV는 동시 Vulkan 인스턴스 생성 경합이었고 동시 해제 교착도 재현해 컨텍스트 수명을
+직렬화했다(수정 전 19회째 교착 → 수정 후 30/30). A3 NR 작업 영역의 영역별 완료 대기를 묶어 실제 사진
+warm p50 Sony 45.8→26.9ms, DJI 171.6→135.2ms(픽셀 동일, 16ms 미달). A4 종류별 상주 원장·UI 텍스처/JPEG
+예약·작은 요청 차선·RSS/할당기 관측. A5 래스터 마스크 코덱과 DB v8 내용 주소 저장소(편집·GPU·UI 미연결).
+Linux 기본857/LibRaw928(연속2회)·두 clippy/fmt/core wasm 통과, 첫 LibRaw 실행 실패7건과 원인을
+[검증](validation/roadmap-117-dev-residuals.md)에 남겼다. ADR0109~0113. Windows 판정·CI 실행 없음.
+**DB가 v8이 되어 이전 후속 빌드(v7)로는 열리지 않는다**(이행 전 백업 자동 생성).
 
 2026-09-20 108~116 잔여 개발 요청의 두 번째 경계다. 109 센서/프리뷰/반환 출력의 수명 예약과
 출력 디코딩·인코딩 임시 예약을 연결했다([ADR0105](adr/ADR-0105-센서와-프리뷰-수명-예약.md)).
@@ -150,7 +160,7 @@ Windows 첫 프레임 교착은 수정 `733f2bc` 안내 뒤 오너가 “잘된�
 | Sony α7 IV 기본 현상의 카메라 색감 재현 | 카메라 색감 맞추기로 많은 사진 개선 확인. 촬영 원본부터 밝은 사진의 과도한 밝기는 미해결 장기 과제 | [검증](validation/sony-ycc-color.md) |
 | Nikon Z8/Z9 **High Efficiency** 센서 현상 | 코퍼스 Z8 HE는 메타·JPEG 프리뷰만 가능, 센서 디코딩 불가 | [camera-matrix §3.1](validation/camera-matrix.md), [OWNER-ACTIONS #7](OWNER-ACTIONS.md) |
 | Canon R5 Mark II 코퍼스의 **임베디드 프리뷰** | 실제CISZ/hvcC 위치 확인·안전 분류 완료. HEVC 프리뷰 디코딩 미구현 | [후속 조사](validation/support-expansion.md) |
-| 손실 압축 DNG | libjpeg 미설치로 **미검증** (미지원 확정이 아니다) | [OWNER-ACTIONS #2](OWNER-ACTIONS.md) |
+| Windows 빌드의 손실 압축 DNG | Linux vendor libjpeg 빌드는 실제 Adobe 손실 DNG 해독 확인. Windows 소스 컴파일 경로는 libjpeg 미링크 | [ADR-0109](adr/ADR-0109-sudo-없는-libjpeg-빌드와-손실-DNG-검증.md) |
 | 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | [OWNER-ACTIONS #9](OWNER-ACTIONS.md) |
 | 대량 라이브러리의 Windows 전체 성능 판정 | Linux 5만 행 등록·질의/500페이지·30분 DB와 혼합 RAW/Vulkan 표본 확인. 실제 5만 RAW·NTFS/D3D12 전체 화면·30분 RAM/VRAM 실측 남음 | [오너 #35](OWNER-ACTIONS.md#35-로드맵-27-windows-5만-장-카탈로그장시간-운용) |
 | 무제한/피사체 정합 마스크 | 4×16선분·정규화 명시 복사는 지원, 임의 래스터/자동 정합은 미완료 | [범위](product/v1-scope.md) |
@@ -293,6 +303,9 @@ X-Trans는 수치상 베이어보다 무르지만 **육안 판정(E3)을 통과�
 코퍼스 13/13 파일에서 메타데이터, 12/13에서 센서 현상, CLI 프리뷰 경로에서 13/13
 프리뷰를 얻었다. 프리뷰는 임베디드 11/센서 폴백 2다. 라이브러리 UI 구현 완료를 뜻하지
 않으며, 코퍼스 부재 시 해당 테스트는 건너뛰므로 CI 전체에 실제 파일 검증을 보장하지 않는다.
+2026-09-23 Adobe DNG Converter 손실/무손실 DNG 2개(Canon 5D Mark III 변환)를 추가해 공개 코퍼스는
+15개다. Linux libjpeg 빌드의 studio 가져오기 검사에서 15/15 등록, 프리뷰 임베디드 13/센서 폴백 2다.
+위 13개 기준 수치는 당시 측정으로 유지한다.
 
 ### 3.5 프리뷰 준비 비용과 임포트 추정 (2026-09-05 측정 기록)
 
@@ -425,6 +438,11 @@ Phase 2의 전제가 되는 수치다. 한 장을 그리드에 올리는 데 드
 | [0106](adr/ADR-0106-정규화-마스크-명시-복사와-사전-설정.md) | 마스크 재사용 | 기본 제외·명시 전체 교체·정의v3/작업 공간v9 |
 | [0107](adr/ADR-0107-개발-채널-독립-설치-빌더.md) | 개발 설치 EXE | 검증 패키지 사본·NSIS·실제 Windows 미판정 |
 | [0108](adr/ADR-0108-의존성-캐시-유지와-구조-전환-조건.md) | 구조 전환 조건 | 기존 캐시 실측·범용 DAG/Tauri 조건부 |
+| [0109](adr/ADR-0109-sudo-없는-libjpeg-빌드와-손실-DNG-검증.md) | 손실 DNG | vendor 정적 libjpeg·LibRaw 0xd0·Windows 미링크 |
+| [0110](adr/ADR-0110-GPU-컨텍스트-수명-직렬화.md) | GPU 수명 | 인스턴스·디바이스 생성/해제 전역 직렬화 |
+| [0111](adr/ADR-0111-디테일-작업-영역의-묶음-완료-대기.md) | NR 대기 묶음 | 대기 표시 캐시·축출 우선순위 유지·실패 비공개 |
+| [0112](adr/ADR-0112-종류별-상주-원장과-프로세스-메모리-관측.md) | 자원 회계 | 종류별 원장·UI/JPEG 예약·작은 요청 차선·RSS 관측 |
+| [0113](adr/ADR-0113-래스터-마스크-내용-주소-저장소.md) | 래스터 마스크 | 결정적 코덱·DB v8 내용 주소·저장 기반만 |
 
 ADR-0008은 결번이다.
 
@@ -443,7 +461,7 @@ ADR-0008은 결번이다.
 |---|---|---|
 | 4 | Windows D3D12 측정 | 통과 보고를 받았으나 **수치 미기록** |
 | 9 | SpyderCHECKR 기준값 | E2c를 막고 있다 |
-| 2 | libjpeg 설치 | 손실 압축 DNG 검증 |
+| 2 | libjpeg 설치 | 선택 — vendor 빌드로 Linux 검증 완료(2026-09-23) |
 | 5 | LibRaw 소스 공개 호스팅 | 첫 배포 전 (CDDL 3.1 이행) |
 | 6 | 변호사 검토 | 상용 배포 전 |
 | 7 | Nikon HE 대응 방침 | 결정 필요 |
@@ -463,7 +481,7 @@ ADR-0008은 결번이다.
 
 2026-09-05 이전 측정에서 `raw.pixls.us` 연결 타임아웃이 보고되었다. 이는 당시
 관측이며 현재 장애 지속 여부나 서버 측 원인을 확정하지 않는다. 이번 문서 점검에서는
-외부 호스트를 재측정하지 않았다. 로컬에는 코퍼스 13개 파일이 있고, `--synthetic`과
+외부 호스트를 재측정하지 않았다. 2026-09-23에는 raw.pixls.us에서 Adobe DNG 2개를 정상으로 받아 로컬 코퍼스는 공개 15개 파일이다. `--synthetic`과
 `docs/images/e3/`로 일부 검증을 외부 다운로드와 독립적으로 수행할 수 있다.
 
 ### 5.3 미결정 (제품)

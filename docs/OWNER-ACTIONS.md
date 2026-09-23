@@ -37,7 +37,7 @@ Linux 준비를 막지 않는다. 과거 단계의 긴급도보다 이 출시 �
 | # | 항목 | 긴급도 | 막고 있는 것 |
 |---|---|---|---|
 | ~~[1](#1-nvidia-드라이버-복구)~~ | ~~NVIDIA 드라이버 복구~~ | ✅ **완료** (2026-09-03) | — 해소됨. 성능 게이트 3개 통과 |
-| [2](#2-libjpeg-개발-패키지-설치) | libjpeg 개발 패키지 설치 | 🟡 보통 | 손실 압축 DNG 검증 (W3 잔여) |
+| [2](#2-libjpeg-개발-패키지-설치) | libjpeg 개발 패키지 설치 | ⚪ 선택 | 없음 — 2026-09-23 sudo 없는 vendor 빌드로 Linux 검증 완료 |
 | [3](#3-측정용-gpu-환경-확보) | 측정용 GPU 환경 확보 | 🟢 **하향** | 내장그래픽 하한 확인만 남음 (중급 GPU 측정 완료) |
 | ~~[E3](validation/e3-visual-review.md)~~ | ~~데모자이킹 육안 판정 (X-Trans)~~ | ✅ **통과** (2026-09-05) | — 해소됨. 오너 판정 "괜찮다" |
 | [4](#4-windows-실기-측정-환경) | Windows D3D12 측정 기록 | 🟡 수치 확보 | C1: 통과 보고는 받았으나 백엔드·수치 증빙 미기록 |
@@ -137,6 +137,12 @@ vulkaninfo --summary | grep -i deviceName      # llvmpipe만 나오면 실패
 ## 2. libjpeg 개발 패키지 설치
 
 - [ ] **완료**  (완료일: ______)
+
+> **2026-09-23 갱신 — 더 이상 개발을 막지 않는다.** `./scripts/build-libjpeg.sh`가 sudo 없이
+> libjpeg-turbo를 `vendor/`에 정적 빌드하고, `./scripts/build-libraw.sh`가 그것을 찾아
+> `capabilities=0xd0`으로 빌드한다. 실제 Adobe 손실 DNG 해독을 확인했다
+> ([ADR-0109](adr/ADR-0109-sudo-없는-libjpeg-빌드와-손실-DNG-검증.md)). 아래 시스템 패키지 설치는
+> 선택이다. Windows 소스 컴파일 경로의 libjpeg 링크는 여전히 개발 잔여다.
 
 ### 왜 필요한가
 

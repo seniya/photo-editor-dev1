@@ -69,3 +69,13 @@ LibRaw 명령205.14s·studio harness163.96s, 로그 `target/task-timing/roadmap-
 
 반환 출력의 예약은 후속 통합에서 상주 예산으로 분리했으며 인코딩은 별도 임시 예약이다.
 [최종 소유권·실제 표본 검증](roadmap-108-116-followup.md)을 따른다.
+
+## 2026-09-23 로드맵117 A4 후속
+
+상주 원장을 sensor/gpu/export/ui_texture로 나눠 보고하고 라이브러리 썸네일·프리뷰 텍스처를
+ui_texture로 예약한다. 임베디드 JPEG 해독은 임시 예산에 넣고, 64MiB 이하 요청은 128MiB 차선에서
+센서 해독을 앞지른다. 진단 저장은 RSS(Linux)·wgpu 할당기·원장 밖 값을 함께 적는다.
+DB 페이지 캐시·드라이버·할당기 메모리는 입장 제한이 아니라 관측 대상이다. 전체 RSS 상한 보장과
+Windows 관측, 형식별 부분 디코딩은 여전히 잔여다.
+[ADR-0112](../adr/ADR-0112-종류별-상주-원장과-프로세스-메모리-관측.md),
+[검증](roadmap-117-dev-residuals.md#a4-자원-회계).
