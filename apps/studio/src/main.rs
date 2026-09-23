@@ -752,6 +752,18 @@ impl App {
                 }
                 self.integrity.inspected(result);
             }
+            library::Event::MaskRastersPruned(result) => {
+                self.busy = false;
+                match &result {
+                    Ok(removed) => {
+                        let message = format!("사용되지 않는 마스크 격자 {removed}개 정리");
+                        self.diagnostics.record("마스크 격자 정리", &message);
+                        self.info(message);
+                    }
+                    Err(error) => self.fail(error.clone()),
+                }
+                self.integrity.pruned(result);
+            }
             library::Event::IntegrityVerified(result) => {
                 self.busy = false;
                 if let Ok(message) = &result {
@@ -2596,6 +2608,7 @@ impl App {
                     | Action::IntegrityVerify(_)
                     | Action::IntegrityCancel
                     | Action::IntegrityClose
+                    | Action::IntegrityPruneMasks
                     | Action::IntegrityRestore
                     | Action::IntegrityRelink
                     | Action::IntegrityXmpReview
@@ -2965,7 +2978,11 @@ impl App {
                 .integrity
                 .open(self.grid.selected.iter().cloned().collect()),
             Action::IntegrityInspect { scope, full } => {
-                if self.request(library::Command::IntegrityInspect { scope, full }) {
+                if self.request(library::Command::IntegrityInspect {
+                    scope,
+                    full,
+                    keep: mask_grids::session_ids(),
+                }) {
                     self.busy = true;
                     self.integrity.pending = true;
                     self.info("DB·RAW·XMP·캐시를 읽기 전용으로 점검하고 있습니다…".into());
@@ -3003,6 +3020,15 @@ impl App {
                     worker.cancel_file_operation();
                 }
                 self.info("카탈로그 무결성 점검 취소를 요청했습니다.".into());
+            }
+            Action::IntegrityPruneMasks => {
+                if self.request(library::Command::MaskRasterPrune {
+                    keep: mask_grids::session_ids(),
+                }) {
+                    self.busy = true;
+                    self.integrity.pending = true;
+                    self.info("사용되지 않는 마스크 격자를 정리합니다…".into());
+                }
             }
             Action::IntegrityClose => self.integrity = Default::default(),
             Action::IntegrityRestore => {
@@ -4123,6 +4149,8 @@ enum Action {
     IntegrityVerify(PathBuf),
     IntegrityCancel,
     IntegrityClose,
+    /// 무결성 점검에서 보인 미사용 마스크 격자를 정리한다.
+    IntegrityPruneMasks,
     IntegrityRestore,
     IntegrityRelink,
     IntegrityXmpReview,

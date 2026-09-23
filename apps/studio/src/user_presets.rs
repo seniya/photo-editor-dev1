@@ -196,6 +196,31 @@ impl Store {
         Ok(bytes)
     }
 
+    /// 마스크를 포함한 정의가 참조하는 래스터 격자 주소. 파일을 읽지 못해 쓰기 금지
+    /// 상태이면 참조를 알 수 없으므로 오류다(격자 정리가 이 오류로 멈춘다).
+    pub fn raster_ids(
+        &self,
+    ) -> Result<std::collections::HashSet<photo_catalog::MaskRasterId>, String> {
+        if !self.writable {
+            return Err("사용자 사전 설정 파일을 읽지 못했습니다.".into());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for definition in &self.state.definitions {
+            if let Some(values) = &definition.masks {
+                let masks = photo_core::masks::Masks::from_values(values)
+                    .ok_or("사전 설정의 마스크 값이 손상되었습니다.")?;
+                ids.extend(
+                    masks
+                        .raster_ids()
+                        .into_iter()
+                        .flatten()
+                        .map(photo_catalog::MaskRasterId),
+                );
+            }
+        }
+        Ok(ids)
+    }
+
     /// worker가 이미 읽어 둔 정의와 검토 스냅숏이 일치하는지 저장 직전에 검사한다.
     pub fn contains(&self, definition: &Definition) -> bool {
         self.state.definitions.contains(definition)

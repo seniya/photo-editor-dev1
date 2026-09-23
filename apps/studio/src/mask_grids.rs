@@ -27,11 +27,15 @@ struct Registry {
     order: VecDeque<RasterId>,
     bytes: u64,
     catalog: Option<PathBuf>,
+    /// 이 카탈로그에서 이번 세션에 저장·읽은 모든 주소. 등록부에서 밀려나도 남긴다.
+    /// 메모리의 초안·세션 이력이 참조할 수 있으므로 격자 정리에서 보존한다.
+    seen: std::collections::HashSet<RasterId>,
 }
 
 impl Registry {
     /// 격자를 넣고 상한을 넘는 오래된 항목을 뺀다. 방금 넣은 항목은 남긴다.
     fn insert(&mut self, id: RasterId, grid: Arc<RasterMask>) {
+        self.seen.insert(id);
         if self.grids.contains_key(&id) {
             self.touch(id);
             return;
@@ -92,6 +96,20 @@ fn set_catalog_in(registry: &Mutex<Registry>, path: Option<PathBuf>) {
             ..Default::default()
         };
     }
+}
+
+/// 이번 세션에 현재 카탈로그에서 저장·읽은 격자 주소(격자 정리의 추가 보존 집합).
+pub fn session_ids() -> std::collections::HashSet<MaskRasterId> {
+    session_ids_in(registry())
+}
+
+/// [`session_ids`]의 등록부 지정판.
+fn session_ids_in(registry: &Mutex<Registry>) -> std::collections::HashSet<MaskRasterId> {
+    lock_in(registry)
+        .seen
+        .iter()
+        .map(|id| MaskRasterId(*id))
+        .collect()
 }
 
 /// 격자의 내용 주소(카탈로그와 같은 SHA-256).
@@ -320,5 +338,13 @@ mod tests {
         assert!(registry.grids.contains_key(&[0; 32]));
         assert!(!registry.grids.contains_key(&[1; 32]));
         assert!(registry.grids.contains_key(&[9; 32]));
+        assert!(
+            registry.seen.contains(&[1; 32]),
+            "밀려난 격자도 세션 보존 집합에 남는다"
+        );
+        let shared = Mutex::new(registry);
+        assert_eq!(session_ids_in(&shared).len(), 5);
+        set_catalog_in(&shared, Some(PathBuf::from("other.sqlite")));
+        assert!(session_ids_in(&shared).is_empty());
     }
 }

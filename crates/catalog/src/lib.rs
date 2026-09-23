@@ -9,7 +9,7 @@ pub use journal::{EditJournal, EditOperation};
 mod integrity;
 pub use integrity::{DatabaseCheck, DatabaseIntegrity};
 mod mask_store;
-pub use mask_store::{MAX_ENCODED_BYTES, MaskRasterCheck, MaskRasterId};
+pub use mask_store::{MAX_ENCODED_BYTES, MaskRasterCheck, MaskRasterId, MaskRasterUsage};
 mod recovery;
 pub mod review_budget;
 mod review_scope;

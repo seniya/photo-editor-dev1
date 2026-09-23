@@ -97,6 +97,17 @@ pub struct MaskRasterCheck {
     pub invalid: u64,
 }
 
+/// 정리 대상 현황. 경로·픽셀 없이 개수와 바이트만 담는다.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MaskRasterUsage {
+    /// 저장된 전체 행 수.
+    pub rows: u64,
+    /// 어디서도 참조되지 않는 행 수.
+    pub unreferenced: u64,
+    /// 미참조 행의 인코딩 바이트 합.
+    pub unreferenced_bytes: u64,
+}
+
 /// 저장된 한 행을 검증하고 해독한다. 어떤 불일치든 손상으로 본다.
 fn verify(id: &MaskRasterId, width: i64, height: i64, encoded: &[u8]) -> Result<RasterMask> {
     let corrupted = || CatalogError::InvalidData("래스터 마스크 행이 손상되었습니다.".into());
@@ -206,6 +217,30 @@ impl Catalog {
         let removed = prune(&tx, &keep)?;
         tx.commit()?;
         Ok(removed)
+    }
+
+    /// 정리 전에 보여 줄 사용 현황: 전체 행 수와 참조·`extra_keep` 어디에도 없는 행의 수·
+    /// 인코딩 바이트 합. DB를 쓰지 않으며, 표시 뒤 실제 정리는 다시 수집한 참조로 한다.
+    pub fn mask_raster_usage(&self, extra_keep: &HashSet<MaskRasterId>) -> Result<MaskRasterUsage> {
+        let mut keep = referenced(&self.connection)?;
+        keep.extend(extra_keep.iter().copied());
+        let mut statement = self
+            .connection
+            .prepare("SELECT id,length(encoded) FROM mask_rasters")?;
+        let mut rows = statement.query([])?;
+        let mut usage = MaskRasterUsage::default();
+        while let Some(row) = rows.next()? {
+            usage.rows += 1;
+            let raw: Vec<u8> = row.get(0)?;
+            let kept = <[u8; 32]>::try_from(raw.as_slice())
+                .is_ok_and(|id| keep.contains(&MaskRasterId(id)));
+            if !kept {
+                usage.unreferenced += 1;
+                usage.unreferenced_bytes +=
+                    row.get::<_, Option<i64>>(1)?.unwrap_or(0).max(0) as u64;
+            }
+        }
+        Ok(usage)
     }
 
     /// `keep`에 없는 행을 지우고 지운 수를 돌려준다. 한 트랜잭션으로 수행한다.
@@ -441,6 +476,36 @@ mod tests {
         assert!(catalog.mask_raster(&b).unwrap().is_none());
         assert_eq!(catalog.prune_mask_rasters(&HashSet::new()).unwrap(), 1);
         assert_eq!(catalog.check_mask_rasters().unwrap().rows, 0);
+    }
+
+    /// 사용 현황은 참조·추가 보존 밖의 행만 세고 DB를 바꾸지 않는다.
+    #[test]
+    fn usage_counts_only_unkept_rows_without_writing() {
+        let (_dir, mut catalog) = catalog();
+        assert_eq!(
+            catalog.mask_raster_usage(&HashSet::new()).unwrap(),
+            MaskRasterUsage::default()
+        );
+        let a = catalog.put_mask_raster(&gradient(4, 4)).unwrap();
+        let b = catalog.put_mask_raster(&gradient(5, 4)).unwrap();
+        let b_bytes = gradient(5, 4).encode().len() as u64;
+        let usage = catalog.mask_raster_usage(&HashSet::from([a])).unwrap();
+        assert_eq!(
+            usage,
+            MaskRasterUsage {
+                rows: 2,
+                unreferenced: 1,
+                unreferenced_bytes: b_bytes
+            }
+        );
+        assert_eq!(
+            catalog
+                .mask_raster_usage(&HashSet::from([a, b]))
+                .unwrap()
+                .unreferenced,
+            0
+        );
+        assert_eq!(catalog.check_mask_rasters().unwrap().rows, 2);
     }
 
     /// 래스터 슬롯 하나를 담은 명세.

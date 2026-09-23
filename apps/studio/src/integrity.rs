@@ -81,6 +81,14 @@ pub struct DatabaseSummary {
     pub mask_raster_rows: u64,
     #[serde(default)]
     pub mask_raster_invalid: u64,
+    /// 편집·이력·사전 설정·현재 세션 어디에도 없는 격자 행 수와 인코딩 바이트 합.
+    #[serde(default)]
+    pub mask_raster_unreferenced: u64,
+    #[serde(default)]
+    pub mask_raster_unreferenced_bytes: u64,
+    /// 사전 설정 파일을 읽지 못해 미사용 여부를 판단하지 않았다(정리 금지).
+    #[serde(default)]
+    pub mask_raster_cleanup_blocked: bool,
     pub issues: Vec<String>,
     pub issues_truncated: bool,
     pub scope_token: String,
@@ -202,6 +210,25 @@ impl State {
         }
     }
 
+    /// 격자 정리 결과를 반영한다. 성공하면 표시 중인 미사용 수를 비운다.
+    pub fn pruned(&mut self, result: Result<usize, String>) {
+        self.pending = false;
+        match result {
+            Ok(removed) => {
+                if let Some(report) = &mut self.report {
+                    report.database.mask_raster_unreferenced = 0;
+                    report.database.mask_raster_unreferenced_bytes = 0;
+                    report.next_actions.retain(|a| !a.starts_with("6. "));
+                }
+                self.verified = Some(format!(
+                    "사용되지 않는 마스크 격자 {removed}개를 정리했습니다."
+                ));
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     /// 최소 창에서도 목록만 스크롤하고 취소·저장·복구 행동은 아래에 고정한다.
     pub fn ui(&mut self, ctx: &egui::Context) -> Action {
         if !self.shown {
@@ -293,6 +320,22 @@ impl State {
                                 scope: Scope::Selected(self.report.as_ref().unwrap().retry_ids()),
                                 full: false,
                             };
+                        }
+                        let database = &self.report.as_ref().unwrap().database;
+                        if database.mask_raster_unreferenced > 0
+                            && !database.mask_raster_cleanup_blocked
+                            && ui
+                                .button(format!(
+                                    "사용되지 않는 마스크 격자 {}개 정리",
+                                    database.mask_raster_unreferenced
+                                ))
+                                .on_hover_text(
+                                    "편집·이력·작업 되돌리기·복구·XMP 기준·사전 설정·현재 세션에서 \
+                                     참조하지 않는 격자만 지웁니다. 되돌릴 수 없습니다.",
+                                )
+                                .clicked()
+                        {
+                            action = Action::IntegrityPruneMasks;
                         }
                         if !self.report.as_ref().unwrap().database.healthy
                             && ui.button("백업 복원으로 이동").clicked()
@@ -404,6 +447,9 @@ pub fn inspect(
         foreign_key_errors: db.foreign_key_errors,
         mask_raster_rows: db.mask_raster_rows,
         mask_raster_invalid: db.mask_raster_invalid,
+        mask_raster_unreferenced: 0,
+        mask_raster_unreferenced_bytes: 0,
+        mask_raster_cleanup_blocked: false,
         issues: db.issues,
         issues_truncated: db.issues_truncated,
         scope_token: db.scope_token,
@@ -424,6 +470,45 @@ pub fn inspect(
         findings_omitted: finding_total.saturating_sub(FINDING_LIMIT as u64),
         next_actions,
     })
+}
+
+/// 미사용 래스터 마스크 격자 현황을 보고서에 붙인다. `keep`은 사전 설정·현재 세션이
+/// 참조하는 주소이며, 그것을 모으지 못했으면(`Err`) 판단을 막고 정리 버튼을 숨긴다.
+pub fn attach_mask_usage(
+    report: &mut Report,
+    catalog: &Catalog,
+    keep: Result<std::collections::HashSet<photo_catalog::MaskRasterId>, String>,
+) -> Result<(), String> {
+    let database = &mut report.database;
+    match keep {
+        Ok(keep) => {
+            let usage = catalog
+                .mask_raster_usage(&keep)
+                .map_err(|error| error.to_string())?;
+            database.mask_raster_unreferenced = usage.unreferenced;
+            database.mask_raster_unreferenced_bytes = usage.unreferenced_bytes;
+            database.mask_raster_cleanup_blocked = false;
+            if usage.unreferenced > 0 {
+                report.next_actions.push(format!(
+                    "6. 사용되지 않는 마스크 격자 {}개({} bytes) 정리 가능",
+                    usage.unreferenced, usage.unreferenced_bytes
+                ));
+            }
+        }
+        Err(error) => {
+            database.mask_raster_unreferenced = 0;
+            database.mask_raster_unreferenced_bytes = 0;
+            database.mask_raster_cleanup_blocked = true;
+            report.next_actions.push(format!(
+                "6. 사전 설정을 읽지 못해 마스크 격자 정리를 막았습니다: {}",
+                bounded_detail(&error)
+            ));
+        }
+    }
+    if report.next_actions.len() > 1 {
+        report.next_actions.retain(|a| a != "추가 복구 필요 없음");
+    }
+    Ok(())
 }
 
 /// 저장 RAW stamp와 현재 파일 메타데이터를 비교하며 해시 부재도 별도 경고한다.
@@ -819,6 +904,9 @@ mod tests {
                     foreign_key_errors: 0,
                     mask_raster_rows: 0,
                     mask_raster_invalid: 0,
+                    mask_raster_unreferenced: 3,
+                    mask_raster_unreferenced_bytes: 30,
+                    mask_raster_cleanup_blocked: false,
                     issues: vec!["긴 DB 경고".repeat(20)],
                     issues_truncated: false,
                     scope_token: "0".repeat(64),
@@ -882,6 +970,140 @@ mod tests {
         }
     }
 
+    /// 편집·사전 설정·세션 참조 격자는 남기고 미사용만 지우며, 사전 설정을 못 읽으면 거부한다.
+    #[test]
+    fn mask_grid_cleanup_keeps_edits_presets_and_session() {
+        use photo_catalog::MaskRasterId;
+        use photo_core::{masks, raster_mask::RasterMask};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let raw = dir.path().join("raw.dng");
+        fs::write(&raw, b"raw").unwrap();
+        let grid = |v: u8| RasterMask::from_alpha(4, 4, vec![v; 16]).unwrap();
+        let raster_masks = |id: MaskRasterId| {
+            let mut m = masks::Masks::default();
+            m.0[0] = masks::Mask::raster(id.0);
+            m
+        };
+        let (edited, preset, session, orphan) = {
+            let mut catalog = Catalog::open(&db).unwrap();
+            let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+            let ids: Vec<_> = (1..=4)
+                .map(|v| catalog.put_mask_raster(&grid(v)).unwrap())
+                .collect();
+            let mut spec = photo_core::edit::EditSpec::neutral();
+            spec.set_masks(raster_masks(ids[0]));
+            catalog
+                .save(&photo.id, photo.revision, &spec, &photo.selection)
+                .unwrap();
+            (ids[0], ids[1], ids[2], ids[3])
+        };
+        let (mut store, _) = crate::user_presets::Store::open(&db);
+        let mut definition = crate::user_presets::Definition::capture(
+            "격자".into(),
+            [true, false, false],
+            &photo_core::edit::EditSpec::neutral(),
+        );
+        definition.masks = Some(raster_masks(preset).values().to_vec());
+        store
+            .change(crate::user_presets::Change::Add(definition))
+            .unwrap();
+        let worker = crate::library::Worker::start(db.clone(), std::sync::Arc::new(|| {}));
+        let keep = std::collections::HashSet::from([session]);
+        let receive = |pick: &dyn Fn(crate::library::Event) -> Option<Result<u64, String>>| loop {
+            let event = worker
+                .events
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            if let Some(result) = pick(event) {
+                break result;
+            }
+        };
+        let inspected = |event| match event {
+            crate::library::Event::IntegrityInspected(result) => Some(result.map(|report| {
+                assert!(!report.database.mask_raster_cleanup_blocked);
+                report.database.mask_raster_unreferenced
+            })),
+            _ => None,
+        };
+        let pruned = |event| match event {
+            crate::library::Event::MaskRastersPruned(result) => Some(result.map(|n| n as u64)),
+            _ => None,
+        };
+        worker
+            .request(crate::library::Command::IntegrityInspect {
+                scope: Scope::All,
+                full: false,
+                keep: keep.clone(),
+            })
+            .unwrap();
+        assert_eq!(receive(&inspected), Ok(1));
+        worker
+            .request(crate::library::Command::MaskRasterPrune { keep: keep.clone() })
+            .unwrap();
+        assert_eq!(receive(&pruned), Ok(1));
+        {
+            let catalog = Catalog::open(&db).unwrap();
+            for id in [edited, preset, session] {
+                assert!(catalog.mask_raster(&id).unwrap().is_some());
+            }
+            assert!(catalog.mask_raster(&orphan).unwrap().is_none());
+        }
+        // 사전 설정 파일을 읽지 못하면 판단·정리를 모두 막는다.
+        drop(worker);
+        let presets = dir.path().join("catalog.sqlite.presets.json");
+        fs::write(&presets, b"{broken").unwrap();
+        let worker = crate::library::Worker::start(db.clone(), std::sync::Arc::new(|| {}));
+        worker
+            .request(crate::library::Command::MaskRasterPrune {
+                keep: Default::default(),
+            })
+            .unwrap();
+        let receive = |pick: &dyn Fn(crate::library::Event) -> Option<Result<u64, String>>| loop {
+            let event = worker
+                .events
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            if let Some(result) = pick(event) {
+                break result;
+            }
+        };
+        assert!(receive(&pruned).is_err());
+        let catalog = Catalog::open(&db).unwrap();
+        assert!(catalog.mask_raster(&preset).unwrap().is_some());
+        assert!(catalog.mask_raster(&session).unwrap().is_some());
+    }
+
+    /// 사전 설정을 읽지 못한 보고서는 정리를 막고 이유를 다음 행동에 남긴다.
+    #[test]
+    fn blocked_mask_usage_hides_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let mut catalog = Catalog::open(&db).unwrap();
+        catalog
+            .put_mask_raster(
+                &photo_core::raster_mask::RasterMask::from_alpha(1, 1, vec![5]).unwrap(),
+            )
+            .unwrap();
+        let mut report = inspect(&catalog, &db, Scope::All, false, &|| false).unwrap();
+        attach_mask_usage(&mut report, &catalog, Ok(Default::default())).unwrap();
+        assert_eq!(report.database.mask_raster_unreferenced, 1);
+        assert!(report.next_actions.iter().any(|a| a.starts_with("6. ")));
+        assert!(
+            !report
+                .next_actions
+                .iter()
+                .any(|a| a == "추가 복구 필요 없음")
+        );
+        attach_mask_usage(&mut report, &catalog, Err("x".into())).unwrap();
+        assert!(report.database.mask_raster_cleanup_blocked);
+        assert_eq!(report.database.mask_raster_unreferenced, 0);
+        let mut state = State::default();
+        state.inspected(Ok(report));
+        state.pruned(Ok(0));
+        assert!(state.verified.is_some());
+    }
+
     /// worker 명령은 점검과 저장 보고서 재검증 결과를 비차단 이벤트로 돌려준다.
     #[test]
     fn worker_inspection_and_verification_pipeline() {
@@ -898,6 +1120,7 @@ mod tests {
             .request(crate::library::Command::IntegrityInspect {
                 scope: Scope::All,
                 full: false,
+                keep: Default::default(),
             })
             .unwrap();
         let report = loop {

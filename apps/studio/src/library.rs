@@ -76,8 +76,14 @@ pub enum Command {
     IntegrityInspect {
         scope: super::integrity::Scope,
         full: bool,
+        /// 현재 세션이 저장·읽은 격자 주소. 미사용 격자 수를 셀 때 보존한다.
+        keep: std::collections::HashSet<photo_catalog::MaskRasterId>,
     },
     IntegrityVerify(PathBuf),
+    /// 참조·사전 설정·`keep` 어디에도 없는 격자 행을 지운다.
+    MaskRasterPrune {
+        keep: std::collections::HashSet<photo_catalog::MaskRasterId>,
+    },
     XmpRebuildInventory(super::xmp_rebuild::Scope),
     XmpRebuildApply(super::xmp_rebuild::Review),
     BatchXmpInventory(super::batch_xmp::Scope),
@@ -201,6 +207,7 @@ pub enum Event {
     ExportRetryReview(Result<Vec<super::export_queue::RetryRow>, String>),
     IntegrityInspected(Result<super::integrity::Report, String>),
     IntegrityVerified(Result<String, String>),
+    MaskRastersPruned(Result<usize, String>),
     XmpApplyProgress(XmpApplyProgress),
     XmpRebuildInventory(Result<super::xmp_rebuild::Review, String>),
     XmpRebuildApplied(Result<super::xmp_rebuild::Outcome, String>),
@@ -907,7 +914,7 @@ fn run(
                     });
                     Ok(())
                 }
-                Command::IntegrityInspect { scope, full } => {
+                Command::IntegrityInspect { scope, full, keep } => {
                     // 파생 캐시 점검의 여러 읽기 사이에 이미지 작업이 쓰지 않도록 한다.
                     if scan.is_some() || preparation.is_some() || exports.is_some() || images.busy()
                     {
@@ -920,8 +927,35 @@ fn run(
                     let result =
                         super::integrity::inspect(&catalog, &active_path, scope, full, &|| {
                             cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                        })
+                        .and_then(|mut report| {
+                            let presets = user_store.raster_ids().map(|mut ids| {
+                                ids.extend(keep);
+                                ids
+                            });
+                            super::integrity::attach_mask_usage(&mut report, &catalog, presets)?;
+                            Ok(report)
                         });
                     output.send(Event::IntegrityInspected(result));
+                    Ok(())
+                }
+                Command::MaskRasterPrune { mut keep } => {
+                    // 격자를 쓰는 저장·출력과 겹치지 않게 다른 작업이 끝난 뒤에만 지운다.
+                    let result = if scan.is_some()
+                        || preparation.is_some()
+                        || exports.is_some()
+                        || images.busy()
+                    {
+                        Err("진행 중인 가져오기/준비/출력/이미지를 마친 뒤 정리하세요.".into())
+                    } else {
+                        user_store.raster_ids().and_then(|ids| {
+                            keep.extend(ids);
+                            catalog
+                                .prune_unreferenced_mask_rasters(&keep)
+                                .map_err(|error| error.to_string())
+                        })
+                    };
+                    output.send(Event::MaskRastersPruned(result));
                     Ok(())
                 }
                 Command::IntegrityVerify(report) => {
