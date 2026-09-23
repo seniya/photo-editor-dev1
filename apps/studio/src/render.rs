@@ -509,8 +509,10 @@ fn render_export(
         scratch,
     )?;
     let (output_w, output_h) = super::export::output_size(gw, gh, edge);
-    let retained =
-        super::resident_budget::global().reserve(u64::from(output_w) * u64::from(output_h) * 4)?;
+    let retained = super::resident_budget::global().reserve_kind(
+        super::resident_budget::Kind::Export,
+        u64::from(output_w) * u64::from(output_h) * 4,
+    )?;
     let _lease =
         super::work_budget::global().acquire(reservation, &|| cancel.load(Ordering::Relaxed))?;
     #[cfg(test)]

@@ -65,6 +65,7 @@ mod lens_editor;
 mod lens_tests;
 mod library;
 mod mask_editor;
+mod memory_snapshot;
 mod metrics;
 mod precision;
 mod preset_browser;
@@ -2870,8 +2871,10 @@ impl App {
             Action::Support => self.support_open = true,
             Action::SaveDiagnostics => {
                 let report = format!(
-                    "{}\n\n{}\n{}\n{}\n{}\n{}",
+                    "{}\n\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                     self.diagnostics.report(&self.environment),
+                    memory_snapshot::Snapshot::take(self.ctx.as_ref().map(|c| c.device())).report(),
+                    resident_budget::global().report(),
                     self.metrics.report(),
                     self.batch_xmp.range_notice.report(false),
                     self.xmp_rebuild.range_notice.report(true),

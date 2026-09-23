@@ -1,14 +1,48 @@
-//! 실제 소유 수명의 센서/GPU 논리 예약. 임시 작업 예산과 별개이며 RSS 상한이 아니다.
+//! 실제 소유 수명의 센서/GPU/출력/UI 논리 예약. 임시 작업 예산과 별개이며 RSS 상한이 아니다.
+//!
+//! 종류별 사용량을 따로 세어 진단 보고서가 어느 소유자가 여유를 쓰는지 보여 준다.
+//! 드라이버·OS·할당기 오버헤드는 여기서 셀 수 없으므로 [`crate::memory_snapshot`]이
+//! 프로세스 RSS와의 차이를 “회계 밖”으로 따로 보고한다.
 use photo_core::raw_frame::RawFrame;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 const LIMIT: u64 = 1024 * 1024 * 1024;
+
+/// 상주 예약의 소유자 종류. 보고서 열 순서와 같다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// 공유 센서 `RawFrame`(마지막 Arc까지).
+    Sensor,
+    /// 프리뷰·비교 스냅숏의 GPU 타깃과 디테일 캐시.
+    Gpu,
+    /// 반환된 출력 픽셀(인코더 소유까지).
+    Export,
+    /// 라이브러리 썸네일·프리뷰의 egui 텍스처.
+    UiTexture,
+}
+
+impl Kind {
+    /// 보고서 열 이름.
+    const NAMES: [&'static str; 4] = ["sensor", "gpu", "export", "ui_texture"];
+
+    /// 종류별 배열 색인.
+    fn index(self) -> usize {
+        match self {
+            Kind::Sensor => 0,
+            Kind::Gpu => 1,
+            Kind::Export => 2,
+            Kind::UiTexture => 3,
+        }
+    }
+}
 
 #[derive(Default)]
 struct State {
     used: u64,
     peak: u64,
     rejected: u64,
+    by_kind: [u64; 4],
+    peak_by_kind: [u64; 4],
     sensors: Vec<(Weak<RawFrame>, u64)>,
 }
 
@@ -20,6 +54,7 @@ pub struct Budget {
 /// 필드 소유자보다 뒤에 배치해 GPU/픽셀 해제 후 예약을 반납한다.
 pub struct Lease<'a> {
     budget: &'a Budget,
+    kind: Kind,
     bytes: u64,
 }
 
@@ -29,6 +64,7 @@ impl State {
         self.sensors.retain(|(sensor, bytes)| {
             if sensor.strong_count() == 0 {
                 self.used -= bytes;
+                self.by_kind[Kind::Sensor.index()] -= bytes;
                 false
             } else {
                 true
@@ -46,12 +82,18 @@ impl Budget {
         }
     }
 
-    /// UI/작업자가 기존 자원을 들고 기다리지 않도록 즉시 성공 또는 거절한다.
+    /// 프리뷰/스냅숏 GPU 자원을 예약한다. 종류를 밝히려면 [`Self::reserve_kind`]를 쓴다.
     pub fn reserve(&self, bytes: u64) -> Result<Lease<'_>, String> {
+        self.reserve_kind(Kind::Gpu, bytes)
+    }
+
+    /// UI/작업자가 기존 자원을 들고 기다리지 않도록 즉시 성공 또는 거절한다.
+    pub fn reserve_kind(&self, kind: Kind, bytes: u64) -> Result<Lease<'_>, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        self.admit(&mut state, bytes)?;
+        self.admit(&mut state, kind, bytes)?;
         Ok(Lease {
             budget: self,
+            kind,
             bytes,
         })
     }
@@ -65,13 +107,13 @@ impl Budget {
             return Ok(());
         }
         let bytes = frame.data().len() as u64 * 2;
-        self.admit(&mut state, bytes)?;
+        self.admit(&mut state, Kind::Sensor, bytes)?;
         state.sensors.push((weak, bytes));
         Ok(())
     }
 
     /// 원자적으로 남은 용량을 확인하며 초과 실패는 기존 예약을 보존한다.
-    fn admit(&self, state: &mut State, bytes: u64) -> Result<(), String> {
+    fn admit(&self, state: &mut State, kind: Kind, bytes: u64) -> Result<(), String> {
         state.reap();
         if bytes > self.limit.saturating_sub(state.used) {
             state.rejected = state.rejected.saturating_add(1);
@@ -79,7 +121,17 @@ impl Budget {
         }
         state.used += bytes;
         state.peak = state.peak.max(state.used);
+        let i = kind.index();
+        state.by_kind[i] += bytes;
+        state.peak_by_kind[i] = state.peak_by_kind[i].max(state.by_kind[i]);
         Ok(())
+    }
+
+    /// 소멸 센서를 정리한 현재 합계와 종류별 사용량. 진단의 RSS 대조에 쓴다.
+    pub fn usage(&self) -> (u64, [u64; 4]) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.reap();
+        (state.used, state.by_kind)
     }
 
     /// 수명 테스트에서 소멸 센서를 정리한 현재 논리 예약을 확인한다.
@@ -94,8 +146,14 @@ impl Budget {
     pub fn report(&self) -> String {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.reap();
+        let kinds = Kind::NAMES
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("{name}={}/{}", s.by_kind[i], s.peak_by_kind[i]))
+            .collect::<Vec<_>>()
+            .join(" ");
         format!(
-            "resident_budget used={} peak={} limit={} sensors={} rejected={}; logical sensor/preview/export-buffer reservations; excludes UI textures/driver/RSS",
+            "resident_budget used={} peak={} limit={} sensors={} rejected={} by_kind(used/peak)[{kinds}]; logical sensor/preview/export/ui-texture reservations; excludes DB/JPEG/driver/allocator (see memory_snapshot)",
             s.used,
             s.peak,
             self.limit,
@@ -110,9 +168,11 @@ impl Lease<'_> {
     pub fn resize(&mut self, bytes: u64) -> Result<(), String> {
         let mut state = self.budget.state.lock().unwrap_or_else(|e| e.into_inner());
         if bytes > self.bytes {
-            self.budget.admit(&mut state, bytes - self.bytes)?;
+            self.budget
+                .admit(&mut state, self.kind, bytes - self.bytes)?;
         } else {
             state.used -= self.bytes - bytes;
+            state.by_kind[self.kind.index()] -= self.bytes - bytes;
         }
         self.bytes = bytes;
         Ok(())
@@ -122,11 +182,9 @@ impl Lease<'_> {
 impl Drop for Lease<'_> {
     /// 성공/실패/취소/패닉에서 소유자가 놓는 예약을 자동 반납한다.
     fn drop(&mut self) {
-        self.budget
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .used -= self.bytes;
+        let mut state = self.budget.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.used -= self.bytes;
+        state.by_kind[self.kind.index()] -= self.bytes;
     }
 }
 
@@ -180,6 +238,28 @@ mod tests {
             .is_err()
         );
         assert_eq!(budget.state.lock().unwrap().used, 0);
+    }
+
+    /// 종류별 사용량은 합계와 일치하고 축소·해제·센서 회수 때 같은 종류에서 빠진다.
+    #[test]
+    fn per_kind_usage_matches_total() {
+        let frame = crate::gpu_check::sample_frame(8, 8);
+        let sensor = frame.data().len() as u64 * 2;
+        let budget = Budget::new(1 << 20);
+        budget.sensor(&frame).unwrap();
+        let mut ui = budget.reserve_kind(Kind::UiTexture, 100).unwrap();
+        let export = budget.reserve_kind(Kind::Export, 50).unwrap();
+        let gpu = budget.reserve(7).unwrap();
+        assert_eq!(budget.usage(), (sensor + 157, [sensor, 7, 50, 100]));
+        ui.resize(40).unwrap();
+        ui.resize(60).unwrap();
+        assert_eq!(budget.usage().1, [sensor, 7, 50, 60]);
+        drop(export);
+        drop(frame);
+        assert_eq!(budget.usage(), (67, [0, 7, 0, 60]));
+        assert!(budget.report().contains("ui_texture=60/100"));
+        drop((ui, gpu));
+        assert_eq!(budget.usage(), (0, [0; 4]));
     }
 
     /// 여러 작업자의 동시 입장은 합계 상한을 넘지 않으며 기다리지 않는다.

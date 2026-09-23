@@ -2611,6 +2611,23 @@ fn thumbnail(path: &Path, edited: Option<EditSpec>) -> Result<Thumb, String> {
     image(path, edited, THUMB_EDGE)
 }
 
+/// 임베디드 JPEG 해독의 임시 작업량 상한: 원문 사본 + 축소 전 RGB 해독 결과.
+///
+/// 해독기는 목표 폭에 맞춰 1/2·1/4·1/8로 줄여 해독하므로 실제 사용량은 대개 이보다 작다.
+/// 보고된 크기가 없으면 센서 디코딩과 같은 상한을 예약해 과소 예약하지 않는다.
+#[cfg_attr(not(feature = "libraw"), allow(dead_code))]
+fn jpeg_decode_bytes(encoded: usize, info: &photo_core::raw_frame::ThumbnailInfo) -> u64 {
+    let decoded = u64::from(info.width)
+        .saturating_mul(u64::from(info.height))
+        .saturating_mul(3);
+    if decoded == 0 {
+        return super::work_budget::DECODE_BYTES;
+    }
+    (encoded as u64)
+        .saturating_add(decoded)
+        .min(super::work_budget::DECODE_BYTES)
+}
+
 /// 요구한 긴 변에 맞는 JPEG를 선택하고 보정 사진은 센서 현상으로 보낸다.
 #[cfg(feature = "libraw")]
 fn image(path: &Path, edited: Option<EditSpec>, edge: u32) -> Result<Thumb, String> {
@@ -2631,6 +2648,8 @@ fn image_cancelable(
     if edited.is_none()
         && let Ok((bytes, info)) = raw.preview_for_width(edge)
         && info.is_usable_for_grid()
+        && let Ok(_jpeg_lease) =
+            super::work_budget::global().acquire(jpeg_decode_bytes(bytes.len(), &info), cancelled)
         && let Ok(image) = photo_raw::preview::decode_jpeg_scaled(&bytes, edge)
     {
         return Ok(Thumb::Camera(shrink_rgb_to(
@@ -3192,6 +3211,26 @@ mod tests {
                 event => return event,
             }
         }
+    }
+
+    /// JPEG 해독 예약은 원문+RGB 상한이며 크기 미보고와 거대 값은 센서 상한으로 막는다.
+    #[test]
+    fn jpeg_decode_reservation_bounds() {
+        let info = |width, height| photo_core::raw_frame::ThumbnailInfo {
+            width,
+            height,
+            byte_len: 0,
+            format: photo_core::raw_frame::ThumbnailFormat::Jpeg,
+        };
+        assert_eq!(jpeg_decode_bytes(1000, &info(100, 50)), 1000 + 100 * 50 * 3);
+        assert_eq!(
+            jpeg_decode_bytes(10, &info(0, 0)),
+            super::super::work_budget::DECODE_BYTES
+        );
+        assert_eq!(
+            jpeg_decode_bytes(10, &info(u32::MAX, u32::MAX)),
+            super::super::work_budget::DECODE_BYTES
+        );
     }
 
     /// 꽉 찬 명령 큐의 거부는 이미 접수된 원본 준비 세대와 취소 판독을 바꾸지 않는다.

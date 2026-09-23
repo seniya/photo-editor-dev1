@@ -10,6 +10,19 @@ use std::collections::HashMap;
 struct CachedThumb {
     revision: i64,
     pixels: Result<(egui::TextureHandle, bool), String>,
+    /// 텍스처 RGBA8 바이트의 상주 예약. 텍스처 뒤에 두어 해제 후 반납한다.
+    _lease: Option<crate::resident_budget::Lease<'static>>,
+}
+
+/// egui에 올릴 RGBA8 텍스처를 상주 예산의 UI 종류로 예약한다. 거절되면 올리지 않는다.
+fn texture_lease(
+    width: u32,
+    height: u32,
+) -> Result<crate::resident_budget::Lease<'static>, String> {
+    crate::resident_budget::global().reserve_kind(
+        crate::resident_budget::Kind::UiTexture,
+        u64::from(width) * u64::from(height) * 4,
+    )
 }
 
 /// 열린 프리뷰 한 장만 CPU/GPU에 보관한다.
@@ -19,6 +32,8 @@ struct Preview {
     generation: u64,
     title: String,
     image: Option<Result<(egui::TextureHandle, bool), String>>,
+    /// 프리뷰 텍스처의 상주 예약. 교체·닫기에서 텍스처와 함께 반납한다.
+    lease: Option<crate::resident_budget::Lease<'static>>,
 }
 
 pub struct Grid {
@@ -187,21 +202,24 @@ impl Grid {
         {
             return;
         }
-        let result = pixels.map(|(pixels, camera)| {
+        let mut lease = None;
+        let result = pixels.and_then(|(pixels, camera)| {
+            lease = Some(texture_lease(pixels.width, pixels.height)?);
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [pixels.width as usize, pixels.height as usize],
                 &pixels.rgba,
             );
-            (
+            Ok((
                 ctx.load_texture(id.as_str(), image, egui::TextureOptions::LINEAR),
                 camera,
-            )
+            ))
         });
         self.textures.insert(
             id,
             CachedThumb {
                 revision,
                 pixels: result,
+                _lease: lease,
             },
         );
     }
@@ -1081,6 +1099,7 @@ impl Grid {
                 .to_string_lossy()
                 .into_owned(),
             image: result.err().map(Err),
+            lease: None,
         });
     }
 
@@ -1098,16 +1117,22 @@ impl Grid {
         }) else {
             return;
         };
-        preview.image = Some(result.map(|image| {
+        // 이전 텍스처를 먼저 놓아 교체 중 두 장이 동시에 예약되지 않게 한다.
+        preview.image = None;
+        preview.lease = None;
+        let mut lease = None;
+        preview.image = Some(result.and_then(|image| {
+            lease = Some(texture_lease(image.width, image.height)?);
             let pixels = egui::ColorImage::from_rgba_unmultiplied(
                 [image.width as usize, image.height as usize],
                 &image.rgba,
             );
-            (
+            Ok((
                 ctx.load_texture("library-preview", pixels, egui::TextureOptions::LINEAR),
                 image.camera,
-            )
+            ))
         }));
+        preview.lease = lease;
     }
 
     /// 종횡비를 유지하는 읽기 전용 프리뷰. 편집 화면/내보내기와 별도다.
@@ -1252,6 +1277,7 @@ mod tests {
                 generation: 2,
                 title: "test".into(),
                 image: None,
+                lease: None,
             }),
             ..Default::default()
         };
