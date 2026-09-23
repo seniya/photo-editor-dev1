@@ -14,7 +14,7 @@ use photo_gpu::{DevelopPipeline, DevelopTargets, GpuContext};
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
 };
 
 /// 등록부가 CPU에 들고 있는 격자 바이트 상한. 4096² 격자 네 개를 담는다.
@@ -68,7 +68,7 @@ fn registry() -> &'static Mutex<Registry> {
     }
     #[cfg(not(test))]
     {
-        static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
+        static REGISTRY: std::sync::OnceLock<Mutex<Registry>> = std::sync::OnceLock::new();
         REGISTRY.get_or_init(Default::default)
     }
 }
