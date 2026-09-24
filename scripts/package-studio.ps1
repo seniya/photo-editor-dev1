@@ -5,6 +5,8 @@ param(
     [string]$Executable = '',
     [string]$OutputDirectory = '',
     [string]$DxcArchive = '',
+    [switch]$Installer,
+    [string]$NsisCompiler = '',
     [switch]$ValidateOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -41,6 +43,21 @@ function Test-PackageInputs {
     return $required
 }
 
+# 사용자 설치본을 요청하면 긴 빌드 전에 NSIS 컴파일러 위치를 확정한다.
+function Resolve-NsisCompiler {
+    param([string]$Requested)
+    if ($Requested) { $candidates = @($Requested) }
+    else {
+        $candidates = @((Get-Command makensis -ErrorAction SilentlyContinue).Source,
+            (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'), (Join-Path $env:ProgramFiles 'NSIS\makensis.exe'))
+    }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return [IO.Path]::GetFullPath($candidate) }
+    }
+    throw 'NSIS makensis.exe를 찾을 수 없습니다. NSIS 3.x를 설치하거나 -NsisCompiler로 지정하세요.'
+}
+
+if ($Installer -and -not $ValidateOnly) { $NsisCompiler = Resolve-NsisCompiler $NsisCompiler }
 if (-not $ValidateOnly) {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw '실제 빌드/ZIP 생성은 Windows 오너 PC에서 실행하세요. Linux에서는 -ValidateOnly를 사용합니다.' }
     if (-not (Get-Command python -ErrorAction SilentlyContinue)) { throw '패키징 도구에 Python 3.11 이상이 필요합니다. 앱 실행에는 필요 없습니다.' }
@@ -125,6 +142,12 @@ try {
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $tempZip
     [IO.File]::Move($tempZip, $zip)
     Get-FileHash -LiteralPath $zip -Algorithm SHA256
+    if ($Installer) {
+        # 검증을 마친 같은 단계 폴더로 사용자 설치 EXE를 만든다. 빌더가 사본을 다시 검증한다.
+        $installerOutput = Join-Path $OutputDirectory ($name + '-installer')
+        & python (Join-Path $Repository 'scripts/build-installer.py') $stage $installerOutput --channel user --compiler $NsisCompiler
+        if ($LASTEXITCODE -ne 0) { throw '사용자 설치 EXE 생성 실패' }
+    }
 } finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force }

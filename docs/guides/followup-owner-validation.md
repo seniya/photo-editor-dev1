@@ -131,6 +131,10 @@ Linux 측정값(예: 20MP 1/5 NR 전체 74.3→26.6ms, 렌즈 켬 73→46ms, DJI
 
 - [ ] [개발 설치 EXE](development-installer.md): 검증된 패키지 폴더로 `setup.exe`를 만들어 표준 사용자 권한으로 설치·실행·제거한다.
   한글/공백 경로, 기존 파일이 있는 폴더 거절, 실행 중 잠금, 제거 후 카탈로그·RAW 보존, Dx12 실행을 확인한다.
+- [ ] [사용자 설치 EXE](development-installer.md#사용자-설치-exe) (ADR-0124): `package-studio.ps1 -Installer`로 만든
+  `photo-editor-<commit>-win64.exe`로 표준 사용자 설치 → 시작 메뉴·바탕 화면 실행 → 설정 > 앱 표시(이름·버전·크기) 확인.
+  다른 commit으로 같은 폴더에 재설치해 카탈로그·편집이 유지되는지, 앱 실행 중 설치/제거가 거절되는지 확인한다.
+  제거는 먼저 데이터 보존(기본)으로, 이어서 복사한 카탈로그로 "사용자 데이터" 선택 제거를 시험한다. **실제 카탈로그로 데이터 삭제를 시험하지 않는다.**
 - [ ] [서명 업데이트 staging](signed-update-development.md): 시험 fixture로 새 commit 폴더에만 staging되고
   기존 버전·DB가 바뀌지 않는지 확인한다. 테스트 키를 실배포 키로 쓰지 않는다.
 

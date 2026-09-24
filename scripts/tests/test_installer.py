@@ -83,6 +83,53 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(receipt['windows_execution'], 'not-tested-by-builder')
         self.assertEqual({p.name for p in destination.iterdir()}, {'setup.exe', 'build.json'})
 
+    def user_manifest(self):
+        """사용자 채널에 필요한 실행본 식별 문자열을 붙인 표본 manifest를 만든다."""
+        return {**self.manifest, 'identity': 'studio 0.0.0 (aaaaaaaaaaaa; windows-x86_64; libraw=true)',
+                'files': [{**entry, 'bytes': 2048} for entry in self.manifest['files']]}
+
+    def test_user_script_upgrade_registration_and_data_boundaries(self):
+        """고정 폴더·HKCU 등록·이전 제거 프로그램 업그레이드·데이터 삭제 제한을 확인한다."""
+        script = MODULE.user_script(self.payload, self.user_manifest(), self.root / 'out.exe')
+        self.assertIn('RequestExecutionLevel user', script)
+        self.assertIn('InstallDir "$LOCALAPPDATA\\Programs\\Photo Editor"', script)
+        self.assertNotIn('HKLM', script)
+        self.assertIn('DisplayVersion" "0.0.0 (aaaaaaaaaaaa)"', script)
+        self.assertIn('EstimatedSize" 4', script)
+        self.assertIn('\'"$INSTDIR\\uninstall.exe" /S _?=$INSTDIR\' $1', script)
+        # 제거 프로그램 실행 외의 외부 명령과 설치 폴더 재귀 삭제는 없다.
+        self.assertEqual(script.count('ExecWait'), 1)
+        self.assertEqual([line.strip() for line in script.splitlines() if 'RMDir /r' in line], ['RMDir /r "$0"'])
+        self.assertIn('StrCpy $0 "$LOCALAPPDATA\\photo-editor-dev1"', script)
+        self.assertIn('StrCmp $LOCALAPPDATA "" data_kept', script)
+        self.assertIn('IfFileExists "$0\\versions\\*.*"', script)
+        self.assertIn('Section /o "un.사용자 데이터', script)
+        self.assertIn('/SD IDNO IDYES +2', script)
+        self.assertIn('Delete "$INSTDIR\\notices\\한글 $$name.txt"', script)
+        self.assertIn('StrCmp $0 "$INSTDIR" 0 +2', script)
+        # 추출 전에 미완료 표식과 제거 프로그램을 두어 중단 뒤 재시도·제거가 가능하다.
+        self.assertLess(script.index('"state" "incomplete"'), script.index('File "/oname=studio.exe"'))
+        self.assertLess(script.index('WriteUninstaller'), script.index('File "/oname=studio.exe"'))
+        self.assertLess(script.index('File "/oname=studio.exe"'), script.index('"state" "complete"'))
+        with self.assertRaises(ValueError):
+            MODULE.user_script(self.payload, self.manifest, self.root / 'out.exe')
+        with self.assertRaises(ValueError):
+            MODULE.user_script(self.payload, {**self.user_manifest(), 'identity': 'studio 1" x (a'}, self.root / 'out.exe')
+
+    @unittest.skipUnless(os.environ.get('PHOTO_NSIS_COMPILER') or shutil.which('makensis'), 'NSIS compiler not supplied')
+    def test_real_compiler_builds_user_installer_without_warnings(self):
+        """사용자 설치본을 경고 오류 모드로 컴파일하고 shim을 부르지 않는 이름을 쓴다."""
+        compiler = os.environ.get('PHOTO_NSIS_COMPILER') or shutil.which('makensis')
+        destination = self.root / 'user build'
+        manifest = self.user_manifest()
+        with mock.patch.dict(MODULE.PACKAGE, {'verify': lambda _: manifest}):
+            receipt = MODULE.build(self.payload, destination, compiler, 'user')
+        name = 'photo-editor-aaaaaaaaaaaa-win64.exe'
+        self.assertEqual(receipt['kind'], 'user-installer')
+        self.assertEqual(receipt['setup_file'], name)
+        self.assertEqual(receipt['setup_sha256'], MODULE.PACKAGE['digest'](destination / name))
+        self.assertEqual({p.name for p in destination.iterdir()}, {name, 'build.json'})
+
 
 if __name__ == '__main__':
     unittest.main()
