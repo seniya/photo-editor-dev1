@@ -1277,6 +1277,189 @@ mod tests {
         pipeline
     }
 
+    /// 선형 단계의 `camera_sample`만 바꾼 후보 파이프라인(측정 전용, 결과는 다를 수 있다).
+    fn linear_candidate_pipeline(ctx: &GpuContext, camera_sample: &str) -> DevelopPipeline {
+        let pipeline = DevelopPipeline::new_linear(ctx);
+        let mut stages =
+            Pipeline::new(ctx, wgpu::TextureFormat::Rgba32Float, &pipeline.mask_layout);
+        let text = replace_function(
+            &source(Stage::Linear, wgpu::TextureFormat::Rgba32Float),
+            "camera_sample",
+            camera_sample,
+        );
+        let shader = ctx
+            .device()
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(text.into()),
+            });
+        let layout = ctx
+            .device()
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("linear candidate"),
+                bind_group_layouts: &[&stages.linear.layout, &stages.linear.prior_layout],
+                push_constant_ranges: &[],
+            });
+        stages.linear.pipeline =
+            ctx.device()
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("linear candidate"),
+                    layout: Some(&layout),
+                    module: &shader,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+        assert!(pipeline.detail.set(stages).is_ok());
+        pipeline
+    }
+
+    /// 새 영역 전체 재계산에서 작업면 할당만의 비용을 잰다(roadmap_121 B6). 작업 영역별로 선형·노이즈·준비
+    /// 텍스처를 만들어 한 번 쓰고 해제한다. 실제 렌더와 같은 크기 조합이다.
+    #[test]
+    #[ignore = "roadmap_121 B6 작업면 할당 비용(release 권장)"]
+    fn detail_surface_allocation_probe() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let scale = std::env::var("DETAIL_PROBE_SCALE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(4);
+        let (width, height) = (5472, 3648);
+        let frame = fixture(width, height);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: width / scale,
+            height: height / scale,
+        };
+        let params = DevelopParams {
+            scale,
+            denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+            ..Default::default()
+        };
+        let plan = chunks(&frame.metadata, params, tile).unwrap();
+        let wait = || {
+            ctx.queue().submit(std::iter::empty());
+            ctx.device()
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                })
+                .unwrap();
+        };
+        let (mut create, mut destroy) = (Vec::new(), Vec::new());
+        let mut bytes = 0u64;
+        for i in 0..13 {
+            let start = std::time::Instant::now();
+            let mut held = Vec::new();
+            bytes = 0;
+            for (tile, region) in &plan {
+                let [(lw, lh), (dw, dh)] = surface_sizes(params, *tile, *region);
+                for (w, h) in [(lw, lh), (dw, dh), (tile.width, tile.height)] {
+                    bytes += u64::from(w) * u64::from(h) * 16;
+                    held.push(texture(&ctx, w, h));
+                }
+            }
+            wait();
+            let created = start.elapsed().as_secs_f64() * 1000.;
+            let start = std::time::Instant::now();
+            drop(held);
+            wait();
+            if i > 0 {
+                create.push(created);
+                destroy.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        create.sort_by(f64::total_cmp);
+        destroy.sort_by(f64::total_cmp);
+        println!(
+            "surface_alloc scale={scale} chunks={} textures={} bytes={bytes} create_p50_ms={:.3} destroy_p50_ms={:.3}",
+            plan.len(),
+            plan.len() * 3,
+            create[6],
+            destroy[6]
+        );
+    }
+
+    /// 선형 단계 비용을 나눈다: 상수 쓰기(위치 계산·저장·디스패치), 녹색만, 현재 전체(roadmap_121 B5).
+    ///
+    /// 새 영역·렌즈 변경은 선형부터 계산한다. 공유 메모리로 녹색 재계산을 없애는 구조의 이득 상한을 가늠한다.
+    #[test]
+    #[ignore = "roadmap_121 B5 선형 단계 비용 분해(release 권장)"]
+    fn linear_stage_cost_breakdown_probe() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let scale = std::env::var("DETAIL_PROBE_SCALE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(4);
+        let (width, height) = (5472, 3648);
+        let frame = fixture(width, height);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: width / scale,
+            height: height / scale,
+        };
+        let variants = [
+            ("current", None),
+            (
+                "const_write",
+                Some(
+                    "fn camera_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> { return vec3<f32>(f32(sensor_row & 7u), f32(sensor_col & 7u), 0.5); }",
+                ),
+            ),
+            (
+                "green_only",
+                Some(
+                    "fn camera_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> { let g = bayer_green(i32(sensor_row), i32(sensor_col)); return vec3<f32>(g, g, g); }",
+                ),
+            ),
+            (
+                "one_load",
+                Some(
+                    "fn camera_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> { let v = linear_sample(sensor_row, sensor_col, cfa_color_at(sensor_row, sensor_col)); return vec3<f32>(v, v, v); }",
+                ),
+            ),
+        ];
+        for (name, body) in variants {
+            let pipeline = match body {
+                None => DevelopPipeline::new_linear(&ctx),
+                Some(body) => linear_candidate_pipeline(&ctx, body),
+            };
+            let upload = pipeline.upload(&ctx, &frame, tile, scale).unwrap();
+            let targets = pipeline
+                .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+                .unwrap();
+            let params = DevelopParams {
+                scale,
+                denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+                ..Default::default()
+            };
+            let mut times = Vec::new();
+            for i in 0..13 {
+                targets.clear_detail_cache();
+                let start = std::time::Instant::now();
+                pipeline
+                    .render_frame(&ctx, &frame.metadata, params, &targets)
+                    .unwrap();
+                ctx.device()
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: None,
+                    })
+                    .unwrap();
+                if i > 0 {
+                    times.push(start.elapsed().as_secs_f64() * 1000.);
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "linear_breakdown variant={name} scale={scale} full_p50_ms={:.3} p95_ms={:.3}",
+                times[6], times[11]
+            );
+        }
+    }
+
     /// 동일 12MP/float 픽셀에서 중심 재사용 후보의 품질과 교대 실행 p95를 비교한다.
     #[test]
     #[ignore = "release 노이즈 후보 산술/패스 비교"]

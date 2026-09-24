@@ -79,7 +79,7 @@ Windows 판정은 후속 개발선 전체에서 아직 없다([후속 Windows �
 | 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | 오너 #9 |
 | 대량 라이브러리 Windows 전체 성능 | 실제 5만 RAW·NTFS/D3D12·30분 RAM/VRAM 실측 없음 | [OWNER-ACTIONS](OWNER-ACTIONS.md) |
 | 자동/모델 기반 마스크 | 수동 선분·래스터 칠하기까지만. 모델·추론 미구현 | roadmap_121 C |
-| 새 영역의 NR 16ms | NR 켬 상태의 WB·노이즈 조작은 4ms 안팎으로 해결. 확대·이동·렌즈 변경처럼 선형부터 계산하면 20MP 1/4 약 40ms | roadmap_121 B5 |
+| 새 영역의 NR 16ms | NR 켬 상태의 WB·노이즈 조작은 4ms 안팎으로 해결. 사진 열기·배율 변경·렌즈 켬/끔·확대 이동처럼 선형부터 계산하면 20MP 1/4 약 40ms(데모자이킹 약 22ms + 작업면 할당·해제 약 20ms) — 측정 후 보류 | [연구 §3.5](research/research-agenda.md) |
 
 ---
 
