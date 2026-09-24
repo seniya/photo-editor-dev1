@@ -8,6 +8,7 @@ mod journal;
 pub use journal::{EditJournal, EditOperation};
 mod integrity;
 pub use integrity::{DatabaseCheck, DatabaseIntegrity};
+pub mod mask_delta;
 mod mask_store;
 pub use mask_store::{MAX_ENCODED_BYTES, MaskRasterCheck, MaskRasterId, MaskRasterUsage};
 mod recovery;

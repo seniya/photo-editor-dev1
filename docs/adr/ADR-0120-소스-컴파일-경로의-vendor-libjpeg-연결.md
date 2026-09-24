@@ -13,8 +13,8 @@ DNG를 풀 수 없었다. Linux는 ADR-0109로 해결했지만 그 방법(config
 
 조사 중 기존 검사의 잘못된 가정도 드러났다. libjpeg 없는 LibRaw는 `identify` 단계에서 손실 DNG를
 RAW가 아닌 것으로 표시한다(`NO_JPEG` → `is_raw = 0`, `LIBRAW_WARN_NO_JPEGLIB`). 그래서 **열기부터**
-형식 미지원으로 거부된다. 그런데 photo-raw의 두 코퍼스 검사와 studio 가져오기 검사 둘은 "메타데이터는
-열린다", "15장이 모두 등록된다"를 전제했다. Windows 소스 빌드에 코퍼스를 두고 검사하면 네 개가 실패했을 것이다.
+형식 미지원으로 거부된다. 그런데 photo-raw의 코퍼스 검사 셋(corpus 2·capture 1)과 studio 가져오기 검사 둘은 "메타데이터는
+열린다", "15장이 모두 등록된다"를 전제했다. Windows 소스 빌드에 코퍼스를 두고 검사하면 다섯 개가 실패했을 것이다.
 
 ## 결정
 
