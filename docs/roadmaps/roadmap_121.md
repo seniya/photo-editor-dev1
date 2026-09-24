@@ -1,6 +1,6 @@
 # Roadmap 121 — 남은 일 통합 계획 (문서 정리 이후 진입점)
 
-> 작성: 2026-09-24 · 상태: 계획 · 브랜치: v1 `dev` / 후속 `followup/roadmap-108-116`
+> 작성: 2026-09-24 · 상태: B1 완료(Windows 확인 대기) · B2~B4 진행 예정 · 브랜치: v1 `dev` / 후속 `followup/roadmap-108-116`
 > 기준: [STATUS](../STATUS.md) · [v1 범위](../product/v1-scope.md) · [출시 조건](../product/v1-release-criteria.md) ·
 > [오너 조치](../OWNER-ACTIONS.md) · [연구 과제](../research/research-agenda.md)
 
@@ -39,7 +39,7 @@ v1 결함 수정과 후속 기능을 한 후보에 섞지 않는다.
 
 | 단계 | 작업 | 완료 기준 | 비고 |
 |---|---|---|---|
-| B1 Windows 손실 DNG | Windows 소스 컴파일 경로(`scripts/fetch-libraw.ps1`, `crates/raw/build.rs`)에 정적 libjpeg 빌드·링크 추가 | Linux에서 스크립트 fixture·빌드 로직 검사, Windows 실행은 오너 확인 항목으로 등록 | Linux는 [ADR-0109](../adr/ADR-0109-sudo-없는-libjpeg-빌드와-손실-DNG-검증.md)로 해결됨 |
+| ~~B1 Windows 손실 DNG~~ | ✅ 2026-09-24 개발·Linux 검증. 소스 컴파일 경로가 vendor libjpeg를 켜고 링크, `scripts/build-libjpeg.ps1` 추가, v1 패키지는 명시적으로 끔. libjpeg 없는 빌드의 검사 기대 오류 4건 수정 | Windows 실행은 오너 G([안내 4.9](../guides/followup-owner-validation.md)) | [ADR-0120](../adr/ADR-0120-소스-컴파일-경로의-vendor-libjpeg-연결.md) |
 | B2 격자 이력 저장 시제품 | 래스터 마스크 격자의 직전 격자 차분+deflate 코덱을 별도 버전으로 시제품화 | 기존 형식 읽기 유지, 내용 주소 정의·정리 규칙·DB 이행안을 ADR로, 채택은 실제 사용 자료 뒤 | 합성 측정에서 RLE 대비 약 36배 작음(로드맵120 D3) |
 | B3 GPU 자원 해제 경계 | 컨텍스트보다 오래 사는 GPU 자원이 마지막 참조를 쥔 경우의 해제를 락 안으로 | 동시 생성/해제 반복 검사 통과 | [ADR-0110](../adr/ADR-0110-GPU-컨텍스트-수명-직렬화.md) 잔여 |
 | B4 인터랙티브 NR 응답 조사 | 20MP 1/4 NR 전체 재계산 약 40ms를 16ms로 줄일 구조 후보 측정 | 출력과 같은 결과를 유지하는 후보만. 미리보기 해상도 NR(결과가 달라짐)은 품질 계약 변경이라 제외 | 선형 계산이 대부분 |

@@ -101,7 +101,7 @@
 |---|---|---|
 | 병렬 검사 SIGSEGV(110, "원인 스택 미확보") | 117: 동시 `vkCreateInstance`/`vkEnumerateInstanceExtensionProperties` 경합, 동시 해제 교착도 재현. 컨텍스트 수명 직렬화, 수정 전 19회째 교착→30/30([ADR-0110](../adr/ADR-0110-GPU-컨텍스트-수명-직렬화.md)) | 컨텍스트보다 오래 사는 GPU 자원의 해제는 락 밖. 2026-09-05 surface 종료 SIGSEGV·signal 11이 같은 원인인지는 스택이 없어 미단정 |
 | NVIDIA 인스턴스 생성 대 디바이스 할당·파이프라인 생성 교착(118) | 프로세스 공용 wgpu 인스턴스([ADR-0116](../adr/ADR-0116-프로세스-공용-wgpu-인스턴스.md)) | 합성 재현 실패(8회 0건). 작업자-UI 디바이스 공유는 보류(§3.13) |
-| libjpeg / 손실 DNG | 117: sudo 없는 vendor 빌드, LibRaw `0xd0`, Adobe 손실 DNG 해독 402.6ms([ADR-0109](../adr/ADR-0109-sudo-없는-libjpeg-빌드와-손실-DNG-검증.md)) | Windows 소스 경로 미링크, SIMD 끔(§3.12) |
+| libjpeg / 손실 DNG | 117: sudo 없는 vendor 빌드, LibRaw `0xd0`, Adobe 손실 DNG 해독 402.6ms([ADR-0109](../adr/ADR-0109-sudo-없는-libjpeg-빌드와-손실-DNG-검증.md)) | 121 B1: 소스 컴파일 경로도 vendor 설치본이 있으면 링크([ADR-0120](../adr/ADR-0120-소스-컴파일-경로의-vendor-libjpeg-연결.md)). Windows 실행 확인·SIMD 끔(§3.12) |
 | Sony α7 IV 파랑·보라 변색 | LibRaw `as_shot_wb_applied`(축소 YCC) 누락으로 촬영 WB 중복 적용. `LIBRAW_ASWB_APPLIED` 반영, B/G 3.267→0.987, Windows 오너 해소 확인([검증](../validation/sony-ycc-color.md)) | 밝은 원본 과도한 밝기(§3.1) |
 | Windows Dx12 시작 정지·DXC label 파일 읽기 오류 | 디테일 4단계 모듈 label 생략, RTX 5080 Dx12/DXC 진단·창·ARW 보정/저장/재실행 오너 확인([조사](dx12-startup.md)) | 원래 정지의 내부 원인·FXC 실제 창 미검증 |
 | Vulkan·Dx12 양쪽 "응답 없음"(2026-09-19) | 첫 프레임 egui `data_mut` 안 재조회(잠금 재진입). `733f2bc`, 오너 "잘된다"([ADR-0090](../adr/ADR-0090-첫-프레임-UI-잠금-재진입-제거.md)) | 백엔드별 상세 미기록. 재발 시 마지막 단계 로그부터([안내](../guides/dx12-startup.md)) |
@@ -302,7 +302,7 @@ ISO/AI 적응형·LUT·출력 사전 설정은 범위 밖. 사용 이력은 정�
 | Nikon HE | LibRaw 0.22·고정 Rawler 0.8.0 모두 실패. 같은 카메라 무손실은 정상 | 오너 지원 정책(미지원 명시가 현재). 상위 디코더 수정 확인 |
 | Canon CR3 임베디드 프리뷰 | 실제 hvcC 설정 레코드 확인, 길이 검증 분류로 보완. 현재 R5 II는 센서 폴백 | HEVC 디코더 필요성 확인 뒤 라이선스·용량 검토. 한 표본을 Canon 전체로 일반화 금지 |
 | 대체 디코더(Rawler) | Canon/DJI 센서 해시 같음, Nikon 1DN·Sony layout·white/crop 계약 차이, LGPL-2.1 | 화질·배포·API 검토([ADR-0004](../adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md) 교체 가능성) |
-| 손실 DNG | Linux vendor libjpeg로 해독, SIMD 끔(이득 미측정) | Windows `cc` 소스 경로 libjpeg 링크와 Windows 확인 |
+| 손실 DNG | Linux autotools·소스 컴파일 두 경로 모두 vendor libjpeg로 해독(ADR-0109/0120), SIMD 끔(이득 미측정). v1 패키지는 끔 | Windows `build-libjpeg.ps1`·MSVC 링크 확인(오너), 배포에 켤지는 고지·지원 결정 뒤 |
 | Foveon X3F 레이어별 블랙 | 단일 값 사용, 정확성 미검증. 코퍼스 1개 | 표본·수요 |
 | 자동 렌즈 프로파일·색수차·원근·자동 경계 자르기 | 수동 렌즈만([ADR-0055](../adr/ADR-0055-수동-렌즈-보정의-전체-좌표와-표본-계약.md)). 색수차는 중첩 표본 비용이 커 뒤로 | 프로파일 모델·표본 확보 |
 | 내장 그래픽 하한 | 과거 "6배 여유"로 현재 파이프라인을 추정하지 않음. GTX 1070 4K 최대 14.34ms | Windows 내장 GPU 실측 |
@@ -335,6 +335,7 @@ ISO/AI 적응형·LUT·출력 사전 설정은 범위 밖. 사용 이력은 정�
 | 5만 장 질의 | cursor 이행 | 인덱스·SQL 정리로 p95 156ms | cursor 보류 |
 | DJI NR 비용 | "조밀 배치라 느림" | 원인은 2x2 블랙 조회 | CFA 색별 접기 |
 | 격자 이동 | "번들에서 격자 누락" | 번들은 DB 전체를 옮김 | 기록 정정, 구현 불필요 |
+| libjpeg 없는 빌드의 손실 DNG | "열리고 언팩에서 거부" 가정 | LibRaw `identify`가 `is_raw=0`으로 **열기부터** 거부. 코퍼스·가져오기 검사 4개가 Windows 소스 빌드에서 실패했을 것 | 빌드 능력별 기대로 수정(121 B1) |
 | Sony 어두움 | 노출/채도 상수 | 단일 표본 상수로 해소 안 됨 | 선택적 사진별 곡선 |
 
 **원칙.**

@@ -29,14 +29,15 @@ E2c, 배포 고지/소스·법률, 지원/제품 정책이 남았다. Windows �
 | 자원 | 공유 임시 작업 예산, 센서/프리뷰/반환 출력 수명 예약, 종류별 상주 원장·RSS 관측 | ADR-0100, 0105, 0112 |
 | GPU 안정성 | 컨텍스트 생성/해제 직렬화, 프로세스 공용 wgpu 인스턴스(NVIDIA 교착 제거) | ADR-0110, 0116 |
 | NR 성능 | 대기 묶음, 축소 미리보기 희소 배치(렌즈 켬 포함), CFA 색별 블랙 접기 — 모두 조밀 배치와 픽셀 바이트 동일 | ADR-0111, 0115, 0117, 0119 |
-| RAW | sudo 없는 vendor libjpeg로 Linux 손실 DNG 해독(Windows 경로 미링크) | ADR-0109 |
+| RAW | sudo 없는 vendor libjpeg로 손실 DNG 해독 — autotools·소스 컴파일 두 경로(Windows 실행 미확인, v1 패키지 끔) | ADR-0109, 0120 |
 | 배포 도구 | 개발 채널 서명 검증·격리 staging, 독립 설치 EXE 빌더(fixture 검증) | ADR-0104, 0107 |
 | 평가 도구 | 로컬 AI 마스크 평가기(모델·추론 미구현), 밝기 구간 진단 | — |
 
 **호환 주의:** 후속 빌드는 DB v8이며 이전 후속 빌드(v7)로 열리지 않는다(이행 전 백업 자동 생성).
 래스터 격자가 있는 편집(PED9)은 이전 후속 빌드에서 거부된다.
 
-**최근 Linux 검증(로드맵120, 2026-09-23):** 워크스페이스 기본 882·LibRaw 960 통과, 두 구성 clippy/fmt 통과.
+**최근 Linux 검증(roadmap_121 B1, 2026-09-24):** 워크스페이스 기본 882·LibRaw 955(+`develop/libraw` 6) 통과, 두 구성 clippy/fmt 통과.
+소스 컴파일 경로(libjpeg 켬/끔)의 photo-raw 54개·studio 코퍼스 검사도 통과.
 Windows 판정은 후속 개발선 전체에서 아직 없다([후속 Windows 안내](guides/followup-owner-validation.md)).
 
 남은 일은 [roadmap_121](roadmaps/roadmap_121.md)에 모았다.
@@ -74,7 +75,7 @@ Windows 판정은 후속 개발선 전체에서 아직 없다([후속 Windows �
 | Sony α7 IV 밝은 사진의 카메라 색감 | 촬영 원본부터 밝은 사진이 과도하게 밝아짐. 실패 표본 미확보 | [연구](research/research-agenda.md#sony-bright), [검증](validation/sony-ycc-color.md) |
 | Nikon Z8/Z9 High Efficiency 센서 현상 | 메타·JPEG 프리뷰만 가능 | [camera-matrix §3.1](validation/camera-matrix.md), 오너 #7 |
 | Canon R5 Mark II 임베디드 프리뷰 | HEVC 프리뷰 디코딩 미구현(위치·분류는 확인) | [roadmap_121 C](roadmaps/roadmap_121.md) |
-| Windows 빌드의 손실 압축 DNG | Windows 소스 컴파일 경로에 libjpeg 미링크 | [ADR-0109](adr/ADR-0109-sudo-없는-libjpeg-빌드와-손실-DNG-검증.md), roadmap_121 B1 |
+| Windows 빌드의 손실 압축 DNG | 개발 빌드는 `scripts\build-libjpeg.ps1` 설치본으로 켜지게 구현(Linux에서 같은 소스 경로 검증), Windows 실행 미확인. v1 패키지는 명시적으로 끔 | [ADR-0120](adr/ADR-0120-소스-컴파일-경로의-vendor-libjpeg-연결.md), 오너 G |
 | 유채색 정확도 판정 (E2c) | 차트 기준값이 없다 | 오너 #9 |
 | 대량 라이브러리 Windows 전체 성능 | 실제 5만 RAW·NTFS/D3D12·30분 RAM/VRAM 실측 없음 | [OWNER-ACTIONS](OWNER-ACTIONS.md) |
 | 자동/모델 기반 마스크 | 수동 선분·래스터 칠하기까지만. 모델·추론 미구현 | roadmap_121 C |
@@ -205,7 +206,7 @@ Windows 오너 실행 절차는 [run-studio](guides/run-studio.md)에 있다.
 
 ```bash
 # 빌드 전제 — LibRaw(와 선택적으로 libjpeg)를 vendor/ 아래에 빌드한다
-./scripts/build-libjpeg.sh   # 손실 DNG가 필요할 때
+./scripts/build-libjpeg.sh   # 손실 DNG가 필요할 때 (Windows: scripts\build-libjpeg.ps1)
 ./scripts/build-libraw.sh
 
 # 실제 GPU와 studio 내부의 LibRaw 경로까지 검증

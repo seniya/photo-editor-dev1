@@ -62,16 +62,22 @@ if (-not $ValidateOnly) {
         if ($LASTEXITCODE -ne 0) { throw '고정 LibRaw 빌드 소스 검사 실패' }
         $previousSource = $env:LIBRAW_SRC_DIR
         $previousInstall = $env:LIBRAW_INSTALL_DIR
+        $previousJpeg = $env:LIBJPEG_INSTALL_DIR
         try {
             $env:LIBRAW_SRC_DIR = $sourceRoot
             $env:LIBRAW_INSTALL_DIR = Join-Path $buildInfo 'no-prebuilt'
+            # v1 패키지는 손실 DNG를 지원하지 않으며 고지 목록에 libjpeg가 없다. vendor에
+            # libjpeg 설치본(build-libjpeg.ps1)이 있어도 빈 폴더를 가리켜 명시적으로 끈다.
+            $env:LIBJPEG_INSTALL_DIR = Join-Path $buildInfo 'no-libjpeg'
+            $null = New-Item -ItemType Directory -Path (Join-Path $env:LIBJPEG_INSTALL_DIR 'lib') -Force
+            if (@(Get-ChildItem -LiteralPath $env:LIBJPEG_INSTALL_DIR -Recurse -Force -File).Count -ne 0) { throw '패키지는 libjpeg를 링크하지 않습니다.' }
             # 안정된 빈 lib 폴더를 감시해 고지/기록 파일 생성이 네이티브 재컴파일을 유발하지 않게 한다.
             $emptyLib = Join-Path $env:LIBRAW_INSTALL_DIR 'lib'
             $null = New-Item -ItemType Directory -Path $emptyLib -Force
             if (@(Get-ChildItem -LiteralPath $env:LIBRAW_INSTALL_DIR -Recurse -Force -File).Count -ne 0) { throw '패키지는 미리 빌드된 LibRaw를 사용하지 않습니다.' }
             & cargo build --locked --release -p studio --features libraw --target $target --target-dir (Join-Path $Repository 'target') --message-format=json | Set-Content -LiteralPath (Join-Path $buildInfo 'artifacts.jsonl') -Encoding UTF8
             if ($LASTEXITCODE -ne 0) { throw 'Windows release 빌드 실패' }
-        } finally { $env:LIBRAW_SRC_DIR = $previousSource; $env:LIBRAW_INSTALL_DIR = $previousInstall }
+        } finally { $env:LIBRAW_SRC_DIR = $previousSource; $env:LIBRAW_INSTALL_DIR = $previousInstall; $env:LIBJPEG_INSTALL_DIR = $previousJpeg }
         & cargo metadata --locked --format-version 1 --filter-platform $target --features studio/libraw | Set-Content -LiteralPath (Join-Path $buildInfo 'metadata.json') -Encoding UTF8
         if ($LASTEXITCODE -ne 0) { throw 'Cargo 의존성 조회 실패' }
         $noticeDirectory = Join-Path $buildInfo ('notices-' + [Guid]::NewGuid().ToString('N'))

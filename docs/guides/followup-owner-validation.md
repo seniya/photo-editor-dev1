@@ -140,6 +140,34 @@ NSIS 런타임 고지·배포 서명·제품 경로는 [OWNER-ACTIONS B](../OWNE
 - [ ] Tab/Space/Escape, Ctrl+Z/Y, 한글 IME·숫자 입력. 텍스트 입력 중 Ctrl+Z는 입력칸에만 적용되고,
   후보/잠금 상태에서는 명령을 막은 이유가 표시된다.
 
+### 4.9 Windows 소스 빌드의 손실 DNG (roadmap_121 B1)
+
+개발 빌드에 libjpeg를 넣어 손실 압축 DNG가 풀리는지 본다([ADR-0120](../adr/ADR-0120-소스-컴파일-경로의-vendor-libjpeg-연결.md)).
+v1 오너 시험 패키지(`package-studio.ps1`)는 이 설치본이 있어도 libjpeg를 끄므로 **패키지 결과에는 영향이 없다.**
+Visual Studio Installer의 "C++ CMake tools for Windows" 구성 요소(또는 별도 cmake)가 필요하다.
+
+```powershell
+# 1) libjpeg-turbo 3.1.2를 vendor\libjpeg-install 에 정적 빌드한다 (관리자 권한 불필요)
+powershell -ExecutionPolicy Bypass -File scripts\build-libjpeg.ps1
+if ($LASTEXITCODE -ne 0) { throw 'libjpeg 빌드 실패' }
+
+# 2) 코퍼스를 받는다 (이미 있으면 건너뛴다). Adobe_5D3_lossy.DNG가 있어야 실제 해독을 확인한다.
+powershell -ExecutionPolicy Bypass -File scripts\fetch-corpus.ps1
+
+# 3) 빌드 경고에 "libjpeg 켬"이 보여야 한다. 손실 DNG 해독과 코퍼스 전체를 검사한다.
+cargo test --locked -p photo-raw --features libraw --test corpus -- --nocapture 2>&1 | Tee-Object libjpeg-corpus.log
+Select-String -Path libjpeg-corpus.log -Pattern 'libjpeg 켬|libjpeg 끔|test result|참고:'
+```
+
+- [ ] 빌드 경고에 `libjpeg 켬`이 있고 링크 오류(특히 `LNK2038 RuntimeLibrary`)가 없다.
+- [ ] `lossy_dng_decodes_when_libjpeg_is_linked ... ok`이며 `참고: libjpeg 미포함 빌드` 문구가 **없다.**
+- [ ] `cargo run --release -p studio --features libraw`로 코퍼스 폴더를 가져와 `Adobe_5D3_lossy.DNG`가 등록되고
+  사진이 정상 색으로 열린다(검은 타일·줄무늬 없음).
+- [ ] (선택) `vendor\libjpeg-install` 폴더 이름을 잠시 바꾸고 3)을 다시 실행하면 `libjpeg 끔`과 `참고:` 문구가 나오고
+  검사는 통과한다(거부 경로). 확인 후 이름을 되돌린다.
+
+실패하면 `vendor\build\libjpeg-*-windows.log`와 `libjpeg-corpus.log`를 남긴다.
+
 ## 5. 결과 기록
 
 - [결과 양식](release-owner-results.md)의 항목(커밋·환경·단계·기대/실제)을 쓰고 제목에 절 번호(예: `4.4 래스터`)를 붙인다.

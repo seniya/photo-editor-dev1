@@ -4185,7 +4185,18 @@ mod tests {
         );
     }
 
-    /// 실제 코퍼스 13장 메타 등록·JPEG/센서 폴백·재등록 시 XMP 비파괴를 검증한다.
+    /// libjpeg 없이 빌드된 LibRaw는 손실 DNG를 열기부터 형식 미지원으로 거부한다(ADR-0109).
+    /// 그런 빌드에서 이 파일은 등록 대상이 아니라 **거부 대상**이므로 호출 측이 따로 확인한다.
+    #[cfg(feature = "libraw")]
+    fn rejected_without_libjpeg(path: &Path) -> bool {
+        !photo_raw::BuildInfo::query().supports_lossy_dng()
+            && path
+                .file_name()
+                .is_some_and(|name| name == "Adobe_5D3_lossy.DNG")
+    }
+
+    /// 실제 코퍼스 15장 메타 등록·JPEG/센서 폴백·재등록 시 XMP 비파괴를 검증한다.
+    /// libjpeg 없는 빌드는 손실 DNG 1장을 거부하고 나머지 14장을 같은 방식으로 본다.
     #[cfg(feature = "libraw")]
     #[test]
     fn corpus_import_and_thumbnail_routes() {
@@ -4221,6 +4232,13 @@ mod tests {
             {
                 continue;
             }
+            if rejected_without_libjpeg(&path) {
+                assert_eq!(
+                    source_registration(&path, None).err().as_deref(),
+                    Some("지원하지 않는 파일 형식입니다")
+                );
+                continue;
+            }
             let photo =
                 register_source(&mut catalog, source_registration(&path, None).unwrap()).unwrap();
             assert!(photo.metadata.width > 0 && !photo.metadata.model.is_empty());
@@ -4244,11 +4262,14 @@ mod tests {
             }
             total += 1;
         }
-        assert_eq!((total, camera, sensor), (15, 13, 2));
-        assert_eq!(catalog.count().unwrap(), 15);
+        let jpeg = photo_raw::BuildInfo::query().supports_lossy_dng();
+        let expected = if jpeg { (15, 13, 2) } else { (14, 12, 2) };
+        assert_eq!((total, camera, sensor), expected);
+        assert_eq!(catalog.count().unwrap(), expected.0);
     }
 
-    /// 실제 혼합 RAW 15종을 제한 chunk로 등록하고 재등록에서 ID·편집/XMP 초기값을 유지한다.
+    /// 실제 혼합 RAW 15종(libjpeg 없는 빌드는 14종)을 제한 chunk로 등록하고 재등록에서
+    /// ID·편집/XMP 초기값을 유지한다.
     #[cfg(feature = "libraw")]
     #[test]
     fn corpus_chunk_import_is_resumable_and_stable() {
@@ -4276,14 +4297,23 @@ mod tests {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| baseline.contains(name))
             {
+                if rejected_without_libjpeg(&path) {
+                    assert!(import_request(&path).is_err(), "손실 DNG 거부");
+                    continue;
+                }
                 requests.push(import_request(&path).unwrap());
             }
         }
-        assert_eq!(requests.len(), 15);
+        let expected = if photo_raw::BuildInfo::query().supports_lossy_dng() {
+            15
+        } else {
+            14
+        };
+        assert_eq!(requests.len(), expected);
         let repeated = requests.clone();
         let first = catalog.register_many(requests).unwrap();
         assert!(first.failures.is_empty());
-        assert_eq!(first.photos.len(), 15);
+        assert_eq!(first.photos.len(), expected);
         assert!(first.photos.iter().all(|photo| photo.revision == 1));
         let ids: std::collections::HashSet<_> =
             first.photos.iter().map(|photo| photo.id.clone()).collect();
@@ -4299,7 +4329,7 @@ mod tests {
                 .collect::<std::collections::HashSet<_>>(),
             ids
         );
-        assert_eq!(catalog.count().unwrap(), 15);
+        assert_eq!(catalog.count().unwrap(), expected as u64);
     }
 
     /// 디코딩할 수 없는 원본도 검증된 캐시로 표시하며 오래된 편집/오프라인 캐시는 사용하지 않는다.

@@ -312,6 +312,7 @@ fn every_sample_opens_and_reports_metadata() {
         return;
     };
 
+    let jpeg = photo_raw::BuildInfo::query().supports_lossy_dng();
     let mut checked = 0;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -321,6 +322,11 @@ fn every_sample_opens_and_reports_metadata() {
             .unwrap_or_default()
             .to_ascii_uppercase();
         if !matches!(ext.as_str(), "CR3" | "NEF" | "ARW" | "RAF" | "DNG") {
+            continue;
+        }
+        // libjpeg 없는 빌드는 손실 DNG를 열기부터 거부한다. 그 거부는
+        // `lossy_dng_decodes_when_libjpeg_is_linked`가 확인하므로 여기서는 건너뛴다.
+        if !jpeg && path.file_name().is_some_and(|n| n == LOSSY_DNG) {
             continue;
         }
 
@@ -397,21 +403,35 @@ fn om_orf_is_12bit() {
     assert_eq!(frame.metadata.black_level.per_channel, [1, 0, 1, 1]);
 }
 
+/// 코퍼스의 손실 압축 DNG 파일 이름. libjpeg 없는 빌드에서는 열리지 않는다.
+const LOSSY_DNG: &str = "Adobe_5D3_lossy.DNG";
+
 /// Adobe DNG Converter 손실 압축 DNG — JPEG 타일로 저장된 색 분리(linear) 데이터다.
 ///
-/// libjpeg가 링크된 빌드에서만 열린다. 개발 머신은 `scripts/build-libjpeg.sh`로
-/// libjpeg를 vendor에 빌드하고, Windows 소스 컴파일 경로는 아직 libjpeg를 링크하지 않는다.
+/// libjpeg가 링크된 빌드에서만 열린다. vendor 설치본(`scripts/build-libjpeg.sh`,
+/// Windows는 `scripts\build-libjpeg.ps1`)이 있을 때 빌드가 libjpeg를 켠다.
 /// 그래서 빌드 구성에 따라 기대를 나눈다 — 켜졌으면 반드시 디코딩되고, 꺼졌으면
 /// 조용히 빈 영상을 내지 않고 **오류로 거부**되어야 한다.
+///
+/// 꺼진 빌드의 LibRaw는 `identify` 단계에서 손실 DNG를 RAW가 아닌 것으로 표시한다
+/// (`NO_JPEG` → `is_raw = 0`). 그래서 언팩이 아니라 **열기부터** 형식 미지원으로 거부된다.
 #[test]
 fn lossy_dng_decodes_when_libjpeg_is_linked() {
-    let (Some(lossy), Some(lossless)) = (
-        sample("Adobe_5D3_lossy.DNG"),
-        sample("Adobe_5D3_lossless.DNG"),
-    ) else {
+    let (Some(lossy), Some(lossless)) = (sample(LOSSY_DNG), sample("Adobe_5D3_lossless.DNG"))
+    else {
         return;
     };
-    let mut file = LibRawFile::open(&lossy).expect("손실 DNG도 메타데이터는 열려야 한다");
+    if !photo_raw::BuildInfo::query().supports_lossy_dng() {
+        let result = LibRawFile::open(&lossy);
+        assert!(
+            matches!(result, Err(DecodeError::UnsupportedFormat)),
+            "libjpeg 없는 빌드는 손실 DNG를 형식 미지원으로 거부해야 한다: {:?}",
+            result.err()
+        );
+        eprintln!("참고: libjpeg 미포함 빌드 — 손실 DNG 거부만 확인했다");
+        return;
+    }
+    let mut file = LibRawFile::open(&lossy).expect("손실 DNG 메타데이터");
     let meta = file.metadata().expect("메타데이터");
     assert_eq!(
         (meta.make.as_str(), meta.model.as_str()),
@@ -419,15 +439,6 @@ fn lossy_dng_decodes_when_libjpeg_is_linked() {
     );
     // 손실 압축 DNG는 Adobe 변환기가 데모자이킹한 뒤 저장한다.
     assert!(!meta.cfa.needs_demosaic(), "손실 DNG는 색 분리 데이터다");
-
-    if !photo_raw::BuildInfo::query().supports_lossy_dng() {
-        assert!(
-            file.unpack().is_err(),
-            "libjpeg 없는 빌드는 손실 DNG를 오류로 거부해야 한다"
-        );
-        eprintln!("참고: libjpeg 미포함 빌드 — 손실 DNG 거부만 확인했다");
-        return;
-    }
 
     let frame = file
         .unpack()

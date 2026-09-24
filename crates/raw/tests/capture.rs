@@ -20,6 +20,11 @@ fn capture_tz_child() {
             println!("CAPTURE SKIP {name}");
             continue;
         }
+        // libjpeg 없는 빌드는 손실 DNG를 열기부터 거부한다(corpus.rs의 전용 검사가 확인).
+        if name == "Adobe_5D3_lossy.DNG" && !photo_raw::BuildInfo::query().supports_lossy_dng() {
+            println!("CAPTURE SKIP {name}");
+            continue;
+        }
         let file = LibRawFile::open(&path).unwrap();
         let capture = file.capture_metadata().unwrap();
         assert!(capture.errors.is_empty(), "{name}: {:?}", capture.errors);

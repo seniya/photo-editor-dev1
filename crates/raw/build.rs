@@ -93,6 +93,14 @@ fn collect_cpp(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 ///
 /// `src/integration/` 아래의 글루 코드는 그 매크로가 없으면 빈 파일로 컴파일된다.
 ///
+/// ## libjpeg는 설치본이 있을 때만 켠다
+///
+/// 손실 압축 DNG(JPEG 타일)는 LibRaw의 `USE_JPEG`가 있어야 풀린다. vendor 설치본
+/// (`scripts/build-libjpeg.sh` / `scripts\build-libjpeg.ps1`)이 있으면 그 헤더로
+/// `USE_JPEG`를 정의하고 정적 라이브러리를 링크한다. 없으면 이전과 같이 꺼진 채로
+/// 빌드되며 손실 DNG는 오류로 거부된다. 시스템 경로는 보지 않는다 — 빌드 결과가 기계의
+/// 설치 상태에 따라 조용히 달라지면 배포 고지와 어긋나기 때문이다.
+///
 /// ## zlib은 넣지 않는다
 ///
 /// LibRaw에서 zlib은 **부동소수 DNG**(deflate 압축)에만 쓰인다 —
@@ -133,6 +141,11 @@ fn compile_libraw_from_source(src: &std::path::Path) {
         .warnings(false)
         .files(&files);
 
+    let jpeg = find_vendored_libjpeg();
+    if let Some(jpeg) = &jpeg {
+        build.define("USE_JPEG", None).include(&jpeg.include);
+    }
+
     // `WIN32`(밑줄 없음)를 정의한다.
     //
     // MSVC는 `_WIN32`만 자동으로 정의하는데, LibRaw의 `libraw_datastream.cpp`와
@@ -147,10 +160,16 @@ fn compile_libraw_from_source(src: &std::path::Path) {
     }
 
     build.compile("raw_vendored");
+    // LibRaw 뒤에 와야 한다. 정적 라이브러리는 링크 순서대로 미해결 심볼을 채운다.
+    if let Some(jpeg) = &jpeg {
+        println!("cargo:rustc-link-search=native={}", jpeg.lib_dir.display());
+        println!("cargo:rustc-link-lib=static={}", jpeg.link_name);
+    }
     println!(
-        "cargo:warning=LibRaw {LIBRAW_VERSION}를 소스에서 컴파일했습니다 ({}개 파일). \
+        "cargo:warning=LibRaw {LIBRAW_VERSION}를 소스에서 컴파일했습니다 ({}개 파일, libjpeg {}). \
               금지 컴포넌트는 매크로를 정의하지 않아 켜질 수 없습니다.",
-        files.len()
+        files.len(),
+        if jpeg.is_some() { "켬" } else { "끔" }
     );
 }
 
@@ -291,29 +310,77 @@ fn main() {
     }
 }
 
-/// `scripts/build-libjpeg.sh`가 설치한 정적 libjpeg의 검색 경로를 링커에 넘긴다.
+/// vendor에 설치된 정적 libjpeg의 위치와 링크 이름.
+#[cfg(feature = "libraw")]
+struct VendoredJpeg {
+    /// `jpeglib.h`가 있는 디렉터리.
+    include: std::path::PathBuf,
+    /// 정적 라이브러리가 있는 디렉터리.
+    lib_dir: std::path::PathBuf,
+    /// 링커에 넘길 이름. MSVC 빌드는 `jpeg-static.lib`, 유닉스는 `libjpeg.a`다.
+    link_name: &'static str,
+}
+
+/// libjpeg 설치 경로를 정한다. `LIBJPEG_INSTALL_DIR`이 우선이고, 없으면 저장소의
+/// `vendor/libjpeg-install`이다. 패키징은 이 변수를 빈 디렉터리로 두어 명시적으로 끈다.
+#[cfg(feature = "libraw")]
+fn libjpeg_install_dir() -> std::path::PathBuf {
+    println!("cargo:rerun-if-env-changed=LIBJPEG_INSTALL_DIR");
+    if let Ok(dir) = std::env::var("LIBJPEG_INSTALL_DIR") {
+        return std::path::PathBuf::from(dir);
+    }
+    let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    manifest
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("워크스페이스 루트를 찾을 수 없다")
+        .join("vendor/libjpeg-install")
+}
+
+/// 설치 디렉터리에서 헤더와 정적 라이브러리를 찾는다. 둘 중 하나라도 없으면 `None`이다.
+///
+/// 설치본이 나중에 생기거나 지워져도 빌드 스크립트가 다시 돌도록, 가장 가까운 **존재하는**
+/// 조상을 감시한다(없는 경로를 감시하면 cargo가 매번 다시 실행한다 — `main`의 설명 참고).
+#[cfg(feature = "libraw")]
+fn find_vendored_libjpeg() -> Option<VendoredJpeg> {
+    let dir = libjpeg_install_dir();
+    let lib_dir = dir.join("lib");
+    let mut watch = lib_dir.as_path();
+    while !watch.exists() {
+        watch = watch.parent()?;
+    }
+    println!("cargo:rerun-if-changed={}", watch.display());
+
+    let include = dir.join("include");
+    if !include.join("jpeglib.h").exists() {
+        return None;
+    }
+    // MSVC용 cmake 빌드는 정적 라이브러리를 `jpeg-static.lib`로 만든다(libjpeg-turbo
+    // CMakeLists의 `MSVC_LIKE` 분기). 다른 이름은 유닉스·MinGW 산출물이다.
+    let link_name = [
+        ("jpeg-static.lib", "jpeg-static"),
+        ("jpeg.lib", "jpeg"),
+        ("libjpeg.a", "jpeg"),
+    ]
+    .into_iter()
+    .find(|(file, _)| lib_dir.join(file).exists())
+    .map(|(_, name)| name)?;
+    Some(VendoredJpeg {
+        include,
+        lib_dir,
+        link_name,
+    })
+}
+
+/// 미리 빌드된 LibRaw가 `-ljpeg`를 요구할 때 vendor libjpeg의 검색 경로를 링커에 넘긴다.
 ///
 /// LibRaw의 `libraw.pc`는 `-ljpeg`만 적고 경로를 적지 않는다. 시스템 패키지를 설치할 수
 /// 없는 개발 머신은 libjpeg를 `vendor/libjpeg-install`에 빌드하므로 그 경로를 알려 준다.
 /// 설치본이 없으면 시스템 기본 경로의 libjpeg를 링커가 찾는다.
 #[cfg(feature = "libraw")]
 fn link_vendored_libjpeg() {
-    println!("cargo:rerun-if-env-changed=LIBJPEG_INSTALL_DIR");
-    let dir = match std::env::var("LIBJPEG_INSTALL_DIR") {
-        Ok(dir) => std::path::PathBuf::from(dir),
-        Err(_) => {
-            let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-            manifest
-                .parent()
-                .and_then(|p| p.parent())
-                .expect("워크스페이스 루트를 찾을 수 없다")
-                .join("vendor/libjpeg-install")
-        }
-    };
-    let lib = dir.join("lib");
-    if lib.join("libjpeg.a").exists() || lib.join("jpeg.lib").exists() {
-        println!("cargo:rerun-if-changed={}", lib.display());
-        println!("cargo:rustc-link-search=native={}", lib.display());
+    if let Some(jpeg) = find_vendored_libjpeg() {
+        println!("cargo:rustc-link-search=native={}", jpeg.lib_dir.display());
     }
 }
 
