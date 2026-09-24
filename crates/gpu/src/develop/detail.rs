@@ -164,19 +164,22 @@ fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
     match stage {
         Stage::Linear | Stage::Denoise => {
             if matches!(stage, Stage::Denoise) {
+                // 선형 작업면은 WB 전 카메라 RGB다. 이웃을 읽을 때 직접 경로와 같은 산술로
+                // WB·색 변환·비네팅을 적용한다(ADR-0123).
                 text = replace_function(
                     &text,
                     "lens_linear_sample",
                     &load(
-                        "lens_linear_sample",
+                        "lens_camera_texel",
                         "2u*detail.pad.x+1u+detail.pad.y",
                         "detail.pad.x",
                     ),
                 );
+                text.push_str("\nfn lens_linear_sample(row: u32, col: u32) -> vec3<f32> { return camera_to_linear(lens_camera_texel(row, col), row, col); }\n");
             }
             let (call, k, off) = if matches!(stage, Stage::Linear) {
                 (
-                    "lens_linear_sample",
+                    "camera_sample",
                     "2u*detail.pad.x+1u+detail.pad.y",
                     "detail.pad.x",
                 )
@@ -583,10 +586,12 @@ fn detail_key(p: DevelopParams) -> DevelopParams {
         ..Default::default()
     }
 }
-/// 선명화/노이즈 변경으로 원본 선형 결과까지 무효화하지 않는다.
+/// 선명화/노이즈/WB 변경으로 원본 선형 결과까지 무효화하지 않는다. 선형 작업면은 WB 전 카메라
+/// RGB이므로 WB 조정과 무관하다(ADR-0123).
 fn linear_key(mut p: DevelopParams) -> DevelopParams {
     p.denoise = Default::default();
     p.sharpen = Default::default();
+    p.wb_adjust = DevelopParams::default().wb_adjust;
     p
 }
 /// 선명화 변경으로 노이즈 결과까지 무효화하지 않는다.
@@ -864,13 +869,24 @@ impl Pipeline {
                     }
                 };
                 entry.halo = halo;
+                // 무효화된 작업면은 크기가 같으면 버리지 않고 이번 계산의 출력으로 다시 쓴다.
+                // 두 단계 모두 작업면의 모든 텍셀을 덮어쓰므로 결과는 새 텍스처와 같고, 조작마다
+                // 작업 영역 수×2번의 할당·해제가 사라진다. 같은 큐의 이전 제출은 wgpu가 순서를 지킨다.
+                let mut spare_linear = None;
+                let mut spare_denoised = None;
                 if !ready {
                     cache.misses += 1;
                     if !keep_linear {
-                        entry.linear = None;
+                        spare_linear = entry
+                            .linear
+                            .take()
+                            .filter(|t| (t.width(), t.height()) == (lw, lh));
                     }
                     if !keep_denoise {
-                        entry.denoised = None;
+                        spare_denoised = entry
+                            .denoised
+                            .take()
+                            .filter(|t| (t.width(), t.height()) == (dw, dh));
                     }
                 } else {
                     cache.hits += 1;
@@ -892,7 +908,7 @@ impl Pipeline {
                 if !ready {
                     if entry.linear.is_none() && entry.denoised.is_none() {
                         cache.dispatches[0] += 1;
-                        let output = texture(ctx, lw, lh);
+                        let output = spare_linear.take().unwrap_or_else(|| texture(ctx, lw, lh));
                         self.linear.encode(
                             ctx,
                             &mut encoder,
@@ -915,7 +931,9 @@ impl Pipeline {
                     }
                     if entry.denoised.is_none() {
                         cache.dispatches[1] += 1;
-                        let output = texture(ctx, dw, dh);
+                        let output = spare_denoised
+                            .take()
+                            .unwrap_or_else(|| texture(ctx, dw, dh));
                         self.denoise.encode(
                             ctx,
                             &mut encoder,
@@ -1188,6 +1206,14 @@ mod tests {
             full.push(render(base));
         }
         report("full", &mut full);
+        // 실제 조작: NR을 켠 채 WB 슬라이더를 움직인다. 캐시는 비우지 않지만 선형 키가 바뀐다.
+        let mut wb = Vec::new();
+        for step in 0..12 {
+            let mut p = base;
+            p.wb_adjust = [1.0 + 0.01 * (1 + step % 2) as f32, 1.0, 1.0, 1.0];
+            wb.push(render(p));
+        }
+        report("wb_change", &mut wb);
         let mut denoise = Vec::new();
         for step in 0..12 {
             render(base);
@@ -1465,8 +1491,9 @@ mod tests {
                         [1, 1, 1, 2],
                         [1, 1, 2, 3],
                         [1, 2, 3, 4],
-                        [2, 3, 4, 5],
-                        [2, 3, 4, 5],
+                        // WB 변경은 선형(WB 전 카메라 RGB) 결과를 재사용한다(ADR-0123).
+                        [1, 3, 4, 5],
+                        [1, 3, 4, 5],
                     ][step];
                     assert_eq!(targets.detail_cache.lock().unwrap().dispatches, expected);
                     let a = old.read_frame(&ctx, &old_targets).unwrap().remove(0);

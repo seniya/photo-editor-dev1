@@ -306,13 +306,18 @@ fn real_raw_denoise_stage_probe() {
                 })
                 .unwrap();
         };
-        for mode in ["nr_off", "nr_full"] {
+        // nr_wb: NR을 켠 채 WB 슬라이더를 움직이는 실제 조작(캐시는 비우지 않는다, roadmap_121 B4).
+        for mode in ["nr_off", "nr_full", "nr_wb"] {
             let mut times = Vec::new();
             for i in 0..13 {
                 spec.set_exposure_ev(0.01 * i as f32);
                 if mode == "nr_full" {
                     spec.set_denoise(photo_core::denoise::Denoise::new([0.4, 0.3, 0.6]).unwrap());
                     photo.targets.clear_detail_cache();
+                }
+                if mode == "nr_wb" {
+                    spec.set_exposure_ev(0.0);
+                    spec.set_wb(0.02 * (1 + i % 2) as f32, 0.0);
                 }
                 let start = std::time::Instant::now();
                 photo.render(&ctx, &pipeline, &spec).unwrap();

@@ -1264,8 +1264,11 @@ fn camera_look_channel(value: f32, channel: u32) -> f32 {
     return pow((encoded + 0.055) / 1.055, 2.4);
 }
 
-/// 절대 센서 표본을 선형 sRGB로 현상하고 원본 위치의 비네팅을 톤 전에 적용한다.
-fn lens_linear_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> {
+/// 절대 센서 표본의 카메라 RGB — 블랙 차감·정규화·데모자이킹까지이며 화이트밸런스 전이다.
+///
+/// 이 값은 WB 조정과 무관하다. 디테일 경로는 이것을 선형 작업면에 담아 WB만 바뀔 때 데모자이킹을
+/// 다시 하지 않는다(ADR-0123).
+fn camera_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> {
     var rgb: vec3<f32>;
     if params.needs_demosaic == 1u {
         if params.cfa_size.x == 2u && params.cfa_size.y == 2u {
@@ -1287,7 +1290,12 @@ fn lens_linear_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> {
         let v = linear_sample(sensor_row, sensor_col, COLOR_GREEN);
         rgb = vec3<f32>(v, v, v);
     }
+    return rgb;
+}
 
+/// 카메라 RGB에 화이트밸런스·색 변환·원본 위치의 비네팅을 적용해 선형 sRGB로 만든다.
+fn camera_to_linear(camera: vec3<f32>, sensor_row: u32, sensor_col: u32) -> vec3<f32> {
+    var rgb = camera;
     // 화이트밸런스. 카메라가 기록한 승수를 채널에 적용한다.
     rgb = vec3<f32>(rgb.r * params.wb.r, rgb.g * params.wb.g, rgb.b * params.wb.b);
 
@@ -1307,6 +1315,11 @@ fn lens_linear_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> {
         srgb_linear *= exp2(params.lens_vignette.x * t * t * (3.0 - 2.0 * t));
     }
     return srgb_linear;
+}
+
+/// 절대 센서 표본을 선형 sRGB로 현상하고 원본 위치의 비네팅을 톤 전에 적용한다.
+fn lens_linear_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> {
+    return camera_to_linear(camera_sample(sensor_row, sensor_col), sensor_row, sensor_col);
 }
 
 /// 원본 픽셀 반경 1의 밝기 유도 필터. 강도 0은 기존 산술을 그대로 반환한다.

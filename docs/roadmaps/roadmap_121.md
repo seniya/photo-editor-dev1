@@ -1,6 +1,6 @@
 # Roadmap 121 — 남은 일 통합 계획 (문서 정리 이후 진입점)
 
-> 작성: 2026-09-24 · 상태: B1(Windows 확인 대기)·B2(시제품)·B3(예방) 완료 · B4 진행 예정 · 브랜치: v1 `dev` / 후속 `followup/roadmap-108-116`
+> 작성: 2026-09-24 · 상태: B1(Windows 확인 대기)·B2(시제품)·B3(예방)·B4 완료 · B5~B6 진행 예정 · 브랜치: v1 `dev` / 후속 `followup/roadmap-108-116`
 > 기준: [STATUS](../STATUS.md) · [v1 범위](../product/v1-scope.md) · [출시 조건](../product/v1-release-criteria.md) ·
 > [오너 조치](../OWNER-ACTIONS.md) · [연구 과제](../research/research-agenda.md)
 
@@ -42,7 +42,9 @@ v1 결함 수정과 후속 기능을 한 후보에 섞지 않는다.
 | ~~B1 Windows 손실 DNG~~ | ✅ 2026-09-24 개발·Linux 검증. 소스 컴파일 경로가 vendor libjpeg를 켜고 링크, `scripts/build-libjpeg.ps1` 추가, v1 패키지는 명시적으로 끔. libjpeg 없는 빌드의 검사 기대 오류 5건 수정 | Windows 실행은 오너 G([안내 4.9](../guides/followup-owner-validation.md)) | [ADR-0120](../adr/ADR-0120-소스-컴파일-경로의-vendor-libjpeg-연결.md) |
 | ~~B2 격자 이력 저장 시제품~~ | ✅ 2026-09-24 `photo_catalog::mask_delta` 코덱·형태 선택·사슬 복원. 내용 주소 불변, 상한 8에서 101단계 5.8~6.3배 작음·최악 복원 약 12ms | DB 적용(v9·정리 rebase)은 실제 사용 자료 뒤(C로 이관) | [ADR-0121](../adr/ADR-0121-래스터-격자-이력의-차분-저장-시제품.md) |
 | ~~B3 GPU 자원 해제 경계~~ | ✅ 2026-09-24 `GpuContext::release_with`, studio `App`·`ThumbnailRenderer`가 자원을 락 안에서 먼저 놓음. 잘못된 순서 재현은 960회 0건(예방 조치) | 동시성 검사 통과 | [ADR-0122](../adr/ADR-0122-GPU-자원-해제-순서의-명시.md) |
-| B4 인터랙티브 NR 응답 조사 | 20MP 1/4 NR 전체 재계산 약 40ms를 16ms로 줄일 구조 후보 측정 | 출력과 같은 결과를 유지하는 후보만. 미리보기 해상도 NR(결과가 달라짐)은 품질 계약 변경이라 제외 | 선형 계산이 대부분 |
+| ~~B4 인터랙티브 NR 응답 조사~~ | ✅ 2026-09-24 선형 작업면을 WB 전 카메라 RGB로 바꿔 WB 변경이 데모자이킹을 다시 하지 않음 + 작업면 재사용. 1/4 WB 변경 40.4→3.9ms(실제 DJI 38.6→3.8ms), 노이즈만 7.5→3.9ms, 출력 지문 144개 변경 전과 동일 | 새 영역·렌즈 변경 약 40ms는 B5로 | [ADR-0123](../adr/ADR-0123-디테일-선형-작업면의-WB-분리와-작업면-재사용.md) |
+| B5 새 영역 선형 계산 | 확대·이동·렌즈 변경·사진 열기처럼 선형부터 계산하는 경우(20MP 1/4 약 40ms). CFA 읽기의 작업 그룹 공유 메모리 타일링 등 산술을 바꾸지 않는 후보 측정 | 출력 지문이 변경 전과 같고(`detail_digest`), 개선이 없으면 기각 근거 기록 | 데모자이킹 1,120만 회가 대부분 |
+| B6 새 영역 작업면 할당 | B4의 재사용은 같은 영역 항목에만 적용. 축출된 작업면을 크기별로 모아 새 영역에 재사용하는 풀의 이득 측정 | 할당 몫을 먼저 측정해 1ms 미만이면 기각 | ADR-0123 |
 
 각 단계는 조사/설계 → 구현 → 테스트 작성 → 관련 Linux 검증 → 기록·commit/push 순서다.
 검증 범위는 [development-timing](../guides/development-timing.md)을 따르며 CI는 쓰지 않는다.
