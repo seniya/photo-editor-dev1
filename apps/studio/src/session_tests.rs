@@ -1255,7 +1255,7 @@ fn nonmodal_xmp_result_preserves_later_edit_and_selection() {
         },
         photos: vec![updated.clone()],
     })));
-    assert_eq!(app.current.unwrap().revision, updated.revision);
+    assert_eq!(app.current.as_ref().unwrap().revision, updated.revision);
     assert_eq!(app.spec.exposure_ev(), -1.5);
     assert_eq!(app.selection.rating, 5);
 }
@@ -1273,7 +1273,7 @@ fn nonmodal_xmp_acceptance_has_undo_and_rejects_older_revision() {
     assert_eq!(app.history.redo(&original.id), Some(updated.spec));
     app.accept_xmp_photo(original);
     assert_eq!(app.spec, updated.spec);
-    assert_eq!(app.current.unwrap().revision, updated.revision);
+    assert_eq!(app.current.as_ref().unwrap().revision, updated.revision);
 }
 
 /// 카탈로그 복원은 두 검토 수명을 끝내고 이전 완료 결과를 화면에 공개하지 않는다.
@@ -1377,7 +1377,7 @@ fn nonmodal_xmp_other_photo_result_is_isolated() {
     other.spec.set_exposure_ev(3.0);
     app.accept_xmp_photo(other);
     assert_eq!(app.spec, current.spec);
-    assert_eq!(app.current.unwrap().id, current.id);
+    assert_eq!(app.current.as_ref().unwrap().id, current.id);
     assert!(app.history.undo(&current.id).is_none());
 }
 

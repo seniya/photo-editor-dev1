@@ -612,6 +612,16 @@ pub struct ThumbnailRenderer {
     gpu: Option<(GpuContext, DevelopPipeline)>,
     linear: Option<DevelopPipeline>,
 }
+impl Drop for ThumbnailRenderer {
+    /// 파이프라인을 작업 디바이스보다 먼저, 수명 락 안에서 놓는다. 튜플은 앞 요소(컨텍스트)부터
+    /// 해제되므로 그대로 두면 디바이스 파괴가 파이프라인 해제에서 락 밖으로 일어난다(ADR-0122).
+    fn drop(&mut self) {
+        if let Some((ctx, pipeline)) = self.gpu.take() {
+            ctx.release_with((pipeline, self.linear.take()));
+        }
+    }
+}
+
 impl ThumbnailRenderer {
     /// 출력 전용 디바이스의 실제 어댑터/백엔드와 드라이버를 사진 경로 없이 반환한다.
     pub fn environment(&self) -> String {

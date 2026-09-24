@@ -99,7 +99,7 @@
 
 | 항목 | 해결 | 남은 꼬리(있으면 §3) |
 |---|---|---|
-| 병렬 검사 SIGSEGV(110, "원인 스택 미확보") | 117: 동시 `vkCreateInstance`/`vkEnumerateInstanceExtensionProperties` 경합, 동시 해제 교착도 재현. 컨텍스트 수명 직렬화, 수정 전 19회째 교착→30/30([ADR-0110](../adr/ADR-0110-GPU-컨텍스트-수명-직렬화.md)) | 컨텍스트보다 오래 사는 GPU 자원의 해제는 락 밖. 2026-09-05 surface 종료 SIGSEGV·signal 11이 같은 원인인지는 스택이 없어 미단정 |
+| 병렬 검사 SIGSEGV(110, "원인 스택 미확보") | 117: 동시 `vkCreateInstance`/`vkEnumerateInstanceExtensionProperties` 경합, 동시 해제 교착도 재현. 컨텍스트 수명 직렬화, 수정 전 19회째 교착→30/30([ADR-0110](../adr/ADR-0110-GPU-컨텍스트-수명-직렬화.md)) | 121 B3: 자원 소유자가 `release_with`로 자원을 락 안에서 먼저 놓음([ADR-0122](../adr/ADR-0122-GPU-자원-해제-순서의-명시.md)). 잘못된 순서 재현 960회 0건이라 예방 조치다. 2026-09-05 surface 종료 SIGSEGV·signal 11이 같은 원인인지는 스택이 없어 미단정 |
 | NVIDIA 인스턴스 생성 대 디바이스 할당·파이프라인 생성 교착(118) | 프로세스 공용 wgpu 인스턴스([ADR-0116](../adr/ADR-0116-프로세스-공용-wgpu-인스턴스.md)) | 합성 재현 실패(8회 0건). 작업자-UI 디바이스 공유는 보류(§3.13) |
 | libjpeg / 손실 DNG | 117: sudo 없는 vendor 빌드, LibRaw `0xd0`, Adobe 손실 DNG 해독 402.6ms([ADR-0109](../adr/ADR-0109-sudo-없는-libjpeg-빌드와-손실-DNG-검증.md)) | 121 B1: 소스 컴파일 경로도 vendor 설치본이 있으면 링크([ADR-0120](../adr/ADR-0120-소스-컴파일-경로의-vendor-libjpeg-연결.md)). Windows 실행 확인·SIMD 끔(§3.12) |
 | Sony α7 IV 파랑·보라 변색 | LibRaw `as_shot_wb_applied`(축소 YCC) 누락으로 촬영 WB 중복 적용. `LIBRAW_ASWB_APPLIED` 반영, B/G 3.267→0.987, Windows 오너 해소 확인([검증](../validation/sony-ycc-color.md)) | 밝은 원본 과도한 밝기(§3.1) |

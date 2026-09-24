@@ -154,6 +154,8 @@ pub struct GpuContext {
     backend: wgpu::Backend,
     class: AdapterClass,
     limits: wgpu::Limits,
+    /// [`GpuContext::release_with`]가 이미 핸들을 놓았는지. 참이면 `Drop`은 아무것도 하지 않는다.
+    released: bool,
 }
 
 impl fmt::Debug for GpuContext {
@@ -167,22 +169,51 @@ impl fmt::Debug for GpuContext {
     }
 }
 
-impl Drop for GpuContext {
-    /// 수명 락을 잡고 큐→디바이스→어댑터→인스턴스 순서로 핸들을 놓는다.
+impl GpuContext {
+    /// 이 컨텍스트에 기대는 GPU 자원(`dependents`)을 수명 락 안에서 **먼저** 놓고 컨텍스트를 놓는다.
     ///
-    /// 복제본이 남아 있으면 이 해제는 참조 수만 줄인다. 마지막 복제본의 해제가 실제
-    /// `vkDestroyDevice`/`vkDestroyInstance`를 부르며, 그 호출이 락 안에서 일어난다.
-    /// 컨텍스트보다 오래 사는 텍스처·파이프라인이 마지막 참조를 쥐면 그 해제는 락 밖에서
-    /// 일어날 수 있다. 호출 측은 GPU 자원을 컨텍스트보다 먼저 놓는다.
-    fn drop(&mut self) {
+    /// wgpu 자원은 디바이스를 참조 계수로 붙잡는다. 컨텍스트를 먼저 놓으면 실제 `vkDestroyDevice`는
+    /// 나중에 마지막 자원을 놓는 곳에서 **락 밖**으로 일어나, 다른 스레드의 생성·해제와 겹칠 수 있다
+    /// (ADR-0110의 교착 조건). 구조체 필드는 선언 순서로, 튜플은 앞 요소부터 해제되므로 그 순서에
+    /// 기대지 말고 이 함수로 해제 순서를 명시한다(ADR-0122). 복제본이 남아 있으면 이 호출은 참조 수만
+    /// 줄이며, 마지막 복제본의 해제가 같은 방식으로 락 안에서 디바이스를 파괴한다.
+    pub fn release_with<T>(mut self, dependents: T) {
         let _lifecycle = lifecycle_lock();
-        // SAFETY: 각 필드는 이 drop에서 정확히 한 번만 해제하고 이후 접근하지 않는다.
+        drop(dependents);
+        // SAFETY: 핸들은 여기서 한 번만 놓고, `released`로 `Drop`의 두 번째 해제를 막는다.
+        unsafe { self.release_handles() };
+        self.released = true;
+    }
+
+    /// 큐→디바이스→어댑터→인스턴스 순서로 핸들을 놓는다. 호출 측이 수명 락을 잡고 있어야 한다.
+    ///
+    /// # Safety
+    /// 한 컨텍스트에서 한 번만 호출해야 하며, 이후 핸들에 접근하면 안 된다.
+    unsafe fn release_handles(&mut self) {
+        // SAFETY: 호출 측이 한 번만 부르고 이후 접근하지 않는다고 보장한다.
         unsafe {
             ManuallyDrop::drop(&mut self.queue);
             ManuallyDrop::drop(&mut self.device);
             ManuallyDrop::drop(&mut self.adapter);
             ManuallyDrop::drop(&mut self.instance);
         }
+    }
+}
+
+impl Drop for GpuContext {
+    /// 수명 락을 잡고 큐→디바이스→어댑터→인스턴스 순서로 핸들을 놓는다.
+    ///
+    /// 복제본이 남아 있으면 이 해제는 참조 수만 줄인다. 마지막 복제본의 해제가 실제
+    /// `vkDestroyDevice`/`vkDestroyInstance`를 부르며, 그 호출이 락 안에서 일어난다.
+    /// 컨텍스트보다 오래 사는 텍스처·파이프라인이 마지막 참조를 쥐면 그 해제는 락 밖에서
+    /// 일어나므로, 자원을 가진 소유자는 [`GpuContext::release_with`]로 해제 순서를 명시한다.
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        let _lifecycle = lifecycle_lock();
+        // SAFETY: 각 필드는 이 drop에서 정확히 한 번만 해제하고 이후 접근하지 않는다.
+        unsafe { self.release_handles() };
     }
 }
 
@@ -279,6 +310,7 @@ impl GpuContext {
             backend: info.backend,
             class,
             limits,
+            released: false,
         })
     }
 
@@ -480,6 +512,59 @@ mod tests {
             Ok("vulkan") => assert_eq!(ctx.backend(), wgpu::Backend::Vulkan),
             _ => {}
         }
+    }
+
+    /// `release_with`는 의존 자원을 수명 락을 잡은 채 놓고, 남은 복제본은 계속 쓸 수 있다.
+    #[test]
+    fn release_with_drops_dependents_inside_lifecycle_lock() {
+        /// 해제되는 순간 수명 락이 잡혀 있었는지 기록한다.
+        struct Probe(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Probe {
+            /// 같은 스레드가 락을 쥐고 있으면 `try_lock`은 실패한다.
+            fn drop(&mut self) {
+                self.0.store(
+                    DEVICE_LIFECYCLE.try_lock().is_err(),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+            }
+        }
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("release_with 검사"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let locked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let survivor = ctx.clone();
+        ctx.release_with((texture, Probe(locked.clone())));
+        assert!(
+            locked.load(std::sync::atomic::Ordering::SeqCst),
+            "의존 자원은 수명 락 안에서 놓여야 한다"
+        );
+        assert!(
+            DEVICE_LIFECYCLE.try_lock().is_ok(),
+            "호출 뒤에는 락이 풀린다"
+        );
+        // 복제본의 디바이스는 여전히 유효하다.
+        survivor.queue().submit(std::iter::empty());
+        survivor
+            .device()
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .unwrap();
     }
 
     /// 소프트웨어 어댑터에서는 성능 측정이 무효로 표시되어야 한다.

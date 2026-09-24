@@ -175,7 +175,7 @@ fn main() -> ExitCode {
         eprintln!("이벤트 루프 오류: {e}");
         return ExitCode::FAILURE;
     }
-    if let Some(msg) = app.fatal {
+    if let Some(msg) = app.fatal.take() {
         eprintln!("오류: {msg}");
         return ExitCode::FAILURE;
     }
@@ -319,6 +319,20 @@ struct App {
     status_is_error: bool,
     fatal: Option<String>,
     xmp_review: Option<(photo_catalog::Photo, Option<Vec<u8>>)>,
+}
+
+impl Drop for App {
+    /// 창·표시 파이프라인·현상 파이프라인·열린 사진의 GPU 자원을 컨텍스트보다 먼저, 수명 락 안에서 놓는다.
+    ///
+    /// 필드는 선언 순서로 해제되어 `ctx`가 이 자원들보다 먼저 놓인다. 그러면 마지막 디바이스 참조를
+    /// 쥔 자원의 해제에서 `vkDestroyDevice`가 락 밖으로 일어나, 종료 중인 작업자 스레드의 컨텍스트
+    /// 생성·해제와 겹칠 수 있다(ADR-0122). 미리보기 작업자는 같은 디바이스의 복제본을 쥐고 있으며,
+    /// 그 스레드도 자원을 먼저 놓은 뒤 복제본을 놓는다.
+    fn drop(&mut self) {
+        if let Some(ctx) = self.ctx.take() {
+            ctx.release_with((self.live.take(), self.pipeline.take(), self.photo.take()));
+        }
+    }
 }
 
 impl App {
