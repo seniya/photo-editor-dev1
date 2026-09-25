@@ -877,6 +877,15 @@ fn capture_workspaces() {
                             quick: false,
                         },
                     ],
+                    smart: vec![photo_catalog::SmartCollectionSummary {
+                        id: 1,
+                        name: "별 4개 이상 · 선택".into(),
+                        filter: crate::workspace::encode_smart_filter(&photo_catalog::Filter {
+                            rating_min: 4,
+                            flag: Some(1),
+                            ..Default::default()
+                        }),
+                    }],
                 };
                 if workspace == "library-sources" {
                     grid.sources_open = Some(true);

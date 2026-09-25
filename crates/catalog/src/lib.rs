@@ -18,7 +18,8 @@ pub use review_scope::XmpReviewPage;
 mod sources;
 pub use sources::{
     COLLECTION_CHANGE_LIMIT, COLLECTION_NAME_LIMIT, CollectionSummary, FolderSummary,
-    ImportSummary, QUICK_COLLECTION_NAME, Source, Sources,
+    ImportSummary, QUICK_COLLECTION_NAME, SMART_COLLECTION_LIMIT, SMART_FILTER_LIMIT,
+    SmartCollectionSummary, Source, Sources,
 };
 
 /// 불변 검토 원문을 UI·사진별 작업 간 바이트 복사 없이 공유한다.

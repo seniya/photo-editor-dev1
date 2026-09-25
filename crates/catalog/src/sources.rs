@@ -14,6 +14,10 @@ pub const IMPORT_LIST_LIMIT: u32 = 200;
 pub const FOLDER_LIST_LIMIT: u32 = 5000;
 /// 컬렉션 이름 최대 문자 수.
 pub const COLLECTION_NAME_LIMIT: usize = 128;
+/// 스마트 컬렉션 조건 문자열 최대 바이트.
+pub const SMART_FILTER_LIMIT: usize = 8192;
+/// 스마트 컬렉션 최대 개수.
+pub const SMART_COLLECTION_LIMIT: usize = 100;
 /// 빠른 컬렉션 이름. 사용자는 바꿀 수 없다.
 pub const QUICK_COLLECTION_NAME: &str = "빠른 컬렉션";
 
@@ -64,6 +68,15 @@ pub struct CollectionSummary {
     pub quick: bool,
 }
 
+/// 스마트 컬렉션: 이름 붙인 검색 조건. 담긴 사진은 적용할 때 검색으로 정해진다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SmartCollectionSummary {
+    pub id: i64,
+    pub name: String,
+    /// studio가 만든 조건 문자열(버전 포함). 카탈로그는 해석하지 않는다.
+    pub filter: String,
+}
+
 /// 소스 패널이 한 번에 읽는 목록. 같은 읽기 스냅숏에서 만든다.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
@@ -75,8 +88,10 @@ pub struct Sources {
     pub folders: Vec<FolderSummary>,
     /// 폴더 수가 제한을 넘어 목록을 자른 경우.
     pub folders_truncated: bool,
-    /// 이름 순.
+    /// 이름 순(빠른 컬렉션이 맨 앞).
     pub collections: Vec<CollectionSummary>,
+    /// 이름 순.
+    pub smart: Vec<SmartCollectionSummary>,
 }
 
 impl Sources {
@@ -157,6 +172,20 @@ impl Catalog {
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?
         };
+        let smart = {
+            let mut statement = tx.prepare(
+                "SELECT id,name,filter FROM smart_collections ORDER BY name COLLATE NOCASE,id",
+            )?;
+            statement
+                .query_map([], |row| {
+                    Ok(SmartCollectionSummary {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        filter: row.get(2)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
         tx.commit()?;
         Ok(Sources {
             total: total as u64,
@@ -164,6 +193,7 @@ impl Catalog {
             folders,
             folders_truncated,
             collections,
+            smart,
         })
     }
 
@@ -341,6 +371,43 @@ impl Catalog {
         }
         tx.commit()?;
         Ok(removed)
+    }
+
+    /// 스마트 컬렉션을 만든다. 이름은 일반 컬렉션과 별도로 대소문자 무시 유일하다.
+    pub fn create_smart_collection(&mut self, name: &str, filter: &str) -> Result<i64> {
+        let name = collection_name(name)?;
+        if filter.is_empty() || filter.len() > SMART_FILTER_LIMIT {
+            return Err(CatalogError::InvalidData(format!(
+                "스마트 컬렉션 조건은 1~{SMART_FILTER_LIMIT}바이트입니다."
+            )));
+        }
+        let count: i64 =
+            self.connection
+                .query_row("SELECT count(*) FROM smart_collections", [], |r| r.get(0))?;
+        if count as usize >= SMART_COLLECTION_LIMIT {
+            return Err(CatalogError::InvalidData(format!(
+                "스마트 컬렉션은 최대 {SMART_COLLECTION_LIMIT}개입니다."
+            )));
+        }
+        self.connection
+            .query_row(
+                "INSERT INTO smart_collections(name,filter,created_ms) VALUES(?1,?2,CAST(unixepoch('subsec') * 1000 AS INTEGER)) RETURNING id",
+                params![name, filter],
+                |row| row.get(0),
+            )
+            .map_err(duplicate_name)
+    }
+
+    /// 스마트 컬렉션을 지운다. 사진에는 영향이 없다.
+    pub fn delete_smart_collection(&mut self, id: i64) -> Result<()> {
+        if self
+            .connection
+            .execute("DELETE FROM smart_collections WHERE id=?1", [id])?
+            != 1
+        {
+            return Err(CatalogError::NotFound);
+        }
+        Ok(())
     }
 
     /// 빠른 컬렉션은 이름 변경·삭제를 거부한다.

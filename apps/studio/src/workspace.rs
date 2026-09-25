@@ -21,6 +21,39 @@ enum StoredSource {
     Collection(i64),
 }
 
+/// 스마트 컬렉션 조건 문자열의 형식 버전.
+pub const SMART_FILTER_VERSION: u32 = 1;
+
+/// 스마트 컬렉션에 저장하는 검색 조건. 작업 공간과 같은 `Filter` 직렬화를 쓴다.
+#[derive(Serialize, Deserialize)]
+struct SmartFilter {
+    version: u32,
+    #[serde(with = "StoredFilter")]
+    filter: Filter,
+}
+
+/// 검색 조건을 스마트 컬렉션 조건 문자열(버전 포함 JSON)로 만든다.
+pub fn encode_smart_filter(filter: &Filter) -> String {
+    serde_json::to_string(&SmartFilter {
+        version: SMART_FILTER_VERSION,
+        filter: filter.clone(),
+    })
+    .unwrap_or_default()
+}
+
+/// 조건 문자열을 읽는다. 모르는 버전·잘못된 JSON은 적용하지 않는다.
+pub fn decode_smart_filter(text: &str) -> Result<Filter, String> {
+    let stored: SmartFilter = serde_json::from_str(text)
+        .map_err(|_| "스마트 컬렉션 조건을 읽을 수 없습니다.".to_string())?;
+    if stored.version != SMART_FILTER_VERSION {
+        return Err(format!(
+            "이 빌드가 모르는 스마트 컬렉션 조건 버전({})입니다.",
+            stored.version
+        ));
+    }
+    Ok(stored.filter)
+}
+
 /// 소스 필드가 없는 v9 이하 JSON은 카탈로그 전체로 읽는다.
 fn all_source() -> Source {
     Source::All
@@ -577,5 +610,42 @@ mod source_tests {
         old["filter"]["source"] = serde_json::json!({"Collection": 7});
         let tagged: State = serde_json::from_value(old).unwrap();
         assert!(tagged.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod smart_filter_tests {
+    use super::*;
+
+    /// 스마트 컬렉션 조건은 범위·검색·정렬을 모두 왕복하고, 모르는 버전·깨진 문자열은 적용하지 않는다.
+    #[test]
+    fn smart_filter_round_trips_and_rejects_unknown_versions() {
+        let filter = Filter {
+            sort: SortKey::Captured,
+            descending: true,
+            text: "제주".into(),
+            rating_min: 4,
+            flag: Some(1),
+            label: Some("인화".into()),
+            date_from: "2026-09-01".into(),
+            date_to: "2026-09-30".into(),
+            iso_min: 100,
+            iso_max: 3200,
+            lens: "35mm".into(),
+            source: Source::Folder {
+                path: "D:\\사진\\".into(),
+                recursive: true,
+            },
+        };
+        let text = encode_smart_filter(&filter);
+        assert!(text.len() <= photo_catalog::SMART_FILTER_LIMIT);
+        assert_eq!(decode_smart_filter(&text).unwrap(), filter);
+        let future = text.replacen("\"version\":1", "\"version\":2", 1);
+        assert!(decode_smart_filter(&future).unwrap_err().contains("버전"));
+        assert!(decode_smart_filter("{").is_err());
+        // 필드가 빠진 조건은 기본값으로 채운다(나중 빌드가 필드를 더해도 이전 조건을 읽는다).
+        let partial = decode_smart_filter(r#"{"version":1,"filter":{"rating_min":3}}"#).unwrap();
+        assert_eq!(partial.rating_min, 3);
+        assert_eq!(partial.source, Source::All);
     }
 }

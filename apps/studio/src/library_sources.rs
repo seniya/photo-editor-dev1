@@ -3,7 +3,7 @@
 //! 라이트룸 라이브러리의 왼쪽 패널(카탈로그/폴더/컬렉션)을 따른다. 패널은 범위만 고르며
 //! 실제 조회는 기존 검색(`Filter::source`)이 한다. 목록은 worker가 보낸 `Sources`만 쓴다.
 use crate::library::CollectionChange;
-use photo_catalog::{FolderSummary, ImportSummary, PhotoId, Source, Sources};
+use photo_catalog::{Filter, FolderSummary, ImportSummary, PhotoId, Source, Sources};
 
 /// 패널에서 사용자가 고른 일.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +12,8 @@ pub enum SourceAction {
     Select(Source),
     /// 컬렉션을 바꾼다.
     Collection(CollectionChange),
+    /// 스마트 컬렉션의 검색 조건 전체를 적용한다(입력 폼도 함께 바뀐다).
+    Apply(Filter),
     /// 이 폴더를 다시 가져와 아직 없는 사진만 새 가져오기로 등록한다(폴더 동기화의 추가 부분).
     Import(std::path::PathBuf),
 }
@@ -32,6 +34,10 @@ pub struct Panel {
     renaming: Option<(i64, String)>,
     /// 사진 추가·자동 전환을 이미 따라간 가져오기.
     followed_import: Option<i64>,
+    /// 스마트 컬렉션 조건을 목록을 받을 때 한 번만 해석해 둔 값(ID·이름·조건).
+    smart: Vec<(i64, String, Result<Filter, String>)>,
+    /// 새 스마트 컬렉션 이름 입력.
+    smart_name: String,
 }
 
 impl Default for Panel {
@@ -45,6 +51,8 @@ impl Default for Panel {
             new_name: String::new(),
             renaming: None,
             followed_import: None,
+            smart: Vec::new(),
+            smart_name: String::new(),
         }
     }
 }
@@ -55,6 +63,17 @@ impl Panel {
         match result {
             Ok(sources) => {
                 let reset = (!sources.contains(current)).then_some(Source::All);
+                self.smart = sources
+                    .smart
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.id,
+                            s.name.clone(),
+                            crate::workspace::decode_smart_filter(&s.filter),
+                        )
+                    })
+                    .collect();
                 self.sources = Some(sources);
                 self.error = None;
                 reset
@@ -110,6 +129,14 @@ impl Panel {
         }
     }
 
+    /// 현재 검색 조건과 정확히 같은 스마트 컬렉션 이름.
+    pub fn smart_title(&self, filter: &Filter) -> Option<&str> {
+        self.smart
+            .iter()
+            .find(|(_, _, f)| f.as_ref() == Ok(filter))
+            .map(|(_, name, _)| name.as_str())
+    }
+
     /// 선택 막대의 "컬렉션에 추가" 메뉴 항목(이름 순).
     pub fn collections(&self) -> Vec<(i64, String)> {
         self.sources
@@ -143,10 +170,11 @@ impl Panel {
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
-        current: &Source,
+        filter: &Filter,
         selected: &[PhotoId],
         enabled: bool,
     ) -> Option<SourceAction> {
+        let current = &filter.source;
         let mut action = None;
         crate::theme::section(ui, "라이브러리", "");
         if let Some(error) = &self.error {
@@ -349,6 +377,9 @@ impl Panel {
                 });
                 ui.weak("우클릭: 이름 바꾸기 · 지우기");
             });
+            if let Some(next) = self.smart_ui(ui, filter) {
+                action = Some(next);
+            }
             match &self.message {
                 Some(Ok(text)) => {
                     ui.weak(text);
@@ -359,6 +390,65 @@ impl Panel {
                 None => {}
             }
         });
+        action
+    }
+
+    /// 스마트 컬렉션 절: 저장한 검색 조건 목록과 현재 조건 저장 입력.
+    fn smart_ui(&mut self, ui: &mut egui::Ui, filter: &Filter) -> Option<SourceAction> {
+        let mut action = None;
+        egui::CollapsingHeader::new(format!("스마트 컬렉션 ({})", self.smart.len()))
+            .id_salt("sources-smart")
+            .default_open(true)
+            .show(ui, |ui| {
+                for (id, name, saved) in &self.smart {
+                    let chosen = saved.as_ref() == Ok(filter);
+                    let response = ui.add_enabled(
+                        saved.is_ok(),
+                        egui::Button::selectable(chosen, name.as_str())
+                            .truncate()
+                            .min_size(egui::vec2(ui.available_width(), 0.0)),
+                    );
+                    let response = match saved {
+                        Err(error) => response.on_disabled_hover_text(error),
+                        Ok(_) => response
+                            .on_hover_text("저장한 검색 조건(범위 포함)을 그대로 적용합니다."),
+                    };
+                    if response.clicked()
+                        && let Ok(saved) = saved
+                    {
+                        action = Some(SourceAction::Apply(saved.clone()));
+                    }
+                    response.context_menu(|ui| {
+                        if ui.button("스마트 컬렉션 지우기").clicked() {
+                            action =
+                                Some(SourceAction::Collection(CollectionChange::DeleteSmart(*id)));
+                            ui.close();
+                        }
+                    });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let input = ui.add(
+                        egui::TextEdit::singleline(&mut self.smart_name)
+                            .desired_width(120.0)
+                            .char_limit(photo_catalog::COLLECTION_NAME_LIMIT)
+                            .hint_text("현재 검색 이름"),
+                    );
+                    crate::workspace_keyboard::apply(&input, "smart-name");
+                    if ui
+                        .add_enabled(
+                            !self.smart_name.trim().is_empty(),
+                            egui::Button::new("저장"),
+                        )
+                        .on_hover_text("지금 적용된 범위·검색·정렬 조건을 이름 붙여 저장합니다.")
+                        .clicked()
+                    {
+                        action = Some(SourceAction::Collection(CollectionChange::CreateSmart {
+                            name: std::mem::take(&mut self.smart_name),
+                            filter: crate::workspace::encode_smart_filter(filter),
+                        }));
+                    }
+                });
+            });
         action
     }
 
@@ -663,7 +753,7 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    action = panel.ui(ui, &Source::All, &[], true);
+                    action = panel.ui(ui, &Filter::default(), &[], true);
                 });
             },
         );
@@ -741,5 +831,70 @@ mod tests {
             }
             assert_eq!(action, Some(SourceAction::Import(expected)), "{label}");
         }
+    }
+
+    /// 스마트 컬렉션 항목은 저장한 조건 전체를 적용하고, 저장 단추는 현재 조건을 부호화해 만든다.
+    /// 해석할 수 없는 조건은 누를 수 없고 제목에도 쓰지 않는다.
+    #[test]
+    fn smart_collections_apply_saved_filter_and_save_current() {
+        let saved = Filter {
+            rating_min: 4,
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        crate::fonts::install_korean(&ctx).unwrap();
+        let mut panel = Panel::default();
+        let sources = Sources {
+            smart: vec![
+                photo_catalog::SmartCollectionSummary {
+                    id: 1,
+                    name: "별 4개".into(),
+                    filter: crate::workspace::encode_smart_filter(&saved),
+                },
+                photo_catalog::SmartCollectionSummary {
+                    id: 2,
+                    name: "미래 조건".into(),
+                    filter: r#"{"version":9,"filter":{}}"#.into(),
+                },
+            ],
+            ..Default::default()
+        };
+        panel.receive(Ok(sources), &Source::All);
+        assert_eq!(panel.smart_title(&saved), Some("별 4개"));
+        assert_eq!(panel.smart_title(&Filter::default()), None);
+        let mut pos = None;
+        for _ in 0..2 {
+            pos = frame(&ctx, &mut panel, vec![], "별 4개").1;
+        }
+        let mut action = None;
+        for events in press(pos.unwrap(), egui::PointerButton::Primary) {
+            action = action.or(frame(&ctx, &mut panel, events, "").0);
+        }
+        assert_eq!(action, Some(SourceAction::Apply(saved)));
+        let mut future = None;
+        for _ in 0..2 {
+            future = frame(&ctx, &mut panel, vec![], "미래 조건").1;
+        }
+        let mut action = None;
+        for events in press(future.unwrap(), egui::PointerButton::Primary) {
+            action = action.or(frame(&ctx, &mut panel, events, "").0);
+        }
+        assert_eq!(action, None);
+        panel.smart_name = "모두".into();
+        let mut button = None;
+        for _ in 0..2 {
+            button = frame(&ctx, &mut panel, vec![], "저장").1;
+        }
+        let mut action = None;
+        for events in press(button.unwrap(), egui::PointerButton::Primary) {
+            action = action.or(frame(&ctx, &mut panel, events, "").0);
+        }
+        assert_eq!(
+            action,
+            Some(SourceAction::Collection(CollectionChange::CreateSmart {
+                name: "모두".into(),
+                filter: crate::workspace::encode_smart_filter(&Filter::default()),
+            }))
+        );
     }
 }

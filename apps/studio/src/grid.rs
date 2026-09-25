@@ -266,7 +266,7 @@ impl Grid {
                 egui::ScrollArea::vertical()
                     .id_salt("library-sources-scroll")
                     .show(ui, |ui| {
-                        let current = self.filter.source.clone();
+                        let current = self.filter.clone();
                         match self.sources.ui(ui, &current, &selected, navigating) {
                             Some(crate::library_sources::SourceAction::Select(source)) => {
                                 self.query.source = source.clone();
@@ -274,6 +274,19 @@ impl Grid {
                                     source,
                                     ..self.filter.clone()
                                 });
+                            }
+                            Some(crate::library_sources::SourceAction::Apply(mut saved)) => {
+                                // 저장 뒤 지워진 가져오기·컬렉션을 가리키면 범위만 전체로 돌린다.
+                                if !self
+                                    .sources
+                                    .sources
+                                    .as_ref()
+                                    .is_some_and(|s| s.contains(&saved.source))
+                                {
+                                    saved.source = photo_catalog::Source::All;
+                                }
+                                self.query = saved.clone();
+                                action = Action::Search(saved);
                             }
                             Some(crate::library_sources::SourceAction::Collection(change)) => {
                                 action = Action::Collection(change);
@@ -308,7 +321,10 @@ impl Grid {
                     {
                         self.sources_open = Some(!sources_open);
                     }
-                    let title = self.sources.title(&self.filter.source);
+                    let title = match self.sources.smart_title(&self.filter) {
+                        Some(name) => format!("스마트 컬렉션 · {name}"),
+                        None => self.sources.title(&self.filter.source),
+                    };
                     let room = (ui.available_width() - 260.0).max(80.0);
                     ui.scope(|ui| {
                         ui.set_max_width(room);
@@ -2101,6 +2117,33 @@ mod workflow_tests {
             photo_catalog::Source::Collection(5)
         );
         assert_eq!(grid.sources.title(&grid.filter.source), "컬렉션 · 베스트");
+    }
+
+    /// 스마트 컬렉션 적용은 입력 폼까지 바꾸고, 사라진 컬렉션을 가리키는 범위는 전체로 돌린다.
+    #[test]
+    fn smart_collection_apply_restores_form_and_drops_missing_scope() {
+        let (_dir, mut grid) = fixture();
+        let saved = Filter {
+            rating_min: 3,
+            source: photo_catalog::Source::Collection(99),
+            ..Default::default()
+        };
+        let sources = photo_catalog::Sources {
+            smart: vec![photo_catalog::SmartCollectionSummary {
+                id: 1,
+                name: "셋 이상".into(),
+                filter: crate::workspace::encode_smart_filter(&saved),
+            }],
+            ..Default::default()
+        };
+        grid.sources.receive(Ok(sources), &grid.filter.source);
+        grid.sources_open = Some(true);
+        let Action::Search(applied) = click(&mut grid, "셋 이상", false, false, 1.0) else {
+            panic!("검색 요청이 아닙니다");
+        };
+        assert_eq!(applied.rating_min, 3);
+        assert_eq!(applied.source, photo_catalog::Source::All);
+        assert_eq!(grid.query, applied);
     }
 
     /// 카탈로그 제거는 확인 창을 거쳐야만 요청되고, 취소하면 아무것도 요청하지 않는다.

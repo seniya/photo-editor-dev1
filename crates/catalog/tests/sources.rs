@@ -484,3 +484,47 @@ fn removing_photos_keeps_files_and_other_photos_intact() {
             .is_err()
     );
 }
+
+/// 스마트 컬렉션은 조건 문자열을 그대로 보존하고 이름 중복·크기·개수 상한을 지킨다.
+#[test]
+fn smart_collections_store_opaque_filters_with_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("c.sqlite");
+    let mut catalog = Catalog::open(&db).unwrap();
+    let filter = r#"{"version":1,"filter":{"rating_min":4}}"#;
+    let id = catalog
+        .create_smart_collection(" 별 4개 이상 ", filter)
+        .unwrap();
+    assert!(
+        catalog
+            .create_smart_collection("별 4개 이상", filter)
+            .is_err()
+    );
+    assert!(catalog.create_smart_collection("빈 조건", "").is_err());
+    assert!(
+        catalog
+            .create_smart_collection(
+                "큰 조건",
+                &"x".repeat(photo_catalog::SMART_FILTER_LIMIT + 1)
+            )
+            .is_err()
+    );
+    drop(catalog);
+    let mut catalog = Catalog::open(&db).unwrap();
+    let smart = catalog.sources().unwrap().smart;
+    assert_eq!(smart.len(), 1);
+    assert_eq!((smart[0].id, smart[0].name.as_str()), (id, "별 4개 이상"));
+    assert_eq!(smart[0].filter, filter);
+    for index in 1..photo_catalog::SMART_COLLECTION_LIMIT {
+        catalog
+            .create_smart_collection(&format!("조건 {index}"), filter)
+            .unwrap();
+    }
+    assert!(catalog.create_smart_collection("넘침", filter).is_err());
+    catalog.delete_smart_collection(id).unwrap();
+    assert!(catalog.delete_smart_collection(id).is_err());
+    assert_eq!(
+        catalog.sources().unwrap().smart.len(),
+        photo_catalog::SMART_COLLECTION_LIMIT - 1
+    );
+}

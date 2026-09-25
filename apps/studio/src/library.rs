@@ -217,6 +217,12 @@ pub enum CollectionChange {
     },
     /// 구성을 모두 뺀다(빠른 컬렉션 비우기).
     Clear(i64),
+    /// 스마트 컬렉션(이름 붙인 검색 조건)을 만든다. `filter`는 버전 포함 조건 문자열이다.
+    CreateSmart {
+        name: String,
+        filter: String,
+    },
+    DeleteSmart(i64),
 }
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
@@ -2318,6 +2324,16 @@ fn change_collection(catalog: &mut Catalog, change: CollectionChange) -> Result<
                 (a, r) => format!("빠른 컬렉션: {a}장 넣음 · {r}장 뺌"),
             })
         }
+        CollectionChange::CreateSmart { name, filter } => {
+            catalog
+                .create_smart_collection(&name, &filter)
+                .map_err(error)?;
+            Ok(format!("스마트 컬렉션 '{}'을 저장했습니다", name.trim()))
+        }
+        CollectionChange::DeleteSmart(id) => {
+            catalog.delete_smart_collection(id).map_err(error)?;
+            Ok("스마트 컬렉션을 지웠습니다 · 사진은 그대로입니다".into())
+        }
         CollectionChange::Clear(id) => {
             let removed = catalog.clear_collection(id).map_err(error)?;
             Ok(format!(
@@ -4360,6 +4376,13 @@ mod tests {
             ),
             (CollectionChange::Clear(quick), "1장을 비웠습니다"),
             (CollectionChange::Delete(quick), "지울 수 없습니다"),
+            (
+                CollectionChange::CreateSmart {
+                    name: "모두".into(),
+                    filter: crate::workspace::encode_smart_filter(&Filter::default()),
+                },
+                "저장했습니다",
+            ),
         ] {
             worker.request(Command::Collection(change)).unwrap();
             loop {

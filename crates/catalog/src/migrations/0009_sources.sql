@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS collection_photos (
     PRIMARY KEY(collection_id, photo_id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS collection_photos_photo ON collection_photos(photo_id);
+-- 스마트 컬렉션: 이름 붙인 검색 조건. 조건 문자열은 studio가 버전을 붙여 만들고 해석한다(카탈로그는 저장만 한다).
+CREATE TABLE IF NOT EXISTS smart_collections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK(length(name) BETWEEN 1 AND 128),
+    filter TEXT NOT NULL CHECK(length(filter) BETWEEN 1 AND 8192),
+    created_ms INTEGER NOT NULL
+) STRICT;
 -- 이전 버전에서 가져온 사진은 어느 가져오기였는지 복원할 근거가 없어 한 묶음으로 둔다.
 INSERT INTO imports(root, started_ms, finished_ms, legacy)
     SELECT '', coalesce(min(imported_ms), CAST(unixepoch('subsec') * 1000 AS INTEGER)),
