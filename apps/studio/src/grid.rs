@@ -55,6 +55,8 @@ pub struct Grid {
     pub sources: crate::library_sources::Panel,
     /// 사용자가 소스 패널을 직접 열거나 접은 값. 없으면 창 폭으로 정한다.
     pub sources_open: Option<bool>,
+    /// 확인을 기다리는 카탈로그 제거 대상(현재 페이지 순서).
+    pub remove_pending: Option<Vec<PhotoId>>,
     query: Filter,
     textures: HashMap<PhotoId, CachedThumb>,
     requested: HashMap<PhotoId, i64>,
@@ -89,6 +91,7 @@ impl Default for Grid {
             filter: Filter::default(),
             sources: Default::default(),
             sources_open: None,
+            remove_pending: None,
             query: Filter::default(),
         }
     }
@@ -522,6 +525,16 @@ impl Grid {
                             photos: selected.clone(),
                         });
                     }
+                    if ui
+                        .add_enabled(
+                            !busy && !selected.is_empty(),
+                            egui::Button::new("카탈로그에서 제거…"),
+                        )
+                        .on_hover_text("원본 파일과 XMP는 그대로 두고 카탈로그 기록만 지웁니다.")
+                        .clicked()
+                    {
+                        self.remove_pending = Some(selected.clone());
+                    }
                     if crate::theme::primary(
                         ui,
                         "선택 사진 내보내기…",
@@ -906,7 +919,45 @@ impl Grid {
             self.open_preview(photo, worker);
         }
         self.preview_ui(ctx, worker);
+        if let Some(next) = self.remove_confirm_ui(ctx, busy) {
+            action = next;
+        }
         action
+    }
+
+    /// 카탈로그 제거 확인 창. 무엇이 남고 무엇이 사라지는지 적고 명시적으로 누를 때만 요청한다.
+    fn remove_confirm_ui(&mut self, ctx: &egui::Context, busy: bool) -> Option<Action> {
+        let count = self.remove_pending.as_ref()?.len();
+        let mut decision = None;
+        egui::Window::new("카탈로그에서 제거")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(format!("선택한 {count}장을 카탈로그에서 제거합니다."));
+                ui.label("남는 것: 원본 RAW 파일과 XMP sidecar(디스크에서 지우지 않음).");
+                ui.label("사라지는 것: 카탈로그의 보정·별점·플래그·라벨, 편집 이력, 컬렉션 구성.");
+                ui.weak("같은 폴더를 다시 가져오면 XMP에 동기화된 보정·선별은 되살아나지만 편집 이력은 돌아오지 않습니다.");
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!busy, egui::Button::new(format!("{count}장 제거")))
+                        .clicked()
+                    {
+                        decision = Some(true);
+                    }
+                    if ui.button("취소").clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        match decision {
+            Some(true) => self.remove_pending.take().map(Action::RemovePhotos),
+            Some(false) => {
+                self.remove_pending = None;
+                None
+            }
+            None => None,
+        }
     }
 
     /// 가져오기·검색·빈 페이지를 구분해 실제로 가능한 다음 행동을 안내한다.
@@ -2050,6 +2101,29 @@ mod workflow_tests {
             photo_catalog::Source::Collection(5)
         );
         assert_eq!(grid.sources.title(&grid.filter.source), "컬렉션 · 베스트");
+    }
+
+    /// 카탈로그 제거는 확인 창을 거쳐야만 요청되고, 취소하면 아무것도 요청하지 않는다.
+    #[test]
+    fn remove_from_catalog_requires_confirmation() {
+        let (_dir, mut grid) = fixture();
+        let checked = vec![grid.photos[0].id.clone(), grid.photos[2].id.clone()];
+        assert!(matches!(
+            click(&mut grid, "카탈로그에서 제거…", false, false, 1.0),
+            Action::None
+        ));
+        assert_eq!(grid.remove_pending.as_ref(), Some(&checked));
+        assert!(matches!(
+            click(&mut grid, "취소", false, false, 1.0),
+            Action::None
+        ));
+        assert!(grid.remove_pending.is_none());
+        click(&mut grid, "카탈로그에서 제거…", false, false, 1.0);
+        assert!(matches!(
+            click(&mut grid, "2장 제거", false, false, 1.0),
+            Action::RemovePhotos(ids) if ids == checked
+        ));
+        assert!(grid.remove_pending.is_none());
     }
 
     /// 체크 순서 대신 페이지 순서를 사용하며 중간 미선택·경계·페이지 변경을 처리한다.

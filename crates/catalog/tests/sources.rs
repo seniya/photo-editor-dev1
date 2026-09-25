@@ -391,3 +391,96 @@ fn quick_collection_toggles_and_cannot_be_renamed_or_deleted() {
     assert_eq!(sources.collections.iter().filter(|c| c.quick).count(), 1);
     assert_eq!(sources.quick_collection().unwrap().id, quick.id);
 }
+
+/// 카탈로그에서 제거는 원본 파일을 남기고 그 사진의 모든 행만 지운다. 같은 묶음의 다른 사진 기록과
+/// 무결성은 유지되며, 같은 경로를 다시 등록하면 새 ID·새 가져오기로 들어온다.
+#[test]
+fn removing_photos_keeps_files_and_other_photos_intact() {
+    use photo_catalog::{DatabaseCheck, EditJournal, Selection};
+    use photo_core::edit::EditSpec;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("c.sqlite");
+    let mut catalog = Catalog::open(&db).unwrap();
+    let paths: Vec<_> = ["a.arw", "b.arw", "c.arw"]
+        .iter()
+        .map(|name| touch(dir.path(), name))
+        .collect();
+    let photos: Vec<_> = paths
+        .iter()
+        .map(|path| catalog.register(path, &PhotoMetadata::default()).unwrap())
+        .collect();
+    let mut edited = EditSpec::neutral();
+    edited.set_exposure_ev(0.5);
+    for photo in &photos[..2] {
+        let journal = EditJournal {
+            cursor: 1,
+            specs: vec![photo.spec, edited],
+        };
+        catalog
+            .save_with_journal(
+                &photo.id,
+                photo.revision,
+                &edited,
+                &Selection {
+                    rating: 3,
+                    ..Default::default()
+                },
+                Some(&journal),
+                Some("0123456789abcdef0123456789abcdef"),
+            )
+            .unwrap();
+    }
+    let best = catalog.create_collection("베스트").unwrap();
+    catalog
+        .add_to_collection(best, &[photos[0].id.clone(), photos[1].id.clone()])
+        .unwrap();
+    let unknown = PhotoId::parse("ffffffffffffffffffffffffffffffff").unwrap();
+    assert_eq!(
+        catalog
+            .remove_photos(&[photos[0].id.clone(), unknown])
+            .unwrap(),
+        1
+    );
+    assert!(paths[0].exists());
+    assert!(catalog.load(&photos[0].id).is_err());
+    assert_eq!(catalog.load(&photos[1].id).unwrap().selection.rating, 3);
+    assert_eq!(names(&catalog, Source::All), ["b.arw", "c.arw"]);
+    assert_eq!(names(&catalog, Source::Collection(best)), ["b.arw"]);
+    let integrity = catalog.integrity_snapshot(DatabaseCheck::Quick).unwrap();
+    assert!(integrity.healthy(), "{:?}", integrity.issues);
+    {
+        let raw = Connection::open(&db).unwrap();
+        let operations: i64 = raw
+            .query_row("SELECT count(*) FROM edit_operations WHERE operation='0123456789abcdef0123456789abcdef'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(operations, 1);
+        for table in [
+            "locations",
+            "edits",
+            "selections",
+            "xmp_sync",
+            "edit_history",
+        ] {
+            let left: i64 = raw
+                .query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE photo_id=?1"),
+                    [photos[0].id.as_str()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(left, 0, "{table}");
+        }
+    }
+    let again = catalog
+        .register(&paths[0], &PhotoMetadata::default())
+        .unwrap();
+    assert_ne!(again.id, photos[0].id);
+    assert_eq!(again.revision, 0);
+    assert!(
+        catalog
+            .remove_photos(&vec![photos[1].id.clone(); 1001])
+            .is_err()
+    );
+}

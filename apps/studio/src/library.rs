@@ -70,6 +70,8 @@ pub enum Command {
     Sources,
     /// 컬렉션 만들기·이름 바꾸기·지우기·사진 넣기/빼기.
     Collection(CollectionChange),
+    /// 사진을 카탈로그에서만 제거한다(원본·XMP 유지).
+    RemovePhotos(Vec<PhotoId>),
     GlobalHistory,
     GlobalHistoryApply(Vec<super::global_history::Row>),
     XmpScopeCheck {
@@ -222,6 +224,8 @@ pub enum Event {
     Sources(Result<photo_catalog::Sources, String>),
     /// 컬렉션 변경 결과 문구. 실패는 카탈로그를 바꾸지 않았다.
     CollectionChanged(Result<String, String>),
+    /// 카탈로그에서 제거한 사진 수.
+    PhotosRemoved(Result<u64, String>),
     GlobalHistory(Result<Vec<super::global_history::Row>, String>),
     GlobalHistoryApplied(Vec<super::global_history::Row>, Vec<Photo>),
     XmpScopeChecked {
@@ -936,6 +940,27 @@ fn run(
                 Command::Sources => {
                     publish_sources(&catalog, output);
                     Ok(())
+                }
+                Command::RemovePhotos(ids) => {
+                    // 썸네일 준비는 없어진 사진을 실패로 세고 이어 가므로 막지 않는다.
+                    if scan.is_some() {
+                        output.send(Event::PhotosRemoved(Err(
+                            "가져오기가 끝난 뒤 제거하세요.".into()
+                        )));
+                        Ok(())
+                    } else {
+                        let result = catalog.remove_photos(&ids).map_err(|e| e.to_string());
+                        output.send(Event::PhotosRemoved(result));
+                        publish_sources(&catalog, output);
+                        publish_page(
+                            &catalog,
+                            offset,
+                            &filter,
+                            page_generation,
+                            &epochs.pages,
+                            output,
+                        )
+                    }
                 }
                 Command::Collection(change) => {
                     let outcome = change_collection(&mut catalog, change);
@@ -4407,6 +4432,20 @@ mod tests {
         let after = next_sources(&worker);
         assert!(after.imports.iter().all(|i| Some(i.id) != unit));
         assert_eq!(after.total, 1);
+        // 카탈로그에서 제거하면 원본은 남고 목록·페이지가 다시 온다.
+        worker
+            .request(Command::RemovePhotos(vec![photo.id.clone()]))
+            .unwrap();
+        loop {
+            if let Event::PhotosRemoved(result) =
+                worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+            {
+                assert_eq!(result.unwrap(), 1);
+                break;
+            }
+        }
+        assert_eq!(next_sources(&worker).total, 0);
+        assert!(photo.path.exists());
     }
 
     /// 원본이 사라졌을 때 실패를 표시하고 DB의 편집·안정 ID는 유지한다.

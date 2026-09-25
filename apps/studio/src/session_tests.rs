@@ -2136,3 +2136,31 @@ fn global_history_review_is_explicit_and_durable() {
         original
     );
 }
+
+/// 현상 화면에 열린 사진은 카탈로그 제거를 요청하지 않고 이유를 오류로 보인다. 다른 사진만이면 요청한다.
+#[test]
+fn removing_the_open_photo_is_refused_before_the_worker() {
+    let (_dir, db, mut app) = fixture();
+    let open = app.current.clone().unwrap();
+    app.handle(Action::RemovePhotos(vec![open.id.clone()]));
+    assert!(!app.busy);
+    assert!(app.status_is_error && app.status.contains("열린 사진"));
+    assert_eq!(Catalog::open(&db).unwrap().count().unwrap(), 1);
+    let other = photo_catalog::PhotoId::parse("ffffffffffffffffffffffffffffffff").unwrap();
+    app.handle(Action::RemovePhotos(vec![other]));
+    assert!(app.busy);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.busy && Instant::now() < deadline {
+        if let Ok(event) = app
+            .worker
+            .as_ref()
+            .unwrap()
+            .events
+            .recv_timeout(Duration::from_millis(100))
+        {
+            app.receive(event);
+        }
+    }
+    assert!(!app.busy && !app.status_is_error, "{}", app.status);
+    assert!(app.status.contains("0장"));
+}

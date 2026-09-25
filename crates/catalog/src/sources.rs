@@ -312,6 +312,37 @@ impl Catalog {
             as u64)
     }
 
+    /// 사진을 카탈로그에서만 제거한다(원본·XMP 파일은 건드리지 않는다). 편집·선별·이력·컬렉션 구성·지문·복구 사본을
+    /// 한 트랜잭션으로 지우고 제거한 수를 반환한다. 없는 ID는 건너뛴다. 격자 마스크는 참조가 끊겨 무결성 점검의
+    /// 미사용 격자 정리 대상이 된다. 사진 간 작업 되돌리기의 같은 묶음에 속한 다른 사진 기록은 남는다.
+    pub fn remove_photos(&mut self, photos: &[PhotoId]) -> Result<u64> {
+        check_change(photos)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut removed = 0;
+        for photo in photos {
+            let id = photo.as_str();
+            for table in [
+                "collection_photos",
+                "history_quarantine",
+                "edit_operations",
+                "edit_history",
+                "recovery_edits",
+                "source_fingerprints",
+                "xmp_sync",
+                "selections",
+                "edits",
+                "locations",
+            ] {
+                tx.execute(&format!("DELETE FROM {table} WHERE photo_id=?1"), [id])?;
+            }
+            removed += tx.execute("DELETE FROM photos WHERE id=?1", [id])? as u64;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
     /// 빠른 컬렉션은 이름 변경·삭제를 거부한다.
     fn reject_quick(&self, id: i64) -> Result<()> {
         let quick: Option<bool> = self

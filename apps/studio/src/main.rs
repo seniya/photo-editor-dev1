@@ -745,6 +745,19 @@ impl App {
                     self.select_source(source);
                 }
             }
+            library::Event::PhotosRemoved(result) => {
+                self.busy = false;
+                match result {
+                    Ok(count) => {
+                        self.diagnostics
+                            .record("카탈로그 제거", &format!("{count}장 · 원본·XMP 유지"));
+                        self.info(format!(
+                            "카탈로그에서 {count}장을 제거했습니다 · 원본 파일과 XMP는 그대로입니다."
+                        ));
+                    }
+                    Err(error) => self.fail(format!("카탈로그 제거 실패: {error}")),
+                }
+            }
             library::Event::CollectionChanged(result) => {
                 if let Err(error) = &result {
                     self.diagnostics.record("컬렉션 변경 실패", error);
@@ -2554,6 +2567,7 @@ impl App {
                 Action::Import
                     | Action::ResumeImport(_)
                     | Action::ImportFolder(_)
+                    | Action::RemovePhotos(_)
                     | Action::Prepare
                     | Action::VerifySources
                     | Action::Relink(_)
@@ -3350,6 +3364,18 @@ impl App {
                     self.grid.importing = true;
                     self.grid.shown = true;
                     self.grid.progress = "가져오기 준비 중…".into();
+                }
+            }
+            Action::RemovePhotos(ids) => {
+                // 현상 중인 사진을 지우면 저장·이력이 사라진 ID를 가리키므로 먼저 닫게 한다.
+                if self
+                    .current
+                    .as_ref()
+                    .is_some_and(|photo| ids.contains(&photo.id))
+                {
+                    self.fail("현상 화면에 열린 사진은 제거할 수 없습니다. 다른 사진을 열거나 닫은 뒤 다시 시도하세요.".into());
+                } else if self.request(library::Command::RemovePhotos(ids)) {
+                    self.busy = true;
                 }
             }
             Action::ImportFolder(folder) => {
@@ -4149,6 +4175,8 @@ enum Action {
     Collection(library::CollectionChange),
     /// 소스 패널에서 고른 폴더를 다시 가져온다(새 파일만 새 가져오기가 된다).
     ImportFolder(PathBuf),
+    /// 확인 창을 거친 카탈로그 제거(원본·XMP 파일은 남는다).
+    RemovePhotos(Vec<photo_catalog::PhotoId>),
     HistoryOpen,
     HistoryRestore,
     GlobalHistoryOpen,
