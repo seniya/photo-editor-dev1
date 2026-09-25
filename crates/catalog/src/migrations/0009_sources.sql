@@ -14,7 +14,9 @@ CREATE INDEX IF NOT EXISTS locations_folder ON locations(folder, photo_id);
 CREATE TABLE IF NOT EXISTS collections (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK(length(name) BETWEEN 1 AND 128),
-    created_ms INTEGER NOT NULL
+    created_ms INTEGER NOT NULL,
+    -- 라이트룸 빠른 컬렉션처럼 단축키로 넣고 빼는 기본 컬렉션(한 개, 이름 변경·삭제 불가).
+    quick INTEGER NOT NULL DEFAULT 0 CHECK(quick IN (0,1))
 ) STRICT;
 CREATE TABLE IF NOT EXISTS collection_photos (
     collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,

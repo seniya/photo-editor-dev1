@@ -233,7 +233,7 @@ fn collections_group_without_moving_photos() {
         .iter()
         .map(|c| (c.name.as_str(), c.photos))
         .collect();
-    assert_eq!(listed, [("인화", 1), ("최종", 2)]);
+    assert_eq!(listed, [("빠른 컬렉션", 0), ("인화", 1), ("최종", 2)]);
     assert!(sources.contains(&Source::Collection(best)));
 
     catalog.delete_collection(best).unwrap();
@@ -341,4 +341,53 @@ fn v8_catalog_upgrades_into_legacy_import() {
     let reopened = Catalog::open(&db).unwrap();
     assert!(reopened.migration_backup().is_none());
     assert_eq!(reopened.sources().unwrap().imports.len(), 2);
+}
+
+/// 빠른 컬렉션은 하나이며 넣고 빼기를 토글하고, 비울 수는 있지만 이름 변경·삭제는 거부한다.
+#[test]
+fn quick_collection_toggles_and_cannot_be_renamed_or_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("c.sqlite");
+    let mut catalog = Catalog::open(&db).unwrap();
+    let ids: Vec<PhotoId> = ["a.arw", "b.arw"]
+        .iter()
+        .map(|name| {
+            let path = touch(dir.path(), name);
+            catalog
+                .register(&path, &PhotoMetadata::default())
+                .unwrap()
+                .id
+        })
+        .collect();
+    let quick = catalog
+        .sources()
+        .unwrap()
+        .quick_collection()
+        .unwrap()
+        .clone();
+    assert_eq!(quick.name, photo_catalog::QUICK_COLLECTION_NAME);
+    assert_eq!(
+        catalog.toggle_in_collection(quick.id, &ids[..1]).unwrap(),
+        (1, 0)
+    );
+    assert_eq!(
+        catalog.toggle_in_collection(quick.id, &ids).unwrap(),
+        (1, 1)
+    );
+    assert_eq!(names(&catalog, Source::Collection(quick.id)), ["b.arw"]);
+    assert!(catalog.rename_collection(quick.id, "다른 이름").is_err());
+    assert!(catalog.delete_collection(quick.id).is_err());
+    assert!(
+        catalog
+            .create_collection(photo_catalog::QUICK_COLLECTION_NAME)
+            .is_err()
+    );
+    assert_eq!(catalog.clear_collection(quick.id).unwrap(), 1);
+    assert!(names(&catalog, Source::Collection(quick.id)).is_empty());
+    drop(catalog);
+    // 다시 열어도 빠른 컬렉션은 하나다.
+    let reopened = Catalog::open(&db).unwrap();
+    let sources = reopened.sources().unwrap();
+    assert_eq!(sources.collections.iter().filter(|c| c.quick).count(), 1);
+    assert_eq!(sources.quick_collection().unwrap().id, quick.id);
 }

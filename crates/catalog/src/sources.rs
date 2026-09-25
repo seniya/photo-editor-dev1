@@ -14,6 +14,8 @@ pub const IMPORT_LIST_LIMIT: u32 = 200;
 pub const FOLDER_LIST_LIMIT: u32 = 5000;
 /// 컬렉션 이름 최대 문자 수.
 pub const COLLECTION_NAME_LIMIT: usize = 128;
+/// 빠른 컬렉션 이름. 사용자는 바꿀 수 없다.
+pub const QUICK_COLLECTION_NAME: &str = "빠른 컬렉션";
 
 /// 검색 범위. 기본값은 카탈로그 전체다.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -58,6 +60,8 @@ pub struct CollectionSummary {
     pub id: i64,
     pub name: String,
     pub photos: u64,
+    /// 빠른 컬렉션 여부(이름 변경·삭제 불가).
+    pub quick: bool,
 }
 
 /// 소스 패널이 한 번에 읽는 목록. 같은 읽기 스냅숏에서 만든다.
@@ -79,6 +83,11 @@ impl Sources {
     /// 가장 최근 가져오기. 라이트룸의 "이전 가져오기"에 해당한다.
     pub fn latest_import(&self) -> Option<&ImportSummary> {
         self.imports.first()
+    }
+
+    /// 빠른 컬렉션. 이행이 이름 충돌로 만들지 못했으면 없다.
+    pub fn quick_collection(&self) -> Option<&CollectionSummary> {
+        self.collections.iter().find(|c| c.quick)
     }
 
     /// 목록에 없는 가져오기·컬렉션을 가리키는 범위인지 확인한다. 폴더는 비어도 유효하다.
@@ -134,8 +143,8 @@ impl Catalog {
         folders.truncate(FOLDER_LIST_LIMIT as usize);
         let collections = {
             let mut statement = tx.prepare(
-                "SELECT c.id,c.name,(SELECT count(*) FROM collection_photos m WHERE m.collection_id=c.id)
-                 FROM collections c ORDER BY c.name COLLATE NOCASE,c.id",
+                "SELECT c.id,c.name,(SELECT count(*) FROM collection_photos m WHERE m.collection_id=c.id),c.quick
+                 FROM collections c ORDER BY c.quick DESC,c.name COLLATE NOCASE,c.id",
             )?;
             statement
                 .query_map([], |row| {
@@ -143,6 +152,7 @@ impl Catalog {
                         id: row.get(0)?,
                         name: row.get(1)?,
                         photos: row.get::<_, i64>(2)? as u64,
+                        quick: row.get(3)?,
                     })
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?
@@ -172,6 +182,7 @@ impl Catalog {
     /// 컬렉션 이름을 바꾼다. 담긴 사진은 그대로다.
     pub fn rename_collection(&mut self, id: i64, name: &str) -> Result<()> {
         let name = collection_name(name)?;
+        self.reject_quick(id)?;
         let changed = self
             .connection
             .execute(
@@ -187,6 +198,7 @@ impl Catalog {
 
     /// 컬렉션과 구성만 지운다. 사진·편집·원본은 지우지 않는다.
     pub fn delete_collection(&mut self, id: i64) -> Result<()> {
+        self.reject_quick(id)?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -247,6 +259,73 @@ impl Catalog {
         }
         tx.commit()?;
         Ok(removed)
+    }
+
+    /// 각 사진을 컬렉션에 있으면 빼고 없으면 넣는다(라이트룸 B 키). (넣은 수, 뺀 수)를 반환한다.
+    pub fn toggle_in_collection(&mut self, id: i64, photos: &[PhotoId]) -> Result<(u64, u64)> {
+        check_change(photos)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx
+            .query_row("SELECT 1 FROM collections WHERE id=?1", [id], |_| Ok(()))
+            .optional()?
+            .is_none()
+        {
+            return Err(CatalogError::NotFound);
+        }
+        let (mut added, mut removed) = (0, 0);
+        for photo in photos {
+            let gone = tx.execute(
+                "DELETE FROM collection_photos WHERE collection_id=?1 AND photo_id=?2",
+                params![id, photo.as_str()],
+            )?;
+            if gone == 1 {
+                removed += 1;
+                continue;
+            }
+            if tx
+                .query_row("SELECT 1 FROM photos WHERE id=?1", [photo.as_str()], |_| {
+                    Ok(())
+                })
+                .optional()?
+                .is_none()
+            {
+                return Err(CatalogError::NotFound);
+            }
+            tx.execute(
+                "INSERT INTO collection_photos(collection_id,photo_id,added_ms)
+                 VALUES(?1,?2,CAST(unixepoch('subsec') * 1000 AS INTEGER))",
+                params![id, photo.as_str()],
+            )?;
+            added += 1;
+        }
+        tx.commit()?;
+        Ok((added, removed))
+    }
+
+    /// 컬렉션의 사진을 모두 뺀다(사진은 카탈로그에 남음). 뺀 수를 반환한다.
+    pub fn clear_collection(&mut self, id: i64) -> Result<u64> {
+        Ok(self
+            .connection
+            .execute("DELETE FROM collection_photos WHERE collection_id=?1", [id])?
+            as u64)
+    }
+
+    /// 빠른 컬렉션은 이름 변경·삭제를 거부한다.
+    fn reject_quick(&self, id: i64) -> Result<()> {
+        let quick: Option<bool> = self
+            .connection
+            .query_row("SELECT quick FROM collections WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if quick == Some(true) {
+            return Err(CatalogError::InvalidData(
+                "빠른 컬렉션은 이름을 바꾸거나 지울 수 없습니다. 비우기를 사용하세요.".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// 사진이 처음 등록된 가져오기 ID. 테스트·진단용이다.

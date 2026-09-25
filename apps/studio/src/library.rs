@@ -208,6 +208,13 @@ pub enum CollectionChange {
         id: i64,
         photos: Vec<PhotoId>,
     },
+    /// 있으면 빼고 없으면 넣는다(빠른 컬렉션 B 키).
+    Toggle {
+        id: i64,
+        photos: Vec<PhotoId>,
+    },
+    /// 구성을 모두 뺀다(빠른 컬렉션 비우기).
+    Clear(i64),
 }
 
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
@@ -2278,6 +2285,20 @@ fn change_collection(catalog: &mut Catalog, change: CollectionChange) -> Result<
                 }
             ))
         }
+        CollectionChange::Toggle { id, photos } => {
+            let (added, removed) = catalog.toggle_in_collection(id, &photos).map_err(error)?;
+            Ok(match (added, removed) {
+                (a, 0) => format!("빠른 컬렉션에 {a}장을 넣었습니다"),
+                (0, r) => format!("빠른 컬렉션에서 {r}장을 뺐습니다"),
+                (a, r) => format!("빠른 컬렉션: {a}장 넣음 · {r}장 뺌"),
+            })
+        }
+        CollectionChange::Clear(id) => {
+            let removed = catalog.clear_collection(id).map_err(error)?;
+            Ok(format!(
+                "{removed}장을 비웠습니다 · 사진은 카탈로그에 남습니다"
+            ))
+        }
         CollectionChange::Remove { id, photos } => {
             let removed = catalog.remove_from_collection(id, &photos).map_err(error)?;
             Ok(format!(
@@ -4299,9 +4320,33 @@ mod tests {
             }
         }
         let changed = next_sources(&worker);
-        assert_eq!(changed.collections.len(), 1);
-        assert_eq!(changed.collections[0].photos, 1);
-        let id = changed.collections[0].id;
+        let user: Vec<_> = changed.collections.iter().filter(|c| !c.quick).collect();
+        assert_eq!(user.len(), 1);
+        assert_eq!(user[0].photos, 1);
+        let id = user[0].id;
+        let quick = changed.quick_collection().unwrap().id;
+        for (change, expected) in [
+            (
+                CollectionChange::Toggle {
+                    id: quick,
+                    photos: vec![photo.id.clone()],
+                },
+                "넣었습니다",
+            ),
+            (CollectionChange::Clear(quick), "1장을 비웠습니다"),
+            (CollectionChange::Delete(quick), "지울 수 없습니다"),
+        ] {
+            worker.request(Command::Collection(change)).unwrap();
+            loop {
+                if let Event::CollectionChanged(result) =
+                    worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+                {
+                    let text = result.unwrap_or_else(|error| error);
+                    assert!(text.contains(expected), "{text}");
+                    break;
+                }
+            }
+        }
         worker
             .request(Command::Collection(CollectionChange::Create {
                 name: "베스트".into(),

@@ -2011,6 +2011,7 @@ mod workflow_tests {
                 id: 5,
                 name: "베스트".into(),
                 photos: 2,
+                quick: false,
             }],
             ..Default::default()
         };

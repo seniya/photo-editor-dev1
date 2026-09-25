@@ -159,6 +159,15 @@ impl Grid {
                 break;
             }
         }
+        // 라이트룸처럼 B는 초점 사진을 빠른 컬렉션에 넣거나 뺀다.
+        if let Some(quick) = self.sources.quick_id()
+            && keys::pressed(ctx, Key::B, Modifiers::NONE)
+        {
+            return Action::Collection(crate::library::CollectionChange::Toggle {
+                id: quick,
+                photos: vec![photo.id.clone()],
+            });
+        }
         if changed && selection != photo.selection {
             return Action::Select(Box::new(crate::library::Save {
                 journal: None,
@@ -511,6 +520,29 @@ mod tests {
             panic!("flag request");
         };
         assert_eq!(save.selection.flag, -1);
+        // B는 빠른 컬렉션이 목록에 있을 때만 초점 사진의 넣기/빼기 요청을 만든다.
+        assert!(matches!(
+            frame(&mut grid, &ctx, Some((Key::B, Modifiers::NONE)), false),
+            Action::None
+        ));
+        grid.sources.receive(
+            Ok(photo_catalog::Sources {
+                collections: vec![photo_catalog::CollectionSummary {
+                    id: 9,
+                    name: photo_catalog::QUICK_COLLECTION_NAME.into(),
+                    photos: 0,
+                    quick: true,
+                }],
+                ..Default::default()
+            }),
+            &photo_catalog::Source::All,
+        );
+        let focused = grid.photos[1].id.clone();
+        assert!(matches!(
+            frame(&mut grid, &ctx, Some((Key::B, Modifiers::NONE)), false),
+            Action::Collection(crate::library::CollectionChange::Toggle { id: 9, photos })
+                if photos == vec![focused]
+        ));
         grid.query_pending = true;
         assert!(matches!(
             frame(&mut grid, &ctx, Some((Key::P, Modifiers::NONE)), false),

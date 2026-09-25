@@ -859,14 +859,22 @@ fn capture_workspaces() {
                     folders_truncated: false,
                     collections: vec![
                         photo_catalog::CollectionSummary {
+                            id: 3,
+                            name: photo_catalog::QUICK_COLLECTION_NAME.into(),
+                            photos: 5,
+                            quick: true,
+                        },
+                        photo_catalog::CollectionSummary {
                             id: 1,
                             name: "인화할 사진".into(),
                             photos: 24,
+                            quick: false,
                         },
                         photo_catalog::CollectionSummary {
                             id: 2,
                             name: "포트폴리오".into(),
                             photos: 61,
+                            quick: false,
                         },
                     ],
                 };

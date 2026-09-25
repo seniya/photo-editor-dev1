@@ -18,7 +18,7 @@ pub use review_scope::XmpReviewPage;
 mod sources;
 pub use sources::{
     COLLECTION_CHANGE_LIMIT, COLLECTION_NAME_LIMIT, CollectionSummary, FolderSummary,
-    ImportSummary, Source, Sources,
+    ImportSummary, QUICK_COLLECTION_NAME, Source, Sources,
 };
 
 /// 불변 검토 원문을 UI·사진별 작업 간 바이트 복사 없이 공유한다.
@@ -1073,6 +1073,23 @@ fn migrate_sources(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         }
     }
     tx.execute_batch(include_str!("migrations/0009_sources.sql"))?;
+    let quick_column: bool = tx.query_row(
+        "SELECT count(*) FROM pragma_table_xinfo('collections') WHERE name='quick'",
+        [],
+        |row| row.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !quick_column {
+        tx.execute_batch(
+            "ALTER TABLE collections ADD COLUMN quick INTEGER NOT NULL DEFAULT 0 CHECK(quick IN (0,1));",
+        )?;
+    }
+    // 빠른 컬렉션은 하나만 둔다. 같은 이름의 사용자 컬렉션이 이미 있으면 그 행을 빠른 컬렉션으로 삼지 않고 건너뛴다.
+    tx.execute(
+        "INSERT OR IGNORE INTO collections(name,created_ms,quick)
+         SELECT ?1,CAST(unixepoch('subsec') * 1000 AS INTEGER),1
+         WHERE NOT EXISTS (SELECT 1 FROM collections WHERE quick=1)",
+        [sources::QUICK_COLLECTION_NAME],
+    )?;
     Ok(())
 }
 
