@@ -215,6 +215,7 @@ B는 ADR-0003의 정적 링크 결론이 그대로 적용되지 않으므로 라
 - [ ] DJI NR 응답 (기존 #77) · [ ] 개발 설치 EXE·서명 업데이트 staging (기존 #74의 115 연결)
 - [ ] 사용자 설치/업그레이드/제거 EXE — 빌드 PC에 NSIS 3.x 설치 후 `scripts\package-studio.ps1 -Installer` (안내서 4.7, ADR-0124)
 - [ ] Windows 소스 빌드의 손실 DNG — `scripts\build-libjpeg.ps1` 실행 후 해독 확인(roadmap_121 B1, 안내서 4.9)
+- [ ] 라이브러리 소스(가져오기 기록·폴더 트리·컬렉션, DB v9) — 복사 DB로 확인(roadmap_122 L1, 안내서 4.10, ADR-0125)
 
 **왜:** `followup/roadmap-108-116` 브랜치의 기능은 Linux 검증만 되어 있다. v1 후보와 분리된 개발선이며
 v1 출시를 막지 않는다.

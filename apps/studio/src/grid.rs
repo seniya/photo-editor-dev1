@@ -51,6 +51,10 @@ pub struct Grid {
     pub query_pending: bool,
     pub resume_import: Option<photo_catalog::ImportCheckpoint>,
     pub filter: Filter,
+    /// 왼쪽 라이브러리 소스 패널(가져오기·폴더·컬렉션).
+    pub sources: crate::library_sources::Panel,
+    /// 사용자가 소스 패널을 직접 열거나 접은 값. 없으면 창 폭으로 정한다.
+    pub sources_open: Option<bool>,
     query: Filter,
     textures: HashMap<PhotoId, CachedThumb>,
     requested: HashMap<PhotoId, i64>,
@@ -83,6 +87,8 @@ impl Default for Grid {
             search_origin: 0,
             preview: None,
             filter: Filter::default(),
+            sources: Default::default(),
+            sources_open: None,
             query: Filter::default(),
         }
     }
@@ -92,6 +98,11 @@ impl Grid {
     pub fn restore_filter(&mut self, filter: Filter) {
         self.query = filter.clone();
         self.filter = filter;
+    }
+
+    /// 패널·가져오기 전환이 바꾼 범위를 입력 폼에도 반영해 다음 검색이 범위를 잃지 않게 한다.
+    pub fn restore_filter_source(&mut self, filter: &Filter) {
+        self.query.source = filter.source.clone();
     }
 
     /// 논리 RGBA8 텍스처 크기만 합산한다. 드라이버·현상 버퍼의 전체 VRAM과 별개다.
@@ -230,6 +241,49 @@ impl Grid {
         let mut action = Action::None;
         let mut visible = Vec::new();
         let mut preview_photo = None;
+        let selected: Vec<PhotoId> = self
+            .photos
+            .iter()
+            .filter(|p| self.selected.contains(&p.id))
+            .map(|p| p.id.clone())
+            .collect();
+        // 좁은 창(최소 800×600)은 격자 폭을 지키려고 패널을 기본으로 접는다. 사용자가 연 값이 우선이다.
+        let screen = ctx.content_rect().width();
+        let sources_open = self.sources_open.unwrap_or(screen >= SOURCES_AUTO_WIDTH);
+        egui::SidePanel::left("library-sources")
+            .resizable(true)
+            .default_width((screen * 0.24).clamp(150.0, 240.0))
+            .width_range(150.0..=(screen * 0.4).max(150.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(crate::theme::CANVAS)
+                    .inner_margin(egui::Margin::same(12)),
+            )
+            .show_animated(ctx, sources_open, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("library-sources-scroll")
+                    .show(ui, |ui| {
+                        let current = self.filter.source.clone();
+                        match self.sources.ui(ui, &current, &selected, navigating) {
+                            Some(crate::library_sources::SourceAction::Select(source)) => {
+                                self.query.source = source.clone();
+                                action = Action::Search(Filter {
+                                    source,
+                                    ..self.filter.clone()
+                                });
+                            }
+                            Some(crate::library_sources::SourceAction::Collection(change)) => {
+                                action = Action::Collection(change);
+                            }
+                            Some(crate::library_sources::SourceAction::Import(folder))
+                                if !busy && !self.importing && !self.preparing =>
+                            {
+                                action = Action::ImportFolder(folder);
+                            }
+                            _ => {}
+                        }
+                    });
+            });
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -238,7 +292,29 @@ impl Grid {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    crate::theme::section(ui, "사진 보관함", "");
+                    // 긴 범위 이름(가져오기 폴더·경로)은 오른쪽 결과 수·관리 메뉴를 밀어내지 않고 줄인다.
+                    let toggle = if sources_open {
+                        "◀"
+                    } else {
+                        "▶ 라이브러리"
+                    };
+                    if ui
+                        .button(toggle)
+                        .on_hover_text("가져오기·폴더·컬렉션 패널 열기/접기")
+                        .clicked()
+                    {
+                        self.sources_open = Some(!sources_open);
+                    }
+                    let title = self.sources.title(&self.filter.source);
+                    let room = (ui.available_width() - 260.0).max(80.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(room);
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&title).size(18.0).strong())
+                                .truncate(),
+                        )
+                        .on_hover_text(&title);
+                    });
                     ui.weak(format!("검색 결과 {}장", self.total));
                     if self.query_pending {
                         ui.spinner();
@@ -413,6 +489,38 @@ impl Grid {
                         .clicked()
                     {
                         action = Action::OpenPath(first.unwrap().path.clone());
+                    }
+                    let collections = self.sources.collections();
+                    ui.add_enabled_ui(!busy && !selected.is_empty(), |ui| {
+                        ui.menu_button("컬렉션에 추가", |ui| {
+                            if collections.is_empty() {
+                                ui.weak("왼쪽 컬렉션에서 새 컬렉션을 만드세요.");
+                            }
+                            for (id, name) in &collections {
+                                if ui.button(name).clicked() {
+                                    action =
+                                        Action::Collection(crate::library::CollectionChange::Add {
+                                            id: *id,
+                                            photos: selected.clone(),
+                                        });
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                    if let photo_catalog::Source::Collection(id) = self.filter.source
+                        && ui
+                            .add_enabled(
+                                !busy && !selected.is_empty(),
+                                egui::Button::new("컬렉션에서 빼기"),
+                            )
+                            .on_hover_text("사진과 보정은 카탈로그에 남습니다.")
+                            .clicked()
+                    {
+                        action = Action::Collection(crate::library::CollectionChange::Remove {
+                            id,
+                            photos: selected.clone(),
+                        });
                     }
                     if crate::theme::primary(
                         ui,
@@ -813,6 +921,11 @@ impl Grid {
                 "검색 결과가 없습니다",
                 "검색 조건 지우기로 전체 목록을 보거나 검색 조건을 바꾸세요.",
             )
+        } else if self.filter.source != photo_catalog::Source::All && self.total == 0 {
+            (
+                "이 범위에 사진이 없습니다",
+                "왼쪽 라이브러리에서 모든 사진이나 다른 가져오기·폴더·컬렉션을 고르세요.",
+            )
         } else if self.total > 0 {
             (
                 "이 페이지에 사진이 없습니다",
@@ -1175,11 +1288,15 @@ impl Grid {
     }
 }
 
-/// 검색 조건 해제는 적용된 정렬 방향을 유지하고 사진을 제한하는 필드만 초기화한다.
+/// 이 폭(논리 px) 이상인 창에서만 소스 패널을 기본으로 연다.
+const SOURCES_AUTO_WIDTH: f32 = 1000.0;
+
+/// 검색 조건 해제는 적용된 정렬 방향과 라이브러리 범위를 유지하고 검색 필드만 초기화한다.
 fn cleared_search(filter: &Filter) -> Filter {
     Filter {
         sort: filter.sort,
         descending: filter.descending,
+        source: filter.source.clone(),
         ..Default::default()
     }
 }
@@ -1871,6 +1988,69 @@ mod workflow_tests {
         action
     }
 
+    /// 소스 패널 항목을 누르면 다른 조건은 유지한 채 범위만 바꾼 검색을 요청하고,
+    /// 컬렉션을 보는 중에는 체크한 사진을 컬렉션에서 빼는 요청을 만든다.
+    #[test]
+    fn source_panel_selects_scope_and_removes_from_collection() {
+        let (_dir, mut grid) = fixture();
+        grid.restore_filter(Filter {
+            rating_min: 2,
+            ..Default::default()
+        });
+        let sources = photo_catalog::Sources {
+            total: grid.photos.len() as u64,
+            imports: vec![photo_catalog::ImportSummary {
+                id: 11,
+                root: "/cards/trip".into(),
+                started_ms: 0,
+                finished_ms: Some(1),
+                legacy: false,
+                photos: 2,
+            }],
+            collections: vec![photo_catalog::CollectionSummary {
+                id: 5,
+                name: "베스트".into(),
+                photos: 2,
+            }],
+            ..Default::default()
+        };
+        assert!(
+            grid.sources
+                .receive(Ok(sources), &grid.filter.source)
+                .is_none()
+        );
+        // 800폭 창은 패널을 기본으로 접는다: 펼침 단추만 보인다.
+        assert!(matches!(
+            click(&mut grid, "▶ 라이브러리", false, false, 1.0),
+            Action::None
+        ));
+        assert_eq!(grid.sources_open, Some(true));
+        let action = click(&mut grid, "베스트", false, false, 1.0);
+        let Action::Search(filter) = action else {
+            panic!("검색 요청이 아닙니다");
+        };
+        assert_eq!(filter.source, photo_catalog::Source::Collection(5));
+        assert_eq!(filter.rating_min, 2);
+        assert!(matches!(
+            click(&mut grid, "최근 가져오기", false, false, 1.0),
+            Action::Search(f) if f.source == photo_catalog::Source::Import(11)
+        ));
+        grid.restore_filter(filter);
+        let first = grid.photos[1].id.clone();
+        grid.selected = [first.clone()].into();
+        assert!(matches!(
+            click(&mut grid, "컬렉션에서 빼기", false, false, 1.0),
+            Action::Collection(crate::library::CollectionChange::Remove { id: 5, photos })
+                if photos == vec![first]
+        ));
+        // 검색 조건 지우기는 범위를 유지한다.
+        assert_eq!(
+            cleared_search(&grid.filter).source,
+            photo_catalog::Source::Collection(5)
+        );
+        assert_eq!(grid.sources.title(&grid.filter.source), "컬렉션 · 베스트");
+    }
+
     /// 체크 순서 대신 페이지 순서를 사용하며 중간 미선택·경계·페이지 변경을 처리한다.
     #[test]
     fn workflow_selected_navigation_respects_order_and_boundaries() {
@@ -1941,6 +2121,7 @@ mod workflow_tests {
             iso_max: 800,
             lens: "50".into(),
             sort: SortKey::Rating,
+            source: photo_catalog::Source::All,
             descending: true,
         });
         assert!(matches!(
@@ -1981,6 +2162,7 @@ mod workflow_tests {
             discovered: None,
             last_error: Some("최근 오류".into()),
             completed: false,
+            import_id: None,
         });
         let action = click(&mut grid, "가져오기 재개", false, false, 2.0);
         assert!(matches!(action, Action::ResumeImport(path) if path == dir.path()));

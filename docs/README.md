@@ -3,7 +3,7 @@
 > 갱신: 2026-09-24 · 개발 Linux / 오너 테스트 Windows
 
 세션은 [STATUS](STATUS.md)와 [OWNER-ACTIONS](OWNER-ACTIONS.md)의 미완료 항목에서 시작하고,
-다음 할 일은 [roadmap_121](roadmaps/roadmap_121.md)에서 고른다.
+다음 할 일은 [roadmap_122](roadmaps/roadmap_122.md)(라이브러리 소스)와 [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기)에서 고른다.
 
 ## 어디를 보면 되나
 
@@ -12,7 +12,7 @@
 | 제품 목표 | [project](product/project.md) |
 | v1 포함/제외·출시 완료 조건·배포 정책 | [v1-scope](product/v1-scope.md), [v1-release-criteria](product/v1-release-criteria.md), [v1-distribution-policy](product/v1-distribution-policy.md) |
 | 지금의 기술 상태 | [STATUS](STATUS.md) |
-| 남은 개발·판정 순서 | [roadmap_121](roadmaps/roadmap_121.md) |
+| 남은 개발·판정 순서 | [roadmap_122](roadmaps/roadmap_122.md), [roadmap_121](roadmaps/roadmap_121.md) |
 | 오너가 직접 할 일 | [OWNER-ACTIONS](OWNER-ACTIONS.md) |
 | 결정과 대안 | [ADR 색인](adr/README.md) |
 | 실패·보류·재개 조건 | [research-agenda](research/research-agenda.md) |

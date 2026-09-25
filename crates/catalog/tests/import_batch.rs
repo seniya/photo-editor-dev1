@@ -167,7 +167,7 @@ fn v5_migration_adds_import_operation_state() {
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        8
+        9
     );
     assert_eq!(
         connection

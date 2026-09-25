@@ -919,7 +919,7 @@ fn safe_label(value: &str) -> String {
 }
 
 /// 플랫폼 시간대 설정에 의존하지 않는 고정 UTC 표시로 저장 시각을 읽기 쉽게 만든다.
-fn timestamp_label(unix_ms: u64) -> String {
+pub(crate) fn timestamp_label(unix_ms: u64) -> String {
     let seconds = unix_ms / 1_000;
     let days = seconds / 86_400;
     let within_day = seconds % 86_400;

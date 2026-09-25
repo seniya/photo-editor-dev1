@@ -195,6 +195,7 @@ fn capture_workspaces() {
             "library-importing",
             "library-scale",
             "library-resume",
+            "library-sources",
             "develop",
             "lens",
             "lens-precision",
@@ -802,7 +803,82 @@ fn capture_workspaces() {
                     iso_min: 400,
                     iso_max: 3200,
                     lens: "Prime 35mm".into(),
+                    source: photo_catalog::Source::All,
                 });
+            }
+            if workspace.starts_with("library") {
+                let root = dir.path().to_string_lossy().into_owned();
+                let sep = std::path::MAIN_SEPARATOR;
+                let folder = |tail: &str| format!("{root}{sep}{tail}");
+                let sources = photo_catalog::Sources {
+                    total: 1_284,
+                    imports: vec![
+                        photo_catalog::ImportSummary {
+                            id: 3,
+                            root: dir.path().join("2026-09-25 제주"),
+                            started_ms: 1_790_300_000_000,
+                            finished_ms: Some(1_790_300_060_000),
+                            legacy: false,
+                            photos: 12,
+                        },
+                        photo_catalog::ImportSummary {
+                            id: 2,
+                            root: dir.path().join("2026-08 여름휴가"),
+                            started_ms: 1_787_000_000_000,
+                            finished_ms: Some(1_787_000_300_000),
+                            legacy: false,
+                            photos: 842,
+                        },
+                        photo_catalog::ImportSummary {
+                            id: 1,
+                            root: PathBuf::new(),
+                            started_ms: 1_780_000_000_000,
+                            finished_ms: Some(1_780_000_000_000),
+                            legacy: true,
+                            photos: 430,
+                        },
+                    ],
+                    folders: vec![
+                        photo_catalog::FolderSummary {
+                            path: folder(&format!("2026-08 여름휴가{sep}")),
+                            photos: 402,
+                        },
+                        photo_catalog::FolderSummary {
+                            path: folder(&format!("2026-08 여름휴가{sep}둘째날{sep}")),
+                            photos: 440,
+                        },
+                        photo_catalog::FolderSummary {
+                            path: folder(&format!("2026-09-25 제주{sep}")),
+                            photos: 12,
+                        },
+                        photo_catalog::FolderSummary {
+                            path: folder(&format!("예전 사진{sep}")),
+                            photos: 430,
+                        },
+                    ],
+                    folders_truncated: false,
+                    collections: vec![
+                        photo_catalog::CollectionSummary {
+                            id: 1,
+                            name: "인화할 사진".into(),
+                            photos: 24,
+                        },
+                        photo_catalog::CollectionSummary {
+                            id: 2,
+                            name: "포트폴리오".into(),
+                            photos: 61,
+                        },
+                    ],
+                };
+                if workspace == "library-sources" {
+                    grid.sources_open = Some(true);
+                    grid.restore_filter(photo_catalog::Filter {
+                        source: photo_catalog::Source::Import(3),
+                        ..Default::default()
+                    });
+                }
+                let current = grid.filter.source.clone();
+                grid.sources.receive(Ok(sources), &current);
             }
             if workspace == "library-resume" {
                 grid.total = 50_000;
@@ -815,6 +891,7 @@ fn capture_workspaces() {
                     discovered: Some(50_000),
                     last_error: Some("읽을 수 없는 RAW 12장".into()),
                     completed: false,
+                    import_id: None,
                 });
                 grid.progress = "가져오기 중단 · 1차 시도 · 확인 18432장 · 남음 31568장".into();
             }

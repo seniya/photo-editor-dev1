@@ -1,6 +1,6 @@
 //! 카탈로그별 UI 상태. 편집 정본과 독립적인 버전·원자적 교체·동시 실행 충돌 보호.
 use crate::{export, view::ViewState};
-use photo_catalog::{Filter, SortKey};
+use photo_catalog::{Filter, SortKey, Source};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -9,6 +9,22 @@ use std::{
 };
 
 const MAX_BYTES: u64 = 64 * 1024;
+/// 현재 작업 공간 형식. v10은 라이브러리 소스(가져오기·폴더·컬렉션) 범위를 더했다.
+pub const VERSION: u32 = 10;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Source")]
+enum StoredSource {
+    All,
+    Import(i64),
+    Folder { path: String, recursive: bool },
+    Collection(i64),
+}
+
+/// 소스 필드가 없는 v9 이하 JSON은 카탈로그 전체로 읽는다.
+fn all_source() -> Source {
+    Source::All
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(remote = "SortKey")]
@@ -35,6 +51,8 @@ struct StoredFilter {
     iso_min: u32,
     iso_max: u32,
     lens: String,
+    #[serde(with = "StoredSource", default = "all_source")]
+    source: Source,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -78,7 +96,7 @@ impl Default for State {
     /// UI 저장이 없는 카탈로그는 라이브러리·중립 보기로 시작한다.
     fn default() -> Self {
         Self {
-            version: 9,
+            version: VERSION,
             catalog: PathBuf::new(),
             current: None,
             library: true,
@@ -106,7 +124,8 @@ impl Default for State {
 impl State {
     /// JSON이 유효해도 예상 밖 범위·미래 버전은 적용하지 않는다.
     fn validate(&self) -> Result<(), String> {
-        if !(1..=9).contains(&self.version)
+        if !(1..=VERSION).contains(&self.version)
+            || (self.version < 10 && self.filter.source != Source::All)
             || !self.layout.valid()
             || (self.version < 8 && self.layout != Default::default())
             || (self.version < 9 && self.copy_masks)
@@ -152,7 +171,7 @@ impl State {
 /// 현재 UI 상태를 지정한 카탈로그에 결합한 이동 묶음용 JSON으로 만든다.
 pub fn portable_bytes(state: &State, catalog: &Path) -> Result<Vec<u8>, String> {
     let mut state = state.clone();
-    state.version = 9;
+    state.version = VERSION;
     state.catalog = fs::canonicalize(catalog).unwrap_or_else(|_| catalog.to_path_buf());
     state.validate()?;
     let bytes = serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())?;
@@ -236,7 +255,7 @@ impl Store {
         let mut state = state.clone();
         state.catalog = self.catalog.clone();
         state.validate()?;
-        state.version = 9;
+        state.version = VERSION;
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err("작업 공간 설정이 64KiB를 넘습니다.".into());
@@ -304,7 +323,7 @@ mod tests {
             let restored: State = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(restored.catalog, relocated);
             assert_eq!(restored.layout, loaded.layout);
-            assert_eq!(restored.version, 9);
+            assert_eq!(restored.version, VERSION);
         }
     }
 
@@ -388,7 +407,7 @@ mod tests {
             b"{".to_vec(),
             vec![b' '; MAX_BYTES as usize + 1],
         ];
-        for version in [0, 10] {
+        for version in [0, VERSION + 1] {
             variants.push(
                 serde_json::to_vec(&State {
                     version,
@@ -472,7 +491,7 @@ mod preset_tests {
         assert_eq!(loaded.version, 1);
         assert_eq!(loaded.preset_browser, Preferences::default());
         first.save(&loaded).unwrap();
-        assert_eq!(Store::open(&db).1.unwrap().unwrap().version, 9);
+        assert_eq!(Store::open(&db).1.unwrap().unwrap().version, VERSION);
         let (mut other, _) = Store::open(&db);
         let mut state = State::default();
         state.preset_browser.toggle(3);
@@ -480,7 +499,7 @@ mod preset_tests {
         first.save(&state).unwrap();
         let (_, loaded) = Store::open(&db);
         let loaded = loaded.unwrap().unwrap();
-        assert_eq!(loaded.version, 9);
+        assert_eq!(loaded.version, VERSION);
         assert_eq!(loaded.preset_browser, state.preset_browser);
         let bytes = fs::read(&path).unwrap();
         assert!(other.save(&State::default()).is_err());
@@ -513,12 +532,50 @@ mod tiff_tests {
             state.version = version;
             assert!(state.validate().is_err());
         }
-        state.version = 9;
+        state.version = VERSION;
         let (mut store, _) = Store::open(&db);
         store.save(&state).unwrap();
         assert_eq!(
             Store::open(&db).1.unwrap().unwrap().export.format,
             export::Format::Tiff16
         );
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    /// v10은 라이브러리 범위를 재시작 후에도 복원하고, v9 이하 JSON은 전체 범위로 읽으며
+    /// v9 표시에 범위가 붙은 값(수동 편집)은 거부한다.
+    #[test]
+    fn library_source_round_trips_and_old_versions_read_as_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let mut state = State::default();
+        for source in [
+            Source::Import(3),
+            Source::Folder {
+                path: "C:\\사진\\2026\\".into(),
+                recursive: false,
+            },
+            Source::Collection(7),
+        ] {
+            state.filter.source = source.clone();
+            let (mut store, _) = Store::open(&db);
+            store.save(&state).unwrap();
+            let loaded = Store::open(&db).1.unwrap().unwrap();
+            assert_eq!(loaded.filter.source, source);
+            assert_eq!(loaded.version, VERSION);
+        }
+        let mut old = serde_json::to_value(&state).unwrap();
+        old["version"] = 9.into();
+        old["filter"].as_object_mut().unwrap().remove("source");
+        let parsed: State = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(parsed.filter.source, Source::All);
+        assert!(parsed.validate().is_ok());
+        old["filter"]["source"] = serde_json::json!({"Collection": 7});
+        let tagged: State = serde_json::from_value(old).unwrap();
+        assert!(tagged.validate().is_err());
     }
 }

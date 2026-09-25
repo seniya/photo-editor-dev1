@@ -64,6 +64,7 @@ mod lens_editor;
 #[cfg(test)]
 mod lens_tests;
 mod library;
+mod library_sources;
 mod mask_editor;
 mod mask_grids;
 mod memory_snapshot;
@@ -579,6 +580,19 @@ impl App {
     }
 
     /// 탐색 세대를 올려 빠른 검색·정렬·페이지 전환의 늦은 응답을 폐기한다.
+    /// 다른 검색 조건은 유지한 채 라이브러리 범위만 바꿔 첫 페이지를 조회한다.
+    fn select_source(&mut self, source: photo_catalog::Source) {
+        if self.grid.filter.source == source {
+            return;
+        }
+        let filter = photo_catalog::Filter {
+            source,
+            ..self.grid.filter.clone()
+        };
+        self.grid.restore_filter_source(&filter);
+        self.handle(Action::Search(filter));
+    }
+
     fn request_page(&mut self, offset: u32, filter: photo_catalog::Filter) -> bool {
         let result = self
             .worker
@@ -723,6 +737,20 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::Sources(result) => {
+                if let Err(error) = &result {
+                    self.diagnostics.record("라이브러리 소스 오류", error);
+                }
+                if let Some(source) = self.grid.sources.receive(result, &self.grid.filter.source) {
+                    self.select_source(source);
+                }
+            }
+            library::Event::CollectionChanged(result) => {
+                if let Err(error) = &result {
+                    self.diagnostics.record("컬렉션 변경 실패", error);
+                }
+                self.grid.sources.message = Some(result);
+            }
             library::Event::GlobalHistory(result) => {
                 self.busy = false;
                 self.global_history.shown = true;
@@ -935,6 +963,7 @@ impl App {
             }
             library::Event::BatchRelinkApplied(result) => {
                 self.busy = false;
+                self.request(library::Command::Sources);
                 match result {
                     Ok(outcome) => {
                         let count = outcome.photos.len();
@@ -1354,6 +1383,7 @@ impl App {
                 self.spec = EditSpec::neutral();
                 self.selection = Default::default();
                 self.grid = Default::default();
+                self.request(library::Command::Sources);
                 self.xmp_review = None;
                 self.path_input.clear();
                 self.dirty = false;
@@ -1422,7 +1452,11 @@ impl App {
                 wal_pending_frames,
                 done,
                 last_error,
+                import_id,
             } => {
+                if let Some(source) = self.grid.sources.follow_import(import_id, done) {
+                    self.select_source(source);
+                }
                 if let Some(error) = &last_error {
                     self.diagnostics.record("가져오기 오류", error);
                 }
@@ -1447,6 +1481,7 @@ impl App {
                         discovered: discovered.map(u64::from),
                         last_error: last_error.clone(),
                         completed: false,
+                        import_id,
                     })
                 } else if done {
                     None
@@ -2518,6 +2553,7 @@ impl App {
                 action,
                 Action::Import
                     | Action::ResumeImport(_)
+                    | Action::ImportFolder(_)
                     | Action::Prepare
                     | Action::VerifySources
                     | Action::Relink(_)
@@ -3264,6 +3300,9 @@ impl App {
                     });
                 }
             }
+            Action::Collection(change) => {
+                self.request(library::Command::Collection(change));
+            }
             Action::Search(filter) => {
                 self.grid.keyboard.landing = None;
                 let offset = self.grid.search_offset(&filter);
@@ -3311,6 +3350,13 @@ impl App {
                     self.grid.importing = true;
                     self.grid.shown = true;
                     self.grid.progress = "가져오기 준비 중…".into();
+                }
+            }
+            Action::ImportFolder(folder) => {
+                if self.request(library::Command::Import(folder)) {
+                    self.grid.importing = true;
+                    self.grid.shown = true;
+                    self.grid.progress = "폴더를 다시 읽는 중…".into();
                 }
             }
             Action::ResumeImport(folder) => {
@@ -4099,6 +4145,10 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    /// 라이브러리 소스 패널·선택 막대의 컬렉션 변경.
+    Collection(library::CollectionChange),
+    /// 소스 패널에서 고른 폴더를 다시 가져온다(새 파일만 새 가져오기가 된다).
+    ImportFolder(PathBuf),
     HistoryOpen,
     HistoryRestore,
     GlobalHistoryOpen,

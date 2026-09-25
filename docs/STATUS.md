@@ -1,7 +1,7 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-24 · v1 `dev` / 후속 `followup/roadmap-108-116`
-> 상위: [project.md](product/project.md) · 다음 계획: [roadmap_121](roadmaps/roadmap_121.md) ·
+> 기준일: 2026-09-25 · v1 `dev` / 후속 `followup/roadmap-108-116`
+> 상위: [project.md](product/project.md) · 다음 계획: [roadmap_122](roadmaps/roadmap_122.md)(라이브러리 소스) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 이 문서는 **지금의 사실**이다. 사실이 바뀌면 그 자리에서 고친다. 시점 기록은 `docs/state/`에 남긴다.
@@ -19,10 +19,11 @@
 E2c, 배포 고지/소스·법률, 지원/제품 정책이 남았다. Windows 시작 장애(첫 프레임 교착)는 수정 `733f2bc` 뒤
 오너가 "잘된다"고 보고해 해소 확인했다(백엔드별 상세는 미기록).
 
-**후속 개발선 (`followup/roadmap-108-116`)** — 로드맵107~120으로 v1 이후 기능을 개발했다.
+**후속 개발선 (`followup/roadmap-108-116`)** — 로드맵107~122로 v1 이후 기능을 개발했다.
 
 | 영역 | 구현된 것 | 주요 결정 |
 |---|---|---|
+| 라이브러리 소스 | 라이트룸식 왼쪽 패널: 모든 사진·현재/최근 가져오기·가져오기 기록·폴더 트리(하위 포함 토글)·컬렉션. DB v9 가져오기 단위·폴더 생성 열·컬렉션, 작업 공간 v10이 범위 저장 | ADR-0125 |
 | 이력 | DB7 영속 편집 저널·임의 복원·사진 간 저장 작업 되돌리기 | ADR-0101 |
 | 색 편집 | 최대 8점 자유 곡선·영역별 선형 RGB 그레이딩(PED7). 새 작업 색공간은 미채택 | ADR-0102 |
 | 마스크 | 4슬롯×16선분 원본 좌표 마스크(PED8), 명시 복사·사전 설정 v3, 래스터 격자 마스크(PED9·DB v8 내용 주소 저장소·GPU R8 표본화·칠하기 UI·미사용 격자 정리). 격자 이력 차분 저장 코덱은 시제품(DB 미적용) | ADR-0103, 0106, 0113, 0114, 0118, 0121 |
@@ -33,14 +34,14 @@ E2c, 배포 고지/소스·법률, 지원/제품 정책이 남았다. Windows �
 | 배포 도구 | 개발 채널 서명 검증·격리 staging, 독립 설치 EXE 빌더(fixture 검증), 사용자 설치/업그레이드/제거 EXE(`--channel user`, `package-studio.ps1 -Installer`, Linux 컴파일 검증·Windows 실행 미확인) | ADR-0104, 0107, 0124 |
 | 평가 도구 | 로컬 AI 마스크 평가기(모델·추론 미구현), 밝기 구간 진단 | — |
 
-**호환 주의:** 후속 빌드는 DB v8이며 이전 후속 빌드(v7)로 열리지 않는다(이행 전 백업 자동 생성).
+**호환 주의:** 후속 빌드는 DB v9이며 이전 후속 빌드(v7·v8)로 열리지 않는다(이행 전 백업 자동 생성). v8 이하 사진은 "이전 버전에서 가져온 사진" 한 묶음이 된다.
 래스터 격자가 있는 편집(PED9)은 이전 후속 빌드에서 거부된다.
 
-**최근 Linux 검증(roadmap_121 B4, 2026-09-24):** 워크스페이스 기본 889·LibRaw(+`develop/libraw`) 967 통과, 두 구성 clippy/fmt 통과.
+**최근 Linux 검증(roadmap_122 L1·L2, 2026-09-25):** 워크스페이스 기본 902·LibRaw(+`develop/libraw`) 980 통과, 두 구성 clippy/fmt 통과. 라이브러리 화면은 Vulkan 오프스크린 캡처로 1440×900·800×600(100~200%) 확인.
 소스 컴파일 경로(libjpeg 켬/끔)의 photo-raw 54개·studio 코퍼스 검사도 통과.
 Windows 판정은 후속 개발선 전체에서 아직 없다([후속 Windows 안내](guides/followup-owner-validation.md)).
 
-남은 일은 [roadmap_121](roadmaps/roadmap_121.md)에 모았다.
+남은 일은 [roadmap_122](roadmaps/roadmap_122.md)(라이브러리 소스 L3~L5)와 [roadmap_121](roadmaps/roadmap_121.md)(A·C)에 있다.
 
 ---
 
@@ -59,12 +60,12 @@ Windows 판정은 후속 개발선 전체에서 아직 없다([후속 Windows �
 | 선택적 카메라 색감 맞추기 | `photo-core::camera_look` | JPEG 참조 장면별 곡선. 밝은 사진 과다는 미해결(SONY-BRIGHT) |
 | 수동 렌즈 보정·노이즈 감소·선명화 | `photo-core`, GPU | PED4/5/6·XMP·정밀 재현·명시 복사, 디테일 단계 분리 캐시 |
 | JPEG/PNG/16-bit TIFF 일괄 출력 | `studio` | 저장 스냅숏·직렬 큐·타일·형식별 예산 초과 거부 |
-| 카탈로그 | `photo-catalog`, `studio` | SQLite WAL 정본, 5만 장 제한 chunk 가져오기·재개, 촬영정보/선별 검색·정렬 |
+| 카탈로그 | `photo-catalog`, `studio` | SQLite WAL 정본, 5만 장 제한 chunk 가져오기·재개, 촬영정보/선별 검색·정렬, 가져오기·폴더·컬렉션 범위(DB v9) |
 | XMP | `photo-core::xmp`, `studio` | 원문 보존 동기화, 충돌 선택, 일괄 검토·정합·재구축(비모달, 사진별 적용) |
 | 카탈로그 운영 | `studio` | 무결성 점검·보고서, 원본 루트 재연결(SHA-256), 작업 묶음 `.pewb`, 복원 |
 | 사전 설정·재현 | `studio` | 기본/사용자 사전 설정·이동/백업·일괄 검토, 카메라 곡선 정밀 제어, 원본 확인 재현 JSON |
 | 비교·이력 | `studio` | 세션 기준 A/B·그룹 선택 복원·후보 비교, 세션 보정 이력 탐색(후속: 영속 이력) |
-| 작업 공간 | `studio` | 사진 중심 UI, 작업 공간 v9 재개, 키보드 작업, 비동기 미리보기 |
+| 작업 공간 | `studio` | 사진 중심 UI, 라이브러리 소스 패널, 작업 공간 v10 재개(범위 포함), 키보드 작업, 비동기 미리보기 |
 | 진단 | `studio` | 버전·환경·GPU·경로, 최근 200건 기록 저장 |
 | 합성 프레임 성능 측정 | `develop --synthetic` | RAW 파일 없이 잰다 |
 
@@ -193,7 +194,7 @@ Linux libjpeg 빌드의 studio 가져오기에서 15/15 등록된다. 코퍼스�
 
 ## 4. 열려 있는 것
 
-- **남은 개발·판정 순서:** [roadmap_121](roadmaps/roadmap_121.md) — A(v1 판정), B(오너 입력 없이 가능한 개발), C(자료 대기).
+- **남은 개발·판정 순서:** [roadmap_122](roadmaps/roadmap_122.md) — 라이브러리 소스 L3~L5. [roadmap_121](roadmaps/roadmap_121.md) — A(v1 판정), C(자료 대기).
 - **오너 조치:** [OWNER-ACTIONS.md](OWNER-ACTIONS.md) — Windows W1~W6·후속 Windows 확인, E2c 기준값, LibRaw 소스 호스팅,
   변호사 검토, Nikon HE 방침, 출시 정책.
 - **제품 미결정:** 제품명·브랜딩이 미정이며 **XMP 네임스페이스 URI가 여기에 묶여 있다.** 배포 후에는 이행 없이 바꿀 수

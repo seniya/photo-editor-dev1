@@ -347,6 +347,7 @@ fn diagnostics_preserve_operation_results_and_cancel_requests() {
         wal_pending_frames: 0,
         done: true,
         last_error: Some("손상된 RAW".into()),
+        import_id: None,
     });
     app.receive(library::Event::Export {
         completed: 2,
@@ -1090,6 +1091,7 @@ fn folder_input_progress_distinguishes_pending_registration() {
         wal_pending_frames: 0,
         done: false,
         last_error: None,
+        import_id: None,
     });
     assert!(app.grid.importing);
     assert!(app.grid.progress.contains("입력 준비·등록 중"));

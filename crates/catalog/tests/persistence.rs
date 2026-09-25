@@ -229,7 +229,7 @@ fn disk_database_uses_wal_and_versioned_schema() {
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        8
+        9
     );
 }
 
@@ -432,7 +432,7 @@ fn legacy_fixture() -> (tempfile::TempDir, PathBuf, photo_catalog::Photo) {
     connection
         .execute_batch(
             "INSERT INTO photos SELECT id,make,model,width,height FROM seed.photos;
-        INSERT INTO locations SELECT * FROM seed.locations;
+        INSERT INTO locations SELECT photo_id,path,byte_size,modified_stamp,online FROM seed.locations;
         INSERT INTO edits SELECT * FROM seed.edits;
         INSERT INTO selections SELECT * FROM seed.selections;
         INSERT INTO xmp_sync SELECT * FROM seed.xmp_sync;",
@@ -498,7 +498,7 @@ fn failed_migration_rolls_back_and_keeps_backup() {
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .starts_with(".photo-catalog-before-v8-")
+            .starts_with(".photo-catalog-before-v9-")
     }));
 }
 

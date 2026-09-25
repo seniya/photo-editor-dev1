@@ -66,6 +66,10 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    /// 소스 패널 목록(가져오기·폴더·컬렉션)을 다시 읽는다.
+    Sources,
+    /// 컬렉션 만들기·이름 바꾸기·지우기·사진 넣기/빼기.
+    Collection(CollectionChange),
     GlobalHistory,
     GlobalHistoryApply(Vec<super::global_history::Row>),
     XmpScopeCheck {
@@ -183,8 +187,34 @@ pub enum Command {
     Shutdown(Option<Save>),
 }
 
+/// 컬렉션 변경 요청. 사진·편집 정본은 바꾸지 않는다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CollectionChange {
+    /// 새 컬렉션을 만들고 `photos`를 바로 넣는다(빈 목록 가능).
+    Create {
+        name: String,
+        photos: Vec<PhotoId>,
+    },
+    Rename {
+        id: i64,
+        name: String,
+    },
+    Delete(i64),
+    Add {
+        id: i64,
+        photos: Vec<PhotoId>,
+    },
+    Remove {
+        id: i64,
+        photos: Vec<PhotoId>,
+    },
+}
+
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    Sources(Result<photo_catalog::Sources, String>),
+    /// 컬렉션 변경 결과 문구. 실패는 카탈로그를 바꾸지 않았다.
+    CollectionChanged(Result<String, String>),
     GlobalHistory(Result<Vec<super::global_history::Row>, String>),
     GlobalHistoryApplied(Vec<super::global_history::Row>, Vec<Photo>),
     XmpScopeChecked {
@@ -297,6 +327,8 @@ pub enum Event {
         wal_pending_frames: u64,
         done: bool,
         last_error: Option<String>,
+        /// 이 시도가 사진을 등록하는 가져오기 단위(현재 가져오기).
+        import_id: Option<i64>,
     },
     Preparing {
         verifying: bool,
@@ -698,6 +730,9 @@ fn run(
     if session && let Some(checkpoint) = catalog.pending_import().map_err(|e| e.to_string())? {
         output.send(Event::ImportAvailable(checkpoint));
     }
+    if session {
+        publish_sources(&catalog, output);
+    }
     let mut restored_workspace = false;
     let (mut batch_history_store, batch_history) = super::batch_history::Store::open(&path);
     if session {
@@ -891,6 +926,23 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::Sources => {
+                    publish_sources(&catalog, output);
+                    Ok(())
+                }
+                Command::Collection(change) => {
+                    let outcome = change_collection(&mut catalog, change);
+                    output.send(Event::CollectionChanged(outcome));
+                    publish_sources(&catalog, output);
+                    publish_page(
+                        &catalog,
+                        offset,
+                        &filter,
+                        page_generation,
+                        &epochs.pages,
+                        output,
+                    )
+                }
                 Command::GlobalHistory => {
                     output.send(Event::GlobalHistory(super::global_history::review(
                         &catalog,
@@ -1741,6 +1793,7 @@ fn run(
                                     output.send(previous.progress(true));
                                 }
                                 output.send(job.progress(false, false));
+                                publish_sources(&catalog, output);
                                 scan = Some(job);
                                 Ok(())
                             }
@@ -1924,6 +1977,7 @@ fn run(
                         }
                         refresh_import_wal(&catalog, job);
                         output.send(job.progress(true, canceled));
+                        publish_sources(&catalog, output);
                         scan = None;
                         if !canceled && images.cache_available() {
                             preparation = Some(Preparation::new(
@@ -2185,6 +2239,54 @@ fn open_caches(path: &Path) -> (Option<Cache>, Option<Cache>) {
 }
 
 /// 목록 조회는 파일 접근을 수반하지 않으며 한 페이지로 제한된다.
+/// 소스 패널 목록을 읽어 보낸다. 실패는 목록 이벤트의 오류로만 알린다.
+fn publish_sources(catalog: &Catalog, output: &Output) {
+    output.send(Event::Sources(
+        catalog.sources().map_err(|error| error.to_string()),
+    ));
+}
+
+/// 컬렉션 변경을 적용하고 사용자에게 보일 결과 문구를 만든다.
+fn change_collection(catalog: &mut Catalog, change: CollectionChange) -> Result<String, String> {
+    let error = |e: photo_catalog::CatalogError| e.to_string();
+    match change {
+        CollectionChange::Create { name, photos } => {
+            let id = catalog.create_collection(&name).map_err(error)?;
+            let added = catalog.add_to_collection(id, &photos).map_err(error)?;
+            Ok(format!(
+                "컬렉션 '{}'을 만들었습니다 · {added}장",
+                name.trim()
+            ))
+        }
+        CollectionChange::Rename { id, name } => {
+            catalog.rename_collection(id, &name).map_err(error)?;
+            Ok(format!("컬렉션 이름을 '{}'(으)로 바꿨습니다", name.trim()))
+        }
+        CollectionChange::Delete(id) => {
+            catalog.delete_collection(id).map_err(error)?;
+            Ok("컬렉션을 지웠습니다 · 사진과 보정은 그대로입니다".into())
+        }
+        CollectionChange::Add { id, photos } => {
+            let total = photos.len();
+            let added = catalog.add_to_collection(id, &photos).map_err(error)?;
+            Ok(format!(
+                "컬렉션에 {added}장을 넣었습니다{}",
+                if added < total as u64 {
+                    format!(" · 이미 있던 {}장 제외", total as u64 - added)
+                } else {
+                    String::new()
+                }
+            ))
+        }
+        CollectionChange::Remove { id, photos } => {
+            let removed = catalog.remove_from_collection(id, &photos).map_err(error)?;
+            Ok(format!(
+                "컬렉션에서 {removed}장을 뺐습니다 · 사진은 카탈로그에 남습니다"
+            ))
+        }
+    }
+}
+
 fn publish_page(
     catalog: &Catalog,
     offset: u32,
@@ -2857,6 +2959,7 @@ impl Preparation {
 struct Scan {
     root: PathBuf,
     attempt: u32,
+    import_id: Option<i64>,
     stack: Vec<ReadDir>,
     discovering: bool,
     discovered: u32,
@@ -2879,6 +2982,7 @@ impl Scan {
             discovered: 0,
             root: checkpoint.root,
             attempt: checkpoint.attempt,
+            import_id: checkpoint.import_id,
             pending: Vec::with_capacity(REGISTER_CHUNK_LIMIT),
             input: None,
             started: std::time::Instant::now(),
@@ -2896,6 +3000,7 @@ impl Scan {
         let walker = Self {
             root: self.root.clone(),
             attempt: self.attempt,
+            import_id: self.import_id,
             stack: std::mem::take(&mut self.stack),
             discovering: true,
             discovered: 0,
@@ -2979,6 +3084,7 @@ impl Scan {
             wal_pending_frames: self.wal_pending_frames,
             done,
             last_error: self.last_error.clone(),
+            import_id: self.import_id,
         }
     }
 }
@@ -3544,6 +3650,7 @@ mod tests {
             discovered: None,
             last_error: None,
             completed: false,
+            import_id: None,
         })
         .unwrap()
     }
@@ -4157,6 +4264,104 @@ mod tests {
                 break;
             }
         }
+    }
+
+    /// 세션 worker는 시작 시 소스 목록을 보내고, 컬렉션 변경 뒤 목록·페이지를 다시 보낸다.
+    /// 가져오기 진행은 현재 가져오기 ID를 싣고, 새 사진이 없으면 완료 후 목록에서 빠진다.
+    #[test]
+    fn session_worker_publishes_sources_and_applies_collection_changes() {
+        let (dir, db, photo) = fixture();
+        let worker = Worker::start_session(db, Arc::new(|| {}));
+        let next_sources = |worker: &Worker| loop {
+            if let Event::Sources(result) =
+                worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+            {
+                break result.unwrap();
+            }
+        };
+        let initial = next_sources(&worker);
+        assert_eq!(initial.total, 1);
+        assert_eq!(initial.imports.len(), 1);
+        worker
+            .request(Command::Collection(CollectionChange::Create {
+                name: "베스트".into(),
+                photos: vec![photo.id.clone()],
+            }))
+            .unwrap();
+        loop {
+            match worker.events.recv_timeout(Duration::from_secs(15)).unwrap() {
+                Event::CollectionChanged(result) => {
+                    assert!(result.unwrap().contains("1장"));
+                    break;
+                }
+                Event::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        let changed = next_sources(&worker);
+        assert_eq!(changed.collections.len(), 1);
+        assert_eq!(changed.collections[0].photos, 1);
+        let id = changed.collections[0].id;
+        worker
+            .request(Command::Collection(CollectionChange::Create {
+                name: "베스트".into(),
+                photos: Vec::new(),
+            }))
+            .unwrap();
+        loop {
+            if let Event::CollectionChanged(result) =
+                worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+            {
+                assert!(result.unwrap_err().contains("같은 이름"));
+                break;
+            }
+        }
+        let filter = Filter {
+            source: photo_catalog::Source::Collection(id),
+            ..Default::default()
+        };
+        let generation = worker.page(0, filter.clone()).unwrap();
+        loop {
+            if let Event::Page {
+                generation: g,
+                total,
+                filter: f,
+                ..
+            } = worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+                && g == generation
+            {
+                assert_eq!((total, f), (1, filter.clone()));
+                break;
+            }
+        }
+        // 해독할 수 없는 파일만 있는 가져오기: 진행 중 목록에 나타났다가 완료 후 빠진다.
+        let card = dir.path().join("card");
+        fs::create_dir_all(&card).unwrap();
+        fs::write(card.join("x.ARW"), b"not raw").unwrap();
+        worker.request(Command::Import(card)).unwrap();
+        let mut unit = None;
+        let mut live_listed = false;
+        loop {
+            match worker.events.recv_timeout(Duration::from_secs(15)).unwrap() {
+                Event::Progress {
+                    import_id, done, ..
+                } => {
+                    assert!(import_id.is_some());
+                    unit = import_id;
+                    if done {
+                        break;
+                    }
+                }
+                Event::Sources(Ok(sources)) if unit.is_some() => {
+                    live_listed |= sources.imports.iter().any(|i| Some(i.id) == unit);
+                }
+                _ => {}
+            }
+        }
+        assert!(live_listed);
+        let after = next_sources(&worker);
+        assert!(after.imports.iter().all(|i| Some(i.id) != unit));
+        assert_eq!(after.total, 1);
     }
 
     /// 원본이 사라졌을 때 실패를 표시하고 DB의 편집·안정 ID는 유지한다.

@@ -15,6 +15,11 @@ mod recovery;
 pub mod review_budget;
 mod review_scope;
 pub use review_scope::XmpReviewPage;
+mod sources;
+pub use sources::{
+    COLLECTION_CHANGE_LIMIT, COLLECTION_NAME_LIMIT, CollectionSummary, FolderSummary,
+    ImportSummary, Source, Sources,
+};
 
 /// 불변 검토 원문을 UI·사진별 작업 간 바이트 복사 없이 공유한다.
 pub type XmpBytes = std::sync::Arc<[u8]>;
@@ -166,6 +171,8 @@ pub struct ImportCheckpoint {
     pub discovered: Option<u64>,
     pub last_error: Option<String>,
     pub completed: bool,
+    /// 이 시도가 사진을 등록하는 가져오기 단위(ADR-0125). v8 이전 체크포인트는 없다.
+    pub import_id: Option<i64>,
 }
 
 /// 선별 값. 별점과 선택/거부는 서로 다른 의미다.
@@ -237,6 +244,8 @@ pub struct Filter {
     pub iso_max: u32,
     /// 렌즈 이름의 문자 검색. 빈 값은 제한하지 않는다.
     pub lens: String,
+    /// 가져오기·폴더·컬렉션 범위. 다른 조건과 AND로 결합한다.
+    pub source: Source,
 }
 
 /// 같은 SQLite 읽기 스냅숏의 검색 결과와 전체 수.
@@ -279,7 +288,7 @@ pub struct Catalog {
 }
 
 const APPLICATION_ID: i64 = 1346913329;
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 /// 한 SQLite 트랜잭션이 오래 writer 잠금을 잡지 않도록 제한한 등록 장수다.
 pub const REGISTER_CHUNK_LIMIT: usize = 32;
 const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
@@ -319,6 +328,7 @@ impl Catalog {
             tx.execute_batch(include_str!("migrations/0006_import.sql"))?;
             tx.execute_batch(include_str!("migrations/0007_history.sql"))?;
             tx.execute_batch(include_str!("migrations/0008_mask_rasters.sql"))?;
+            migrate_sources(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -359,6 +369,7 @@ impl Catalog {
             }
             tx.execute_batch(include_str!("migrations/0007_history.sql"))?;
             tx.execute_batch(include_str!("migrations/0008_mask_rasters.sql"))?;
+            migrate_sources(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
             catalog.migration_backup = Some(backup);
@@ -382,7 +393,15 @@ impl Catalog {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id = register_prepared(&tx, &prepared)?;
+        let unit = LazyImport::Single(
+            prepared
+                .path
+                .parent()
+                .and_then(|parent| parent.to_str())
+                .unwrap_or_default()
+                .to_owned(),
+        );
+        let id = register_prepared(&tx, &prepared, &unit)?;
         tx.commit()?;
         self.load(&PhotoId(id))
     }
@@ -409,8 +428,9 @@ impl Catalog {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut ids = Vec::with_capacity(prepared.len());
+        let unit = LazyImport::Active(Default::default());
         for value in &prepared {
-            match register_prepared(&tx, value) {
+            match register_prepared(&tx, value, &unit) {
                 Ok(id) => ids.push(id),
                 Err(CatalogError::SourceChanged | CatalogError::InvalidData(_)) => {
                     batch.failures.push(RegistrationFailure {
@@ -440,11 +460,32 @@ impl Catalog {
         let root = root
             .to_str()
             .ok_or_else(|| CatalogError::InvalidData("UTF-8로 표현할 수 없는 경로".into()))?;
-        self.connection.execute(
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO import_checkpoint(slot,root,updated_ms) VALUES(1,?1,CAST(unixepoch('subsec') * 1000 AS INTEGER))
              ON CONFLICT(slot) DO UPDATE SET root=excluded.root,attempt=CASE WHEN import_checkpoint.root=excluded.root AND import_checkpoint.completed=0 THEN import_checkpoint.attempt+1 ELSE 1 END,processed=0,imported=0,failed=0,discovered=NULL,last_error=NULL,completed=0,updated_ms=excluded.updated_ms",
             [root],
         )?;
+        // 같은 루트의 재개는 처음 시도의 가져오기 단위를 이어 쓰고, 새 시도는 새 단위를 연다.
+        tx.execute(
+            "UPDATE import_checkpoint SET import_id=?1 WHERE slot=1 AND (attempt=1 OR import_id IS NULL)",
+            [None::<i64>],
+        )?;
+        let unit: Option<i64> = tx.query_row(
+            "SELECT import_id FROM import_checkpoint WHERE slot=1",
+            [],
+            |row| row.get(0),
+        )?;
+        if unit.is_none() {
+            let id = new_import(&tx, root, false)?;
+            tx.execute(
+                "UPDATE import_checkpoint SET import_id=?1 WHERE slot=1",
+                [id],
+            )?;
+        }
+        tx.commit()?;
         self.pending_import()?.ok_or(CatalogError::NotFound)
     }
 
@@ -474,13 +515,22 @@ impl Catalog {
 
     /// 정상 완주만 완료로 표시한다. 취소·종료는 미완료 체크포인트를 남긴다.
     pub fn finish_import(&mut self, root: &Path) -> Result<()> {
-        if self.connection.execute(
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
             "UPDATE import_checkpoint SET completed=1,discovered=processed,updated_ms=CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE slot=1 AND root=?1 AND completed=0",
             [path_text(root)?],
         )? != 1
         {
             return Err(CatalogError::Conflict);
         }
+        tx.execute(
+            "UPDATE imports SET finished_ms=CAST(unixepoch('subsec') * 1000 AS INTEGER)
+             WHERE id=(SELECT import_id FROM import_checkpoint WHERE slot=1)",
+            [],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -489,7 +539,7 @@ impl Catalog {
         Ok(self
             .connection
             .query_row(
-                "SELECT root,attempt,processed,imported,failed,discovered,last_error,completed FROM import_checkpoint WHERE slot=1 AND completed=0",
+                "SELECT root,attempt,processed,imported,failed,discovered,last_error,completed,import_id FROM import_checkpoint WHERE slot=1 AND completed=0",
                 [],
                 read_import_checkpoint,
             )
@@ -741,6 +791,7 @@ fn prepare_registration(index: usize, request: Registration) -> Result<PreparedR
 fn register_prepared(
     connection: &rusqlite::Connection,
     prepared: &PreparedRegistration,
+    unit: &LazyImport,
 ) -> Result<String> {
     let found: Option<(String, i64, String, bool)> = connection
         .query_row(
@@ -757,9 +808,10 @@ fn register_prepared(
             (id, false)
         }
         None => {
+            let import = unit.resolve(connection, &prepared.path)?;
             let id: String = connection.query_row(
-                "INSERT INTO photos(imported_ms) VALUES(CAST(unixepoch('subsec') * 1000 AS INTEGER)) RETURNING id",
-                [],
+                "INSERT INTO photos(imported_ms,import_id) VALUES(CAST(unixepoch('subsec') * 1000 AS INTEGER),?1) RETURNING id",
+                [import],
                 |row| row.get(0),
             )?;
             connection.execute(
@@ -830,6 +882,58 @@ fn register_prepared(
     Ok(id)
 }
 
+/// 새 사진을 실제로 넣을 때만 가져오기 단위를 정해 빈 단위를 만들지 않는다.
+enum LazyImport {
+    /// 직접 연 파일 한 장: 첫 삽입 때 그 폴더의 완료된 가져오기를 만든다.
+    Single(String),
+    /// 묶음 등록: 진행 중 체크포인트의 단위를 쓰고, 없으면 첫 삽입 때 새로 만든다.
+    Active(std::cell::Cell<Option<i64>>),
+}
+
+impl LazyImport {
+    /// 이번 등록이 쓸 가져오기 ID를 한 번만 정해 재사용한다.
+    fn resolve(&self, connection: &rusqlite::Connection, path: &Path) -> Result<i64> {
+        match self {
+            Self::Single(root) => {
+                let id = new_import(connection, root, true)?;
+                Ok(id)
+            }
+            Self::Active(cached) => {
+                if let Some(id) = cached.get() {
+                    return Ok(id);
+                }
+                let active: Option<i64> = connection
+                    .query_row(
+                        "SELECT import_id FROM import_checkpoint WHERE slot=1 AND completed=0",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                let id = match active {
+                    Some(id) => id,
+                    None => {
+                        let root = path.parent().and_then(|p| p.to_str()).unwrap_or_default();
+                        new_import(connection, root, true)?
+                    }
+                };
+                cached.set(Some(id));
+                Ok(id)
+            }
+        }
+    }
+}
+
+/// 가져오기 단위 한 행을 만든다. `finished`면 시작과 같은 시각에 완료로 둔다.
+fn new_import(connection: &rusqlite::Connection, root: &str, finished: bool) -> Result<i64> {
+    Ok(connection.query_row(
+        "INSERT INTO imports(root,started_ms,finished_ms) VALUES(?1,CAST(unixepoch('subsec') * 1000 AS INTEGER),
+         CASE WHEN ?2 THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) END) RETURNING id",
+        params![root, finished],
+        |row| row.get(0),
+    )?)
+}
+
 /// 체크포인트 루트는 시작 시 canonicalize한 UTF-8 경로만 허용한다.
 fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
@@ -887,6 +991,9 @@ fn filter_clause(filter: &Filter) -> (String, Vec<Value>) {
         let value = parameter(Value::Text(filter.lens.clone()));
         clauses.push(format!("instr(lower(p.lens),lower({value}))>0"));
     }
+    if let Some(clause) = sources::source_clause(&filter.source, &mut parameter) {
+        clauses.push(clause);
+    }
     let clause = if clauses.is_empty() {
         String::new()
     } else {
@@ -911,6 +1018,7 @@ fn read_import_checkpoint(row: &rusqlite::Row<'_>) -> rusqlite::Result<ImportChe
         discovered: discovered.map(|value| value as u64),
         last_error: row.get(6)?,
         completed: row.get(7)?,
+        import_id: row.get(8)?,
     })
 }
 
@@ -936,6 +1044,38 @@ fn migrate_sort(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// v9 소스 열을 없을 때만 더한 뒤 나머지(다시 실행해도 안전한) 이행을 적용한다.
+fn migrate_sources(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    for (table, column, definition) in [
+        ("photos", "import_id", "INTEGER REFERENCES imports(id)"),
+        (
+            "import_checkpoint",
+            "import_id",
+            "INTEGER REFERENCES imports(id)",
+        ),
+        // 폴더는 경로에서 마지막 구분자까지를 잘라 만든다(구분자 포함). 원본 재연결로 경로가
+        // 바뀌면 별도 갱신 없이 따라가며, 하위 폴더 포함 조회는 접두사 범위로 인덱스를 쓴다.
+        (
+            "locations",
+            "folder",
+            "TEXT GENERATED ALWAYS AS (rtrim(path, replace(replace(path, '/', ''), '\\', ''))) VIRTUAL",
+        ),
+    ] {
+        let present: bool = tx.query_row(
+            "SELECT count(*) FROM pragma_table_xinfo(?1) WHERE name=?2",
+            [table, column],
+            |row| row.get::<_, i64>(0).map(|n| n > 0),
+        )?;
+        if !present {
+            tx.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {column} {definition};"
+            ))?;
+        }
+    }
+    tx.execute_batch(include_str!("migrations/0009_sources.sql"))?;
+    Ok(())
+}
+
 /// 검색과 실행 계획 진단에 같은 입력 범위 계약을 적용한다.
 fn validate_filter(filter: &Filter) -> Result<()> {
     if filter.rating_min > 5
@@ -946,6 +1086,7 @@ fn validate_filter(filter: &Filter) -> Result<()> {
             .label
             .as_ref()
             .is_some_and(|label| label.chars().count() > 256)
+        || !sources::valid_source(&filter.source)
     {
         return Err(CatalogError::InvalidData("검색 조건 범위 오류".into()));
     }
