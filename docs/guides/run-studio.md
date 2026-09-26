@@ -1,26 +1,13 @@
 # studio 실행과 오너 테스트
 
-> 최종 갱신: 2026-09-06 · 개발: **Linux** · 오너 테스트: **Windows / PowerShell**
+> 최종 갱신: 2026-09-27 · 개발: **Linux** · 오너 테스트: **Windows / PowerShell**
 > 현재 범위: 소량 라이브러리·DB 편집 저장·RAW 현상 · [현재 상태](../STATUS.md) · [ADR-0011](../adr/ADR-0011-최소-UI-스택-선택.md)
 
 ## 1. Windows에서 실행하기
 
-**2026-09-19 최신 장애:** 오너가 Vulkan·Dx12 모두 시작 시 “응답 없음”을 보고했다.
-아래 과거 Vulkan 우회 안내를 현재 해결책으로 해석하지 않는다.
-[현재 로그 수집 절차](dx12-startup.md#2026-09-19-양쪽-백엔드-시작-장애)를 먼저 따른다.
-
-**2026-09-12 오너 RTX 5080 임시 실행 안내:** 수정본 `396ac37`에서 Dx12는 GPU 정보
-출력 뒤 진행되지 않고, Vulkan에서는 창이 열리는 것을 오너가 확인했다.
-이 환경에서는 아래 명령을 사용한다. 새 PowerShell 창마다 환경 변수를 다시 지정한다.
-Dx12 원인 조사와 XMP 클릭 장애는 [오너 #40](../OWNER-ACTIONS.md#40-windows-xmp-클릭-후-멈춤재실행-실패)에서 추적한다.
-
-```powershell
-$env:WGPU_BACKEND = "vulkan"
-.\target\release\studio.exe
-```
-
-재빌드하며 실행할 때도 위 환경 변수를 지정하고 아래 Cargo 명령을 사용한다.
-아래 기존 Dx12 절차는 이 오너 환경의 임시 실행 방법과 구분한다.
+2026-09-19 첫 프레임 시작 장애는 수정 `733f2bc` 뒤 오너가 실행 성공을 보고했다.
+아래 명령은 **`dev` 브랜치**의 v1 화면·아이콘 확인용이다. 2026-09-27의 썸네일·휠·아이콘
+수정은 후속 브랜치에 먼저 들어갔다가 `dev`에도 별도로 적용했다. 실제 Windows 표시 결과는 아직 없다.
 
 현재는 소스 빌드로 실행한다. 배포용 ZIP·설치 프로그램은 아직 제공하지 않는다.
 Rust 툴체인은 저장소의 `rust-toolchain.toml`에 고정된 **1.98.0**을 사용한다.
@@ -29,7 +16,10 @@ Windows에는 Rust MSVC 도구 체인이 요구하는 Visual Studio C++ Build To
 저장소 루트의 PowerShell에서:
 
 ```powershell
-git pull
+git fetch origin
+git switch dev
+git pull --ff-only
+git rev-parse --short HEAD
 powershell -ExecutionPolicy Bypass -File scripts\fetch-libraw.ps1
 $env:WGPU_BACKEND = "dx12"
 cargo run --release -p studio --features libraw

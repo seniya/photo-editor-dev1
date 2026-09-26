@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-20 · 브랜치 `dev`
+> 기준일: 2026-09-27 · 브랜치 `dev`
 > 상위: [project.md](product/project.md) · 결정 기록: [docs/adr/](adr) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 오너 사용 카메라는 **Sony α7 IV(소니 알파7 M4, ILCE-7M4)**다. 2026-09-12 오너가 직접 확인했다.
@@ -28,6 +28,11 @@
 [검증](validation/ui-refinement.md) · [ADR0098](adr/ADR-0098-중성-작업-공간과-네이티브-보정-컨트롤.md).
 Linux studio 기본448/LibRaw470개·두 구성 clippy 통과.
 Windows 외관·입력 판정은 오너71 대기이며 v1 기능 상한과 기존 No-Go 판정은 유지한다.
+
+2026-09-27 오너 지적에 따라 `dev`에 라이브러리 카드 썸네일 중앙 배치·현상 하단 사진 목록의
+휠 가로 이동과 앱 아이콘(창 PNG·Windows EXE ICO)을 반영했다. Linux studio 기본451개,
+LibRaw·실제 RAW·Vulkan473개, 두 구성 clippy와 아이콘 해독 검사를 통과했다.
+Windows의 실제 표시·입력·EXE 리소스는 오너 PC 확인 대기다. 후속 개발선의 DB 기능은 `dev`에 합치지 않았다.
 
 2026-09-19 사용자 요청으로 **v1 기능 범위를 로드맵100 구현에 고정**했다.
 [101](roadmaps/roadmap_101.md)의 범위 정리와
