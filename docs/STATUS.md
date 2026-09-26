@@ -30,8 +30,10 @@ Linux studio 기본448/LibRaw470개·두 구성 clippy 통과.
 Windows 외관·입력 판정은 오너71 대기이며 v1 기능 상한과 기존 No-Go 판정은 유지한다.
 
 2026-09-27 오너 지적에 따라 `dev`에 라이브러리 카드 썸네일 중앙 배치·현상 하단 사진 목록의
-휠 가로 이동과 앱 아이콘(창 PNG·Windows EXE ICO)을 반영했다. Linux studio 기본451개,
+휠 가로 이동과 앱 아이콘(창 PNG·Windows EXE ICO)을 반영했다. 현상 하단 목록의 가로·세로
+사진 프리뷰도 선택 테두리 안쪽 중앙에 배치했다. Linux studio 기본451개,
 LibRaw·실제 RAW·Vulkan473개, 두 구성 clippy와 아이콘 해독 검사를 통과했다.
+하단 프리뷰 변경 뒤 Linux 관련 UI 테스트 18개와 fmt·clippy를 통과했다.
 Windows의 실제 표시·입력·EXE 리소스는 오너 PC 확인 대기다. 후속 개발선의 DB 기능은 `dev`에 합치지 않았다.
 
 2026-09-19 사용자 요청으로 **v1 기능 범위를 로드맵100 구현에 고정**했다.
