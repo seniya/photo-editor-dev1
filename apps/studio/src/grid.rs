@@ -45,6 +45,36 @@ fn centered_thumbnail(
     response
 }
 
+/// 현상 하단 목록의 고정 크기 버튼 안에 사진 비율을 유지한 프리뷰를 중앙 배치한다.
+fn filmstrip_thumbnail(
+    ui: &mut egui::Ui,
+    texture: &egui::TextureHandle,
+    enabled: bool,
+    selected: bool,
+) -> egui::Response {
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new("")
+            .min_size(egui::vec2(112.0, 50.0))
+            .selected(selected)
+            .fill(crate::theme::CANVAS)
+            .corner_radius(2)
+            .stroke(egui::Stroke::new(
+                if selected { 2.0_f32 } else { 1.0_f32 },
+                if selected {
+                    crate::theme::ACCENT
+                } else {
+                    crate::theme::BORDER
+                },
+            )),
+    );
+    let source = texture.size_vec2();
+    let scale = (104.0 / source.x).min(44.0 / source.y).min(1.0);
+    let image = egui::Rect::from_center_size(response.rect.center(), source * scale);
+    egui::Image::from_texture(texture).paint_at(ui, image);
+    response
+}
+
 /// 열린 프리뷰 한 장만 CPU/GPU에 보관한다.
 struct Preview {
     id: PhotoId,
@@ -1149,37 +1179,37 @@ impl Grid {
                                                     .truncate(),
                                                 );
                                             });
-                                            let button = match self
+                                            let current = current == Some(&photo.id);
+                                            let response = match self
                                                 .textures
                                                 .get(&photo.id)
                                                 .map(|t| &t.pixels)
                                             {
-                                                Some(Ok((texture, _))) => egui::Button::image(
-                                                    egui::Image::from_texture(texture)
-                                                        .max_size(egui::vec2(104.0, 48.0)),
+                                                Some(Ok((texture, _))) => filmstrip_thumbnail(
+                                                    ui, texture, navigating, current,
                                                 ),
-                                                Some(Err(_)) => egui::Button::new("프리뷰 실패"),
-                                                None => egui::Button::new("준비 중"),
-                                            };
-                                            let current = current == Some(&photo.id);
-                                            let response = ui
-                                                .add_enabled(
+                                                other => ui.add_enabled(
                                                     navigating,
-                                                    button
-                                                        .min_size(egui::vec2(112.0, 50.0))
-                                                        .selected(current)
-                                                        .fill(crate::theme::CANVAS)
-                                                        .corner_radius(2)
-                                                        .stroke(egui::Stroke::new(
-                                                            if current { 2.0_f32 } else { 1.0_f32 },
-                                                            if current {
-                                                                crate::theme::ACCENT
-                                                            } else {
-                                                                crate::theme::BORDER
-                                                            },
-                                                        )),
-                                                )
-                                                .on_hover_text(photo.path.display().to_string());
+                                                    egui::Button::new(if other.is_some() {
+                                                        "프리뷰 실패"
+                                                    } else {
+                                                        "준비 중"
+                                                    })
+                                                    .min_size(egui::vec2(112.0, 50.0))
+                                                    .selected(current)
+                                                    .fill(crate::theme::CANVAS)
+                                                    .corner_radius(2)
+                                                    .stroke(egui::Stroke::new(
+                                                        if current { 2.0_f32 } else { 1.0_f32 },
+                                                        if current {
+                                                            crate::theme::ACCENT
+                                                        } else {
+                                                            crate::theme::BORDER
+                                                        },
+                                                    )),
+                                                ),
+                                            }
+                                            .on_hover_text(photo.path.display().to_string());
                                             ui.add(
                                                 egui::Label::new(
                                                     photo
@@ -1718,6 +1748,46 @@ mod tests {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+
+    /// 가로·세로 프리뷰가 선택 테두리를 포함한 하단 목록 버튼의 정중앙에 그려진다.
+    #[test]
+    fn filmstrip_preview_is_centered_for_both_orientations() {
+        for (width, height) in [(300, 100), (100, 300)] {
+            for selected in [false, true] {
+                let ctx = egui::Context::default();
+                crate::theme::install(&ctx);
+                let texture = ctx.load_texture(
+                    "filmstrip-center-test",
+                    egui::ColorImage::new(
+                        [width, height],
+                        vec![egui::Color32::WHITE; width * height],
+                    ),
+                    egui::TextureOptions::LINEAR,
+                );
+                let mut button_rect = egui::Rect::NOTHING;
+                let output = ctx.run(Default::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        button_rect = filmstrip_thumbnail(ui, &texture, true, selected).rect;
+                    });
+                });
+                let image = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect) if rect.fill_texture_id() == texture.id() => {
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("하단 목록 프리뷰 텍스처가 그려져야 한다");
+                assert!((image.center() - button_rect.center()).length() < 0.1);
+                assert!(image.width() > 0.0 && image.height() > 0.0);
+                assert!(image.width() <= 104.0 && image.height() <= 44.0);
+                assert_eq!(button_rect.size(), egui::vec2(112.0, 50.0));
+            }
+        }
+    }
+
     /// 하단 목록 위의 세로 휠 입력이 사진 타일을 가로로 이동시킨다.
     #[test]
     fn filmstrip_vertical_wheel_scrolls_photos_horizontally() {
