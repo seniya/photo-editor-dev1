@@ -25,6 +25,26 @@ fn texture_lease(
     )
 }
 
+/// 카드의 고정된 사진 칸 안에서 원본 비율을 지키며 썸네일을 중앙에 그린다.
+fn centered_thumbnail(
+    ui: &mut egui::Ui,
+    texture: &egui::TextureHandle,
+    enabled: bool,
+) -> egui::Response {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(198.0, 146.0), sense);
+    response.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::Button));
+    let source = texture.size_vec2();
+    let scale = (190.0 / source.x).min(140.0 / source.y).min(1.0);
+    let image = egui::Rect::from_center_size(rect.center(), source * scale);
+    egui::Image::from_texture(texture).paint_at(ui, image);
+    response
+}
+
 /// 열린 프리뷰 한 장만 CPU/GPU에 보관한다.
 struct Preview {
     id: PhotoId,
@@ -739,22 +759,11 @@ impl Grid {
                                                             .get(&photo.id)
                                                             .map(|t| &t.pixels)
                                                         {
-                                                            Some(Ok((texture, _))) => ui
-                                                                .add_enabled(
-                                                                    navigating,
-                                                                    egui::Button::image(
-                                                                        egui::Image::from_texture(
-                                                                            texture,
-                                                                        )
-                                                                        .max_size(egui::vec2(
-                                                                            190.0, 140.0,
-                                                                        )),
-                                                                    )
-                                                                    .min_size(egui::vec2(
-                                                                        198.0, 146.0,
-                                                                    ))
-                                                                    .frame(false),
-                                                                ),
+                                                            Some(Ok((texture, _))) => {
+                                                                centered_thumbnail(
+                                                                    ui, texture, navigating,
+                                                                )
+                                                            }
                                                             other => ui.add_enabled(
                                                                 navigating,
                                                                 egui::Button::new(
@@ -1098,6 +1107,8 @@ impl Grid {
                     }
                     ui.weak("전환 전 저장");
                 });
+                // 필름스트립 위에서는 일반 세로 휠도 사진 목록의 가로 이동에 쓴다.
+                ui.style_mut().always_scroll_the_only_direction = true;
                 egui::ScrollArea::horizontal()
                     .id_salt("filmstrip-scroll")
                     .show(ui, |ui| {
@@ -1707,6 +1718,65 @@ mod tests {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+    /// 하단 목록 위의 세로 휠 입력이 사진 타일을 가로로 이동시킨다.
+    #[test]
+    fn filmstrip_vertical_wheel_scrolls_photos_horizontally() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let mut grid = Grid::default();
+        for i in 0..12 {
+            let path = dir.path().join(format!("wheel_{i:02}.raw"));
+            std::fs::write(&path, b"raw").unwrap();
+            grid.photos
+                .push(catalog.register(&path, &Default::default()).unwrap());
+        }
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut first_x = None;
+        for frame in 0..4 {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    events: if frame == 2 {
+                        vec![
+                            egui::Event::PointerMoved(egui::pos2(350.0, 530.0)),
+                            egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: egui::vec2(0.0, -120.0),
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ]
+                    } else {
+                        vec![]
+                    },
+                    ..Default::default()
+                },
+                |ctx| {
+                    grid.filmstrip(ctx, None, false, None);
+                },
+            );
+            let x = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "준비 중" => {
+                        Some(text.pos.x)
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap();
+            if frame == 1 {
+                first_x = Some(x);
+            } else if frame == 3 {
+                assert!(x < first_x.unwrap() - 30.0, "휠 뒤 첫 타일 위치: {x}");
+            }
+        }
+    }
+
     /// 긴 한글 이름·로딩/실패가 타일 폭을 바꾸지 않고 실제 클릭은 해당 사진을 연다.
     #[test]
     fn filmstrip_long_names_keep_tiles_aligned_and_clickable() {
@@ -1902,6 +1972,38 @@ mod navigation_tests {
 #[cfg(test)]
 mod card_layout_tests {
     use super::*;
+    /// 가로·세로 텍스처가 모두 카드 사진 칸의 정중앙에 실제 크기로 그려진다.
+    #[test]
+    fn thumbnail_image_is_centered_for_both_orientations() {
+        for (width, height) in [(300, 100), (100, 300)] {
+            let ctx = egui::Context::default();
+            let texture = ctx.load_texture(
+                "centered-test",
+                egui::ColorImage::new([width, height], vec![egui::Color32::WHITE; width * height]),
+                egui::TextureOptions::LINEAR,
+            );
+            let mut button_rect = egui::Rect::NOTHING;
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    button_rect = centered_thumbnail(ui, &texture, true).rect;
+                });
+            });
+            let image = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill_texture_id() == texture.id() => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .expect("썸네일 텍스처가 그려져야 한다");
+            assert!((image.center() - button_rect.center()).length() < 0.1);
+            assert!(image.width() > 40.0 && image.height() > 40.0);
+            assert!(image.width() <= 190.0 && image.height() <= 140.0);
+        }
+    }
+
     /// 카드 제목이 같은 행의 다음 카드와 겹치지 않고 모든 열이 최소 창 폭 안에 들어간다.
     #[test]
     fn cards_keep_vertical_layout_and_fit_three_columns() {
