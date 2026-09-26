@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-26 · v1 `dev` / 후속 `followup/roadmap-108-116`
+> 기준일: 2026-09-27 · v1 `dev` / 후속 `followup/roadmap-108-116`
 > 상위: [project.md](product/project.md) · 다음 계획: [roadmap_122](roadmaps/roadmap_122.md)(라이브러리 소스) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
@@ -65,7 +65,7 @@ roadmap_122(라이브러리 소스 L1~L5)는 완료했다. 남은 일은 [roadma
 | 카탈로그 운영 | `studio` | 무결성 점검·보고서, 원본 루트 재연결(SHA-256), 작업 묶음 `.pewb`, 복원 |
 | 사전 설정·재현 | `studio` | 기본/사용자 사전 설정·이동/백업·일괄 검토, 카메라 곡선 정밀 제어, 원본 확인 재현 JSON |
 | 비교·이력 | `studio` | 세션 기준 A/B·그룹 선택 복원·후보 비교, 세션 보정 이력 탐색(후속: 영속 이력) |
-| 작업 공간 | `studio` | 사진 중심 UI, 라이브러리 소스 패널, 작업 공간 v10 재개(범위 포함), 키보드 작업, 비동기 미리보기. 라이브러리 카드·현상 하단 사진 목록 프리뷰 중앙 배치와 목록의 휠 가로 이동은 Linux UI 테스트 통과, Windows 표시 확인 대기 |
+| 작업 공간 | `studio` | 사진 중심 UI, 라이브러리 소스 패널, 작업 공간 v10 재개(범위 포함), 키보드 작업, 비동기 미리보기. 창 제목과 작업 도구 줄 통합은 Linux Vulkan 첫 화면·UI 테스트 통과, Windows 창 조작 확인 대기. 라이브러리 카드·현상 하단 프리뷰 중앙 배치와 목록의 휠 가로 이동은 Linux UI 테스트 통과, Windows 표시 확인 대기 |
 | 앱 아이콘 | `studio` | `assets/icon/icon.png` 원본에서 창용 PNG와 Windows EXE용 ICO 생성·내장. Linux 아이콘 해독 검사 통과, Windows 표시 확인 대기 |
 | 진단 | `studio` | 버전·환경·GPU·경로, 최근 200건 기록 저장 |
 | 합성 프레임 성능 측정 | `develop --synthetic` | RAW 파일 없이 잰다 |

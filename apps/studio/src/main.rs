@@ -102,6 +102,7 @@ mod tiff_tests;
 mod user_preset_browser;
 mod user_presets;
 mod view;
+mod window_chrome;
 mod work_budget;
 mod workflow;
 mod workspace;
@@ -124,7 +125,7 @@ use photo_gpu::{BlitPipeline, DevelopPipeline, GpuContext, choose_surface_setup}
 
 use render::OpenPhoto;
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
@@ -221,6 +222,7 @@ fn startup_arguments(
 /// 창과 GPU가 준비된 뒤의 상태.
 struct Live {
     window: Arc<Window>,
+    cursor_position: Option<winit::dpi::PhysicalPosition<f64>>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     first_present: bool,
@@ -1916,19 +1918,55 @@ impl ApplicationHandler for App {
         }
         let Some(live) = &mut self.live else { return };
 
+        match &event {
+            WindowEvent::CursorMoved { position, .. } => {
+                live.cursor_position = Some(*position);
+            }
+            WindowEvent::CursorLeft { .. } => live.cursor_position = None,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(position) = live.cursor_position {
+                    let size = live.window.inner_size();
+                    if let Some(direction) = window_chrome::resize_direction(
+                        position,
+                        size.width,
+                        size.height,
+                        live.window.scale_factor(),
+                        live.window.is_maximized(),
+                    ) {
+                        let _ = live.window.drag_resize_window(direction);
+                    }
+                }
+            }
+            _ => {}
+        }
+
         // egui가 먼저 본다. UI가 소비한 입력은 우리가 다시 처리하지 않는다.
         let response = live.egui_state.on_window_event(&live.window, &event);
         if response.repaint {
             live.window.request_redraw();
         }
+        if matches!(event, WindowEvent::CursorMoved { .. }) {
+            let size = live.window.inner_size();
+            let icon = live.cursor_position.and_then(|position| {
+                window_chrome::resize_direction(
+                    position,
+                    size.width,
+                    size.height,
+                    live.window.scale_factor(),
+                    live.window.is_maximized(),
+                )
+            });
+            live.window
+                .set_cursor(icon.map_or(winit::window::CursorIcon::Default, Into::into));
+        }
 
         match event {
             WindowEvent::CloseRequested => {
-                if self.busy {
-                    self.close_requested = true;
-                } else {
-                    self.save(AfterSave::Close);
-                }
+                self.request_close();
             }
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
@@ -1982,7 +2020,8 @@ impl App {
         photo_gpu::context::startup_step("큐 업로드·완료 대기", || ctx.warm_up());
 
         let attrs = Window::default_attributes()
-            .with_title(diagnostics::version())
+            .with_title("studio")
+            .with_decorations(false)
             .with_window_icon(Some(icon::window_icon()?))
             .with_min_inner_size(winit::dpi::LogicalSize::new(800.0, 600.0))
             .with_inner_size(winit::dpi::LogicalSize::new(
@@ -2079,6 +2118,7 @@ impl App {
         Ok(Live {
             first_present: true,
             window,
+            cursor_position: None,
             surface,
             config,
             blit,
@@ -2107,6 +2147,34 @@ impl App {
 }
 
 impl App {
+    /// 사용자 또는 운영체제의 닫기 요청을 같은 저장 후 종료 경로로 모은다.
+    fn request_close(&mut self) {
+        if self.busy {
+            self.close_requested = true;
+        } else {
+            self.save(AfterSave::Close);
+        }
+    }
+
+    /// 통합 작업 도구 줄에서 요청한 창 이동과 창 버튼을 winit 창에 적용한다.
+    fn handle_window_chrome(&mut self, command: window_chrome::Command) {
+        if command == window_chrome::Command::Close {
+            self.request_close();
+            return;
+        }
+        let Some(live) = &self.live else { return };
+        match command {
+            window_chrome::Command::Drag if live.window.has_focus() => {
+                let _ = live.window.drag_window();
+            }
+            window_chrome::Command::Minimize => live.window.set_minimized(true),
+            window_chrome::Command::ToggleMaximize => {
+                live.window.set_maximized(!live.window.is_maximized());
+            }
+            _ => {}
+        }
+    }
+
     /// 한 프레임을 그린다.
     ///
     /// 세 단계로 나눈 이유는 **빌림 때문**이다. UI 구성은 `live`를 빌리고, 동작 처리는
@@ -2135,6 +2203,16 @@ impl App {
         let Some((action, output)) = self.run_ui() else {
             return;
         };
+        if let Some(command) = self
+            .live
+            .as_ref()
+            .and_then(|live| window_chrome::take(&live.egui_ctx))
+        {
+            self.handle_window_chrome(command);
+        }
+        if self.close_ready {
+            return;
+        }
         self.snapshot_edit_changed();
         self.handle_preview_controls();
         self.handle(action);
@@ -2217,6 +2295,10 @@ impl App {
         if let Some(live) = &self.live {
             let navigation = self.source_can_navigate();
             live.egui_ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new("window-maximized"),
+                    live.window.is_maximized(),
+                );
                 data.insert_temp(
                     egui::Id::new("histogram-error"),
                     self.histogram_error.clone(),
@@ -4382,8 +4464,9 @@ fn ui(
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("studio").size(21.0).strong());
-                ui.add_space(20.0);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                window_chrome::title(ui);
+                ui.add_space(8.0);
                 workspace_keyboard::region(ui, "workspace-tools", ui.max_rect());
                 let library_button = theme::tab(
                     ui,
@@ -4406,6 +4489,11 @@ fn ui(
                     action = Action::Develop;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let maximized = ctx.data(|data| {
+                        data.get_temp::<bool>(egui::Id::new("window-maximized"))
+                            .unwrap_or(false)
+                    });
+                    window_chrome::controls(ui, maximized);
                     if ui
                         .add_enabled(keyboard_tools_enabled(ctx), egui::Button::new("명령"))
                         .on_hover_text("작업 명령 검색 · Ctrl+K")
@@ -4462,6 +4550,7 @@ fn ui(
                             action = Action::Import;
                         }
                     });
+                    window_chrome::drag_area(ui);
                 });
             });
         });
