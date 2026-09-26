@@ -1,6 +1,6 @@
 # 오너 조치 목록 (Owner Actions)
 
-> 갱신: 2026-09-24 · 개발 Linux / 오너 테스트 Windows · 상위: [STATUS](STATUS.md)
+> 갱신: 2026-09-26 · 개발 Linux / 오너 테스트 Windows · 상위: [STATUS](STATUS.md)
 >
 > 이 문서는 개발 에이전트가 할 수 없어 **오너가 직접 해야 하는 미완료 조치만** 모은다.
 > Windows 실기 검증, 외부 자료·장치 확보, 제품·배포·법률 결정이 대상이다.
@@ -216,6 +216,7 @@ B는 ADR-0003의 정적 링크 결론이 그대로 적용되지 않으므로 라
 - [ ] 사용자 설치/업그레이드/제거 EXE — 빌드 PC에 NSIS 3.x 설치 후 `scripts\package-studio.ps1 -Installer` (안내서 4.7, ADR-0124)
 - [ ] Windows 소스 빌드의 손실 DNG — `scripts\build-libjpeg.ps1` 실행 후 해독 확인(roadmap_121 B1, 안내서 4.9)
 - [ ] 라이브러리 소스(가져오기 기록·폴더 트리·컬렉션, DB v9) — 복사 DB로 확인(roadmap_122 L1, 안내서 4.10, ADR-0125)
+- [ ] 앱 아이콘 — 새 `studio.exe`의 탐색기 아이콘·작업 표시줄·창 제목 표시줄·설치 바로가기에서 그림 확인
 
 **왜:** `followup/roadmap-108-116` 브랜치의 기능은 Linux 검증만 되어 있다. v1 후보와 분리된 개발선이며
 v1 출시를 막지 않는다.

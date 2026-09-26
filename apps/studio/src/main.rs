@@ -59,6 +59,7 @@ mod grid;
 mod grid_keyboard;
 mod history;
 mod history_review;
+mod icon;
 mod integrity;
 mod lens_editor;
 #[cfg(test)]
@@ -1982,6 +1983,7 @@ impl App {
 
         let attrs = Window::default_attributes()
             .with_title(diagnostics::version())
+            .with_window_icon(Some(icon::window_icon()?))
             .with_min_inner_size(winit::dpi::LogicalSize::new(800.0, 600.0))
             .with_inner_size(winit::dpi::LogicalSize::new(
                 INITIAL_SIZE.0 as f64,

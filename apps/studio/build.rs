@@ -2,6 +2,14 @@ use std::{path::PathBuf, process::Command};
 
 /// 실행본에 소스 커밋을 넣고 존재하는 Git 경로만 추적해 불필요한 반복 빌드를 피한다.
 fn main() {
+    #[cfg(windows)]
+    {
+        println!("cargo:rerun-if-changed=../../assets/icon/studio.ico");
+        winresource::WindowsResource::new()
+            .set_icon("../../assets/icon/studio.ico")
+            .compile()
+            .expect("Windows 실행 파일 아이콘 포함 실패");
+    }
     if let Some(directory) = git(&["rev-parse", "--git-dir"]) {
         let directory = PathBuf::from(directory);
         // worktree의 Git 디렉터리와 공통 refs 위치가 다를 수 있다.
