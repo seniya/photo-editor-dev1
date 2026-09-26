@@ -577,6 +577,82 @@ fn canvas_layout_and_panel_toggle_at_three_dpi_scales() {
     }
 }
 
+/// 최소 창에서도 통합 상단 줄의 탐색·파일 작업·창 버튼이 두 작업 화면에서 잘리지 않는다.
+#[test]
+fn merged_header_controls_fit_minimum_window_at_three_dpi_scales() {
+    for ppp in [1.0, 1.5, 2.0] {
+        for developing in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            let mut app = App::new(None);
+            let mut output = None;
+            for _ in 0..3 {
+                output = Some(ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        ui(
+                            ctx,
+                            &mut app.spec,
+                            &mut app.path_input,
+                            None,
+                            "준비됨",
+                            false,
+                            &mut app.hsl_band,
+                            false,
+                            developing,
+                            &mut app.selection,
+                            None,
+                        );
+                    },
+                ));
+            }
+            let output = output.unwrap();
+            for label in [
+                "studio",
+                "라이브러리",
+                "현상",
+                "파일",
+                "＋ 가져오기",
+                "─",
+                "□",
+                "×",
+            ] {
+                let drawn = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => Some((
+                        shape.clip_rect,
+                        egui::Rect::from_min_size(text.pos, text.galley.size()),
+                    )),
+                    _ => None,
+                });
+                assert!(
+                    drawn.is_some_and(|(clip, rect)| clip.contains_rect(rect)),
+                    "{ppp}x developing={developing} {label}: {drawn:?}"
+                );
+            }
+        }
+    }
+}
+
+/// 통합 상단 줄의 닫기 버튼이 사용할 종료 경로는 작업 중이면 대기하고 유휴 상태면 닫는다.
+#[test]
+fn window_close_request_uses_existing_save_path() {
+    let mut idle = App::new(None);
+    idle.request_close();
+    assert!(idle.close_ready);
+
+    let mut busy = App::new(None);
+    busy.busy = true;
+    busy.request_close();
+    assert!(busy.close_requested);
+    assert!(!busy.close_ready);
+}
+
 /// 현상 중 일괄 검토는 미저장 WB·선별을 저장하지 않고 확정 뒤 선택한 톤만 바꾼다.
 #[test]
 fn filmstrip_batch_preserves_unsaved_excluded_groups() {
