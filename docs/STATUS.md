@@ -11,6 +11,12 @@ Lightroom 화면 문법·단축키를 기본값으로 쓰고, PED·DB 이행을 
 출시 판정 도구와 저장 계약은 유지한다([ADR-0136](adr/ADR-0136-Lightroom-Classic-기본-작업을-v1-기준으로-재정의.md), [roadmap_131](roadmaps/roadmap_131.md)).
 근거 보고서: [Lightroom 격차 진단](research/lightroom-gap-review.html)(96개 항목: 있음 9·부분 49·없음 38).
 
+**A 골격 완료(2026-09-27, Linux 검증·Windows 미확인):** G/E/D/R/\\·Tab·Shift+Tab·F6~F8 키, 모든 보기의 P/X/U/0~5(Shift는 다음 사진으로),
+히스토그램 상시·탭 없는 Lightroom 순서 오른쪽 패널·한 줄 슬라이더(이름 더블클릭 초기화, −100~+100 표시),
+0.8초 자동 저장, 라이브러리 한 장 보기(E), 한 줄 도구 막대와 `카탈로그` 메뉴. 저장 형식은 그대로다(DB v9·PED9·작업 공간 v11).
+워크스페이스 기본 961·LibRaw/Vulkan 1,034개, 두 구성 clippy·fmt·wasm 통과. [기록](state/20260927_232500.md), [Windows 4.11](guides/followup-owner-validation.md#411-lightroom-골격-a-단축키패널자동-저장한-장-보기-roadmap_131-a1a5).
+영역 순환 키는 F6 → Ctrl+F6, 버튼 이동은 Ctrl+Tab으로 바뀌었다.
+
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.
 
 오너 사용 카메라는 **Sony α7 IV(ILCE-7M4)**다(2026-09-12 오너 확인).
@@ -93,7 +99,7 @@ DB v9를 사용하는 현재 `dev`에서 기존 후속 DB를 열 수 있다. v6~
 | 카탈로그 운영 | `studio` | 무결성 점검·보고서, 원본 루트 재연결(SHA-256), 작업 묶음 `.pewb`, 복원 |
 | 사전 설정·재현 | `studio` | 기본/사용자 사전 설정·이동/백업·일괄 검토, 카메라 곡선 정밀 제어, 원본 확인 재현 JSON |
 | 비교·이력 | `studio` | 세션 기준 A/B·그룹 선택 복원·후보 비교, 세션 보정 이력 탐색(영속 이력 포함) |
-| 작업 공간 | `studio` | 사진 중심 UI, 라이브러리 소스 패널, 작업 공간 v11 재개(범위·밀도·정보/Solo 포함), 키보드 작업, 비동기 미리보기. 창 제목과 작업 도구 줄 통합은 Linux Vulkan 첫 화면·UI 테스트 통과, Windows 창 조작 확인 대기. 라이브러리 카드·현상 하단 프리뷰 중앙 배치와 목록의 휠 가로 이동은 Linux UI 테스트 통과, Windows 표시 확인 대기 |
+| 작업 공간 | `studio` | Lightroom 골격(roadmap_131 A): G/E/D 보기, 패널 키, 자동 저장, 한 장 보기. 라이브러리 소스 패널, 작업 공간 v11 재개(범위·밀도·정보/Solo 포함), 키보드 작업, 비동기 미리보기. 창 제목과 작업 도구 줄 통합은 Linux Vulkan 첫 화면·UI 테스트 통과, Windows 창 조작 확인 대기. 라이브러리 카드·현상 하단 프리뷰 중앙 배치와 목록의 휠 가로 이동은 Linux UI 테스트 통과, Windows 표시 확인 대기 |
 | 앱 아이콘 | `studio` | `assets/icon/icon.png` 원본에서 창용 PNG와 Windows EXE용 ICO 생성·내장. Linux 아이콘 해독 검사 통과, Windows 표시 확인 대기 |
 | 진단 | `studio` | 버전·환경·GPU·경로, 최근 200건 기록 저장 |
 | 합성 프레임 성능 측정 | `develop --synthetic` | RAW 파일 없이 잰다 |

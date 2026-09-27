@@ -75,3 +75,4 @@ UI Windows 판정은 A 골격이 화면을 바꾸면서 대상이 사라지므�
 
 | 항목 | 커밋 | 결과 |
 |---|---|---|
+| A1~A5 골격 | `da78637`, `0cc277d` | Linux 961/1,034 통과, 1920×1080 캡처 확인. Windows는 [4.11](../guides/followup-owner-validation.md#411-lightroom-골격-a-단축키패널자동-저장한-장-보기-roadmap_131-a1a5) 대기 |

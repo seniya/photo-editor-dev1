@@ -282,6 +282,8 @@ B는 ADR-0003의 정적 링크 결론이 그대로 적용되지 않으므로 라
 반영: [ADR-0136](adr/ADR-0136-Lightroom-Classic-기본-작업을-v1-기준으로-재정의.md), [roadmap_131](roadmaps/roadmap_131.md).
 각 단계가 끝나면 이 절 아래에 Windows 시나리오 확인 항목을 추가한다.
 
+- [ ] **A 골격 Windows 확인** — [안내 4.11](guides/followup-owner-validation.md#411-lightroom-골격-a-단축키패널자동-저장한-장-보기-roadmap_131-a1a5)의 모듈 키(G/E/D)·패널 키(Tab/Shift+Tab/F6/F8)·선별 자동 다음·오른쪽 패널 순서·이름 더블클릭 초기화·자동 저장(강제 종료 후 유지)·카탈로그 메뉴를 확인한다. 저장 형식 변경 없음. Linux 통과, Windows 미확인
+
 ---
 
 ## #8 Tauri 전제 패키지와 디스플레이 세션 (보류)
