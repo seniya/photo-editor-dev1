@@ -613,7 +613,7 @@ impl State {
                                     ui.radio_value(
                                         &mut self.selected_only,
                                         true,
-                                        format!("현재 페이지 체크 사진 {}장", self.selected.len()),
+                                        format!("선택한 사진 {}장", self.selected.len()),
                                     );
                                 });
                                 ui.label("조사만으로 DB와 파일은 바뀌지 않습니다. 충돌·손상은 자동 선택하지 않습니다.");

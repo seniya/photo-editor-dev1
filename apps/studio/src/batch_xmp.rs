@@ -630,7 +630,7 @@ impl State {
                                     ui.radio_value(
                                         &mut self.selected_only,
                                         true,
-                                        format!("현재 페이지 체크 사진 {}장", self.selected.len()),
+                                        format!("선택한 사진 {}장", self.selected.len()),
                                     );
                                 });
                                 ui.label("원문을 자동 병합하지 않고 사진마다 카탈로그 유지·외부 가져오기·건너뛰기를 선택합니다.");

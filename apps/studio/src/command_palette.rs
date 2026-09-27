@@ -58,7 +58,7 @@ const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::Export, "현재 사진 내보내기 검토…", "export 출력"),
     (
         Command::ExportBatch,
-        "체크 사진 내보내기 검토…",
+        "선택한 사진 내보내기 검토…",
         "export batch 일괄 출력",
     ),
     (Command::Undo, "보정 실행 취소", "undo Ctrl+Z"),

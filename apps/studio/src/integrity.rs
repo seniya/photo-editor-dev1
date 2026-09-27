@@ -281,7 +281,7 @@ impl State {
                         ui.radio_value(
                             &mut self.selected_only,
                             true,
-                            format!("현재 페이지 체크 사진 {}장", self.selected.len()),
+                            format!("선택한 사진 {}장", self.selected.len()),
                         );
                     });
                     ui.checkbox(&mut self.full_check, "SQLite 전체 페이지 검사 (느림)");

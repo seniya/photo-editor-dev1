@@ -159,9 +159,9 @@ pub fn help(ctx: &Context, library: bool) {
         if library {
             ui.label("검색 결과로 이동: 검색을 유지하고 목록 탐색에 진입");
             ui.label("목록: 화살표 이동 · Home/End 처음/끝 · PageUp/PageDown 페이지");
-            ui.label("Enter: 현재 위치 사진 열기 · Space: 현재 위치 체크");
-            ui.label("Shift+화살표/Home/End: 현재 페이지 범위 체크");
-            ui.label("Ctrl+A: 페이지 체크 · Ctrl+Shift+A: 해제 · Ctrl+I: 반전");
+            ui.label("Enter: 현상 열기 · 화살표: 한 장 선택 · Space: 선택에 추가/해제");
+            ui.label("Shift+화살표/Home/End: 범위 선택 · 클릭/Ctrl+클릭/Shift+클릭");
+            ui.label("Ctrl+A: 모두 선택 · Ctrl+D 또는 Ctrl+Shift+A: 선택 해제 · Ctrl+I: 반전");
             ui.label("0~5: 현재 위치 별점 · P/X/U: 채택/거부/미지정 (Shift: 판정 후 다음) · B: 빠른 컬렉션 넣기/빼기");
         } else {
             ui.label("← / →: 이전 / 다음 사진 (입력칸 밖)");
@@ -169,7 +169,7 @@ pub fn help(ctx: &Context, library: bool) {
             ui.label("Ctrl+Shift+C/V: 보정 복사/붙여넣기 · \\: 기준/현재 보기 · B: 빠른 컬렉션");
             ui.label("P/X/U·0~5: 현재 사진 선별 (Shift: 판정 후 다음 사진)");
         }
-        ui.weak("입력칸·대화상자·작업 잠금에서는 배경 명령을 실행하지 않습니다. 체크와 열린 사진은 별개입니다.");
+        ui.weak("입력칸·대화상자·작업 잠금에서는 배경 명령을 실행하지 않습니다. 선택과 현상에 열린 사진은 별개입니다.");
     });
     if close {
         ctx.data_mut(|d| d.insert_temp(Id::new("keyboard-help"), false));

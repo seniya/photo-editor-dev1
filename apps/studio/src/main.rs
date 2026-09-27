@@ -2447,7 +2447,8 @@ impl App {
             }
             let next = presets.precision_ui(ui_ctx,*busy);
             if !matches!(next,Action::None) {action=next;}
-            if clipboard.is_some() || !grid.selected.is_empty() || batch_review.report.is_some() || !batch_history.entries.is_empty() {
+            // 한 장 선택은 평소 상태라 일괄 도구 줄을 띄우지 않는다(두 장 이상·복사한 보정·결과가 있을 때만).
+            if clipboard.is_some() || grid.selected.len() > 1 || batch_review.report.is_some() || !batch_history.entries.is_empty() {
                 let next = workflow::bar(ui_ctx,clipboard_source,copy_groups,workflow::BarContext {
                     selected: grid.selected.len(), can_paste: clipboard.is_some(), undo_count: batch_undo.len(),
                     has_result: batch_review.report.is_some(), has_history: !batch_history.entries.is_empty(), busy: *busy || dialog_open,
@@ -3639,7 +3640,7 @@ impl App {
                     })
                     .unwrap_or_default();
                 self.info(
-                    "보정을 복사했습니다. 사진의 체크박스로 대상을 고르고 위에서 그룹을 적용하세요."
+                    "보정을 복사했습니다. 라이브러리에서 대상 사진을 선택하고 위에서 그룹을 적용하세요."
                         .into(),
                 );
             }

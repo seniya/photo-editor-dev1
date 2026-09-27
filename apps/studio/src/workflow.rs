@@ -38,8 +38,8 @@ pub fn bar(
         let mut expanded = ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
         ui.horizontal(|ui| {
             ui.toggle_value(&mut expanded, "일괄 도구")
-                .on_hover_text("체크 사진 보정 적용·출력·이력");
-            ui.weak(format!("체크 {selected}장"));
+                .on_hover_text("선택한 사진 보정 적용·출력·이력");
+            ui.weak(format!("선택 {selected}장"));
         });
         ctx.data_mut(|d| d.insert_temp(id, expanded));
         if !expanded {
@@ -74,7 +74,7 @@ pub fn bar(
                         if ui
                             .add_enabled(
                                 can_paste && selected > 0 && groups.any(),
-                                egui::Button::new("체크 사진에 적용"),
+                                egui::Button::new("선택한 사진에 적용"),
                             )
                             .clicked()
                         {
@@ -99,7 +99,7 @@ pub fn bar(
                             action = Action::BatchHistoryOpen;
                         }
                         if ui
-                            .add_enabled(selected > 0, egui::Button::new("체크 사진 출력…"))
+                            .add_enabled(selected > 0, egui::Button::new("선택한 사진 출력…"))
                             .clicked()
                         {
                             action = Action::ExportBatch;
@@ -262,8 +262,8 @@ mod tests {
         }
         for (label, blocked) in [
             ("자르기·수평", false),
-            ("체크 사진에 적용", true),
-            ("체크 사진에 적용", false),
+            ("선택한 사진에 적용", true),
+            ("선택한 사진에 적용", false),
             ("최근 일괄 결과…", false),
             ("일괄 이력…", false),
         ] {

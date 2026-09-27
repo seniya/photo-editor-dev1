@@ -599,32 +599,20 @@ impl Grid {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.set_min_height(30.0);
-                    let mut all = !self.photos.is_empty()
-                        && self.photos.iter().all(|p| self.selected.contains(&p.id));
-                    if ui
-                        .add_enabled(!busy, egui::Checkbox::new(&mut all, "페이지 체크"))
-                        .changed()
-                    {
-                        if all {
-                            self.selected = self.photos.iter().map(|p| p.id.clone()).collect();
-                        } else {
-                            self.selected.clear();
-                        }
-                    }
-                    ui.label(format!("체크 {}장", self.selected.len()))
-                        .on_hover_text("체크는 일괄 작업 대상입니다. 채택/거부 평가와 별개이며 페이지를 떠난 사진은 체크에서 빠집니다.");
+                    ui.label(format!("선택 {}장", self.selected.len()))
+                        .on_hover_text("선택한 사진이 일괄 보정·출력 대상입니다. 채택/거부 평가와 별개입니다. 클릭: 한 장 · Ctrl+클릭: 추가/해제 · Shift+클릭: 범위");
                     if self.selected.is_empty() {
-                        ui.weak("체크: 작업 대상 · 채택: 사진 평가");
+                        ui.weak("클릭: 선택 · Ctrl+클릭: 추가 · Shift+클릭: 범위");
                     }
                     if !self.selected.is_empty() {
                     let first = self.photos.iter().find(|p| self.selected.contains(&p.id));
                     if ui
                         .add_enabled(
                             !busy && first.is_some(),
-                            egui::Button::new("체크 보정 시작"),
+                            egui::Button::new("선택 보정 시작"),
                         )
                         .on_hover_text(
-                            "현재 페이지 순서의 첫 체크 사진을 엽니다. 보정 값은 바꾸지 않습니다.",
+                            "목록 순서의 첫 선택 사진을 엽니다. 보정 값은 바꾸지 않습니다.",
                         )
                         .clicked()
                     {
@@ -636,7 +624,7 @@ impl Grid {
                             egui::Button::new("두 사진 비교"),
                         )
                         .on_hover_text(
-                            "현재 페이지에서 정확히 두 장을 체크하세요. 첫 사진이 기준입니다.",
+                            "정확히 두 장을 선택하세요. 첫 사진이 기준입니다.",
                         )
                         .clicked()
                     {
@@ -655,7 +643,7 @@ impl Grid {
                             checked[1].clone(),
                         ));
                     }
-                    ui.menu_button("체크 작업", |ui| {
+                    ui.menu_button("선택 작업", |ui| {
                     let collections = self.sources.collections();
                     ui.add_enabled_ui(!busy && !selected.is_empty(), |ui| {
                         ui.menu_button("컬렉션에 추가", |ui| {
@@ -701,7 +689,7 @@ impl Grid {
                     });
                     if crate::theme::primary(
                         ui,
-                        &format!("체크 {}장 내보내기…", self.selected.len()),
+                        &format!("선택 {}장 내보내기…", self.selected.len()),
                         !busy && !self.selected.is_empty(),
                     )
                     .clicked()
@@ -790,23 +778,26 @@ impl Grid {
                     .horizontal_wrapped(|ui| {
                         self.selection_tools(ui, busy);
                         let next = self.keyboard_control(ui, busy, columns);
-                        if ui
-                            .add_enabled(
-                                self.offset > 0,
-                                egui::Button::new(format!("이전 {PAGE_SIZE}장")),
-                            )
-                            .clicked()
-                        {
-                            action = Action::Page(self.offset.saturating_sub(PAGE_SIZE));
-                        }
-                        if ui
-                            .add_enabled(
-                                u64::from(self.offset + PAGE_SIZE) < self.total,
-                                egui::Button::new(format!("다음 {PAGE_SIZE}장")),
-                            )
-                            .clicked()
-                        {
-                            action = Action::Page(self.offset.saturating_add(PAGE_SIZE));
+                        // 결과가 목록 창 하나보다 많을 때만 창 이동을 보인다.
+                        if self.total > u64::from(PAGE_SIZE) {
+                            if ui
+                                .add_enabled(
+                                    self.offset > 0,
+                                    egui::Button::new(format!("이전 {PAGE_SIZE}장")),
+                                )
+                                .clicked()
+                            {
+                                action = Action::Page(self.offset.saturating_sub(PAGE_SIZE));
+                            }
+                            if ui
+                                .add_enabled(
+                                    u64::from(self.offset + PAGE_SIZE) < self.total,
+                                    egui::Button::new(format!("다음 {PAGE_SIZE}장")),
+                                )
+                                .clicked()
+                            {
+                                action = Action::Page(self.offset.saturating_add(PAGE_SIZE));
+                            }
                         }
                         next
                     })
@@ -830,6 +821,7 @@ impl Grid {
                     );
                     self.keyboard.reveal = false;
                 }
+                let mut card_click = None;
                 scroll.show_rows(
                     ui,
                     layout.row_height,
@@ -869,26 +861,6 @@ impl Grid {
                                                         ui.horizontal(|ui| {
                                                             if current.as_ref() == Some(&photo.id) {
                                                                 ui.colored_label(crate::theme::ACCENT, "현재");
-                                                            }
-                                                            let mut checked = selected;
-                                                            if ui
-                                                                .add_enabled(
-                                                                    !busy,
-                                                                    egui::Checkbox::without_text(
-                                                                        &mut checked,
-                                                                    ),
-                                                                )
-                                                                .on_hover_text(
-                                                                    "체크: 일괄 출력/보정 대상 · 채택/거부와 별개",
-                                                                )
-                                                                .changed()
-                                                            {
-                                                                if checked {
-                                                                    self.selected
-                                                                        .insert(photo.id.clone());
-                                                                } else {
-                                                                    self.selected.remove(&photo.id);
-                                                                }
                                                             }
                                                             ui.add(
                                                                 egui::Label::new(
@@ -946,7 +918,10 @@ impl Grid {
                                                             response.scroll_to_me(None);
                                                         }
                                                         if response.clicked() {
-                                                            self.keyboard.point_to(photo.id.clone());
+                                                            // Lightroom 선택: 클릭은 한 장, Ctrl+클릭은 추가/해제, Shift+클릭은 범위.
+                                                            let modifiers = ui.input(|i| i.modifiers);
+                                                            card_click =
+                                                                Some((photo.id.clone(), modifiers));
                                                             if let Some(target) = crate::workspace_keyboard::target(ctx, "library-list") {
                                                                 ctx.memory_mut(|m| m.request_focus(target));
                                                             }
@@ -1087,6 +1062,9 @@ impl Grid {
                         }
                     },
                 );
+                if let Some((id, modifiers)) = card_click {
+                    self.click_select(&id, modifiers);
+                }
             });
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::new("grid-density"), density);
@@ -1184,7 +1162,7 @@ impl Grid {
         }
     }
 
-    /// 현재 페이지 순서의 이전/다음 체크 사진만 찾고 페이지 끝에서 순환하지 않는다.
+    /// 현재 페이지 순서의 이전/다음 선택 사진만 찾고 페이지 끝에서 순환하지 않는다.
     pub fn adjacent_selected_path(&self, id: &PhotoId, delta: i32) -> Option<std::path::PathBuf> {
         let index = self.photos.iter().position(|p| &p.id == id)?;
         let photo = match delta {
@@ -1264,11 +1242,11 @@ impl Grid {
                         control.request_focus();
                     }
 
-                    for (delta, label) in [(-1, "이전 체크"), (1, "다음 체크")] {
+                    for (delta, label) in [(-1, "이전 선택"), (1, "다음 선택")] {
                         let path = current.and_then(|id| self.adjacent_selected_path(id, delta));
                         if ui
                             .add_enabled(navigating && path.is_some(), egui::Button::new(label))
-                            .on_hover_text("현재 페이지의 체크 사진으로 이동 · 전환 전 변경 저장")
+                            .on_hover_text("선택한 다른 사진으로 이동 · 전환 전 변경 저장")
                             .clicked()
                         {
                             action = Action::OpenPath(path.unwrap());
@@ -1293,6 +1271,7 @@ impl Grid {
                     );
                 }
                 let photos = std::mem::take(&mut self.photos);
+                let mut clicked_selection = None;
                 area.show_viewport(ui, |ui, viewport| {
                     let height = ui.available_height();
                     ui.set_width((count as f32 * step - ui.spacing().item_spacing.x).max(0.0));
@@ -1312,22 +1291,7 @@ impl Grid {
                                         ui.set_width(112.0);
                                         ui.spacing_mut().item_spacing.y = 3.0;
                                         ui.spacing_mut().interact_size.y = 18.0;
-                                        let mut checked = self.selected.contains(&photo.id);
                                         ui.horizontal(|ui| {
-                                            if ui
-                                                .add_enabled(
-                                                    !busy,
-                                                    egui::Checkbox::without_text(&mut checked),
-                                                )
-                                                .on_hover_text("일괄 출력/보정 대상 선택")
-                                                .changed()
-                                            {
-                                                if checked {
-                                                    self.selected.insert(photo.id.clone());
-                                                } else {
-                                                    self.selected.remove(&photo.id);
-                                                }
-                                            }
                                             // Lightroom 필름스트립처럼 값이 있을 때만 별·깃발·색 라벨을 보인다.
                                             let hovered = ui.rect_contains_pointer(ui.max_rect());
                                             if let Some(click) = crate::badges::row(
@@ -1402,11 +1366,21 @@ impl Grid {
                             response.scroll_to_me(None);
                         }
                         if response.clicked() {
-                            action = Action::OpenPath(photo.path.clone());
+                            // 클릭은 그 사진을 연다(선택도 그 한 장). Ctrl/Shift+클릭은 열지 않고 선택만 바꾼다.
+                            let modifiers = ui.input(|i| i.modifiers);
+                            if modifiers.command || modifiers.shift {
+                                clicked_selection = Some((photo.id.clone(), modifiers));
+                            } else {
+                                clicked_selection = Some((photo.id.clone(), egui::Modifiers::NONE));
+                                action = Action::OpenPath(photo.path.clone());
+                            }
                         }
                     }
                 });
                 self.photos = photos;
+                if let Some((id, modifiers)) = clicked_selection {
+                    self.click_select(&id, modifiers);
+                }
             });
         ctx.data_mut(|d| d.insert_temp(focus_id, focus));
         self.set_visible(visible, worker);
@@ -2254,7 +2228,10 @@ mod navigation_tests {
                 .collect();
         }
         assert!(names.len() < 20, "보이는 칸만: {}", names.len());
-        assert!(names.iter().any(|n| n == "250.raw"), "현재 사진으로 스크롤: {names:?}");
+        assert!(
+            names.iter().any(|n| n == "250.raw"),
+            "현재 사진으로 스크롤: {names:?}"
+        );
         assert_eq!(grid.photos.len(), 300, "그리기 뒤 목록을 되돌린다");
     }
 
@@ -2625,7 +2602,12 @@ mod workflow_tests {
                         if step == 1 && !busy {
                             assert_eq!(grid.keyboard.id, Some(photo.id.clone()));
                         }
-                        assert_eq!(grid.selected, checked);
+                        // Lightroom 선택: 클릭하면 그 한 장만 선택된다(잠금 중에는 그대로).
+                        if step >= 1 && !busy {
+                            assert_eq!(grid.selected, std::iter::once(photo.id.clone()).collect());
+                        } else if busy {
+                            assert_eq!(grid.selected, checked);
+                        }
                         assert!(grid.shown);
                     }
                     let (_, action) = pointer_frame(
@@ -2707,7 +2689,7 @@ mod workflow_tests {
                 );
                 if step == 2 {
                     point = output.shapes.iter().find_map(|s| match &s.shape {
-                        egui::Shape::Text(t) if t.galley.text() == "체크 작업" => {
+                        egui::Shape::Text(t) if t.galley.text() == "선택 작업" => {
                             Some(t.pos + t.galley.size() * 0.5)
                         }
                         _ => None,
@@ -2923,12 +2905,12 @@ mod workflow_tests {
         assert!(grid.adjacent_selected_path(&p[0].id, 1).is_none());
     }
 
-    /// 체크 보정 시작/다음 체크은 원래 OpenPath 동작만 내며 잠금 중에는 열지 않는다.
+    /// 선택 보정 시작/다음 선택은 원래 OpenPath 동작만 내며 잠금 중에는 열지 않는다.
     #[test]
     fn workflow_selection_buttons_use_real_pointer_and_modal_guard() {
         for ppp in [1.0, 1.5, 2.0] {
             let (_dir, mut grid) = fixture();
-            for (label, strip, index) in [("체크 보정 시작", false, 0), ("다음 체크", true, 2)]
+            for (label, strip, index) in [("선택 보정 시작", false, 0), ("다음 선택", true, 2)]
             {
                 assert!(matches!(
                     click(&mut grid, label, strip, true, ppp),
@@ -2946,9 +2928,9 @@ mod workflow_tests {
                 grid.ui(ctx, None, false);
             });
             assert!(!output.shapes.iter().any(|s| matches!(&s.shape,
-                egui::Shape::Text(t) if t.galley.text() == "체크 보정 시작")));
+                egui::Shape::Text(t) if t.galley.text() == "선택 보정 시작")));
             assert!(matches!(
-                click(&mut grid, "다음 체크", true, false, ppp),
+                click(&mut grid, "다음 선택", true, false, ppp),
                 Action::None
             ));
         }
@@ -3099,17 +3081,17 @@ mod workflow_tests {
                     .iter()
                     .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "현재"))
             );
-            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "체크 2장 내보내기…")));
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "선택 2장 내보내기…")));
         }
         assert!(matches!(
-            click(&mut grid, "체크 2장 내보내기…", false, false, 1.),
+            click(&mut grid, "선택 2장 내보내기…", false, false, 1.),
             Action::ExportBatch
         ));
         assert_eq!(grid.selected, checked);
         assert_eq!(grid.photos[1].selection.flag, 1);
         assert!(!grid.selected.contains(&grid.photos[1].id));
         assert!(matches!(
-            click(&mut grid, "체크 2장 내보내기…", false, true, 1.),
+            click(&mut grid, "선택 2장 내보내기…", false, true, 1.),
             Action::None
         ));
     }

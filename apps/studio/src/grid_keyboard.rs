@@ -23,6 +23,35 @@ impl Cursor {
 }
 
 impl Grid {
+    /// 사진 클릭의 선택 규칙(Lightroom). 수정키 없음: 그 한 장만 선택 · Ctrl/Cmd: 추가/해제 ·
+    /// Shift: 기준점부터 그 사진까지 범위. 어느 경우든 탐색 커서는 누른 사진으로 옮긴다.
+    pub(crate) fn click_select(&mut self, id: &PhotoId, modifiers: Modifiers) {
+        if modifiers.shift
+            && let Some(anchor) = self.keyboard.anchor.clone()
+            && let (Some(a), Some(b)) = (
+                self.photos.iter().position(|p| p.id == anchor),
+                self.photos.iter().position(|p| &p.id == id),
+            )
+        {
+            let (lo, hi) = (a.min(b), a.max(b));
+            if !modifiers.command {
+                self.selected.clear();
+            }
+            self.selected
+                .extend(self.photos[lo..=hi].iter().map(|p| p.id.clone()));
+            self.keyboard.id = Some(id.clone());
+            return;
+        }
+        if modifiers.command {
+            if !self.selected.remove(id) {
+                self.selected.insert(id.clone());
+            }
+        } else {
+            self.selected = std::iter::once(id.clone()).collect();
+        }
+        self.keyboard.point_to(id.clone());
+    }
+
     /// 새 페이지에서는 요청한 경계를, 같은 페이지 갱신에서는 살아 있는 ID를 보존한다.
     pub(crate) fn reconcile_cursor(&mut self) {
         if !self
@@ -86,9 +115,11 @@ impl Grid {
             (Key::End, last),
         ] {
             if keys::pressed(ctx, key, Modifiers::NONE) {
+                // Lightroom처럼 화살표는 그 한 장을 선택한다. Shift+화살표가 범위를 넓힌다.
                 self.keyboard.range_base = None;
                 self.keyboard.anchor = self.photos.get(next).map(|p| p.id.clone());
                 self.move_cursor(next);
+                self.selected = self.keyboard.anchor.iter().cloned().collect();
                 return Action::None;
             }
         }
@@ -116,6 +147,8 @@ impl Grid {
                 1,
             ),
             (Key::I, Modifiers::COMMAND, 2),
+            // Lightroom 선택 해제(Select None).
+            (Key::D, Modifiers::COMMAND, 1),
         ] {
             if keys::pressed(ctx, key, modifiers) {
                 self.select_page(mode);
@@ -232,11 +265,8 @@ impl Grid {
     /// 키보드와 같은 범위를 사용하는 마우스 체크 도구와 현재 기준점을 보여준다.
     pub(crate) fn selection_tools(&mut self, ui: &mut egui::Ui, busy: bool) {
         ui.horizontal_wrapped(|ui| {
-            for (mode, label) in [
-                (0, "페이지 모두 체크"),
-                (1, "페이지 체크 해제"),
-                (2, "페이지 체크 반전"),
-            ] {
+            for (mode, label) in [(0, "모두 선택"), (1, "선택 해제"), (2, "선택 반전")]
+            {
                 if ui
                     .add_enabled(
                         !busy && !self.query_pending && !self.photos.is_empty(),
@@ -357,7 +387,7 @@ mod tests {
 
     /// 검색 문자열과 체크 선택을 보존하며 목록 진입·이동·열기를 분리한다.
     #[test]
-    fn actual_grid_keys_keep_selection_separate_and_reveal_end() {
+    fn actual_grid_keys_select_like_lightroom_and_reveal_end() {
         let (_dir, mut grid) = fixture();
         let ctx = egui::Context::default();
         grid.selected.insert(grid.photos[7].id.clone());
@@ -374,7 +404,16 @@ mod tests {
             Action::None
         ));
         assert_eq!(grid.keyboard.id, Some(grid.photos[1].id.clone()));
-        assert_eq!(grid.selected.len(), 1);
+        // Lightroom처럼 화살표는 그 한 장을 선택한다(이전 선택은 풀린다).
+        assert_eq!(
+            grid.selected,
+            std::iter::once(grid.photos[1].id.clone()).collect()
+        );
+        frame(&mut grid, &ctx, Some((Key::Space, Modifiers::NONE)), false);
+        assert!(
+            grid.selected.is_empty(),
+            "Space는 현재 사진을 선택에서 뺀다"
+        );
         frame(&mut grid, &ctx, Some((Key::Space, Modifiers::NONE)), false);
         assert!(grid.selected.contains(&grid.photos[1].id));
         frame(&mut grid, &ctx, Some((Key::End, Modifiers::NONE)), false);
@@ -382,6 +421,36 @@ mod tests {
         assert!(!grid.keyboard.reveal);
         assert!(
             matches!(frame(&mut grid, &ctx, Some((Key::Enter, Modifiers::NONE)), false), Action::OpenPath(path) if path == grid.photos[99].path)
+        );
+    }
+
+    /// 클릭은 한 장, Ctrl+클릭은 추가/해제, Shift+클릭은 기준점부터 범위(Ctrl+Shift는 기존에 더함).
+    #[test]
+    fn click_selection_follows_lightroom_modifiers() {
+        let (_dir, mut grid) = fixture();
+        let id = |grid: &Grid, i: usize| grid.photos[i].id.clone();
+        grid.click_select(&id(&grid, 2), Modifiers::NONE);
+        assert_eq!(grid.selected, [id(&grid, 2)].into());
+        grid.click_select(&id(&grid, 5), Modifiers::COMMAND);
+        assert_eq!(grid.selected, [id(&grid, 2), id(&grid, 5)].into());
+        grid.click_select(&id(&grid, 2), Modifiers::COMMAND);
+        assert_eq!(grid.selected, [id(&grid, 5)].into(), "Ctrl+클릭은 해제");
+        grid.click_select(&id(&grid, 8), Modifiers::SHIFT);
+        assert_eq!(grid.selected.len(), 7, "기준점(2)부터 8까지");
+        assert!(!grid.selected.contains(&id(&grid, 1)));
+        assert_eq!(grid.keyboard.id, Some(id(&grid, 8)));
+        grid.click_select(&id(&grid, 20), Modifiers::NONE);
+        grid.click_select(
+            &id(&grid, 22),
+            Modifiers {
+                shift: true,
+                ..Modifiers::COMMAND
+            },
+        );
+        assert_eq!(
+            grid.selected.len(),
+            3,
+            "Ctrl+Shift는 범위를 더한다(여기서는 새 기준점 20)"
         );
     }
 

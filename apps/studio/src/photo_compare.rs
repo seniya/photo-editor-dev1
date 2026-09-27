@@ -210,7 +210,7 @@ impl Compare {
             ui.set_width((ctx.content_rect().width() - 64.).clamp(320., 1100.));
             ui.strong("두 사진 비교 · 저장된 프리뷰");
             ui.weak(
-                "같은 사진의 보정 전후는 현상에서 확인 · 비교만으로 보정/체크는 바뀌지 않습니다.",
+                "같은 사진의 보정 전후는 현상에서 확인 · 비교만으로 보정/선택은 바뀌지 않습니다.",
             );
             ui.horizontal_wrapped(|ui| {
                 if ui.button("맞춤").clicked() {

@@ -561,7 +561,7 @@ impl State {
                                     ui.radio_value(
                                         &mut self.selected_only,
                                         true,
-                                        format!("현재 페이지 체크 사진 {}장", self.selected.len()),
+                                        format!("선택한 사진 {}장", self.selected.len()),
                                     );
                                 });
                                 ui.label("파일을 이동·복사·삭제하지 않고, 내용이 같은 후보의 카탈로그 위치만 바꿉니다.");

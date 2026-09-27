@@ -385,7 +385,7 @@ pub fn export_dialog(
             egui::ScrollArea::vertical().id_salt("export-options")
                 .max_height((ctx.content_rect().height()-150.0).max(180.0)).show(ui,|ui| {
             ui.spacing_mut().item_spacing.y=6.0;
-            section(ui, &format!("{} · {}장 내보내기", if context.from_checks {"체크 사진"} else {"현재 사진"}, photos.len()), "저장된 현재 보정 · 새 파일");
+            section(ui, &format!("{} · {}장 내보내기", if context.from_checks {"선택한 사진"} else {"현재 사진"}, photos.len()), "저장된 현재 보정 · 새 파일");
             ui.label("sRGB · 원본 EXIF/GPS 제외 · 같은 이름 덮어쓰기 안 함");
             if let Some(photo)=photos.first() {
                 ui.add(egui::Label::new(photo.path.file_name().unwrap_or_default().to_string_lossy()).truncate());
@@ -1095,9 +1095,11 @@ mod export_workflow_tests {
                     .unwrap();
                 assert!(ctx.content_rect().contains(pos));
                 assert!(
-                    out.shapes
-                        .iter()
-                        .any(|s| text_position(&s.shape, "체크 사진 · 1장 내보내기").is_some())
+                    out.shapes.iter().any(|s| text_position(
+                        &s.shape,
+                        "선택한 사진 · 1장 내보내기"
+                    )
+                    .is_some())
                 );
                 assert!(out.shapes.iter().any(|s| {
                     text_position(
