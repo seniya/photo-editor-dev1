@@ -3499,6 +3499,15 @@ impl App {
                 }
             }
             Action::DevelopFocused => self.develop_focused(),
+            Action::LibraryView(loupe) => {
+                if !self.grid.shown {
+                    if let Some(photo) = &self.current {
+                        self.grid.keyboard.point_to(photo.id.clone());
+                    }
+                    self.handle(Action::Library);
+                }
+                self.grid.set_loupe(loupe, self.worker.as_ref());
+            }
             Action::CropTool => {
                 if self.grid.shown {
                     self.develop_focused();
@@ -4412,6 +4421,8 @@ enum Action {
     CropTool,
     /// 라이브러리 D: 탐색 커서 사진을 현상으로 연다.
     DevelopFocused,
+    /// 라이브러리 격자(G, false) 또는 한 장 보기(E, true). 현상에서 오면 현재 사진에 커서를 둔다.
+    LibraryView(bool),
     /// 라이브러리 소스 패널·선택 막대의 컬렉션 변경.
     Collection(library::CollectionChange),
     /// 소스 패널에서 고른 폴더를 다시 가져온다(새 파일만 새 가져오기가 된다).

@@ -6,6 +6,8 @@ use super::{
 use photo_catalog::{Filter, Photo, PhotoId, SortKey};
 use std::collections::HashMap;
 
+mod loupe;
+
 /// 페이지 안의 썸네일만 유지한다. 최악의 RGBA8 텍스처 합계는 25 MiB다.
 struct CachedThumb {
     revision: i64,
@@ -116,6 +118,8 @@ pub struct Grid {
     search_origin: u32,
     preview: Option<Preview>,
     comparison: Option<crate::photo_compare::Compare>,
+    /// 한 장 보기(E) 중인가. 격자와 같은 커서를 쓴다.
+    loupe: bool,
 }
 impl Default for Grid {
     /// 시작 화면은 DB 목록이며 사진은 선택했을 때만 센서 디코딩한다.
@@ -141,6 +145,7 @@ impl Default for Grid {
             search_origin: 0,
             preview: None,
             comparison: None,
+            loupe: false,
             filter: Filter::default(),
             sources: Default::default(),
             sources_open: None,
@@ -384,6 +389,16 @@ impl Grid {
                         }
                     });
             });
+        if self.loupe {
+            let next = self.loupe_ui(ctx, worker, busy);
+            if !matches!(next, Action::None) {
+                action = next;
+            }
+            if let Some(next) = self.remove_confirm_ui(ctx, busy) {
+                action = next;
+            }
+            return action;
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -1197,7 +1212,7 @@ impl Grid {
         busy: bool,
         current: Option<&PhotoId>,
     ) -> Action {
-        if self.preview.is_some() || self.comparing() {
+        if !self.loupe && (self.preview.is_some() || self.comparing()) {
             self.suspend(worker);
         }
         let navigating = !busy || crate::source_navigation::enabled(ctx);

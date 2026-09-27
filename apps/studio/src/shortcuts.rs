@@ -49,8 +49,8 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
 
 /// Lightroom Classic의 한 글자 단축키(ADR-0136). 수정키 없는 새 누름만 쓴다.
 ///
-/// 현상: G 격자, \\ 전후, B 빠른 컬렉션, R 자르기, P/X/U·0~5 선별(Shift는 다음 사진).
-/// 라이브러리: D 현상, R 자르기. 라이브러리의 선별·B는 사진 목록이 처리한다. F6~F8은 두 화면 공통이다.
+/// 현상: G 격자, E 한 장 보기, \\ 전후, B 빠른 컬렉션, R 자르기, P/X/U·0~5 선별(Shift는 다음 사진).
+/// 라이브러리: G 격자, E 한 장 보기, D 현상, R 자르기. 라이브러리의 선별·B는 사진 목록이 처리한다. F6~F8은 두 화면 공통이다.
 fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
     use crate::{lr_keys, workspace_keyboard::pressed};
     use egui::{Key, Modifiers};
@@ -62,7 +62,8 @@ fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
             return Some(Action::Cull(cull));
         }
         for (key, next) in [
-            (Key::G, Action::Library),
+            (Key::G, Action::LibraryView(false)),
+            (Key::E, Action::LibraryView(true)),
             (Key::Backslash, Action::SnapshotToggle),
             (Key::B, Action::QuickCollection),
             (Key::R, Action::CropTool),
@@ -73,7 +74,12 @@ fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
         }
         return None;
     }
-    for (key, next) in [(Key::D, Action::DevelopFocused), (Key::R, Action::CropTool)] {
+    for (key, next) in [
+        (Key::D, Action::DevelopFocused),
+        (Key::R, Action::CropTool),
+        (Key::G, Action::LibraryView(false)),
+        (Key::E, Action::LibraryView(true)),
+    ] {
         if pressed(ctx, key, Modifiers::NONE) {
             return Some(next);
         }

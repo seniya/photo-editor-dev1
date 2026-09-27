@@ -207,6 +207,7 @@ fn capture_workspaces() {
             "mask",
             "library-resume",
             "library-sources",
+            "library-loupe",
             "develop",
             "crop",
             "lens",
@@ -927,6 +928,18 @@ fn capture_workspaces() {
             }
             if workspace == "library-page" {
                 grid.page(0, 101, photos.iter().take(100).cloned().collect());
+            }
+            if workspace == "library-loupe" {
+                grid.query_pending = false;
+                grid.captured_loupe(
+                    &egui_ctx,
+                    &photo_catalog::cache::Image {
+                        width: pixels.width,
+                        height: pixels.height,
+                        rgba: pixels.rgba.clone(),
+                        camera: false,
+                    },
+                );
             }
             let mut comparison = if workspace == "library-compare" {
                 let mut alternate = spec;
