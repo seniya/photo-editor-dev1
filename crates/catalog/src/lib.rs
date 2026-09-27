@@ -15,6 +15,8 @@ mod recovery;
 pub mod review_budget;
 mod review_scope;
 pub use review_scope::XmpReviewPage;
+mod info;
+pub use info::{INFO_TEXT_LIMIT, Info, KEYWORD_LENGTH, KEYWORD_LIMIT};
 mod snapshots;
 mod virtual_copies;
 pub use snapshots::{SNAPSHOT_LIMIT, SNAPSHOT_NAME_LIMIT, Snapshot};
@@ -141,6 +143,8 @@ pub struct InitialState {
     pub selection: Selection,
     pub baseline: Option<Vec<u8>>,
     pub warning: Option<String>,
+    /// XMP에서 읽은 정보(`dc:`). 있으면 정보 행을 만든다.
+    pub info: Option<Info>,
 }
 
 /// 제한 일괄 등록의 한 입력이다. 한 chunk에서 최대 32개만 받는다.
@@ -291,6 +295,9 @@ pub struct Photo {
     pub master: Option<PhotoId>,
     /// 가상 사본 이름(예: "사본 1"). 마스터는 빈 문자열이다.
     pub copy_name: String,
+    /// 제목·설명·저작권·키워드. 개별 열기(`load`)에서만 읽고 목록 조회는 `None`이다.
+    /// 행이 없는 사진도 `None`이며, 그런 사진은 XMP `dc:`를 건드리지 않는다.
+    pub info: Option<Info>,
 }
 
 /// 카탈로그 연결. 스레드 간 공유하지 않고 작업 스레드가 소유한다.
@@ -300,7 +307,7 @@ pub struct Catalog {
 }
 
 const APPLICATION_ID: i64 = 1346913329;
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 /// 검색에 맞춘 사진 조회문. 경로 정렬은 위치 표를 바깥 반복으로 고정해 경로 인덱스 순서대로 읽는다.
 ///
 /// 가상 사본 때문에 위치는 `p.location_id`로 잇는다. 통계가 없으면 SQLite는 사진 표를 모두 읽고
@@ -370,6 +377,7 @@ impl Catalog {
             migrate_sources(&tx)?;
             tx.execute_batch(include_str!("migrations/0010_snapshots.sql"))?;
             virtual_copies::migrate(&tx)?;
+            tx.execute_batch(include_str!("migrations/0012_info.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -413,6 +421,7 @@ impl Catalog {
             migrate_sources(&tx)?;
             tx.execute_batch(include_str!("migrations/0010_snapshots.sql"))?;
             virtual_copies::migrate(&tx)?;
+            tx.execute_batch(include_str!("migrations/0012_info.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
             catalog.migration_backup = Some(backup);
@@ -683,6 +692,7 @@ impl Catalog {
             .query_row(&sql, [&id.0], read_photo)
             .optional()?;
         let mut photo = photo.ok_or(CatalogError::NotFound)?;
+        photo.info = info::load_info(&self.connection, &id.0)?;
         match self.edit_journal(id, photo.revision, &photo.spec) {
             Ok(history) => photo.history = history,
             Err(error) => photo.history_warning = Some(error.to_string()),
@@ -931,6 +941,9 @@ fn register_prepared(
                 if initial.warning.is_none() { Some(1) } else { None }
             ],
         )?;
+        if let Some(info) = &initial.info {
+            info::store_info(connection, &id, info)?;
+        }
     }
     Ok(id)
 }
@@ -1021,7 +1034,8 @@ fn filter_clause(filter: &Filter) -> (String, Vec<Value>) {
     if !filter.text.is_empty() {
         let value = parameter(Value::Text(filter.text.clone()));
         clauses.push(format!(
-            "(instr(lower(l.path),lower({value}))>0 OR instr(lower(p.make || ' ' || p.model),lower({value}))>0 OR instr(lower(s.label),lower({value}))>0)"
+            "(instr(lower(l.path),lower({value}))>0 OR instr(lower(p.make || ' ' || p.model),lower({value}))>0 OR instr(lower(s.label),lower({value}))>0 \
+             OR EXISTS(SELECT 1 FROM photo_info i WHERE i.photo_id=p.id AND instr(lower(i.title || char(10) || i.caption || char(10) || i.keywords),lower({value}))>0))"
         ));
     }
     if !filter.date_from.is_empty() {
@@ -1291,6 +1305,7 @@ fn read_photo(row: &rusqlite::Row<'_>) -> rusqlite::Result<Photo> {
         history_warning: None,
         master: row.get::<_, Option<String>>(24)?.map(PhotoId),
         copy_name: row.get(25)?,
+        info: None,
     })
 }
 

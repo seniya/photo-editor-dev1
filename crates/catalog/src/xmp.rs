@@ -1,5 +1,5 @@
 //! 네임스페이스를 검증하고 소유 속성 범위만 교체하는 XMP 가져오기·병합.
-use crate::Selection;
+use crate::{Info, Selection};
 use photo_core::{edit::EditSpec, xmp::NS_URI};
 use std::{collections::BTreeMap, ops::Range};
 
@@ -8,6 +8,9 @@ const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const X: &str = "adobe:ns:meta/";
+const DC: &str = "http://purl.org/dc/elements/1.1/";
+/// 정보(C8)로 소유하는 Dublin Core 태그. `subject`는 목록(Bag), 나머지는 언어 대안(Alt)이다.
+const DC_NAMES: [&str; 4] = ["title", "description", "rights", "subject"];
 const EDIT_NAMES: [&str; 22] = [
     "BasicV1",
     "MasksV1",
@@ -46,6 +49,8 @@ const CRS_FLAGS: [&str; 2] = ["crs:ConvertToGrayscale", "crs:HasCrop"];
 pub struct State {
     pub spec: EditSpec,
     pub selection: Selection,
+    /// `dc:` 제목·설명·저작권·키워드가 하나라도 있으면 그 값.
+    pub info: Option<Info>,
 }
 
 struct Parsed<'a> {
@@ -57,8 +62,10 @@ struct Parsed<'a> {
 }
 
 /// 실제 네임스페이스 URI로 관리 대상 속성을 식별한다. 같은 접두사 이름은 근거가 아니다.
-fn owned(namespace: Option<&str>, name: &str) -> Option<String> {
+fn owned(namespace: Option<&str>, name: &str, own_dc: bool) -> Option<String> {
     match namespace {
+        // 정보 행이 있는 사진만 `dc:`를 소유한다. 없으면 다른 도구가 쓴 값을 그대로 둔다.
+        Some(DC) if own_dc && DC_NAMES.contains(&name) => Some(format!("dc:{name}")),
         Some(NS_URI) if EDIT_NAMES.contains(&name) || matches!(name, "Rating" | "Flag") => {
             Some(format!("pdev:{name}"))
         }
@@ -100,7 +107,7 @@ fn validate_declaration(text: &str) -> Result<(), String> {
 }
 
 /// 문서 구조·크기·네임스페이스와 단순 속성 표현을 검증하고 원문 교체 범위를 구한다.
-fn parse_document(bytes: &[u8]) -> Result<Parsed<'_>, String> {
+fn parse_document(bytes: &[u8], own_dc: bool) -> Result<Parsed<'_>, String> {
     if bytes.len() > MAX_BYTES {
         return Err("XMP가 1 MiB를 넘습니다.".into());
     }
@@ -156,19 +163,24 @@ fn parse_document(bytes: &[u8]) -> Result<Parsed<'_>, String> {
     };
     for description in descriptions {
         for attribute in description.attributes() {
-            if let Some(key) = owned(attribute.namespace(), attribute.name()) {
+            if let Some(key) = owned(attribute.namespace(), attribute.name(), own_dc) {
                 insert(&mut parsed.values, key, attribute.value().to_string())?;
                 parsed.remove.push(attribute.range());
             }
         }
         for node in description.children().filter(|node| node.is_element()) {
-            if let Some(key) = owned(node.tag_name().namespace(), node.tag_name().name()) {
-                if node.attributes().len() > 0 || node.children().any(|child| !child.is_text()) {
+            if let Some(key) = owned(node.tag_name().namespace(), node.tag_name().name(), own_dc) {
+                let value = if key.starts_with("dc:") {
+                    dc_value(node, &key)?
+                } else if node.attributes().len() > 0
+                    || node.children().any(|child| !child.is_text())
+                {
                     return Err(format!(
                         "구조·한정자가 있는 속성은 보존을 위해 보류합니다: {key}"
                     ));
-                }
-                let value: String = node.children().filter_map(|child| child.text()).collect();
+                } else {
+                    node.children().filter_map(|child| child.text()).collect()
+                };
                 insert(&mut parsed.values, key, value)?;
                 let mut range = node.range();
                 if let Some(line) = text[..range.start].rfind('\n')
@@ -195,6 +207,66 @@ fn parse_document(bytes: &[u8]) -> Result<Parsed<'_>, String> {
         parsed.insertion = range.start + raw.rfind("</").ok_or("XMP 닫는 태그가 없습니다.")?;
     }
     Ok(parsed)
+}
+
+/// `dc:` 구조 값을 읽는다. Alt는 `x-default`(없으면 첫) 항목, Bag·Seq는 항목을 줄바꿈으로 잇는다.
+/// 예상한 모양(rdf 컨테이너 하나 안의 글자 항목)이 아니면 보존을 위해 거부한다.
+fn dc_value(node: roxmltree::Node<'_, '_>, key: &str) -> Result<String, String> {
+    let odd = || format!("구조를 알 수 없는 XMP 정보 값은 보존을 위해 보류합니다: {key}");
+    let containers: Vec<_> = node.children().filter(|c| c.is_element()).collect();
+    if node.attributes().len() > 0 {
+        return Err(odd());
+    }
+    let [container] = containers.as_slice() else {
+        // 요소 없는 글자만 있으면 단순 값으로 받는다(비표준이지만 흔하다).
+        if containers.is_empty() {
+            return Ok(node
+                .children()
+                .filter_map(|c| c.text())
+                .collect::<String>()
+                .trim()
+                .into());
+        }
+        return Err(odd());
+    };
+    let kind = container.tag_name();
+    if kind.namespace() != Some(RDF) || !matches!(kind.name(), "Alt" | "Bag" | "Seq") {
+        return Err(odd());
+    }
+    let mut items = Vec::new();
+    for li in container.children().filter(|c| c.is_element()) {
+        if !li.has_tag_name((RDF, "li"))
+            || li.children().any(|c| !c.is_text())
+            || li.attributes().any(|a| {
+                !(a.name() == "lang"
+                    && a.namespace() == Some("http://www.w3.org/XML/1998/namespace"))
+            })
+        {
+            return Err(odd());
+        }
+        let text: String = li.children().filter_map(|c| c.text()).collect();
+        let default =
+            li.attribute(("http://www.w3.org/XML/1998/namespace", "lang")) == Some("x-default");
+        items.push((default, text));
+    }
+    if kind.name() == "Alt" {
+        let chosen = items
+            .iter()
+            .find(|(default, _)| *default)
+            .or(items.first())
+            .map(|(_, text)| text.clone())
+            .unwrap_or_default();
+        Ok(chosen)
+    } else {
+        if items.iter().any(|(_, t)| t.contains('\n')) {
+            return Err(odd());
+        }
+        Ok(items
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
 }
 
 /// 숫자는 NaN/무한대와 잘못된 벡터를 거부한다. 유한한 범위 밖 값의 정규화는 core 계약을 따른다.
@@ -270,6 +342,28 @@ fn read_state(parsed: &Parsed<'_>) -> Result<State, String> {
     if label.chars().count() > 256 {
         return Err("XMP 라벨이 256문자를 넘습니다.".into());
     }
+    let dc = |name: &str| parsed.values.get(&format!("dc:{name}")).cloned();
+    let info = if DC_NAMES.iter().any(|name| dc(name).is_some()) {
+        let info = Info {
+            title: dc("title").unwrap_or_default(),
+            caption: dc("description").unwrap_or_default(),
+            copyright: dc("rights").unwrap_or_default(),
+            keywords: dc("subject")
+                .map(|k| {
+                    k.split('\n')
+                        .map(str::trim)
+                        .filter(|k| !k.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        info.validate()
+            .map_err(|e| format!("XMP 정보 값 오류: {e}"))?;
+        Some(info)
+    } else {
+        None
+    };
     Ok(State {
         spec,
         selection: Selection {
@@ -277,6 +371,7 @@ fn read_state(parsed: &Parsed<'_>) -> Result<State, String> {
             flag,
             label,
         },
+        info,
     })
 }
 
@@ -302,7 +397,25 @@ fn integer(
 
 /// 외부 XMP를 읽되 주석·접두사 재정의로 다른 값을 오인하지 않는다.
 pub fn parse(bytes: &[u8]) -> Result<State, String> {
-    read_state(&parse_document(bytes)?)
+    // 다른 도구가 쓴 `dc:` 모양을 모르면 정보만 버리고 편집·선별은 이전처럼 읽는다.
+    parse_document(bytes, true)
+        .and_then(|parsed| read_state(&parsed))
+        .or_else(|error| {
+            read_state(&parse_document(bytes, false).map_err(|_| error.clone())?).map_err(|_| error)
+        })
+}
+
+/// `dc:` 구조 속성 하나를 새로 쓴다. Alt는 `x-default` 항목 하나, Bag은 항목마다 하나다.
+fn dc_property(out: &mut String, name: &str, items: &[&str], list: bool) {
+    let container = if list { "Bag" } else { "Alt" };
+    let lang = if list { "" } else { " xml:lang=\"x-default\"" };
+    out.push_str(&format!(
+        "\n   <dc:{name} xmlns:dc=\"{DC}\"><rdf:{container} xmlns:rdf=\"{RDF}\">"
+    ));
+    for item in items {
+        out.push_str(&format!("<rdf:li{lang}>{}</rdf:li>", escape(item)));
+    }
+    out.push_str(&format!("</rdf:{container}></dc:{name}>"));
 }
 
 /// XML 문자 데이터를 인코딩한다. 생성 결과 전체를 다시 파싱해 금지 문자도 검사한다.
@@ -323,11 +436,22 @@ fn property(out: &mut String, prefix: &str, namespace: &str, name: &str, value: 
     ));
 }
 
-/// 소유 속성의 원문 범위만 바꾸고 그 밖의 모든 바이트를 그대로 둔다.
+/// 소유 속성의 원문 범위만 바꾸고 그 밖의 모든 바이트를 그대로 둔다. `dc:` 정보는 건드리지 않는다.
 pub fn merge(
     baseline: Option<&[u8]>,
     spec: &EditSpec,
     selection: &Selection,
+) -> Result<Vec<u8>, String> {
+    merge_with(baseline, spec, selection, None)
+}
+
+/// `merge`에 정보를 더한다. `info`가 있으면 `dc:` 제목·설명·저작권·키워드를 소유해 교체한다
+/// (빈 값은 지운다). 없으면 기존 `dc:`를 그대로 둔다.
+pub fn merge_with(
+    baseline: Option<&[u8]>,
+    spec: &EditSpec,
+    selection: &Selection,
+    info: Option<&Info>,
 ) -> Result<Vec<u8>, String> {
     if selection.rating > 5
         || !(-1..=1).contains(&selection.flag)
@@ -338,11 +462,14 @@ pub fn merge(
     let empty = format!(
         "<x:xmpmeta xmlns:x=\"{X}\"><rdf:RDF xmlns:rdf=\"{RDF}\"><rdf:Description rdf:about=\"\"/></rdf:RDF></x:xmpmeta>\n"
     );
-    let parsed = parse_document(baseline.unwrap_or(empty.as_bytes()))?;
+    if let Some(info) = info {
+        info.validate().map_err(|e| format!("정보 값 오류: {e}"))?;
+    }
+    let parsed = parse_document(baseline.unwrap_or(empty.as_bytes()), info.is_some())?;
     // 잘못된 기존 소유 값도 자동으로 지우지 않는다. 복구 판단을 별도로 할 수 있게 보류한다.
     read_state(&parsed)?;
     let own_document = photo_core::xmp::to_xmp(spec);
-    let own = parse_document(own_document.as_bytes())?;
+    let own = parse_document(own_document.as_bytes(), false)?;
     let mut new = String::new();
     for (key, value) in own.values {
         let (prefix, name) = key.split_once(':').expect("canonical owned name");
@@ -380,6 +507,21 @@ pub fn merge(
         },
     );
     property(&mut new, "xmp", XMP, "Label", &selection.label);
+    if let Some(info) = info {
+        for (name, value) in [
+            ("title", &info.title),
+            ("description", &info.caption),
+            ("rights", &info.copyright),
+        ] {
+            if !value.is_empty() {
+                dc_property(&mut new, name, &[value.as_str()], false);
+            }
+        }
+        if !info.keywords.is_empty() {
+            let items: Vec<&str> = info.keywords.iter().map(String::as_str).collect();
+            dc_property(&mut new, "subject", &items, true);
+        }
+    }
     let mut changes: Vec<(Range<usize>, String)> = parsed
         .remove
         .into_iter()
@@ -436,6 +578,63 @@ mod tests {
             "a:Exposure2012='-0.5'",
         );
         assert_eq!(parse(fake.as_bytes()).unwrap().spec.exposure_ev(), -0.5);
+    }
+
+    /// Lightroom `dc:` 제목·키워드를 읽고, 정보를 줄 때만 소유해 바꾼다. 다른 dc 태그는 보존한다.
+    #[test]
+    fn lightroom_dc_info_round_trips_and_is_owned_only_with_info() {
+        let body = "<dc:title><rdf:Alt xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:li xml:lang='en-US'>영문</rdf:li><rdf:li xml:lang='x-default'>호수 &amp; 마을</rdf:li></rdf:Alt></dc:title>\
+            <dc:subject><rdf:Bag xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:li>드론</rdf:li><rdf:li>겨울</rdf:li></rdf:Bag></dc:subject>\
+            <dc:creator><rdf:Seq xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:li>작가</rdf:li></rdf:Seq></dc:creator>";
+        let input = external(body, "");
+        let state = parse(input.as_bytes()).unwrap();
+        let info = state.info.clone().unwrap();
+        assert_eq!(info.title, "호수 & 마을");
+        assert_eq!(info.keywords, ["드론", "겨울"]);
+        assert!(info.caption.is_empty());
+
+        // 정보 없이 병합하면 dc:는 원문 그대로다.
+        let untouched = merge(Some(input.as_bytes()), &state.spec, &state.selection).unwrap();
+        let text = std::str::from_utf8(&untouched).unwrap();
+        assert!(
+            text.contains("<rdf:li xml:lang='en-US'>영문</rdf:li>"),
+            "{text}"
+        );
+
+        // 정보를 주면 소유 태그만 바꾸고 dc:creator는 보존한다.
+        let mut next = info.clone();
+        next.caption = "설명\n두 줄".into();
+        next.keywords = vec!["호수".into()];
+        next.title.clear();
+        let merged = merge_with(
+            Some(input.as_bytes()),
+            &state.spec,
+            &state.selection,
+            Some(&next),
+        )
+        .unwrap();
+        let text = std::str::from_utf8(&merged).unwrap();
+        assert!(
+            text.contains("<rdf:li>작가</rdf:li>"),
+            "미소유 dc 보존: {text}"
+        );
+        assert!(!text.contains("dc:title"), "빈 제목은 지운다: {text}");
+        let reread = parse(&merged).unwrap().info.unwrap();
+        assert_eq!(reread, next);
+        assert_eq!(
+            merge_with(Some(&merged), &state.spec, &state.selection, Some(&next)).unwrap(),
+            merged,
+            "같은 값의 재병합은 바이트가 같다"
+        );
+
+        // 모르는 dc 구조는 정보만 버리고 편집·선별은 읽는다.
+        let odd = external(
+            "<dc:title><rdf:Alt xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:li><b>굵게</b></rdf:li></rdf:Alt></dc:title>",
+            "meta:Rating='4'",
+        );
+        let state = parse(odd.as_bytes()).unwrap();
+        assert!(state.info.is_none());
+        assert_eq!(state.selection.rating, 4);
     }
 
     /// Lightroom이 만든 사이드카(자체 값 없음)는 crs 톤·외관·흑백을 가져오고, 켈빈 같은 미소유 값은 보존한다.

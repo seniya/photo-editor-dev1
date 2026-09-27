@@ -366,6 +366,7 @@ impl Catalog {
             for table in [
                 "collection_photos",
                 "snapshots",
+                "photo_info",
                 "history_quarantine",
                 "edit_operations",
                 "edit_history",

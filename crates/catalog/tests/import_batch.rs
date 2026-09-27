@@ -22,6 +22,7 @@ fn request(path: std::path::PathBuf, rating: u8) -> Registration {
             },
             baseline: None,
             warning: None,
+            info: None,
         }),
     }
 }
@@ -167,7 +168,7 @@ fn v5_migration_adds_import_operation_state() {
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        11
+        12
     );
     assert_eq!(
         connection

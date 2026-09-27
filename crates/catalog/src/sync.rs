@@ -72,10 +72,11 @@ impl XmpRebuildSource {
             if read(&self.photo.path.with_extension("xmp"))?.as_deref() != reviewed.as_deref() {
                 return Err(conflict("검토 뒤 외부 XMP가 바뀌었습니다."));
             }
-            xmp::merge(
+            xmp::merge_with(
                 reviewed.as_deref().or(self.baseline.as_deref()),
                 &self.photo.spec,
                 &self.photo.selection,
+                self.photo.info.as_ref(),
             )
             .map_err(|error| conflict(&error))
         })();
@@ -116,10 +117,11 @@ impl XmpSyncInput {
         let generated = (|| {
             source_unchanged(&self.photo.path, self.size, &self.stamp)?;
             check_name_collision(&self.photo.path)?;
-            let generated = xmp::merge(
+            let generated = xmp::merge_with(
                 self.baseline.as_deref(),
                 &self.photo.spec,
                 &self.photo.selection,
+                self.photo.info.as_ref(),
             )
             .map_err(|error| conflict(&error))?;
             let current = read(&self.photo.path.with_extension("xmp"))?;
@@ -363,7 +365,8 @@ impl Catalog {
         )?;
         let mut sources = Vec::new();
         let budget = crate::review_budget::ByteBudget::new(crate::review_budget::MAX_REVIEW_BYTES);
-        for photo in photos {
+        for mut photo in photos {
+            photo.info = crate::info::load_info(&self.connection, photo.id.as_str())?;
             // BLOB 복사 전에 SQLite 길이로 예산을 승인한다. 이 메서드는 읽기만 한다.
             let bytes: i64 = self.connection.query_row(
                 "SELECT COALESCE(length(baseline),0) FROM xmp_sync WHERE photo_id=?1",
@@ -434,6 +437,7 @@ impl Catalog {
         )?;
         if photo.path != source.photo.path
             || photo.revision != source.photo.revision
+            || crate::info::load_info(&tx, source.photo.id.as_str())? != source.photo.info
             || photo.spec != source.photo.spec
             || photo.selection != source.photo.selection
             || photo.sync_state != source.photo.sync_state
@@ -539,6 +543,7 @@ impl Catalog {
         )?;
         if photo.revision != revision
             || photo.path != expected.path
+            || crate::info::load_info(&tx, id.as_str())? != expected.info
             || !photo.online
             || photo.spec != expected.spec
             || photo.selection != expected.selection

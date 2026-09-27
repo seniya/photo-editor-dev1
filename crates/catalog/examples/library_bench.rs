@@ -158,6 +158,7 @@ fn run(root: &Path, rows: usize, runs: usize) -> Result<(), Box<dyn std::error::
                         selection: selection(index),
                         baseline: None,
                         warning: None,
+                        info: None,
                     }),
                 }
             })

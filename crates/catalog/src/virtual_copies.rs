@@ -105,6 +105,12 @@ impl Catalog {
             "INSERT INTO xmp_sync(photo_id,state,synced_revision) VALUES(?1,'synced',1)",
             [&id],
         )?;
+        // 정보(제목·키워드 등)는 만들 때의 마스터 값을 복사해 따로 둔다.
+        tx.execute(
+            "INSERT INTO photo_info(photo_id,title,caption,copyright,keywords)
+             SELECT ?2,title,caption,copyright,keywords FROM photo_info WHERE photo_id=?1",
+            params![master, id],
+        )?;
         // 마스터가 든 컬렉션에 사본도 넣는다(컬렉션에서 만든 사본이 그 자리에서 보이도록).
         tx.execute(
             "INSERT INTO collection_photos(collection_id,photo_id,added_ms)
