@@ -134,6 +134,14 @@ impl OpenPhoto {
         })
     }
 
+    /// 안내 영상(카메라 RGB 평균)을 돌려준다. 처음 부를 때 만든다. 자동 WB·스포이트도 쓴다.
+    pub fn guide(&mut self) -> Arc<photo_core::guide::Guide> {
+        let frame = &self.frame;
+        self.guide
+            .get_or_insert_with(|| Arc::new(photo_core::guide::Guide::from_frame(frame)))
+            .clone()
+    }
+
     /// 센서/명세는 공유하고 출력은 복사한 불변 표시 결과를 만든다. 디테일 캐시는 작업자에 남긴다.
     pub fn snapshot(&self, ctx: &GpuContext, pipeline: &DevelopPipeline) -> Result<Self, String> {
         let resource_lease = super::resident_budget::global().reserve(
@@ -292,11 +300,7 @@ impl OpenPhoto {
                 + self.targets.tile_count() as u64 * 4096,
         )?;
         if spec.basic().needs_guide() {
-            let frame = &self.frame;
-            let guide = self
-                .guide
-                .get_or_insert_with(|| Arc::new(photo_core::guide::Guide::from_frame(frame)))
-                .clone();
+            let guide = self.guide();
             pipeline
                 .set_guide(ctx, &self.targets, &guide)
                 .map_err(|e| format!("안내 영상: {e}"))?;

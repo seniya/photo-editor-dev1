@@ -61,6 +61,8 @@ pub mod color_edit;
 pub mod basic;
 // 텍스처·부분 대비·안개 제거용 저해상도 안내 영상.
 pub mod guide;
+// 켈빈·색조 표시와 WB 사전 설정·스포이트.
+pub mod white_balance;
 
 pub mod masks;
 // 자유 브러시/모델 경계를 담는 원본 좌표 래스터 마스크의 저장 형식.

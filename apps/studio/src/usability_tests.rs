@@ -259,3 +259,63 @@ fn right_panel_preset_entry_routes_and_respects_busy_state() {
         assert_eq!(spec, EditSpec::neutral());
     }
 }
+
+/// 색 자료가 있으면 WB를 켈빈·색조로 보이고, 켈빈을 바꾸면 같은 켈빈이 되는 상대 값을 저장한다.
+#[test]
+fn white_balance_panel_shows_kelvin_and_applies_it() {
+    let color = photo_core::raw_frame::ColorCalibration {
+        white_balance_applied: false,
+        camera_multipliers: [2.0, 1.0, 1.5, 1.0],
+        reference_multipliers: [2.0, 1.0, 1.5, 1.0],
+        rgb_from_camera: [
+            1.6, -0.5, -0.1, 0.0, -0.2, 1.4, -0.2, 0.0, 0.0, -0.4, 1.4, 0.0,
+        ],
+    };
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let mut spec = EditSpec::neutral();
+    let mut texts = Vec::new();
+    for _ in 0..2 {
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut action = Action::None;
+                white_balance_panel(ui, &mut spec, &mut action, Some(&color));
+            });
+        });
+        texts = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+    }
+    let kelvin: f32 = texts
+        .iter()
+        .filter_map(|t| t.parse::<f32>().ok())
+        .find(|v| *v > 2000.0)
+        .expect("켈빈 숫자");
+    assert!((6000.0..7000.0).contains(&kelvin), "{kelvin}");
+    assert!(texts.iter().any(|t| t == "촬영 설정"));
+    let [w, t] = photo_core::white_balance::adjust_for(&color, 3200.0, 0.0).unwrap();
+    spec.set_wb(w, t);
+    let (k, _) = photo_core::white_balance::kelvin_tint(
+        &color,
+        [spec.adjustments()[0], spec.adjustments()[1]],
+    )
+    .unwrap();
+    assert!((k - 3200.0).abs() < 40.0, "{k}");
+    // 색 자료가 없으면 상대 값(−100~+100)으로 되돌아간다.
+    let out = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let mut action = Action::None;
+            white_balance_panel(ui, &mut spec, &mut action, None);
+        });
+    });
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "사용자 지정"))
+    );
+}

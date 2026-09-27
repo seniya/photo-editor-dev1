@@ -26,6 +26,25 @@ pub struct Layer {
     pub cells: Vec<[f32; 4]>,
 }
 
+impl Layer {
+    /// 정규화 좌표(칸 중심 기준, 가장자리 유지)의 쌍선형 표본 카메라 RGB.
+    pub fn sample(&self, p: [f32; 2]) -> [f32; 3] {
+        let x =
+            (p[0].clamp(0.0, 1.0) * self.width as f32 - 0.5).clamp(0.0, (self.width - 1) as f32);
+        let y =
+            (p[1].clamp(0.0, 1.0) * self.height as f32 - 0.5).clamp(0.0, (self.height - 1) as f32);
+        let (x0, y0) = (x.floor() as u32, y.floor() as u32);
+        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let at = |x: u32, y: u32| self.cells[(y * self.width + x) as usize];
+        std::array::from_fn(|c| {
+            let top = at(x0, y0)[c] * (1.0 - fx) + at(x1, y0)[c] * fx;
+            let bottom = at(x0, y1)[c] * (1.0 - fx) + at(x1, y1)[c] * fx;
+            top * (1.0 - fy) + bottom * fy
+        })
+    }
+}
+
 /// 두 층과 대기광(안개 제거용, 카메라 RGB).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Guide {

@@ -185,13 +185,15 @@ pub enum Scale {
     Percent,
     /// 대비 기울기 0.2~3.0을 −100~+100으로 보인다. 1.0이 0이다.
     Contrast,
+    /// 켈빈 그대로 보이되 막대는 로그 척도다(낮은 온도의 해상도를 확보).
+    Kelvin,
 }
 
 impl Scale {
     /// 저장 값을 화면 숫자로 바꾼다.
     pub fn to_ui(self, value: f32) -> f32 {
         match self {
-            Self::Plain(_) => value,
+            Self::Plain(_) | Self::Kelvin => value,
             Self::Percent => value * 100.0,
             Self::Contrast => {
                 let value = value.max(1e-6);
@@ -207,7 +209,7 @@ impl Scale {
     /// 화면 숫자에 해당하는 저장 값.
     pub fn stored(self, value: f32) -> f32 {
         match self {
-            Self::Plain(_) => value,
+            Self::Plain(_) | Self::Kelvin => value,
             Self::Percent => value / 100.0,
             Self::Contrast => {
                 if value >= 0.0 {
@@ -223,7 +225,7 @@ impl Scale {
     fn decimals(self) -> usize {
         match self {
             Self::Plain(decimals) => decimals,
-            Self::Percent | Self::Contrast => 0,
+            Self::Percent | Self::Contrast | Self::Kelvin => 0,
         }
     }
 }
@@ -300,6 +302,7 @@ pub fn scaled(
                 let response = ui
                     .add(
                         egui::Slider::new(&mut edited, ui_range.clone())
+                            .logarithmic(scale == Scale::Kelvin)
                             .show_value(false)
                             .handle_shape(egui::style::HandleShape::Circle)
                             .trailing_fill(false),

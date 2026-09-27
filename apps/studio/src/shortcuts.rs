@@ -72,6 +72,25 @@ fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
                 return Some(next);
             }
         }
+        if pressed(ctx, Key::W, Modifiers::NONE) {
+            // W: WB 스포이트 켜기/끄기(Lightroom). 동작은 사진 클릭에서 일어난다.
+            let on = ctx.data(|d| {
+                d.get_temp::<bool>(egui::Id::new("wb-picker"))
+                    .unwrap_or(false)
+            });
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("wb-picker"), !on));
+            return Some(Action::None);
+        }
+        if pressed(
+            ctx,
+            Key::U,
+            Modifiers {
+                shift: true,
+                ..Modifiers::COMMAND
+            },
+        ) {
+            return Some(Action::AutoWhiteBalance);
+        }
         return None;
     }
     for (key, next) in [

@@ -1020,6 +1020,10 @@ fn main() -> ExitCode {
     if !args.basic.is_identity() {
         spec.set_basic(args.basic);
     }
+    match photo_core::white_balance::kelvin_tint(&frame.metadata.color, [0.0, 0.0]) {
+        Some((kelvin, tint)) => println!("촬영 WB   : {kelvin:.0}K · 색조 {tint:+.0}"),
+        None => println!("촬영 WB   : 켈빈 없음(주광 기준 승수 없음)"),
+    }
     let params = DevelopParams::from_edit(&spec, scale);
 
     println!(

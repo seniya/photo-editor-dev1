@@ -2468,7 +2468,12 @@ impl App {
                 } else if !dialog_open && !*busy && mask_editor::active(ui_ctx) && let Some(p)=photo.as_ref() {
                     let m=&p.frame.metadata;
                     if mask_editor::canvas(ui_ctx,view,spec,(m.active_area.width,m.active_area.height),m.orientation,current.as_ref().map(|p|p.id.as_str()).unwrap_or("")) {action=Action::Changed;}
-                } else {view.ui(ui_ctx,!dialog_open && !*busy);}
+                } else {
+                    view.ui(ui_ctx,!dialog_open && !*busy);
+                    if !dialog_open && !*busy && let Some(p) = photo.as_ref() && let Some(uv) = wb_pick(ui_ctx, view, spec, p) {
+                        action = Action::PickWhiteBalance(uv);
+                    }
+                }
             }
             if grid.shown {
                 let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy || external_dialog);
@@ -3499,6 +3504,13 @@ impl App {
                 }
             }
             Action::DevelopFocused => self.develop_focused(),
+            Action::AutoWhiteBalance | Action::PickWhiteBalance(_) => {
+                let pick = match action {
+                    Action::PickWhiteBalance(p) => Some(p),
+                    _ => None,
+                };
+                self.balance_white(pick);
+            }
             Action::LibraryView(loupe) => {
                 if !self.grid.shown {
                     if let Some(photo) = &self.current {
@@ -3806,6 +3818,39 @@ impl App {
         self.autosave
             .as_ref()
             .map(|(_, _, since)| *since + Self::AUTOSAVE_DELAY)
+    }
+
+    /// 안내 영상의 카메라 RGB로 자동 WB(`pick` 없음) 또는 스포이트 WB를 맞춘다.
+    ///
+    /// 스포이트는 고른 점 주변(촘촘한 층 칸)의 평균을 쓴다. 한 픽셀 잡음에 흔들리지 않는다.
+    /// 저장 범위(−1~1)를 넘는 조정은 잘리고 그 사실을 알린다.
+    fn balance_white(&mut self, pick: Option<[f32; 2]>) {
+        let Some(photo) = self.photo.as_mut() else {
+            return;
+        };
+        let guide = photo.guide();
+        let color = photo.frame.metadata.color;
+        let sample = match pick {
+            Some(p) => Some(guide.fine.sample(p)),
+            None => photo_core::white_balance::gray_world(&guide.coarse),
+        };
+        match sample.and_then(|s| photo_core::white_balance::adjust_for_neutral(&color, s)) {
+            Some([w, t]) => {
+                let clamped = w.abs() > 1.0 || t.abs() > 1.0;
+                self.spec.set_wb(w, t);
+                self.dirty = true;
+                self.info(if clamped {
+                    "WB를 맞췄습니다. 조정 범위 끝에서 잘렸습니다.".into()
+                } else if pick.is_some() {
+                    "고른 곳이 회색이 되도록 WB를 맞췄습니다.".into()
+                } else {
+                    "자동 WB를 적용했습니다. Ctrl+Z로 되돌립니다.".into()
+                });
+            }
+            None => {
+                self.fail("이 곳으로는 WB를 맞출 수 없습니다(너무 어둡거나 색 자료 없음).".into())
+            }
+        }
     }
 
     /// 라이브러리 탐색 커서의 사진을 현상으로 연다. 이미 열린 사진이면 화면만 바꾼다.
@@ -4423,6 +4468,10 @@ enum Action {
     DevelopFocused,
     /// 라이브러리 격자(G, false) 또는 한 장 보기(E, true). 현상에서 오면 현재 사진에 커서를 둔다.
     LibraryView(bool),
+    /// 회색 세계 가정의 자동 WB.
+    AutoWhiteBalance,
+    /// 스포이트로 고른 원본 정규 좌표가 회색이 되게 WB를 맞춘다.
+    PickWhiteBalance([f32; 2]),
     /// 라이브러리 소스 패널·선택 막대의 컬렉션 변경.
     Collection(library::CollectionChange),
     /// 소스 패널에서 고른 폴더를 다시 가져온다(새 파일만 새 가져오기가 된다).
@@ -4812,7 +4861,12 @@ fn ui(
                         }
                         if tools.shows(Group::Basic, spec) || tools.shows(Group::Wb, spec) {
                             develop_tools::section(ui, "기본", true, |ui| {
-                                changed |= basic_panel(ui, spec, &mut action);
+                                changed |= basic_panel(
+                                    ui,
+                                    spec,
+                                    &mut action,
+                                    photo.map(|p| &p.frame.metadata.color),
+                                );
                             });
                             ui.separator();
                         }
@@ -4914,7 +4968,12 @@ fn ui(
 /// Lightroom Basic 패널: 프로필 · 화이트밸런스 · 톤. 이름과 표시 척도는 Lightroom을 따른다.
 ///
 /// 저장 값은 기존 편집 명세 그대로다. 대비·밝은/어두운 영역·색온도/색조는 −100~+100으로 보인다.
-fn basic_panel(ui: &mut egui::Ui, spec: &mut EditSpec, action: &mut Action) -> bool {
+fn basic_panel(
+    ui: &mut egui::Ui,
+    spec: &mut EditSpec,
+    action: &mut Action,
+    color: Option<&photo_core::raw_frame::ColorCalibration>,
+) -> bool {
     use theme::Scale;
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -4941,14 +5000,7 @@ fn basic_panel(ui: &mut egui::Ui, spec: &mut EditSpec, action: &mut Action) -> b
             *action = Action::MatchCamera;
         }
     });
-    ui.label(egui::RichText::new("화이트밸런스 · 촬영 설정 기준").weak());
-    let [mut warmth, mut tint, ..] = spec.adjustments();
-    let wb = theme::scaled(ui, "색온도", &mut warmth, -1.0..=1.0, 0.0, Scale::Percent)
-        | theme::scaled(ui, "색조", &mut tint, -1.0..=1.0, 0.0, Scale::Percent);
-    if wb {
-        spec.set_wb(warmth, tint);
-        changed = true;
-    }
+    changed |= white_balance_panel(ui, spec, action, color);
     ui.label(egui::RichText::new("톤").weak());
     let mut exposure = spec.exposure_ev();
     if theme::scaled(
@@ -5039,6 +5091,160 @@ fn basic_panel(ui: &mut egui::Ui, spec: &mut EditSpec, action: &mut Action) -> b
         changed = true;
     }
     changed
+}
+
+/// WB: 사전 설정·스포이트(W)와 켈빈/색조 슬라이더. 켈빈을 못 구하는 파일은 상대 값(−100~+100)으로 보인다.
+fn white_balance_panel(
+    ui: &mut egui::Ui,
+    spec: &mut EditSpec,
+    action: &mut Action,
+    color: Option<&photo_core::raw_frame::ColorCalibration>,
+) -> bool {
+    use photo_core::white_balance as wb;
+    use theme::Scale;
+    let [warmth, tint, ..] = spec.adjustments();
+    let kelvin = color.and_then(|c| wb::kelvin_tint(c, [warmth, tint]).map(|k| (c, k)));
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label("WB");
+        let current = if warmth == 0.0 && tint == 0.0 {
+            "촬영 설정"
+        } else {
+            "사용자 지정"
+        };
+        egui::ComboBox::from_id_salt("wb-preset")
+            .selected_text(current)
+            .width(110.0)
+            .show_ui(ui, |ui| {
+                for preset in wb::PRESETS {
+                    let usable = preset.target.is_none() || kelvin.is_some();
+                    if ui
+                        .add_enabled(
+                            usable,
+                            egui::Button::selectable(current == preset.label, preset.label),
+                        )
+                        .clicked()
+                    {
+                        match (preset.label, preset.target, kelvin) {
+                            ("자동", _, _) => *action = Action::AutoWhiteBalance,
+                            (_, Some((k, t)), Some((c, _))) => {
+                                if let Some([w, t]) = wb::adjust_for(c, k, t) {
+                                    spec.set_wb(w, t);
+                                    changed = true;
+                                }
+                            }
+                            _ => {
+                                spec.set_wb(0.0, 0.0);
+                                changed = true;
+                            }
+                        }
+                        ui.close();
+                    }
+                }
+            });
+        let picking = wb_picker_active(ui.ctx());
+        if ui
+            .add(egui::Button::selectable(picking, "스포이트"))
+            .on_hover_text("사진에서 회색이어야 할 곳을 클릭 · W · Esc 취소")
+            .clicked()
+        {
+            set_wb_picker(ui.ctx(), !picking);
+        }
+    });
+    match kelvin {
+        Some((c, (mut k, mut t))) => {
+            let (shot_k, shot_t) = wb::kelvin_tint(c, [0.0, 0.0]).unwrap_or((k, t));
+            let edited = theme::scaled(
+                ui,
+                "색온도",
+                &mut k,
+                wb::KELVIN_MIN..=wb::KELVIN_MAX,
+                shot_k,
+                Scale::Kelvin,
+            ) | theme::scaled(
+                ui,
+                "색조",
+                &mut t,
+                -wb::TINT_LIMIT..=wb::TINT_LIMIT,
+                shot_t,
+                Scale::Plain(0),
+            );
+            if edited && let Some([w, tt]) = wb::adjust_for(c, k, t) {
+                spec.set_wb(w, tt);
+                changed = true;
+            }
+        }
+        None => {
+            let [mut warmth, mut tint, ..] = spec.adjustments();
+            if theme::scaled(ui, "색온도", &mut warmth, -1.0..=1.0, 0.0, Scale::Percent)
+                | theme::scaled(ui, "색조", &mut tint, -1.0..=1.0, 0.0, Scale::Percent)
+            {
+                spec.set_wb(warmth, tint);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// WB 스포이트가 켜져 있는가.
+fn wb_picker_active(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<bool>(egui::Id::new("wb-picker"))
+            .unwrap_or(false)
+    })
+}
+
+/// WB 스포이트를 켜거나 끈다.
+fn set_wb_picker(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("wb-picker"), on));
+}
+
+/// 스포이트가 켜진 동안 사진 클릭을 원본 정규 좌표로 바꾼다. Esc는 스포이트를 끈다.
+fn wb_pick(
+    ctx: &egui::Context,
+    view: &view::ViewState,
+    spec: &EditSpec,
+    photo: &OpenPhoto,
+) -> Option<[f32; 2]> {
+    if !wb_picker_active(ctx) {
+        return None;
+    }
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        set_wb_picker(ctx, false);
+        return None;
+    }
+    let area = view::canvas(ctx)?;
+    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+    let pos = ctx.input(|i| {
+        i.pointer
+            .primary_clicked()
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+    })?;
+    let m = &photo.frame.metadata;
+    let size = (m.active_area.width, m.active_area.height);
+    let oriented = m.orientation.output_size(size.0, size.1);
+    let dims = photo_core::geometry::Geometry::new(oriented.0, oriented.1, spec).output_size();
+    let ppp = ctx.pixels_per_point();
+    let r = view.rect(
+        egui::Rect::from_min_max(area.min * ppp, area.max * ppp),
+        dims,
+        ppp,
+    );
+    let rect = egui::Rect::from_min_max(r.min / ppp, r.max / ppp);
+    if !rect.contains(pos) {
+        return None;
+    }
+    let q = [
+        (pos.x - rect.left()) / rect.width(),
+        (pos.y - rect.top()) / rect.height(),
+    ];
+    let picked = mask_editor::source_point(q, size, m.orientation, spec);
+    if picked.is_some() {
+        set_wb_picker(ctx, false);
+    }
+    picked
 }
 
 /// 색상 밴드 선택과 색조·채도·광도 세 슬라이더.
