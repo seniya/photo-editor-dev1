@@ -958,7 +958,9 @@ fn capture_workspaces() {
                 let mut masks = spec.masks();
                 masks.0[0] = photo_core::masks::Mask::new(1).unwrap();
                 spec.set_masks(masks);
-                egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("adjustment-category"), 5usize));
+                let a = &frame.metadata.active_area;
+                mask_editor::set_sensor_size(&egui_ctx, (a.width, a.height));
+                develop_tools::open(&egui_ctx, 5);
             }
             if workspace == "crop" {
                 spec.set_adjustments([0.0, 0.0, 0.1, 0.1, 0.9, 0.9, 12.0]);
@@ -1160,7 +1162,7 @@ fn capture_workspaces() {
                                         conflicts: Vec::new(),
                                     })),
                                     pending: false,
-                                    from_checks: false,
+                                    from_checks: true,
                                 },
                                 false,
                             );

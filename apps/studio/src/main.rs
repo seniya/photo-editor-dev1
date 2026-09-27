@@ -4467,6 +4467,7 @@ fn ui(
     capture: Option<&photo_core::capture::CaptureMetadata>,
 ) -> Action {
     theme::install(ctx);
+    let crop_was_active = view::crop_active(ctx);
     view::clear_crop_frame(ctx);
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-controls-visible"), false));
     if ctx
@@ -4527,7 +4528,20 @@ fn ui(
                 ui.separator();
                 ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
                     for (label, category) in [("자르기", 3), ("마스크", 5)] {
-                        if ui.button(label).clicked() {
+                        let active = if category == 5 {
+                            mask_editor::active(ctx)
+                        } else {
+                            crop_was_active
+                        };
+                        if ui
+                            .add(egui::Button::new(label).selected(active))
+                            .on_hover_text(if active {
+                                "사진 위 도구 사용 중"
+                            } else {
+                                "사진 위 도구 열기"
+                            })
+                            .clicked()
+                        {
                             develop_tools::open(ctx, category);
                             panel_open = true;
                         }

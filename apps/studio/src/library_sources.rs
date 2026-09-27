@@ -363,7 +363,7 @@ impl Panel {
                     let label = if selected.is_empty() {
                         "만들기".to_string()
                     } else {
-                        format!("만들기 · 선택 {}장", selected.len())
+                        format!("만들기 · 체크 {}장", selected.len())
                     };
                     if ui
                         .add_enabled(!self.new_name.trim().is_empty(), egui::Button::new(label))

@@ -381,7 +381,7 @@ mod tests {
             crate::library::Event::Page { .. }
         ));
         let mut compare = Compare::new(photos[0].clone(), photos[1].clone());
-        for i in 0..2 {
+        for photo in photos.iter().take(2) {
             compare.pump(&worker);
             compare.pump(&worker);
             assert_eq!(
@@ -394,7 +394,7 @@ mod tests {
             );
             match worker.events.recv_timeout(Duration::from_secs(10)).unwrap() {
                 crate::library::Event::Preview { request, result } => {
-                    assert_eq!(request.photo.id, photos[i].id);
+                    assert_eq!(request.photo.id, photo.id);
                     compare.result(&ctx, &request, result);
                 }
                 _ => panic!("프리뷰 응답"),

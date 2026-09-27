@@ -153,7 +153,7 @@ impl State {
                         crate::workspace_keyboard::entry(&cancel, "presets");
                         if cancel.clicked() {action=Action::PresetCancel;}
                     });
-                    if ui.add_enabled((draft.choice.is_some() || draft.user.is_some()) && selected>0,egui::Button::new(format!("선택 {selected}장에 적용"))).clicked() {action=Action::PresetBatch;}
+                    if ui.add_enabled((draft.choice.is_some() || draft.user.is_some()) && selected>0,egui::Button::new(format!("체크 {selected}장에 적용"))).clicked() {action=Action::PresetBatch;}
                 });
             });
         if matches!(action, Action::None) && old != draft.visible() {
@@ -599,7 +599,7 @@ mod tests {
                 }
             }
             assert!(app.presets.draft.as_ref().unwrap().user.is_some());
-            for label in ["적용", "취소", "강도 %", "선택 2장에 적용"] {
+            for label in ["적용", "취소", "강도 %", "체크 2장에 적용"] {
                 assert!(position(&output, label).y < 568.0);
             }
             let pos = position(&output, "적용");
@@ -1109,7 +1109,7 @@ mod tests {
             );
             assert!(position(&output, "적용").y < 600.0);
             assert!(position(&output, "취소").y < 600.0);
-            assert!(position(&output, "선택 2장에 적용").y < 568.0);
+            assert!(position(&output, "체크 2장에 적용").y < 568.0);
             assert!(position(&output, "강도 %").y < 568.0);
             assert!(position(&output, "적용 전 보기").y < 568.0);
         }

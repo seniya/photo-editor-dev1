@@ -167,12 +167,12 @@ fn selection_controls_handle_real_pointer_input() {
         .shapes
         .iter()
         .find_map(|shape| match &shape.shape {
-            egui::epaint::Shape::Text(text) if text.galley.text() == "선택" => {
+            egui::epaint::Shape::Text(text) if text.galley.text() == "채택" => {
                 Some(text.pos + text.galley.size() * 0.5)
             }
             _ => None,
         })
-        .expect("선택 버튼 텍스트");
+        .expect("채택 버튼 텍스트");
     for pressed in [true, false] {
         let _ = ctx.run(
             egui::RawInput {
@@ -524,59 +524,35 @@ fn canvas_layout_and_panel_toggle_at_three_dpi_scales() {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(ppp);
         let mut app = App::new(None);
-        let mut pos = None;
-        for pass in 0..3 {
-            let out = ctx.run(
-                egui::RawInput {
-                    time: Some(pass as f64),
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(800.0, 600.0),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    ui(
-                        ctx,
-                        &mut app.spec,
-                        &mut app.path_input,
-                        None,
-                        "미저장 변경",
-                        false,
-                        &mut app.hsl_band,
-                        false,
-                        true,
-                        &mut app.selection,
-                        None,
-                    );
-                    app.grid.filmstrip(ctx, None, false, None);
-                    app.view.ui(ctx, true);
-                },
-            );
-            pos = out.shapes.iter().find_map(|s| match &s.shape {
-                egui::epaint::Shape::Text(t) if t.galley.text() == "보정 패널" => {
-                    Some(t.pos + t.galley.size() / 2.0)
-                }
-                _ => None,
-            });
-            if pass < 2 {
-                continue;
-            } // DPI/폰트 변경으로 요청한 egui 재배치 프레임 뒤를 검사한다.
-            let canvas = view::canvas(&ctx).unwrap();
-            assert!(
-                canvas.width() >= 470.0 && canvas.width() <= 481.0,
-                "{canvas:?}"
-            );
-            assert!(
-                canvas.top() >= 80.0 && canvas.bottom() <= 470.0 && canvas.height() > 250.0,
-                "{canvas:?}"
-            );
+        let mut out = workspace_layout_frame(&ctx, &mut app, vec![]);
+        for _ in 0..5 {
+            out = workspace_layout_frame(&ctx, &mut app, vec![]);
         }
-        let pos = pos.unwrap();
-        for pressed in [true, false] {
-            let _ = ctx.run(
-                egui::RawInput {
-                    events: vec![
+        let canvas = view::canvas(&ctx).unwrap();
+        assert!(
+            canvas.width() >= 470. && canvas.width() <= 481.,
+            "{canvas:?}"
+        );
+        assert!(
+            canvas.top() >= 80. && canvas.bottom() <= 470. && canvas.height() > 250.,
+            "{canvas:?}"
+        );
+        for label in ["보기", "보정 패널"] {
+            let pos = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect(label);
+            for pressed in [true, false] {
+                let _ = workspace_layout_frame(
+                    &ctx,
+                    &mut app,
+                    vec![
                         egui::Event::PointerMoved(pos),
                         egui::Event::PointerButton {
                             pos,
@@ -585,32 +561,50 @@ fn canvas_layout_and_panel_toggle_at_three_dpi_scales() {
                             modifiers: egui::Modifiers::NONE,
                         },
                     ],
-                    ..Default::default()
-                },
-                |ctx| {
-                    ui(
-                        ctx,
-                        &mut app.spec,
-                        &mut app.path_input,
-                        None,
-                        "저장됨",
-                        false,
-                        &mut app.hsl_band,
-                        false,
-                        true,
-                        &mut app.selection,
-                        None,
-                    );
-                    app.grid.filmstrip(ctx, None, false, None);
-                    app.view.ui(ctx, true);
-                },
-            );
+                );
+            }
+            out = workspace_layout_frame(&ctx, &mut app, vec![]);
         }
         assert!(
-            view::canvas(&ctx).unwrap().width() > 790.0,
+            view::canvas(&ctx).unwrap().width() > 790.,
             "접힌 패널의 사진 영역"
         );
     }
+}
+
+/// 실제 앱 구성으로 최소창 메뉴 클릭 뒤 사진 영역을 측정한다.
+fn workspace_layout_frame(
+    ctx: &egui::Context,
+    app: &mut App,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800., 600.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            ui(
+                ctx,
+                &mut app.spec,
+                &mut app.path_input,
+                None,
+                "저장됨",
+                false,
+                &mut app.hsl_band,
+                false,
+                true,
+                &mut app.selection,
+                None,
+            );
+            app.grid.filmstrip(ctx, None, false, None);
+            app.view.ui(ctx, true);
+        },
+    )
 }
 
 /// 최소 창에서도 통합 상단 줄의 탐색·파일 작업·창 버튼이 두 작업 화면에서 잘리지 않는다.
@@ -653,7 +647,7 @@ fn merged_header_controls_fit_minimum_window_at_three_dpi_scales() {
                 "studio",
                 "라이브러리",
                 "현상",
-                "파일",
+                "더보기",
                 "＋ 가져오기",
                 "─",
                 "□",
@@ -2276,4 +2270,57 @@ fn removing_the_open_photo_is_refused_before_the_worker() {
     }
     assert!(!app.busy && !app.status_is_error, "{}", app.status);
     assert!(app.status.contains("0장"));
+}
+
+/// 현재 A·체크 B/C·채택 D를 분리해 저장/출력과 체크 집합의 실제 요청 대상을 확인한다.
+#[test]
+fn current_checked_and_picked_targets_are_independent() {
+    let (dir, db, mut app) = fixture();
+    let current = app.current.clone().unwrap();
+    let mut catalog = Catalog::open(&db).unwrap();
+    let mut photos = vec![current.clone()];
+    for name in ["B.raw", "C.raw", "D.raw"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"fixture").unwrap();
+        photos.push(catalog.register(&path, &Default::default()).unwrap());
+    }
+    let mut picked = photos[3].selection.clone();
+    picked.flag = 1;
+    catalog
+        .save(&photos[3].id, photos[3].revision, &photos[3].spec, &picked)
+        .unwrap();
+    photos[3] = catalog.load(&photos[3].id).unwrap();
+    app.grid.page(0, 4, photos.clone());
+    app.grid.shown = false;
+    app.grid.selected = [photos[1].id.clone(), photos[2].id.clone()]
+        .into_iter()
+        .collect();
+    let checked = app.grid.selected.clone();
+    app.spec.set_exposure_ev(0.75);
+    app.handle(Action::Export);
+    wait_for_edit(&mut app);
+    let single = app.export_selection.as_ref().unwrap();
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].id, current.id);
+    assert_eq!(single[0].spec, app.spec);
+    assert!(!app.export_from_checks);
+    app.handle(Action::ExportClose);
+    app.handle(Action::ExportBatch);
+    wait_for_edit(&mut app);
+    let selected = app.export_selection.as_ref().unwrap();
+    assert_eq!(
+        selected
+            .iter()
+            .map(|p| p.id.clone())
+            .collect::<std::collections::HashSet<_>>(),
+        checked
+    );
+    assert!(app.export_from_checks);
+    assert_eq!(app.grid.selected, checked);
+    for photo in &photos[1..] {
+        assert_eq!(catalog.load(&photo.id).unwrap().spec, photo.spec);
+    }
+    assert_eq!(catalog.load(&photos[3].id).unwrap().selection.flag, 1);
+    app.save(AfterSave::Close);
+    wait_for_edit(&mut app);
 }

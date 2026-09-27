@@ -266,7 +266,7 @@ impl State {
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().id_salt("batch-review-items").max_height((rect.height()-210.0).max(100.0)).show(ui, |ui| {
                     if let Some(error) = &self.error { ui.colored_label(crate::theme::ERROR, error); }
-                    if self.pending { ui.label("선택한 사진의 최신 보정을 읽는 중…"); }
+                    if self.pending { ui.label("체크한 사진의 최신 보정을 읽는 중…"); }
                     if let Some(review) = self.review.as_ref().or(self.active.as_ref()) {
                         crate::theme::section(ui, &review.source.label(), "");
                         ui.strong(format!("대상 {}장 · {}", review.saves.len(), if self.active.is_some() { "저장 중" } else { "아직 저장하지 않은 검토" }));

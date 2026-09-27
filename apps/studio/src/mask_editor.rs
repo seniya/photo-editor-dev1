@@ -128,10 +128,9 @@ pub fn leave(ctx: &egui::Context, spec: &mut EditSpec, photo_id: Option<&str>) -
         == photo_id;
     if let Some((base, _)) = ctx.data_mut(|d| {
         d.remove_temp::<(photo_core::masks::Masks, [f32; 2])>(egui::Id::new("mask-stroke"))
-    }) {
-        if same_photo {
-            spec.set_masks(base);
-        }
+    }) && same_photo
+    {
+        spec.set_masks(base);
     }
     if draft_lock().take().is_some() {
         mark_draft_changed(ctx);

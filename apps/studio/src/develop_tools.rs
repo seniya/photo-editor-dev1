@@ -111,7 +111,7 @@ pub fn search(ui: &mut egui::Ui, category: usize) -> Filter {
         ui.add(
             egui::TextEdit::singleline(&mut query)
                 .hint_text("보정 도구 검색")
-                .desired_width((ui.available_width() - 42.0).max(100.0)),
+                .desired_width((ui.available_width() - 76.0).max(100.0)),
         );
         if ui.small_button("지우기").clicked() {
             query.clear();

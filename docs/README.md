@@ -3,12 +3,12 @@
 > 갱신: 2026-09-27 · 개발 Linux / 오너 테스트 Windows
 
 세션은 [STATUS](STATUS.md)와 [OWNER-ACTIONS](OWNER-ACTIONS.md)의 미완료 항목에서 시작하고,
-UI 재검토·개발계획은 [roadmap_125](roadmaps/roadmap_125.md), 기존 UI Windows 확인은 [roadmap_124](roadmaps/roadmap_124.md), 출시·자료 대기는 [roadmap_121](roadmaps/roadmap_121.md)의 A(출시 판정)·C(자료 대기)에서 확인한다.
+UI 재정비의 Windows·사용성 확인은 [roadmap_126](roadmaps/roadmap_126.md), 기존 UI Windows 확인은 [roadmap_124](roadmaps/roadmap_124.md), 출시·자료 대기는 [roadmap_121](roadmaps/roadmap_121.md)의 A(출시 판정)·C(자료 대기)에서 확인한다.
 라이브러리 소스 로드맵122는 개발·Linux 검증을 마쳤고 Windows 확인은 OWNER-ACTIONS G에 남아 있다.
 
 ## 브랜치와 문서 범위
 
-모든 개발된 기능은 `dev`에 통합한다(DB v9·작업 공간 v10·래스터 편집 PED9). 기존 후속 브랜치의 기능·도구도 포함한다.
+모든 개발된 기능은 `dev`에 통합한다(DB v9·작업 공간 v11·래스터 편집 PED9). 기존 후속 브랜치의 기능·도구도 포함한다.
 작업 브랜치는 임시로 사용하고, 검증 후 `dev` 병합·푸시와 오너 안내까지 완료한다.
 [Windows 추가 기능 확인](guides/followup-owner-validation.md)도 `dev`에서 실행한다. 병합 전 v1 기준선은
 `7d404e8`(DB v6)이며, 출시 승인과 지원 범위는 별도 판정한다([ADR-0128](adr/ADR-0128-개발-기능의-dev-통합.md)).
@@ -20,7 +20,7 @@ UI 재검토·개발계획은 [roadmap_125](roadmaps/roadmap_125.md), 기존 UI 
 | 제품 목표 | [project](product/project.md) |
 | v1 포함/제외·출시 완료 조건·배포 정책 | [v1-scope](product/v1-scope.md), [v1-release-criteria](product/v1-release-criteria.md), [v1-distribution-policy](product/v1-distribution-policy.md) |
 | 지금의 기술 상태 | [STATUS](STATUS.md) |
-| 남은 개발·판정 순서 | [roadmap_125](roadmaps/roadmap_125.md)(UI 계획), [roadmap_124](roadmaps/roadmap_124.md)(Windows), [roadmap_121](roadmaps/roadmap_121.md)(출시·자료) |
+| 남은 개발·판정 순서 | [roadmap_126](roadmaps/roadmap_126.md)(UI 후속 판정), [roadmap_124](roadmaps/roadmap_124.md)(Windows), [roadmap_121](roadmaps/roadmap_121.md)(출시·자료) |
 | 오너가 직접 할 일 | [OWNER-ACTIONS](OWNER-ACTIONS.md) |
 | 결정과 대안 | [ADR 색인](adr/README.md) |
 | 실패·보류·재개 조건 | [research-agenda](research/research-agenda.md) |
