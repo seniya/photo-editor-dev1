@@ -354,4 +354,84 @@ mod tests {
             assert!(!frame(&ctx, vec![]).1.is_empty());
         }
     }
+    /// 접힌 마스크를 직접 열 때 애니메이션 첫 프레임에서 그리기 모드를 잃지 않는다.
+    #[test]
+    fn direct_mask_entry_survives_previously_collapsed_header() {
+        let ctx = Context::default();
+        let mut spec = EditSpec::neutral();
+        let mut masks = spec.masks();
+        masks.0[0] = photo_core::masks::Mask::new(1).unwrap();
+        spec.set_masks(masks);
+        let before = spec;
+        ctx.data_mut(|d| {
+            d.insert_temp(Id::new("develop-controls-scope"), true);
+            d.insert_temp(Id::new("adjustment-category"), 5usize);
+        });
+        let mut output = mask_frame(&ctx, &mut spec, vec![]);
+        for _ in 0..4 {
+            output = mask_frame(&ctx, &mut spec, vec![]);
+        }
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| text_pos(&s.shape, "국소 마스크"))
+            .unwrap();
+        for pressed in [true, false] {
+            mask_frame(
+                &ctx,
+                &mut spec,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        for _ in 0..8 {
+            mask_frame(&ctx, &mut spec, vec![]);
+        }
+        assert!(!crate::mask_editor::active(&ctx));
+        open(&ctx, 5);
+        for _ in 0..6 {
+            mask_frame(&ctx, &mut spec, vec![]);
+            assert!(crate::mask_editor::active(&ctx));
+        }
+        assert_eq!(spec, before);
+    }
+
+    /// 실제 마스크 패널의 기본 애니메이션과 숨김 시 입력 해제를 재현한다.
+    fn mask_frame(
+        ctx: &Context,
+        spec: &mut EditSpec,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.data_mut(|d| d.insert_temp(Id::new("mask-controls-visible"), false));
+        let out = ctx.run(
+            egui::RawInput {
+                time: Some(ctx.cumulative_frame_nr() as f64 / 60.),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 600.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::mask_editor::controls(ui, spec, true);
+                });
+            },
+        );
+        if !ctx.data(|d| {
+            d.get_temp::<bool>(Id::new("mask-controls-visible"))
+                .unwrap_or(false)
+        }) {
+            ctx.data_mut(|d| d.insert_temp(Id::new("mask-draw"), false));
+        }
+        out
+    }
 }

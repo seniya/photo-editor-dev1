@@ -190,3 +190,6 @@ U0에서 실제 동작 상태별 사진 영역·클릭/키 입력 수·패널 �
 사진 비교는 전체 RAW 두 장의 100% 정밀 비교가 아니다. 기존 제한 프리뷰를 직렬 준비하고 두 UI 텍스처만
 공유 예산에 예약한다([ADR-0132](../adr/ADR-0132-두-사진-프리뷰의-직렬-비교.md)).
 사용자 작업시간/찾기 실패/IME·실제 OS DPI의 개선 여부는 Windows 실측 전 미판정이다.
+
+Linux 최소창 캡처: [목록 전](../images/ui-workflow-library-before.png) / [후](../images/ui-workflow-library-after.png),
+[두 사진 비교](../images/ui-workflow-compare.png), [마스크](../images/ui-workflow-mask.png), [출력](../images/ui-workflow-export.png).
