@@ -841,7 +841,10 @@ mod plan_tests {
             .unwrap();
         let out = items(vec![master, copy], dir.path(), &Options::default()).unwrap();
         assert_eq!(out[0].destination.file_name().unwrap(), "a_edited.jpg");
-        assert_eq!(out[1].destination.file_name().unwrap(), "a-사본1_edited.jpg");
+        assert_eq!(
+            out[1].destination.file_name().unwrap(),
+            "a-사본1_edited.jpg"
+        );
     }
 
     /// 동명 RAW·기존 파일 대소문자·잘못된 접미사를 출력 전에 검출한다.

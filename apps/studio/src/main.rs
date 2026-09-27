@@ -299,6 +299,8 @@ struct App {
     previous_spec: Option<EditSpec>,
     /// 열린 사진의 스냅샷 목록(D3).
     snapshots: develop_left::Snapshots,
+    /// 왼쪽 패널 사전 설정의 양 조절 상태(D6).
+    left_presets: develop_left::Presets,
     /// 이력 패널에서 마우스를 올린 단계(화면 미리 보기 전용).
     history_hover: Option<(photo_catalog::PhotoId, EditSpec)>,
     /// 가져오기 창의 선택(열려 있을 때만).
@@ -421,6 +423,7 @@ impl App {
             history_hover: None,
             previous_spec: None,
             snapshots: Default::default(),
+            left_presets: Default::default(),
             import_job: None,
             ctx: None,
             pipeline: None,
@@ -2508,6 +2511,7 @@ impl App {
             copy_groups,
             snapshot,
             snapshots,
+            left_presets,
             history_review,
             global_history,
             presets,
@@ -2561,7 +2565,7 @@ impl App {
                 current.as_ref().and_then(|p| p.metadata.capture.as_ref()),
             );
             if !grid.shown && photo.is_some() {
-                let (event, hover) = develop_left::show(ui_ctx, timeline.as_ref(), snapshots, *busy || dialog_open);
+                let (event, hover) = develop_left::show(ui_ctx, timeline.as_ref(), snapshots, (left_presets, &presets.users.definitions, *spec), *busy || dialog_open);
                 if let Some(event) = event { action = Action::DevelopLeft(event); }
                 left_hover = hover;
             }
@@ -2797,6 +2801,15 @@ impl App {
                 name,
                 spec: Box::new(self.spec),
             },
+            Event::Preset(spec, name) => {
+                self.spec = *spec;
+                self.history_hover = None;
+                self.dirty = true;
+                self.info(format!(
+                    "사전 설정 {name} · 양은 왼쪽 슬라이더, Ctrl+Z로 되돌립니다."
+                ));
+                return;
+            }
             Event::SnapshotRename(id, name) => library::SnapshotChange::Rename { id, name },
             Event::SnapshotDelete(id) => library::SnapshotChange::Delete { id },
         };

@@ -1,4 +1,7 @@
-//! 현상 왼쪽 패널: 스냅샷(Lightroom Snapshots, D3)과 이력(Lightroom History, D2).
+//! 현상 왼쪽 패널: 사전 설정(Lightroom Presets, D6), 스냅샷(Snapshots, D3), 이력(History, D2).
+//!
+//! 사전 설정은 마우스를 올리면 화면에만 미리 보이고, 누르면 바로 적용한다(Ctrl+Z 가능).
+//! 방금 적용한 사전 설정은 아래 "양" 슬라이더로 0~100%를 다시 고를 수 있다. 다른 보정을 바꾸면 사라진다.
 //!
 //! 스냅샷은 카탈로그에 영구 저장한 이름 붙인 편집 상태다. 누르면 일반 편집으로 적용하고(Ctrl+Z 가능),
 //! 마우스를 올리면 화면에만 미리 보인다. 오른쪽 클릭으로 이름 바꾸기·지우기를 한다.
@@ -19,6 +22,53 @@ pub enum Event {
     SnapshotAdd(String),
     SnapshotRename(i64, String),
     SnapshotDelete(i64),
+    /// 사전 설정 적용 또는 양 변경 결과(이름은 상태 줄 안내용).
+    Preset(Box<EditSpec>, String),
+}
+
+/// 왼쪽 패널 사전 설정 하나.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PresetSource {
+    BuiltIn(usize),
+    User(crate::user_presets::Definition),
+}
+
+impl PresetSource {
+    /// 표시 이름.
+    pub fn name(&self) -> String {
+        match self {
+            Self::BuiltIn(i) => photo_core::preset::BUILT_INS[*i].name.to_owned(),
+            Self::User(d) => d.name.clone(),
+        }
+    }
+
+    /// 기준 편집에 양(0~100%)만큼 적용한 결과.
+    pub fn apply(&self, base: &EditSpec, amount: u8) -> Option<EditSpec> {
+        match self {
+            Self::BuiltIn(i) => photo_core::preset::BUILT_INS
+                .get(*i)?
+                .apply(base, amount)
+                .ok(),
+            Self::User(d) => d.apply(base, amount).ok(),
+        }
+    }
+}
+
+/// 방금 적용한 사전 설정의 양 조절 상태.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Amount {
+    pub source: PresetSource,
+    /// 적용 전 편집.
+    pub base: EditSpec,
+    pub amount: u8,
+    /// 지금 양으로 적용한 결과. 현재 편집과 다르면(다른 보정을 바꿨으면) 양 조절을 닫는다.
+    pub result: EditSpec,
+}
+
+/// 사전 설정 구역 상태.
+#[derive(Default)]
+pub struct Presets {
+    pub amount: Option<Amount>,
 }
 
 /// 열린 사진의 스냅샷 목록과 이름 입력 상태.
@@ -84,6 +134,7 @@ pub fn show(
     ctx: &egui::Context,
     timeline: Option<&Timeline>,
     snapshots: &mut Snapshots,
+    presets: (&mut Presets, &[crate::user_presets::Definition], EditSpec),
     busy: bool,
 ) -> (Option<Event>, Option<EditSpec>) {
     let mut event = None;
@@ -100,6 +151,8 @@ pub fn show(
                 .inner_margin(egui::Margin::same(10)),
         )
         .show(ctx, |ui| {
+            presets_ui(ui, presets, busy, &mut event, &mut hover);
+            ui.add_space(8.0);
             snapshots_ui(ui, snapshots, busy, &mut event, &mut hover);
             ui.add_space(8.0);
             ui.strong("이력");
@@ -137,6 +190,74 @@ pub fn show(
                 });
         });
     (event, hover)
+}
+
+/// 사전 설정 목록: 올리면 미리 보기, 누르면 적용, 방금 적용한 것은 양 조절.
+fn presets_ui(
+    ui: &mut egui::Ui,
+    (state, users, current): (&mut Presets, &[crate::user_presets::Definition], EditSpec),
+    busy: bool,
+    event: &mut Option<Event>,
+    hover: &mut Option<EditSpec>,
+) {
+    if state.amount.as_ref().is_some_and(|a| a.result != current) {
+        state.amount = None;
+    }
+    egui::CollapsingHeader::new(egui::RichText::new("사전 설정").strong())
+        .id_salt("develop-presets")
+        .default_open(true)
+        .show(ui, |ui| {
+            let sources: Vec<PresetSource> = (0..photo_core::preset::BUILT_INS.len())
+                .map(PresetSource::BuiltIn)
+                .chain(users.iter().cloned().map(PresetSource::User))
+                .collect();
+            egui::ScrollArea::vertical()
+                .id_salt("develop-preset-list")
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    for (index, source) in sources.iter().enumerate() {
+                        if index == photo_core::preset::BUILT_INS.len() {
+                            ui.weak("사용자");
+                        }
+                        let applied = state.amount.as_ref().is_some_and(|a| a.source == *source);
+                        let response = ui.add_enabled(
+                            !busy,
+                            egui::Button::selectable(
+                                applied,
+                                egui::RichText::new(source.name()).size(12.0),
+                            )
+                            .truncate(),
+                        );
+                        // 미리 보기와 적용은 방금 적용한 사전 설정을 뺀 기준에 겹친다(바꿔 보기).
+                        let base = state.amount.as_ref().map_or(current, |a| a.base);
+                        if response.hovered() {
+                            *hover = source.apply(&base, 100);
+                        }
+                        if response.clicked()
+                            && let Some(result) = source.apply(&base, 100)
+                        {
+                            state.amount = Some(Amount {
+                                source: source.clone(),
+                                base,
+                                amount: 100,
+                                result,
+                            });
+                            *event = Some(Event::Preset(Box::new(result), source.name()));
+                        }
+                    }
+                });
+            if let Some(amount) = &mut state.amount {
+                let before = amount.amount;
+                ui.add(egui::Slider::new(&mut amount.amount, 0..=100).text("양 %"))
+                    .on_hover_text("방금 적용한 사전 설정의 세기");
+                if amount.amount != before
+                    && let Some(result) = amount.source.apply(&amount.base, amount.amount)
+                {
+                    amount.result = result;
+                    *event = Some(Event::Preset(Box::new(result), amount.source.name()));
+                }
+            }
+        });
 }
 
 /// 스냅샷 목록과 추가·이름 바꾸기 입력.
@@ -284,7 +405,13 @@ mod tests {
         let mut pos = None;
         for _ in 0..2 {
             let out = ctx.run(Default::default(), |ctx| {
-                show(ctx, Some(&timeline), &mut Snapshots::default(), false);
+                show(
+                    ctx,
+                    Some(&timeline),
+                    &mut Snapshots::default(),
+                    (&mut Presets::default(), &[], EditSpec::neutral()),
+                    false,
+                );
             });
             pos = out.shapes.iter().find_map(|s| match &s.shape {
                 egui::Shape::Text(t) if t.galley.text() == "시작" => {
@@ -300,7 +427,15 @@ mod tests {
                 events: vec![egui::Event::PointerMoved(pos)],
                 ..Default::default()
             },
-            |ctx| result = show(ctx, Some(&timeline), &mut Snapshots::default(), false),
+            |ctx| {
+                result = show(
+                    ctx,
+                    Some(&timeline),
+                    &mut Snapshots::default(),
+                    (&mut Presets::default(), &[], EditSpec::neutral()),
+                    false,
+                )
+            },
         );
         assert_eq!(result.1, Some(EditSpec::neutral()), "올리면 미리 보기");
         for pressed in [true, false] {
@@ -315,7 +450,13 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    let r = show(ctx, Some(&timeline), &mut Snapshots::default(), false);
+                    let r = show(
+                        ctx,
+                        Some(&timeline),
+                        &mut Snapshots::default(),
+                        (&mut Presets::default(), &[], EditSpec::neutral()),
+                        false,
+                    );
                     if r.0.is_some() {
                         result = r;
                     }
@@ -357,7 +498,15 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| result = show(ctx, None, snapshots, false),
+                |ctx| {
+                    result = show(
+                        ctx,
+                        None,
+                        snapshots,
+                        (&mut Presets::default(), &[], EditSpec::neutral()),
+                        false,
+                    )
+                },
             );
             (out, result)
         };
@@ -395,5 +544,71 @@ mod tests {
         let (_, (event, _)) = run(enter, &mut snapshots);
         assert_eq!(event, Some(Event::SnapshotAdd("스냅샷 2".into())));
         assert!(snapshots.naming.is_none());
+    }
+
+    /// 사전 설정은 올리면 미리 보기, 누르면 적용 이벤트이고, 적용 뒤 양 슬라이더가 생긴다.
+    /// 다른 보정을 바꾸면(현재 편집이 결과와 다르면) 양 조절은 닫힌다.
+    #[test]
+    fn presets_preview_apply_and_amount() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        set_visible(&ctx, true);
+        let preset = &photo_core::preset::BUILT_INS[0];
+        let base = EditSpec::neutral();
+        let full = preset.apply(&base, 100).unwrap();
+        let mut state = Presets::default();
+        let mut current = base;
+        let run = |events: Vec<egui::Event>, state: &mut Presets, current: EditSpec| {
+            let mut result = (None, None);
+            let out = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    result = show(
+                        ctx,
+                        None,
+                        &mut Snapshots::default(),
+                        (state, &[], current),
+                        false,
+                    )
+                },
+            );
+            (out, result)
+        };
+        run(vec![], &mut state, current);
+        let (out, _) = run(vec![], &mut state, current);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == preset.name => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .expect("사전 설정 행");
+        let (_, (_, hover)) = run(vec![egui::Event::PointerMoved(pos)], &mut state, current);
+        assert_eq!(hover, Some(full));
+        let click = [true, false]
+            .map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            })
+            .to_vec();
+        let (_, (event, _)) = run(click, &mut state, current);
+        assert_eq!(event, Some(Event::Preset(Box::new(full), preset.name.into())));
+        current = full;
+        assert_eq!(state.amount.as_ref().map(|a| a.amount), Some(100));
+        // 양 50%는 적용 전 기준에서 다시 계산한다.
+        let half = state.amount.as_ref().unwrap().source.apply(&base, 50).unwrap();
+        assert_ne!(half, full);
+        // 다른 보정을 바꾸면 양 조절이 사라진다.
+        current.set_exposure_ev(0.5);
+        run(vec![], &mut state, current);
+        assert!(state.amount.is_none());
     }
 }
