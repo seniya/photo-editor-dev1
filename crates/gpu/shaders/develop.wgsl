@@ -965,6 +965,19 @@ fn apply_tone(rgb: vec3<f32>, contrast: f32) -> vec3<f32> {
     return rgb * (adjusted / lum);
 }
 
+/// 밝은 영역·흰색 계열을 누를 때, 노출 뒤 1을 넘었던 화소를 넘은 정도만큼 휘도 쪽으로 탈색한다.
+///
+/// 센서에서 잘린 하이라이트는 채널 비율이 WB 승수(흔히 자홍)다. 1을 넘은 채로 두면 색역 맞춤이
+/// 흰색으로 정리하지만, 누르기로 범위 안에 들어오면 그 비율이 분홍빛으로 드러난다.
+/// 누르기가 없으면(밝은 영역·흰색 계열 ≥ 0) 아무것도 바꾸지 않아 기존 출력과 같다.
+fn desaturate_compressed_highlights(rgb: vec3<f32>, overflow: f32) -> vec3<f32> {
+    if (params.highlights >= 0.0 && params.basic[0].x >= 0.0) || overflow <= 0.0 {
+        return rgb;
+    }
+    let amount = clamp(overflow / 0.5, 0.0, 1.0);
+    return mix(rgb, vec3<f32>(dot(rgb, LUMA_709)), amount);
+}
+
 /// 흰색·검정 계열(Lightroom Whites/Blacks). `photo_core::basic::whites_blacks`와 같은 식이다.
 ///
 /// 감마 2.2 지각 공간에서 양 끝을 움직인다: 흰색 `p + a·p⁴`, 검정 `p + b·(1−p)⁴`.
@@ -1676,6 +1689,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // 노출 보정. EV는 2의 거듭제곱이므로 선형 공간에서 곱셈이다.
     srgb_linear = srgb_linear * exp2(params.exposure_ev);
+    // 노출 뒤 1을 넘은 정도. 밝은 영역을 누를 때 잘린 하이라이트를 탈색하는 데 쓴다.
+    let overflow = max(srgb_linear.r, max(srgb_linear.g, srgb_linear.b)) - 1.0;
 
     // 톤 곡선. 노출 뒤, 감마 앞이다 — 곡선은 **선형 공간의 장면 값**에 걸어야 하고,
     // 감마를 먼저 적용하면 곡선의 축(중간 회색)이 엉뚱한 곳에 놓인다.
@@ -1684,6 +1699,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     srgb_linear = apply_tone(srgb_linear, params.contrast);
     srgb_linear = apply_local_contrast(srgb_linear, texture_band, clarity_band);
+    srgb_linear = desaturate_compressed_highlights(srgb_linear, overflow);
 
     // 색상·채도·휘도 조절. 톤 곡선 **뒤**다 — 밝기가 정해진 뒤에 색을 다루어야
     // 밴드 가중치가 의도한 색에 걸린다. 채도를 올리면 색역 밖으로 나갈 수 있고

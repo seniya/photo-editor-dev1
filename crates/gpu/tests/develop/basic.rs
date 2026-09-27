@@ -251,3 +251,45 @@ fn local_adjustments_require_guide() {
     assert!(targets.guide_ready());
     p.render_frame(ctx, &f.metadata, params, &targets).unwrap();
 }
+
+/// 센서에서 잘린 하이라이트(WB 뒤 자홍 비율)를 밝은 영역으로 눌러도 분홍빛이 아니라 무채색이 된다.
+/// 누르기가 없으면 결과는 이전과 같다.
+#[test]
+fn compressed_clipped_highlights_stay_neutral() {
+    let Some(ctx) = context() else { return };
+    let (w, h) = (8u32, 8u32);
+    let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    meta.color.camera_multipliers = [2.0, 1.0, 1.6, 1.0];
+    let f = RawFrame::new_interleaved(meta, vec![60000; (w * h * 3) as usize], w * 3, 3).unwrap();
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let render = |highlights: f32| {
+        let out = pipeline(ctx)
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    highlights,
+                    ..Default::default()
+                },
+                tile,
+            )
+            .unwrap();
+        let c = ((4 * w + 4) * 4) as usize;
+        [out[c], out[c + 1], out[c + 2]]
+    };
+    let pressed = render(-1.0);
+    let spread = pressed.iter().max().unwrap() - pressed.iter().min().unwrap();
+    assert!(spread <= 2, "잘린 하이라이트는 무채색: {pressed:?}");
+    let neutral = render(0.0);
+    assert!(
+        neutral.iter().all(|v| *v >= 250),
+        "누르기 없음은 기존처럼 흰색: {neutral:?}"
+    );
+}

@@ -3504,6 +3504,7 @@ impl App {
                 }
             }
             Action::DevelopFocused => self.develop_focused(),
+            Action::AutoTone => self.auto_tone(),
             Action::AutoWhiteBalance | Action::PickWhiteBalance(_) => {
                 let pick = match action {
                     Action::PickWhiteBalance(p) => Some(p),
@@ -3818,6 +3819,27 @@ impl App {
         self.autosave
             .as_ref()
             .map(|(_, _, since)| *since + Self::AUTOSAVE_DELAY)
+    }
+
+    /// 안내 영상으로 노출·밝은/어두운 영역·흰색/검정 계열을 정한다. 대비·색·구도는 그대로다.
+    fn auto_tone(&mut self) {
+        let Some(photo) = self.photo.as_mut() else {
+            return;
+        };
+        let guide = photo.guide();
+        let color = photo.frame.metadata.color;
+        match photo_core::auto_tone::AutoTone::from_layer(&guide.fine, &color, self.spec.wb_gains())
+        {
+            Some(auto) => {
+                auto.apply(&mut self.spec);
+                self.dirty = true;
+                self.info(
+                    "자동 톤을 적용했습니다. 값은 슬라이더에서 고치거나 Ctrl+Z로 되돌립니다."
+                        .into(),
+                );
+            }
+            None => self.fail("자동 톤을 계산할 수 없습니다(유효한 밝기 표본 없음).".into()),
+        }
     }
 
     /// 안내 영상의 카메라 RGB로 자동 WB(`pick` 없음) 또는 스포이트 WB를 맞춘다.
@@ -4470,6 +4492,8 @@ enum Action {
     LibraryView(bool),
     /// 회색 세계 가정의 자동 WB.
     AutoWhiteBalance,
+    /// 자동 톤(Ctrl+U). 결과는 슬라이더 값이라 고치거나 되돌릴 수 있다.
+    AutoTone,
     /// 스포이트로 고른 원본 정규 좌표가 회색이 되게 WB를 맞춘다.
     PickWhiteBalance([f32; 2]),
     /// 라이브러리 소스 패널·선택 막대의 컬렉션 변경.
@@ -5001,7 +5025,16 @@ fn basic_panel(
         }
     });
     changed |= white_balance_panel(ui, spec, action, color);
-    ui.label(egui::RichText::new("톤").weak());
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("톤").weak());
+        if ui
+            .small_button("자동")
+            .on_hover_text("노출·밝은/어두운 영역·흰색/검정 계열 자동 · Ctrl+U")
+            .clicked()
+        {
+            *action = Action::AutoTone;
+        }
+    });
     let mut exposure = spec.exposure_ev();
     if theme::scaled(
         ui,

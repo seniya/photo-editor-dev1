@@ -107,6 +107,8 @@ struct Args {
     bench_iterations: Option<u32>,
     /// `--basic 이름=값`으로 준 Lightroom Basic 확장(texture, clarity, dehaze 등, −1 ~ 1).
     basic: photo_core::basic::Basic,
+    /// 자동 톤(Ctrl+U와 같은 계산)을 적용한다.
+    auto_tone: bool,
     /// RAW 파일 대신 이 크기의 합성 베이어 프레임을 쓴다 (가로, 세로).
     ///
     /// 성능 측정 전용이다. 색이나 화질을 볼 수는 없다 — 만들어 넣는 값이 실제
@@ -153,6 +155,7 @@ fn parse_args() -> Result<Args, String> {
     let mut save_xmp = false;
     let mut load_xmp = None;
     let mut basic = photo_core::basic::Basic::default();
+    let mut auto_tone = false;
 
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -262,6 +265,7 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| format!("--basic 값을 숫자로 해석할 수 없습니다: {value}"))?,
                 );
             }
+            "--auto-tone" => auto_tone = true,
             "--fast-preview" => fast_preview = true,
             "--preview" => preview = true,
             "--save-xmp" => save_xmp = true,
@@ -338,6 +342,7 @@ fn parse_args() -> Result<Args, String> {
         save_xmp,
         load_xmp,
         basic,
+        auto_tone,
     })
 }
 
@@ -1019,6 +1024,27 @@ fn main() -> ExitCode {
 
     if !args.basic.is_identity() {
         spec.set_basic(args.basic);
+    }
+    if args.auto_tone {
+        let guide = photo_core::guide::Guide::from_frame(&frame);
+        match photo_core::auto_tone::AutoTone::from_layer(
+            &guide.fine,
+            &frame.metadata.color,
+            spec.wb_gains(),
+        ) {
+            Some(auto) => {
+                println!(
+                    "자동 톤    : 노출 {:+.2} · 밝은 {:+.0} · 어두운 {:+.0} · 흰색 {:+.0} · 검정 {:+.0}",
+                    auto.exposure_ev,
+                    auto.highlights * 100.0,
+                    auto.shadows * 100.0,
+                    auto.whites * 100.0,
+                    auto.blacks * 100.0
+                );
+                auto.apply(&mut spec);
+            }
+            None => println!("자동 톤    : 계산 불가"),
+        }
     }
     match photo_core::white_balance::kelvin_tint(&frame.metadata.color, [0.0, 0.0]) {
         Some((kelvin, tint)) => println!("촬영 WB   : {kelvin:.0}K · 색조 {tint:+.0}"),

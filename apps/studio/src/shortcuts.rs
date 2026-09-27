@@ -91,6 +91,9 @@ fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
         ) {
             return Some(Action::AutoWhiteBalance);
         }
+        if pressed(ctx, Key::U, Modifiers::COMMAND) {
+            return Some(Action::AutoTone);
+        }
         return None;
     }
     for (key, next) in [

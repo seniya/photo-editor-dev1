@@ -63,6 +63,8 @@ pub mod basic;
 pub mod guide;
 // 켈빈·색조 표시와 WB 사전 설정·스포이트.
 pub mod white_balance;
+// 자동 톤(Ctrl+U).
+pub mod auto_tone;
 
 pub mod masks;
 // 자유 브러시/모델 경계를 담는 원본 좌표 래스터 마스크의 저장 형식.
