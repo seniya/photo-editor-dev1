@@ -33,6 +33,14 @@ const EDIT_NAMES: [&str; 22] = [
     "HslMagenta",
 ];
 
+thread_local! {
+    /// 병합기가 소유하는 crs 태그 이름. core가 쓰고 읽는 목록과 같다.
+    static CRS_OWNED: Vec<String> = photo_core::xmp::crs_names();
+}
+
+/// True/False 값만 갖는 crs 태그.
+const CRS_FLAGS: [&str; 2] = ["crs:ConvertToGrayscale", "crs:HasCrop"];
+
 /// 최초 가져오기에서 복원한 편집과 선별 값. 미지 속성만 있는 정상 문서는 중립이다.
 #[derive(Clone, Debug)]
 pub struct State {
@@ -54,7 +62,10 @@ fn owned(namespace: Option<&str>, name: &str) -> Option<String> {
         Some(NS_URI) if EDIT_NAMES.contains(&name) || matches!(name, "Rating" | "Flag") => {
             Some(format!("pdev:{name}"))
         }
-        Some(CRS) if name == "Exposure2012" => Some("crs:Exposure2012".into()),
+        // Lightroom 사본 값(ADR-0136). 우리가 쓰는 crs 태그만 소유하고 나머지(켈빈 등)는 보존한다.
+        Some(CRS) if CRS_OWNED.with(|names| names.iter().any(|n| n == name)) => {
+            Some(format!("crs:{name}"))
+        }
         Some(XMP) if matches!(name, "Rating" | "Label") => Some(format!("xmp:{name}")),
         _ => None,
     }
@@ -191,7 +202,15 @@ fn read_state(parsed: &Parsed<'_>) -> Result<State, String> {
     let mut canonical = String::from("<rdf:RDF>");
     let mut known_edit = false;
     for (key, value) in &parsed.values {
-        if key == "crs:Exposure2012"
+        if CRS_FLAGS.contains(&key.as_str()) {
+            if !matches!(value.as_str(), "True" | "False" | "true" | "false") {
+                return Err(format!("XMP 값 오류: {key}"));
+            }
+            canonical.push_str(&format!("<{key}>{value}</{key}>"));
+            known_edit = true;
+            continue;
+        }
+        if key.starts_with("crs:")
             || key
                 .strip_prefix("pdev:")
                 .is_some_and(|name| EDIT_NAMES.contains(&name))
@@ -419,13 +438,41 @@ mod tests {
         assert_eq!(parse(fake.as_bytes()).unwrap().spec.exposure_ev(), -0.5);
     }
 
+    /// Lightroom이 만든 사이드카(자체 값 없음)는 crs 톤·외관·흑백을 가져오고, 켈빈 같은 미소유 값은 보존한다.
+    #[test]
+    fn lightroom_sidecar_imports_crs_values() {
+        let input = external(
+            "",
+            "a:Exposure2012='+0.50' a:Contrast2012='+25' a:Highlights2012='-40' a:Clarity2012='+15' a:ConvertToGrayscale='True' a:Temperature='5200' meta:Rating='3'",
+        );
+        let state = parse(input.as_bytes()).unwrap();
+        assert_eq!(state.spec.exposure_ev(), 0.5);
+        assert!((state.spec.highlights() + 0.4).abs() < 1e-6);
+        let basic = state.spec.basic();
+        assert!((basic.get(photo_core::basic::Slot::Clarity) - 0.15).abs() < 1e-6);
+        assert!(basic.monochrome());
+        assert_eq!(state.selection.rating, 3);
+        let merged = merge(Some(input.as_bytes()), &state.spec, &state.selection).unwrap();
+        let text = std::str::from_utf8(&merged).unwrap();
+        assert!(
+            text.contains("a:Temperature='5200'"),
+            "미소유 값 보존: {text}"
+        );
+        assert_eq!(parse(&merged).unwrap().spec, state.spec);
+        let broken = input.replace(
+            "a:ConvertToGrayscale='True'",
+            "a:ConvertToGrayscale='maybe'",
+        );
+        assert!(parse(broken.as_bytes()).is_err());
+    }
+
     /// 키워드·저작권·미지 속성·주석의 원문 바이트와 별도 RDF 주체를 보존한다.
     #[test]
     fn merge_preserves_unknown_data_verbatim() {
         let unknown = "<!-- copyright 'A & B' -->\n<dc:subject><r:Bag><r:li>한글 &amp; 공백</r:li></r:Bag></dc:subject>";
         let input = external(
             &format!("{unknown}<edit:ExposureEv>0.25</edit:ExposureEv>"),
-            "dc:rights = '이름 &#38; 회사' a:Contrast2012='15'",
+            "dc:rights = '이름 &#38; 회사' a:Contrast2012='15' a:Temperature='5200'",
         );
         let other = "<r:Description r:about='urn:other' xmlns:edit='http://ns.photo-editor-dev1.local/develop/1.0/' edit:ExposureEv='7'/>";
         let input = input.replace("</r:RDF>", &format!("{other}</r:RDF>"));
@@ -446,12 +493,16 @@ mod tests {
         for preserved in [
             unknown,
             "dc:rights = '이름 &#38; 회사'",
-            "a:Contrast2012='15'",
+            // 우리가 쓰지 않는 Lightroom 값(켈빈)은 원문 그대로 남는다.
+            "a:Temperature='5200'",
             other,
             "<?xpacket begin='﻿'?>",
         ] {
             assert!(text.contains(preserved), "보존 실패: {preserved}");
         }
+        // 우리가 쓰는 Lightroom 사본(대비)은 이전 값을 지우고 현재 편집의 척도 값으로 바뀐다.
+        assert!(!text.contains("a:Contrast2012='15'"), "{text}");
+        assert!(text.contains("/\">+0</crs:Contrast2012>"), "{text}");
         let state = parse(&result).unwrap();
         assert_eq!(state.spec, spec);
         assert_eq!(state.selection, selection);

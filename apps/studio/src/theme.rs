@@ -195,14 +195,7 @@ impl Scale {
         match self {
             Self::Plain(_) | Self::Kelvin => value,
             Self::Percent => value * 100.0,
-            Self::Contrast => {
-                let value = value.max(1e-6);
-                if value >= 1.0 {
-                    100.0 * value.ln() / 3.0f32.ln()
-                } else {
-                    100.0 * value.ln() / 5.0f32.ln()
-                }
-            }
+            Self::Contrast => photo_core::edit::contrast_to_lightroom(value),
         }
     }
 
@@ -211,13 +204,7 @@ impl Scale {
         match self {
             Self::Plain(_) | Self::Kelvin => value,
             Self::Percent => value / 100.0,
-            Self::Contrast => {
-                if value >= 0.0 {
-                    3.0f32.powf(value / 100.0)
-                } else {
-                    5.0f32.powf(value / 100.0)
-                }
-            }
+            Self::Contrast => photo_core::edit::contrast_from_lightroom(value),
         }
     }
 

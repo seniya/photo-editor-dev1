@@ -9,19 +9,16 @@
 //!
 //! Phase 1에서는 카탈로그 DB가 없으므로 XMP가 **유일한 영속 저장소**다.
 //!
-//! ## 호환 범위 — 어디까지 맞추고 어디부터 맞추지 않는가
+//! ## 호환 범위 — 자체 값이 정본, Lightroom 값은 함께 쓴다(ADR-0136)
 //!
-//! Lightroom과의 완전 호환은 비현실적이다. 파라미터의 의미가 서로 다르고, 맞추려 들면
-//! 우리 파이프라인을 남의 구현에 종속시킨다. 그래서 **명시적으로 갈랐다.**
+//! 정본은 우리 네임스페이스(`pdev:`)의 정밀 값이다. 2026-09-27 오너 결정으로 대응하는
+//! Lightroom 필드(`crs:Exposure2012`, `Contrast2012`, `Highlights2012`, `Shadows2012`,
+//! `Whites2012`, `Blacks2012`, `Texture`, `Clarity2012`, `Dehaze`, `Vibrance`, `Saturation`,
+//! `ConvertToGrayscale`, HSL 6색, 자르기)를 **Lightroom 이름과 척도로** 같은 사이드카에 함께
+//! 쓴다. 렌더 결과가 같다는 뜻은 아니다 — 이름·척도 호환이다.
 //!
-//! | 항목 | 처리 | 이유 |
-//! |---|---|---|
-//! | 노출 | `crs:Exposure2012`와 우리 네임스페이스에 **모두** 기록 | 둘 다 EV 단위라 의미가 일치한다. 다른 도구가 읽어도 맞다 |
-//! | 대비 | **우리 네임스페이스에만** 기록 | Lightroom의 `crs:Contrast2012`는 −100~100의 다른 정의다. 값을 억지로 옮기면 다른 도구가 **틀린 결과를 확신을 갖고** 렌더링한다 |
-//!
-//! 두 번째가 이 설계의 핵심 판단이다. **의미가 다른 값을 같은 태그에 쓰지 않는다** —
-//! 호환의 겉모습을 얻는 대가로 정확성을 잃기 때문이다. 읽을 때 우리 네임스페이스가
-//! 없으면 `crs:Exposure2012`만이라도 살린다.
+//! 읽을 때는 `pdev:` 값을 우선한다. `pdev:` 값이 없는 Lightroom 사이드카만 `crs:` 값을 가져온다.
+//! WB 켈빈은 카메라 캘리브레이션이 필요해 이 모듈(편집 명세만 안다)에서는 쓰지 않는다.
 //!
 //! ## 읽기 구현의 한계
 //!
@@ -201,6 +198,7 @@ pub fn to_xmp(spec: &EditSpec) -> String {
             "   <{NS_PREFIX}:AdjustmentsV1>{values}</{NS_PREFIX}:AdjustmentsV1>\n"
         ));
     }
+    let crs = crs_elements(spec);
     let black_point = exact(spec.black_point());
     let white_point = exact(spec.white_point());
     let camera_look = spec
@@ -227,31 +225,131 @@ pub fn to_xmp(spec: &EditSpec) -> String {
    <!-- 노출은 EV 단위라 Adobe와 의미가 같다. 두 곳에 함께 기록한다. -->
    <crs:Exposure2012>{exposure}</crs:Exposure2012>
    <{NS_PREFIX}:ExposureEv>{exposure}</{NS_PREFIX}:ExposureEv>
-   <!-- 대비는 로그 공간 기울기다. Adobe의 대비 태그는 -100~100의 다른 정의이므로
-        그쪽에는 기록하지 않는다 — 의미가 다른 값을 같은 태그에 쓰면 다른 도구가 틀린
-        결과를 확신을 갖고 렌더링하게 된다.
-        (Adobe 태그 이름을 여기 적지 않는 이유는 태그를 문자열로 찾는 도구가 이 주석에
-         걸리지 않게 하기 위해서다.) -->
    <{NS_PREFIX}:ContrastSlope>{contrast}</{NS_PREFIX}:ContrastSlope>
-   <!-- 섀도·하이라이트도 우리 정의다. Adobe의 같은 이름 태그는 -100~100 범위이고
-        곡선의 모양도 다르므로 그쪽에는 기록하지 않는다. §2.1의 원칙을 따른다. -->
    <{NS_PREFIX}:Shadows>{shadows}</{NS_PREFIX}:Shadows>
    <{NS_PREFIX}:Highlights>{highlights}</{NS_PREFIX}:Highlights>
    <{NS_PREFIX}:HighlightHeadroom>{headroom}</{NS_PREFIX}:HighlightHeadroom>
-   <!-- 블랙·화이트 포인트는 선형 공간의 값이다. Adobe의 Blacks2012/Whites2012는
-        -100~100의 다른 정의이므로 그쪽에는 기록하지 않는다. -->
+   <!-- 블랙·화이트 포인트는 선형 공간 레벨이다. Lightroom Whites2012/Blacks2012(흰색·검정 계열)와는 다른 값이다. -->
    <{NS_PREFIX}:BlackPoint>{black_point}</{NS_PREFIX}:BlackPoint>
    <{NS_PREFIX}:WhitePoint>{white_point}</{NS_PREFIX}:WhitePoint>
-   <!-- 색상 밴드별 조절. 값은 `색상회전 채도 휘도` 세 수다. 색상 회전은 회전 수이며
-        1.0이 한 바퀴다. Adobe의 HSL 태그는 밴드 구성과 단위가 다르므로 그쪽에는
-        기록하지 않는다 — §2.1의 원칙을 따른다. -->
-{camera_look}{hsl}
+   <!-- 아래 crs 값은 Lightroom 이름·척도로 옮긴 사본이다. 정본은 pdev 값이다(ADR-0136). -->
+{crs}{camera_look}{hsl}
   </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>
 <?xpacket end="w"?>
 "#
     )
+}
+
+/// Lightroom HSL 태그 이름(우리 6밴드 순서). 주황·보라는 쓰지 않는다.
+const CRS_HSL: [&str; 6] = ["Red", "Yellow", "Green", "Aqua", "Blue", "Magenta"];
+
+/// Lightroom 이름·척도의 사본 값. 정수 −100~+100(부호 포함), 흑백·자르기 여부는 True/False다.
+fn crs_elements(spec: &EditSpec) -> String {
+    use crate::basic::Slot;
+    let percent = |v: f32| format!("{:+}", (v * 100.0).round() as i32);
+    let basic = spec.basic();
+    let mut rows = vec![
+        ("ProcessVersion", "11.0".to_string()),
+        (
+            "Contrast2012",
+            format!(
+                "{:+}",
+                crate::edit::contrast_to_lightroom(spec.contrast()).round() as i32
+            ),
+        ),
+        ("Highlights2012", percent(spec.highlights())),
+        ("Shadows2012", percent(spec.shadows())),
+        ("Whites2012", percent(basic.get(Slot::Whites))),
+        ("Blacks2012", percent(basic.get(Slot::Blacks))),
+        ("Texture", percent(basic.get(Slot::Texture))),
+        ("Clarity2012", percent(basic.get(Slot::Clarity))),
+        ("Dehaze", percent(basic.get(Slot::Dehaze))),
+        ("Vibrance", percent(basic.get(Slot::Vibrance))),
+        ("Saturation", percent(basic.get(Slot::Saturation))),
+        (
+            "ConvertToGrayscale",
+            if basic.monochrome() { "True" } else { "False" }.into(),
+        ),
+    ];
+    let names: Vec<[String; 3]> = CRS_HSL
+        .iter()
+        .map(|n| {
+            [
+                format!("HueAdjustment{n}"),
+                format!("SaturationAdjustment{n}"),
+                format!("LuminanceAdjustment{n}"),
+            ]
+        })
+        .collect();
+    let mut out = String::new();
+    for (name, value) in rows.drain(..) {
+        out.push_str(&format!("   <crs:{name}>{value}</crs:{name}>\n"));
+    }
+    for (band, [h, s, l]) in spec.hsl().iter().enumerate() {
+        // 색상 회전 ±0.25회전(90°)을 Lightroom 색조 ±100으로 둔다.
+        let hue = format!("{:+}", (h * 400.0).round().clamp(-100.0, 100.0) as i32);
+        for (name, value) in names[band].iter().zip([hue, percent(*s), percent(*l)]) {
+            out.push_str(&format!("   <crs:{name}>{value}</crs:{name}>\n"));
+        }
+    }
+    let a = spec.adjustments();
+    let cropped = a[2..6] != [0.0, 0.0, 1.0, 1.0] || a[6] != 0.0;
+    out.push_str(&format!(
+        "   <crs:HasCrop>{}</crs:HasCrop>\n",
+        if cropped { "True" } else { "False" }
+    ));
+    if cropped {
+        for (name, value) in [
+            ("CropLeft", a[2]),
+            ("CropTop", a[3]),
+            ("CropRight", a[4]),
+            ("CropBottom", a[5]),
+            ("CropAngle", a[6]),
+        ] {
+            out.push_str(&format!("   <crs:{name}>{}</crs:{name}>\n", exact(value)));
+        }
+    }
+    out
+}
+
+/// 우리가 쓰고 읽는 모든 Lightroom 태그 이름(병합기가 소유 범위로 교체한다).
+pub fn crs_names() -> Vec<String> {
+    let mut names: Vec<String> = [
+        "Exposure2012",
+        "ProcessVersion",
+        "Contrast2012",
+        "Highlights2012",
+        "Shadows2012",
+        "Whites2012",
+        "Blacks2012",
+        "Texture",
+        "Clarity2012",
+        "Dehaze",
+        "Vibrance",
+        "Saturation",
+        "ConvertToGrayscale",
+        "HasCrop",
+        "CropLeft",
+        "CropTop",
+        "CropRight",
+        "CropBottom",
+        "CropAngle",
+    ]
+    .iter()
+    .map(|n| n.to_string())
+    .collect();
+    for n in CRS_HSL {
+        for kind in [
+            "HueAdjustment",
+            "SaturationAdjustment",
+            "LuminanceAdjustment",
+        ] {
+            names.push(format!("{kind}{n}"));
+        }
+    }
+    names
 }
 
 /// 기존 읽기 쉬운 표현이 값을 바꾸는 경우에만 f32의 정확한 최단 왕복 문자열을 쓴다.
@@ -520,11 +618,91 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
         found = true;
     }
 
+    found |= read_lightroom(text, &mut spec)?;
     if found {
         Ok(spec)
     } else {
         Err(XmpError::NoKnownProperties)
     }
+}
+
+/// `pdev:` 값이 없는 항목만 Lightroom `crs:` 값에서 가져온다. 하나라도 읽었으면 참이다.
+fn read_lightroom(text: &str, spec: &mut EditSpec) -> Result<bool, XmpError> {
+    use crate::basic::Slot;
+    let own = |name: &str| find_property(text, &format!("{NS_PREFIX}:{name}")).is_some();
+    let crs = |name: &str| -> Result<Option<f32>, XmpError> {
+        let tag = format!("crs:{name}");
+        find_property(text, &tag)
+            .map(|raw| parse_number(&tag, &raw))
+            .transpose()
+    };
+    let mut found = false;
+    if !own("ContrastSlope")
+        && let Some(v) = crs("Contrast2012")?
+    {
+        spec.set_contrast(crate::edit::contrast_from_lightroom(v.clamp(-100.0, 100.0)));
+        found = true;
+    }
+    if !own("Shadows")
+        && let Some(v) = crs("Shadows2012")?
+    {
+        spec.set_shadows(v / 100.0);
+        found = true;
+    }
+    if !own("Highlights")
+        && let Some(v) = crs("Highlights2012")?
+    {
+        spec.set_highlights(v / 100.0);
+        found = true;
+    }
+    if !own("BasicV1") {
+        let mut basic = spec.basic();
+        for (slot, name) in [
+            (Slot::Whites, "Whites2012"),
+            (Slot::Blacks, "Blacks2012"),
+            (Slot::Texture, "Texture"),
+            (Slot::Clarity, "Clarity2012"),
+            (Slot::Dehaze, "Dehaze"),
+            (Slot::Vibrance, "Vibrance"),
+            (Slot::Saturation, "Saturation"),
+        ] {
+            if let Some(v) = crs(name)? {
+                basic.set(slot, v / 100.0);
+                found = true;
+            }
+        }
+        if let Some(raw) = find_property(text, "crs:ConvertToGrayscale") {
+            let mono = match raw.as_str() {
+                "True" | "true" => true,
+                "False" | "false" => false,
+                _ => {
+                    return Err(XmpError::InvalidValue {
+                        property: "crs:ConvertToGrayscale".into(),
+                        value: raw,
+                    });
+                }
+            };
+            basic.set(Slot::Monochrome, if mono { 1.0 } else { 0.0 });
+            found = true;
+        }
+        spec.set_basic(basic);
+    }
+    let own_hsl = HSL_BAND_TAGS.iter().any(|name| own(&format!("Hsl{name}")));
+    if !own_hsl {
+        for (band, name) in CRS_HSL.iter().enumerate() {
+            let values = [
+                crs(&format!("HueAdjustment{name}"))?,
+                crs(&format!("SaturationAdjustment{name}"))?,
+                crs(&format!("LuminanceAdjustment{name}"))?,
+            ];
+            if values.iter().any(Option::is_some) {
+                let [h, s, l] = values.map(|v| v.unwrap_or(0.0));
+                spec.set_hsl_band(band, h / 400.0, s / 100.0, l / 100.0);
+                found = true;
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// 속성 값을 수로 해석한다.
@@ -580,7 +758,7 @@ fn find_as_attribute(text: &str, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::{CONTRAST_MAX, CONTRAST_NEUTRAL, EXPOSURE_EV_MAX};
+    use crate::edit::{CONTRAST_MAX, EXPOSURE_EV_MAX, contrast_to_lightroom};
 
     /// 중립 명세가 왕복해야 한다.
     #[test]
@@ -659,20 +837,36 @@ mod tests {
         );
     }
 
-    /// 섀도·하이라이트도 Adobe 태그에 기록해서는 안 된다.
-    ///
-    /// Adobe의 같은 이름 태그는 −100~100 범위이고 곡선 모양도 다르다. §2.1의 원칙을
-    /// 섀도·하이라이트에도 적용한다는 것을 테스트로 고정한다.
+    /// 섀도·하이라이트·Basic 확장은 Lightroom 척도(−100~+100 정수)로 crs에 함께 쓴다(ADR-0136).
     #[test]
-    fn region_adjustments_are_not_written_to_adobe_namespace() {
+    fn lightroom_copies_use_lightroom_names_and_scales() {
+        use crate::basic::{Basic, Slot};
         let mut spec = EditSpec::neutral();
         spec.set_shadows(0.5);
         spec.set_highlights(-0.5);
+        spec.set_contrast(3.0);
+        spec.set_hsl_band(0, 0.125, -0.4, 0.2);
+        let mut basic = Basic::default();
+        basic.set(Slot::Clarity, 0.3);
+        basic.set(Slot::Monochrome, 1.0);
+        spec.set_basic(basic);
+        spec.set_adjustments([0.0, 0.0, 0.1, 0.0, 0.9, 1.0, 2.5]);
         let xmp = to_xmp(&spec);
-        assert!(!xmp.contains("crs:Shadows"), "{xmp}");
-        assert!(!xmp.contains("crs:Highlights"), "{xmp}");
-        assert!(xmp.contains(&format!("{NS_PREFIX}:Shadows")), "{xmp}");
-        assert!(xmp.contains(&format!("{NS_PREFIX}:Highlights")), "{xmp}");
+        for expected in [
+            "<crs:Shadows2012>+50</crs:Shadows2012>",
+            "<crs:Highlights2012>-50</crs:Highlights2012>",
+            "<crs:Contrast2012>+100</crs:Contrast2012>",
+            "<crs:Clarity2012>+30</crs:Clarity2012>",
+            "<crs:ConvertToGrayscale>True</crs:ConvertToGrayscale>",
+            "<crs:HueAdjustmentRed>+50</crs:HueAdjustmentRed>",
+            "<crs:SaturationAdjustmentRed>-40</crs:SaturationAdjustmentRed>",
+            "<crs:HasCrop>True</crs:HasCrop>",
+            "<crs:CropAngle>2.5",
+        ] {
+            assert!(xmp.contains(expected), "{expected}\n{xmp}");
+        }
+        // 자체 값이 있으면 그것이 정본이다(왕복 정확).
+        assert_eq!(from_xmp(&xmp).unwrap(), spec);
     }
 
     /// 여러 값에서 왕복 오차가 허용 범위 안이어야 한다.
@@ -705,23 +899,7 @@ mod tests {
         assert!(xmp.contains("1.500000"), "{xmp}");
     }
 
-    /// 대비는 Adobe 태그에 기록해서는 **안 된다.**
-    ///
-    /// `crs:Contrast2012`는 −100~100의 다른 정의다. 의미가 다른 값을 같은 태그에 쓰면
-    /// 다른 도구가 틀린 결과를 확신을 갖고 렌더링한다. 이 설계 판단을 테스트로 고정한다.
-    #[test]
-    fn contrast_is_not_written_to_adobe_namespace() {
-        let mut spec = EditSpec::neutral();
-        spec.set_contrast(2.0);
-        let xmp = to_xmp(&spec);
-        assert!(
-            !xmp.contains("crs:Contrast"),
-            "대비를 Adobe 태그에 쓰면 안 된다:\n{xmp}"
-        );
-        assert!(xmp.contains("ContrastSlope"), "{xmp}");
-    }
-
-    /// 다른 도구의 XMP에서도 노출만이라도 살려야 한다.
+    /// 자체 값이 없는 Lightroom XMP는 노출·대비·톤·외관·흑백·HSL을 crs에서 가져온다.
     #[test]
     fn foreign_xmp_exposure_is_recovered() {
         let foreign = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -729,13 +907,21 @@ mod tests {
   <rdf:Description rdf:about=""
     xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
     crs:Exposure2012="+0.85"
-    crs:Contrast2012="+25"/>
+    crs:Contrast2012="+25"
+    crs:Shadows2012="+40"
+    crs:Vibrance="+20"
+    crs:ConvertToGrayscale="True"
+    crs:SaturationAdjustmentBlue="-30"/>
  </rdf:RDF>
 </x:xmpmeta>"#;
         let spec = from_xmp(foreign).expect("노출을 살려야 한다");
         assert!((spec.exposure_ev() - 0.85).abs() < 1e-5, "{spec:?}");
-        // 대비는 정의가 달라 읽지 않는다 — 중립으로 남아야 한다.
-        assert_eq!(spec.contrast(), CONTRAST_NEUTRAL);
+        assert!((contrast_to_lightroom(spec.contrast()) - 25.0).abs() < 1e-3);
+        assert!((spec.shadows() - 0.4).abs() < 1e-6);
+        assert!((spec.basic().get(crate::basic::Slot::Vibrance) - 0.2).abs() < 1e-6);
+        assert!(spec.basic().monochrome());
+        assert!((spec.hsl()[4][1] + 0.3).abs() < 1e-6, "파랑 채도");
+        assert!(from_xmp(&foreign.replace("\"True\"", "\"maybe\"")).is_err());
     }
 
     /// 속성 형태와 요소 형태를 모두 읽어야 한다.

@@ -75,6 +75,25 @@ pub const HEADROOM_NEUTRAL: f32 = 1.0;
 /// 필름 룩처럼 의도적으로 눌러 담는 쓰임이 있기 때문이다.
 pub const HEADROOM_MAX: f32 = 4.0;
 
+/// 저장 대비 기울기를 Lightroom 대비(−100~+100)로 보인다. 1.0이 0, 3.0이 +100, 0.2가 −100이다.
+pub fn contrast_to_lightroom(contrast: f32) -> f32 {
+    let value = contrast.max(1e-6);
+    if value >= 1.0 {
+        100.0 * value.ln() / 3.0f32.ln()
+    } else {
+        100.0 * value.ln() / 5.0f32.ln()
+    }
+}
+
+/// Lightroom 대비(−100~+100)를 저장 대비 기울기로 되돌린다.
+pub fn contrast_from_lightroom(value: f32) -> f32 {
+    if value >= 0.0 {
+        3.0f32.powf(value / 100.0)
+    } else {
+        5.0f32.powf(value / 100.0)
+    }
+}
+
 /// 한 장의 사진에 적용할 편집 명세.
 ///
 /// 이 구조체 자체는 픽셀을 알지 못한다. 렌더링 계층(`photo-gpu`)이 이 값을 읽어
