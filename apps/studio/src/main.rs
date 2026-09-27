@@ -72,6 +72,7 @@ mod mask_editor;
 mod mask_grids;
 mod memory_snapshot;
 mod metrics;
+mod photo_compare;
 mod precision;
 mod preset_browser;
 #[cfg(all(test, feature = "libraw"))]
@@ -251,6 +252,7 @@ struct App {
     support_open: bool,
     environment: String,
     export_selection: Option<Vec<photo_catalog::Photo>>,
+    export_from_checks: bool,
     export_options: export::Options,
     exporting: bool,
     export_failed: Vec<export::Item>,
@@ -362,6 +364,7 @@ impl App {
             environment: "GPU·카탈로그 초기화 전".into(),
             catalog_override: None,
             export_selection: None,
+            export_from_checks: false,
             export_options: Default::default(),
             exporting: false,
             export_failed: Vec::new(),
@@ -682,6 +685,7 @@ impl App {
                 );
             }
             AfterSave::Export => {
+                self.export_from_checks = false;
                 self.invalidate_export_plan();
                 self.export_directory = None;
                 self.export_selection = self.current.clone().map(|p| vec![p]);
@@ -2333,6 +2337,7 @@ impl App {
             metrics,
             environment,
             export_selection,
+            export_from_checks,
             export_options,
             export_directory,
             recent_directory,
@@ -2374,11 +2379,12 @@ impl App {
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
             ui_ctx.data_mut(|data| { data.insert_temp(egui::Id::new("undo-availability"), undo_available); data.insert_temp(egui::Id::new("redo-availability"), redo_available); });
-            let blocking_tools = global_history.shown || history_review.shown || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
+            let blocking_tools = grid.comparing() || global_history.shown || history_review.shown || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
             begin_keyboard_tools(ui_ctx, blocking_tools);
             workspace_keyboard::surface(ui_ctx, "presets", presets.draft.is_some());
             source_navigation.ui(ui_ctx, *busy);
-            let dialog_open = global_history.shown || history_review.shown || command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let external_dialog = global_history.shown || history_review.shown || command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = external_dialog || grid.comparing();
             if dialog_open { ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("source-navigation"), false)); }
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
@@ -2441,7 +2447,7 @@ impl App {
                 } else {view.ui(ui_ctx,!dialog_open && !*busy);}
             }
             if grid.shown {
-                let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy || dialog_open);
+                let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy || external_dialog);
                 if !matches!(grid_action, Action::None) {
                     action = grid_action;
                 }
@@ -2450,7 +2456,7 @@ impl App {
                 let before = export_options.clone();
                 let next=theme::export_dialog(ui_ctx,photos,export_options,
                     theme::ExportContext { directory: export_directory.as_deref(), recent: recent_directory.as_deref(),
-                        plan: export_plan.as_ref(), pending: *export_plan_pending }, *exporting);
+                        plan: export_plan.as_ref(), pending: *export_plan_pending, from_checks: *export_from_checks }, *exporting);
                 if *export_options != before { action = Action::ExportInvalidate; }
                 else if !matches!(next,Action::None) {action=next;}
             }

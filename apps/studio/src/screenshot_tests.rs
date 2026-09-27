@@ -202,6 +202,7 @@ fn capture_workspaces() {
             "library-importing",
             "library-scale",
             "library-page",
+            "library-compare",
             "mask",
             "library-resume",
             "library-sources",
@@ -926,12 +927,38 @@ fn capture_workspaces() {
             if workspace == "library-page" {
                 grid.page(0, 101, photos.iter().take(100).cloned().collect());
             }
+            let mut comparison = if workspace == "library-compare" {
+                let mut alternate = spec;
+                alternate.set_exposure_ev(-1.0);
+                let candidate = render::preview(&gpu, &pipeline, &frame, &alternate, 1600).unwrap();
+                Some(crate::photo_compare::Compare::captured(
+                    &egui_ctx,
+                    photos[0].clone(),
+                    photos[1].clone(),
+                    [
+                        photo_catalog::cache::Image {
+                            width: pixels.width,
+                            height: pixels.height,
+                            rgba: pixels.rgba.clone(),
+                            camera: false,
+                        },
+                        photo_catalog::cache::Image {
+                            width: candidate.width,
+                            height: candidate.height,
+                            rgba: candidate.rgba,
+                            camera: false,
+                        },
+                    ],
+                ))
+            } else {
+                None
+            };
             let mut spec = spec;
             if workspace == "mask" {
                 let mut masks = spec.masks();
                 masks.0[0] = photo_core::masks::Mask::new(1).unwrap();
                 spec.set_masks(masks);
-                egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("adjustment-category"), 1usize));
+                egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("adjustment-category"), 5usize));
             }
             if workspace == "crop" {
                 spec.set_adjustments([0.0, 0.0, 0.1, 0.1, 0.9, 0.9, 12.0]);
@@ -1080,6 +1107,7 @@ fn capture_workspaces() {
                             command_palette::open(ctx);
                             command_palette::ui(ctx, command_palette::Availability { photo: true, developing: true, selected: true, ..Default::default() });
                         }
+                        if let Some(compare)=comparison.as_mut() {compare.ui(ctx,&photos,None,false);}
                         batch_state.ui(ctx, false, 1);
                         history_state.ui(ctx, false);
                         bundle_state.ui(ctx);
@@ -1132,6 +1160,7 @@ fn capture_workspaces() {
                                         conflicts: Vec::new(),
                                     })),
                                     pending: false,
+                                    from_checks: false,
                                 },
                                 false,
                             );

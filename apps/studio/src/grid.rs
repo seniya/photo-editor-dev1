@@ -115,6 +115,7 @@ pub struct Grid {
     visible: Vec<(PhotoId, i64)>,
     search_origin: u32,
     preview: Option<Preview>,
+    comparison: Option<crate::photo_compare::Compare>,
 }
 impl Default for Grid {
     /// 시작 화면은 DB 목록이며 사진은 선택했을 때만 센서 디코딩한다.
@@ -139,6 +140,7 @@ impl Default for Grid {
             visible: Vec::new(),
             search_origin: 0,
             preview: None,
+            comparison: None,
             filter: Filter::default(),
             sources: Default::default(),
             sources_open: None,
@@ -174,11 +176,22 @@ impl Grid {
             .and_then(|p| p.as_ref().ok())
             .map(|(t, _)| t.size()[0] as u64 * t.size()[1] as u64 * 4)
             .unwrap_or(0);
-        (thumbs, preview)
+        (
+            thumbs,
+            preview + self.comparison.as_ref().map_or(0, |c| c.bytes()),
+        )
     }
 
     /// 페이지 밖 자원을 즉시 해제하며 같은 페이지의 가져오기 갱신에서는 재사용한다.
     pub fn page(&mut self, offset: u32, total: u64, photos: Vec<Photo>) {
+        if self.offset != offset
+            || self
+                .comparison
+                .as_mut()
+                .is_some_and(|c| !c.reconcile(&photos))
+        {
+            self.comparison = None;
+        }
         self.query_pending = false;
         self.offset = offset;
         self.total = total;
@@ -210,6 +223,9 @@ impl Grid {
 
     /// 저장한 사진의 버전만 갱신하고 그 사진의 오래된 썸네일을 폐기한다.
     pub fn saved(&mut self, photo: &Photo) {
+        if self.comparison.as_mut().is_some_and(|c| !c.saved(photo)) {
+            self.comparison = None;
+        }
         if self
             .preview
             .as_ref()
@@ -228,6 +244,13 @@ impl Grid {
 
     /// 원본 위치가 바뀐 사진의 메모리 텍스처와 대기 요청을 버려 새 키로 다시 읽는다.
     pub fn invalidate_sources(&mut self, photos: &[Photo]) {
+        if self
+            .comparison
+            .as_ref()
+            .is_some_and(|c| photos.iter().any(|p| c.contains(&p.id)))
+        {
+            self.comparison = None;
+        }
         let ids = photos
             .iter()
             .map(|photo| &photo.id)
@@ -291,7 +314,9 @@ impl Grid {
 
     /// 검색/선별과 사진 카드를 분리하고 보이는 카드에만 썸네일을 요청한다.
     pub fn ui(&mut self, ctx: &egui::Context, worker: Option<&Worker>, busy: bool) -> Action {
-        let navigating = !busy || crate::source_navigation::enabled(ctx);
+        let external_busy = busy;
+        let busy = busy || self.comparing();
+        let navigating = !self.comparing() && (!busy || crate::source_navigation::enabled(ctx));
         let mut action = Action::None;
         let mut visible = Vec::new();
         let mut preview_photo = None;
@@ -583,6 +608,31 @@ impl Grid {
                         .clicked()
                     {
                         action = Action::OpenPath(first.unwrap().path.clone());
+                    }
+                    if ui
+                        .add_enabled(
+                            !busy && selected.len() == 2 && worker.is_some(),
+                            egui::Button::new("두 사진 비교"),
+                        )
+                        .on_hover_text(
+                            "현재 페이지에서 정확히 두 장을 체크하세요. 첫 사진이 기준입니다.",
+                        )
+                        .clicked()
+                    {
+                        let checked: Vec<_> = self
+                            .photos
+                            .iter()
+                            .filter(|p| self.selected.contains(&p.id))
+                            .cloned()
+                            .collect();
+                        self.preview = None;
+                        if let Some(worker) = worker {
+                            worker.cancel_preview();
+                        }
+                        self.comparison = Some(crate::photo_compare::Compare::new(
+                            checked[0].clone(),
+                            checked[1].clone(),
+                        ));
                     }
                     let collections = self.sources.collections();
                     ui.add_enabled_ui(!busy && !selected.is_empty(), |ui| {
@@ -1038,6 +1088,21 @@ impl Grid {
             self.open_preview(photo, worker);
         }
         self.preview_ui(ctx, worker);
+        if let Some(compare) = self.comparison.as_mut() {
+            if let Some(worker) = worker {
+                compare.pump(worker);
+            }
+            let (close, next) = compare.ui(ctx, &self.photos, worker, external_busy);
+            if !matches!(next, Action::None) {
+                action = next;
+            }
+            if close {
+                self.comparison = None;
+                if let Some(worker) = worker {
+                    worker.cancel_preview();
+                }
+            }
+        }
         if let Some(next) = self.remove_confirm_ui(ctx, busy) {
             action = next;
         }
@@ -1140,7 +1205,7 @@ impl Grid {
         busy: bool,
         current: Option<&PhotoId>,
     ) -> Action {
-        if self.preview.is_some() {
+        if self.preview.is_some() || self.comparing() {
             self.suspend(worker);
         }
         let navigating = !busy || crate::source_navigation::enabled(ctx);
@@ -1362,12 +1427,22 @@ impl Grid {
 
     /// 현상 화면으로 전환하면 숨겨진 그리드와 프리뷰 요청을 취소한다.
     pub fn suspend(&mut self, worker: Option<&Worker>) {
+        if self.comparison.take().is_some()
+            && let Some(worker) = worker
+        {
+            worker.cancel_preview();
+        }
         self.set_visible(Vec::new(), worker);
         if self.preview.take().is_some()
             && let Some(worker) = worker
         {
             worker.cancel_preview();
         }
+    }
+
+    /// 두 사진 모달이 배경 입력을 막아야 하는지 알린다.
+    pub fn comparing(&self) -> bool {
+        self.comparison.is_some()
     }
 
     /// 새 요청은 이전 프리뷰 텍스처를 즉시 해제하고 준비/오류 상태를 표시한다.
@@ -1395,6 +1470,10 @@ impl Grid {
         request: super::library::ImageRequest,
         result: Result<photo_catalog::cache::Image, String>,
     ) {
+        if let Some(compare) = self.comparison.as_mut() {
+            compare.result(ctx, &request, result);
+            return;
+        }
         let Some(preview) = self.preview.as_mut().filter(|p| {
             p.id == request.photo.id
                 && p.revision == request.photo.revision
@@ -1509,7 +1588,10 @@ fn has_search(filter: &Filter) -> bool {
 }
 
 /// 현상 화면을 열지 않고 선별 값을 바꾸는 요청 스냅숏을 만든다.
-fn library_save(photo: &Photo, selection: photo_catalog::Selection) -> super::library::Save {
+pub(crate) fn library_save(
+    photo: &Photo,
+    selection: photo_catalog::Selection,
+) -> super::library::Save {
     super::library::Save {
         journal: None,
         operation: None,

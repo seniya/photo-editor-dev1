@@ -126,6 +126,7 @@ impl App {
 
     /// 현상 화면에서 체크 사진 출력도 현재 편집 저장 후 최신 페이지 사진으로 고정한다.
     pub(crate) fn export_batch(&mut self) {
+        self.export_from_checks = true;
         self.invalidate_export_plan();
         self.export_directory = None;
         self.export_selection = Some(

@@ -742,6 +742,9 @@ fn selected_export_saves_current_before_snapshot() {
         app.handle(Action::ExportBatch);
         wait_for_edit(&mut app);
         assert_eq!(app.export_selection.as_ref().unwrap()[0].spec, app.spec);
+        assert!(app.export_from_checks);
+        app.finish_save(AfterSave::Export);
+        assert!(!app.export_from_checks);
         app.save(AfterSave::Close);
         wait_for_edit(&mut app);
     }

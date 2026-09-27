@@ -288,6 +288,7 @@ pub fn xmp_save_help(photo: &photo_catalog::Photo) -> String {
 /// 파일 접근 없이 이미 확인한 출력 계획과 최근 폴더를 화면에 제공한다.
 #[derive(Default)]
 pub struct ExportContext<'a> {
+    pub from_checks: bool,
     pub directory: Option<&'a std::path::Path>,
     pub recent: Option<&'a std::path::Path>,
     pub plan: Option<&'a Result<export::Plan, String>>,
@@ -309,12 +310,19 @@ pub fn export_dialog(
             egui::ScrollArea::vertical().id_salt("export-options")
                 .max_height((ctx.content_rect().height()-150.0).max(180.0)).show(ui,|ui| {
             ui.spacing_mut().item_spacing.y=6.0;
-            section(ui, &format!("{}장의 사진 내보내기", photos.len()), "저장된 보정 · 새 파일 · sRGB");
+            section(ui, &format!("{} · {}장 내보내기", if context.from_checks {"체크 사진"} else {"현재 사진"}, photos.len()), "저장된 현재 보정 · 새 파일");
+            ui.label("sRGB · 원본 EXIF/GPS 제외 · 같은 이름 덮어쓰기 안 함");
             if let Some(photo)=photos.first() {
                 ui.add(egui::Label::new(photo.path.file_name().unwrap_or_default().to_string_lossy()).truncate());
             }
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("빠른 설정");
+                for (label,format,edge,quality) in [("웹 공유",export::Format::Jpeg,1600,90),("원본 크기 JPEG",export::Format::Jpeg,0,95),("16-bit 보관",export::Format::Tiff16,0,95)] {
+                    if ui.add_enabled(!exporting && !context.pending,egui::Button::new(label)).clicked() {options.format=format;options.long_edge=edge;options.quality=quality;}
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
                 ui.label("형식");
                 ui.selectable_value(&mut options.format,export::Format::Jpeg,"JPEG · 공유용");
                 ui.selectable_value(&mut options.format,export::Format::Png,"PNG · 무손실");
@@ -785,6 +793,7 @@ mod tests {
                             recent: Some(dir.path()),
                             plan: Some(&plan),
                             pending: false,
+                            from_checks: false,
                         },
                         false,
                     );
@@ -805,11 +814,130 @@ mod tests {
                         recent: Some(dir.path()),
                         plan: Some(&plan),
                         pending: false,
+                        from_checks: false,
                     },
                     false,
                 );
             });
         }
         assert!(matches!(action, Action::ExportStart));
+    }
+}
+
+#[cfg(test)]
+mod export_workflow_tests {
+    use super::*;
+
+    /// 실제 빠른 설정 입력은 출력 옵션만 바꾸고 사진/폴더/접미사와 시작 전 정책 표시를 유지한다.
+    #[test]
+    fn quick_export_presets_preserve_target_and_require_new_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("one.raw");
+        std::fs::write(&path, b"raw").unwrap();
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let photo = catalog.register(&path, &Default::default()).unwrap();
+        for ppp in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            install(&ctx);
+            let mut options = export::Options {
+                suffix: "_chosen".into(),
+                ..Default::default()
+            };
+            for (label, format, edge, quality) in [
+                ("웹 공유", export::Format::Jpeg, 1600, 90),
+                ("원본 크기 JPEG", export::Format::Jpeg, 0, 95),
+                ("16-bit 보관", export::Format::Tiff16, 0, 95),
+            ] {
+                let mut output = None;
+                for _ in 0..3 {
+                    output = Some(frame(&ctx, &photo, &mut options, vec![]).0);
+                }
+                let out = output.unwrap();
+                let pos = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| text_position(&s.shape, label))
+                    .unwrap();
+                assert!(ctx.content_rect().contains(pos));
+                assert!(
+                    out.shapes
+                        .iter()
+                        .any(|s| text_position(&s.shape, "체크 사진 · 1장 내보내기").is_some())
+                );
+                assert!(out.shapes.iter().any(|s| {
+                    text_position(
+                        &s.shape,
+                        "sRGB · 원본 EXIF/GPS 제외 · 같은 이름 덮어쓰기 안 함",
+                    )
+                    .is_some()
+                }));
+                for pressed in [true, false] {
+                    let (_, action) = frame(
+                        &ctx,
+                        &photo,
+                        &mut options,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                    assert!(!matches!(action, Action::ExportStart));
+                }
+                assert_eq!(
+                    (options.format, options.long_edge, options.quality),
+                    (format, edge, quality)
+                );
+                assert_eq!(options.suffix, "_chosen");
+            }
+            assert_eq!(catalog.load(&photo.id).unwrap().spec, photo.spec);
+        }
+    }
+
+    /// 출력 창의 한 프레임을 실제 최소 크기와 체크 대상 문맥으로 실행한다.
+    fn frame(
+        ctx: &egui::Context,
+        photo: &photo_catalog::Photo,
+        options: &mut export::Options,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Action) {
+        let mut action = Action::None;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 600.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                action = export_dialog(
+                    ctx,
+                    std::slice::from_ref(photo),
+                    options,
+                    ExportContext {
+                        from_checks: true,
+                        ..Default::default()
+                    },
+                    false,
+                );
+            },
+        );
+        (out, action)
+    }
+
+    /// 실제 글자 위치를 찾아 포인터를 버튼에 전달한다.
+    fn text_position(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+            egui::Shape::Vec(v) => v.iter().find_map(|s| text_position(s, label)),
+            _ => None,
+        }
     }
 }
