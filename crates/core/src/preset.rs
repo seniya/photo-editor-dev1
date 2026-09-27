@@ -146,13 +146,13 @@ impl Field {
     }
 }
 
-/// 현재 필드 전체 개수(44개 + Basic 확장 7개).
-pub const FULL: usize = 51;
+/// 현재 필드 전체 개수(44개 + Basic 확장 8개).
+pub const FULL: usize = 44 + crate::basic::USED;
 
 /// 모든 정밀 입력을 검증한 후 반환한다. 클램프/부분 적용으로 사용자의 값을 바꾸지 않는다.
 pub fn from_values(base: &EditSpec, values: &[f32]) -> Result<EditSpec, &'static str> {
     if ![32, 38, 41, 44, FULL].contains(&values.len()) || values.iter().any(|v| !v.is_finite()) {
-        return Err("32/38/41/44개 또는 Basic 확장 포함 51개 유한 숫자가 필요합니다.");
+        return Err("32/38/41/44개 또는 Basic 확장 포함 52개 유한 숫자가 필요합니다.");
     }
     let mut result = *base;
     result.set_exposure_ev(values[0]);

@@ -898,7 +898,7 @@ fn build_shader_params(
         color_data: params.color_edit.uniform(),
         basic: {
             let v = params.basic.values();
-            [[v[0], v[1], v[2], v[3]], [v[4], v[5], v[6], 0.0]]
+            [[v[0], v[1], v[2], v[3]], [v[4], v[5], v[6], v[7]]]
         },
         guide: {
             let slot = targets

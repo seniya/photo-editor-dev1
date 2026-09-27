@@ -293,3 +293,86 @@ fn compressed_clipped_highlights_stay_neutral() {
         "누르기 없음은 기존처럼 흰색: {neutral:?}"
     );
 }
+
+/// 흑백 처리는 휘도 회색을 내고, 색상 믹서 광도가 흑백 혼합으로 밝기를 바꾼다.
+#[test]
+fn monochrome_uses_luminance_and_hsl_mix() {
+    let Some(ctx) = context() else { return };
+    let mono = with(Slot::Monochrome, 1.0);
+    let red = [0.5f32, 0.1, 0.08];
+    let grey = render_rgb(red, mono);
+    assert!(grey[0] == grey[1] && grey[1] == grey[2], "{grey:?}");
+    // 색상 믹서 광도를 올리면 흑백 결과가 밝아진다(흑백 혼합).
+    let (w, h) = (8u32, 8u32);
+    let raw = red.map(|c| (c * 60000.0).round() as u16);
+    let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    let f =
+        RawFrame::new_interleaved(meta, (0..w * h).flat_map(|_| raw).collect(), w * 3, 3).unwrap();
+    // 모든 밴드의 광도를 올려 색상과 무관하게 흑백 혼합이 밝기를 바꾸는지 본다.
+    let hsl = [[0.0, 0.0, 0.8]; 6];
+    let out = pipeline(ctx)
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                basic: mono,
+                hsl,
+                ..Default::default()
+            },
+            Tile {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+        )
+        .unwrap();
+    let c = ((4 * w + 4) * 4) as usize;
+    assert!(out[c] > grey[0] + 5, "{} vs {}", out[c], grey[0]);
+    assert!(out[c] == out[c + 1] && out[c + 1] == out[c + 2]);
+}
+
+/// 색상 믹서의 빨강 밴드는 빨간 화소를, 파랑 밴드는 파란 화소를 움직인다(밴드 정렬 회귀 방지).
+#[test]
+fn hsl_bands_target_their_named_colors() {
+    let Some(ctx) = context() else { return };
+    let render = |rgb: [f32; 3], band: usize| {
+        let (w, h) = (8u32, 8u32);
+        let raw = rgb.map(|c| (c * 60000.0).round() as u16);
+        let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+        meta.cfa = CfaPattern::NoCfa;
+        meta.colors = 3;
+        let f = RawFrame::new_interleaved(meta, (0..w * h).flat_map(|_| raw).collect(), w * 3, 3)
+            .unwrap();
+        let mut hsl = [[0.0; 3]; 6];
+        hsl[band][1] = -1.0;
+        let out = pipeline(ctx)
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    hsl,
+                    ..Default::default()
+                },
+                Tile {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+            )
+            .unwrap();
+        let c = ((4 * w + 4) * 4) as usize;
+        let px = [out[c], out[c + 1], out[c + 2]];
+        px.iter().max().unwrap() - px.iter().min().unwrap()
+    };
+    let red = [0.5, 0.05, 0.05];
+    let blue = [0.05, 0.08, 0.5];
+    let green = [0.05, 0.4, 0.05];
+    // 밴드 0 빨강, 2 초록, 4 파랑의 채도 −100은 그 색만 무채색으로 만든다.
+    assert!(render(red, 0) < 10 && render(blue, 0) > 60, "빨강 밴드");
+    assert!(render(blue, 4) < 10 && render(red, 4) > 60, "파랑 밴드");
+    assert!(render(green, 2) < 10 && render(red, 2) > 60, "초록 밴드");
+}

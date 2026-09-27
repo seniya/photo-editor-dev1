@@ -620,7 +620,7 @@ impl Group {
         match field {
             Field::Warmth | Field::Tint | Field::Hsl(..) => Self::Color,
             // 생동감·채도(5, 6)는 색상, 나머지 Basic 확장은 기본 톤이다.
-            Field::Basic(5 | 6) => Self::Color,
+            Field::Basic(5..=7) => Self::Color,
             Field::Basic(_) => Self::Basic,
             Field::Denoise(_) | Field::Sharpen(_) => Self::Detail,
             Field::Left
@@ -1151,6 +1151,8 @@ mod tests {
             values[index] = match field {
                 Field::White | Field::Right | Field::Bottom => 0.9,
                 Field::Sharpen(1) => 2.,
+                // 흑백 처리는 0/1만 저장한다.
+                Field::Basic(7) => 1.,
                 Field::Contrast | Field::Headroom | Field::Lens(4) => 1.1,
                 _ => values[index] + 0.01,
             };
@@ -1167,7 +1169,7 @@ mod tests {
             .iter()
             .map(|g| Field::all().filter(|f| Group::field(*f) == *g).count())
             .collect();
-        assert_eq!(counts, [12, 22, 6, 11]);
+        assert_eq!(counts, [12, 23, 6, 11]);
     }
 
     /// 항등 곡선의 활성/해제와 활성 곡선 내부 변화도 별도 차이이며 비활성 디테일을 숨기지 않는다.

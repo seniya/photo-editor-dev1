@@ -125,7 +125,7 @@ struct Params {
     mask_data: array<vec4<f32>,144>,
     color_active: vec4<u32>,
     color_data: array<vec4<f32>, 20>,
-    // Lightroom Basic 확장(PED10). [0] = 흰색·검정·텍스처·부분 대비, [1] = 안개 제거·생동감·채도·여백.
+    // Lightroom Basic 확장(PED10). [0] = 흰색·검정·텍스처·부분 대비, [1] = 안개 제거·생동감·채도·흑백.
     // 끝에 붙여 이전 레이아웃을 읽는 동결 셰이더도 같은 버퍼를 그대로 쓴다.
     basic: array<vec4<f32>, 2>,
     // 안내 영상 대기광(카메라 RGB, xyz)과 준비 표시(w).
@@ -1138,6 +1138,8 @@ fn apply_levels(rgb: vec3<f32>, black: f32, white: f32) -> vec3<f32> {
 ///
 /// 순서: 적(0°) · 황(60°) · 녹(120°) · 청록(180°) · 청(240°) · 자홍(300°)
 const HSL_BANDS: u32 = 6u;
+/// Rec.709 순수 빨강의 Cb·Cr 각도(회전 수). 밴드 0(빨강)의 중심이다.
+const HSL_RED_TURNS: f32 = 0.2859;
 
 /// Rec.709의 Cb·Cr 계수. 색상 회전과 채도 조절을 **선형 변환**으로 표현하기 위한 것이다.
 ///
@@ -1198,7 +1200,9 @@ fn apply_hsl(rgb: vec3<f32>) -> vec3<f32> {
 
     // 색상을 회전 수(0~1)로 잡는다. atan2의 결과를 그대로 쓰면 밴드 중심을 도 단위로
     // 적어야 해서 읽기 어렵다.
-    let hue_turns = atan2(cr, cb) / (2.0 * PI);
+    // Cb·Cr 각도 0은 파랑 쪽이다. 순수 빨강(Rec.709)의 각도(0.2859회전)를 빼서 밴드 0이 빨강에
+    // 오게 한다. 이전에는 이 보정이 없어 "빨강" 밴드가 파랑을 움직였다(roadmap_131 B5에서 발견).
+    let hue_turns = atan2(cr, cb) / (2.0 * PI) - HSL_RED_TURNS;
 
     var hue_shift = 0.0;
     var sat_gain = 0.0;
@@ -1706,6 +1710,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // 그것은 뒤의 색역 맞춤이 처리한다.
     srgb_linear = apply_hsl(srgb_linear);
     srgb_linear = apply_vibrance_saturation(srgb_linear);
+    // 흑백 처리(V). 색상 믹서의 광도가 흑백 혼합 역할을 하고, 뒤의 색 보정으로 분할 톤을 줄 수 있다.
+    if params.basic[1].w != 0.0 {
+        srgb_linear = vec3<f32>(dot(srgb_linear, LUMA_709));
+    }
     srgb_linear = apply_color_edit(srgb_linear);
     srgb_linear = apply_masks(srgb_linear,mask_source_uv(gid.xy));
 

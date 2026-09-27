@@ -67,6 +67,7 @@ fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
             (Key::Backslash, Action::SnapshotToggle),
             (Key::B, Action::QuickCollection),
             (Key::R, Action::CropTool),
+            (Key::V, Action::ToggleMonochrome),
         ] {
             if pressed(ctx, key, Modifiers::NONE) {
                 return Some(next);

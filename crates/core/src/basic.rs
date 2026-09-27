@@ -11,7 +11,7 @@
 pub const VALUE_COUNT: usize = 16;
 
 /// 사용 중인 슬롯 수. 나머지는 예약(0)이다.
-pub const USED: usize = 7;
+pub const USED: usize = 8;
 
 /// 슬롯 이름. 저장 순서와 같다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,6 +30,8 @@ pub enum Slot {
     Vibrance = 5,
     /// 채도(Saturation). 모든 색을 고르게 올리거나 내린다.
     Saturation = 6,
+    /// 흑백 처리(Treatment: Black & White, V). 0 컬러 · 1 흑백. 다른 값은 거부한다.
+    Monochrome = 7,
 }
 
 impl Slot {
@@ -42,6 +44,7 @@ impl Slot {
         Slot::Dehaze,
         Slot::Vibrance,
         Slot::Saturation,
+        Slot::Monochrome,
     ];
 
     /// 한국어 Lightroom 이름.
@@ -54,6 +57,7 @@ impl Slot {
             Slot::Dehaze => "안개 제거",
             Slot::Vibrance => "생동감",
             Slot::Saturation => "채도",
+            Slot::Monochrome => "흑백",
         }
     }
 }
@@ -70,7 +74,9 @@ impl Basic {
         let values: [f32; VALUE_COUNT] = values.try_into().ok()?;
         let valid = values.iter().enumerate().all(|(i, v)| {
             v.is_finite()
-                && if i < USED {
+                && if i == Slot::Monochrome as usize {
+                    *v == 0.0 || *v == 1.0
+                } else if i < USED {
                     (-1.0..=1.0).contains(v)
                 } else {
                     *v == 0.0
@@ -89,11 +95,20 @@ impl Basic {
         self.values[slot as usize]
     }
 
-    /// 한 슬롯을 −1~1로 설정한다. 비유한 값은 무시한다.
+    /// 한 슬롯을 −1~1로 설정한다(흑백은 0.5 이상이면 1). 비유한 값은 무시한다.
     pub fn set(&mut self, slot: Slot, value: f32) {
         if value.is_finite() {
-            self.values[slot as usize] = value.clamp(-1.0, 1.0);
+            self.values[slot as usize] = if slot == Slot::Monochrome {
+                if value >= 0.5 { 1.0 } else { 0.0 }
+            } else {
+                value.clamp(-1.0, 1.0)
+            };
         }
+    }
+
+    /// 흑백 처리인가.
+    pub fn monochrome(&self) -> bool {
+        self.get(Slot::Monochrome) != 0.0
     }
 
     /// 텍스처·부분 대비·안개 제거처럼 넓은 이웃(안내 영상)이 필요한 값이 있는가.

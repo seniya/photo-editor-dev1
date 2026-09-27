@@ -3505,6 +3505,18 @@ impl App {
             }
             Action::DevelopFocused => self.develop_focused(),
             Action::AutoTone => self.auto_tone(),
+            Action::ToggleMonochrome => {
+                if self.photo.is_some() {
+                    let mut basic = self.spec.basic();
+                    let mono = basic.monochrome();
+                    basic.set(
+                        photo_core::basic::Slot::Monochrome,
+                        if mono { 0.0 } else { 1.0 },
+                    );
+                    self.spec.set_basic(basic);
+                    self.dirty = true;
+                }
+            }
             Action::AutoWhiteBalance | Action::PickWhiteBalance(_) => {
                 let pick = match action {
                     Action::PickWhiteBalance(p) => Some(p),
@@ -4494,6 +4506,8 @@ enum Action {
     AutoWhiteBalance,
     /// 자동 톤(Ctrl+U). 결과는 슬라이더 값이라 고치거나 되돌릴 수 있다.
     AutoTone,
+    /// 컬러/흑백 처리 전환(V).
+    ToggleMonochrome,
     /// 스포이트로 고른 원본 정규 좌표가 회색이 되게 WB를 맞춘다.
     PickWhiteBalance([f32; 2]),
     /// 라이브러리 소스 패널·선택 막대의 컬렉션 변경.
@@ -5000,29 +5014,53 @@ fn basic_panel(
 ) -> bool {
     use theme::Scale;
     let mut changed = false;
+    // 처리(컬러/흑백)와 프로필을 한 줄에 둔다. 최소창에서도 WB·노출이 첫 화면에 남는다.
     ui.horizontal(|ui| {
-        ui.label("프로필");
-        let look = spec.camera_look().is_some();
-        if ui
-            .selectable_label(!look, "기본")
-            .on_hover_text("중립 RAW 현상")
-            .clicked()
-            && look
-        {
-            spec.set_camera_look(None);
-            changed = true;
+        let mono = spec.basic().monochrome();
+        for (label, value) in [("컬러", false), ("흑백", true)] {
+            if ui
+                .selectable_label(mono == value, label)
+                .on_hover_text("처리: 컬러/흑백 · V · 흑백에서는 색상 믹서 광도가 흑백 혼합이 된다")
+                .clicked()
+                && mono != value
+            {
+                let mut basic = spec.basic();
+                basic.set(
+                    photo_core::basic::Slot::Monochrome,
+                    if value { 1.0 } else { 0.0 },
+                );
+                spec.set_basic(basic);
+                changed = true;
+            }
         }
+        ui.separator();
+        let look = spec.camera_look().is_some();
         let pending = ui.ctx().data(|data| {
             data.get_temp::<bool>(egui::Id::new("camera-analysis-pending"))
                 .unwrap_or(false)
         });
-        if ui
-            .add_enabled(!pending, egui::Button::selectable(look, "카메라 색감"))
-            .on_hover_text("카메라 프리뷰를 참고한 선택적 근사를 만듭니다")
-            .clicked()
-        {
-            *action = Action::MatchCamera;
-        }
+        egui::ComboBox::from_id_salt("develop-profile")
+            .selected_text(if look {
+                "카메라 색감"
+            } else {
+                "프로필: 기본"
+            })
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(!look, "기본(중립 RAW)").clicked() && look {
+                    spec.set_camera_look(None);
+                    changed = true;
+                }
+                if ui
+                    .add_enabled(
+                        !pending,
+                        egui::Button::selectable(look, "카메라 색감 맞추기…"),
+                    )
+                    .on_hover_text("카메라 프리뷰를 참고한 선택적 근사를 만듭니다")
+                    .clicked()
+                {
+                    *action = Action::MatchCamera;
+                }
+            });
     });
     changed |= white_balance_panel(ui, spec, action, color);
     ui.horizontal(|ui| {

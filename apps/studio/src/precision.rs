@@ -137,7 +137,7 @@ impl Precision {
         let spec = self.result()?;
         serde_json::to_string_pretty(&Packet {
             format: "studio-precision".into(),
-            // v8은 Basic 확장(51개 값)을 담는다. 확장이 없으면 이전 버전·44개 값 그대로다.
+            // v8은 Basic 확장(52개 값)을 담는다. 확장이 없으면 이전 버전·44개 값 그대로다.
             version: if !spec.basic().is_identity() {
                 8
             } else if !spec.masks().is_empty() {
@@ -444,7 +444,7 @@ mod tests {
         }
     }
 
-    /// Basic 확장이 있으면 v8·51개 값으로 복사하고, 없으면 이전 형식 그대로라 둘 다 정확히 되읽는다.
+    /// Basic 확장이 있으면 v8·52개 값으로 복사하고, 없으면 이전 형식 그대로라 둘 다 정확히 되읽는다.
     #[test]
     fn basic_extension_packet_uses_v8_and_roundtrips() {
         use photo_core::basic::{Basic, Slot};

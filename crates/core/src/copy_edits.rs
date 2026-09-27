@@ -90,7 +90,9 @@ impl CopyGroups {
         for slot in crate::basic::Slot::ALL {
             let color = matches!(
                 slot,
-                crate::basic::Slot::Vibrance | crate::basic::Slot::Saturation
+                crate::basic::Slot::Vibrance
+                    | crate::basic::Slot::Saturation
+                    | crate::basic::Slot::Monochrome
             );
             if (color && self.hsl) || (!color && self.tone) {
                 basic.set(slot, source.basic().get(slot));

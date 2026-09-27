@@ -69,7 +69,7 @@ impl Record {
     pub fn new(spec: &EditSpec, environment: &str, options: &export::Options) -> Self {
         Self {
             format: "studio-reproduction".into(),
-            // v8은 Basic 확장(51개 값)을 담는다. 확장이 없으면 이전 버전·44개 값 그대로다.
+            // v8은 Basic 확장(52개 값)을 담는다. 확장이 없으면 이전 버전·44개 값 그대로다.
             version: if !spec.basic().is_identity() {
                 8
             } else if !spec.masks().is_empty() {
@@ -600,7 +600,7 @@ mod tests {
         Record::read(path).unwrap()
     }
 
-    /// Basic 확장이 있으면 v8·51개 값으로 기록하고 정확히 되읽는다. 없으면 이전 버전 그대로다.
+    /// Basic 확장이 있으면 v8·52개 값으로 기록하고 정확히 되읽는다. 없으면 이전 버전 그대로다.
     #[test]
     fn basic_extension_record_is_v8_and_exact() {
         use photo_core::basic::{Basic, Slot};
@@ -618,7 +618,7 @@ mod tests {
         record.byte_size = 1;
         assert_eq!(record.spec().unwrap(), spec);
         record.values.truncate(44);
-        assert!(record.spec().is_err(), "v8은 51개 값이 필요하다");
+        assert!(record.spec().is_err(), "v8은 52개 값이 필요하다");
     }
 
     /// 다른 ID의 같은 RAW를 검토/재확인하고 DB 재개·XMP의 정확한 곡선/숫자를 복원한다.
