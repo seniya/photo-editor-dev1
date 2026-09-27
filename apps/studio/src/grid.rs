@@ -923,19 +923,17 @@ impl Grid {
                                                                 crate::theme::ERROR,
                                                                 "원본 미연결/변경",
                                                             );
-                                                        } else if matches!(
-                                                            photo.sync_state.as_str(),
-                                                            "failed" | "conflict"
-                                                        ) {
+                                                        } else if let Some(warning) =
+                                                            crate::theme::xmp_save_warning(
+                                                                &photo.sync_state,
+                                                            )
+                                                        {
                                                             ui.colored_label(
                                                                 crate::theme::ERROR,
-                                                                "XMP 확인 필요",
+                                                                warning,
                                                             )
                                                             .on_hover_text(
-                                                                photo
-                                                                    .sync_error
-                                                                    .as_deref()
-                                                                    .unwrap_or(""),
+                                                                crate::theme::xmp_save_help(photo),
                                                             );
                                                         } else {
                                                             let camera = self
@@ -2074,7 +2072,7 @@ mod card_layout_tests {
         }
     }
 
-    /// 카드 제목이 같은 행의 다음 카드와 겹치지 않고 모든 열이 최소 창 폭 안에 들어간다.
+    /// 긴 저장 경고도 카드 폭 안에 표시되고 선택 전후 최소 창의 열 배치가 유지된다.
     #[test]
     fn cards_keep_vertical_layout_and_fit_three_columns() {
         let dir = tempfile::tempdir().unwrap();
@@ -2083,8 +2081,9 @@ mod card_layout_tests {
         for i in 0..9 {
             let path = dir.path().join(format!("IMG_{i:03}.RAW"));
             std::fs::write(&path, b"raw").unwrap();
-            grid.photos
-                .push(catalog.register(&path, &Default::default()).unwrap());
+            let mut photo = catalog.register(&path, &Default::default()).unwrap();
+            photo.sync_state = if i % 2 == 0 { "failed" } else { "conflict" }.into();
+            grid.photos.push(photo);
         }
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
@@ -2117,6 +2116,23 @@ mod card_layout_tests {
                     _ => None,
                 })
                 .collect();
+            let warnings: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t)
+                        if t.galley.text().starts_with("앱에 저장됨 · 보정 파일") =>
+                    {
+                        Some(t)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(warnings.len() >= 3);
+            for warning in warnings {
+                assert!(warning.galley.size().x <= 198.0);
+                assert!(warning.galley.rows.len() <= 2);
+            }
             if let Some(previous) = previous_positions.as_ref() {
                 assert_eq!(previous, &positions, "체크 선택이 카드 배치를 이동함");
             }

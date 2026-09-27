@@ -461,26 +461,60 @@ fn filmstrip_navigation_commits_previous_photo_before_open() {
     );
 }
 
-/// 미저장 선별/보정과 DB 저장·XMP 실패를 다른 상태로 전달한다.
+/// 미저장 선별/보정이 파일 경고보다 우선하고 저장 대상과 실패 종류를 구분한다.
 #[test]
 fn workspace_save_badge_distinguishes_db_and_xmp() {
     let (_dir, _db, mut app) = fixture();
     let photo = app.current.as_mut().unwrap();
-    photo.sync_state = "synced".into();
     assert_eq!(
-        theme::save_state(Some(photo), &app.spec, &app.selection),
-        "저장됨 · XMP 동기화됨"
+        theme::save_state(None, &app.spec, &app.selection),
+        "사진을 열어 시작하세요"
     );
-    photo.sync_state = "conflict".into();
-    assert_eq!(
-        theme::save_state(Some(photo), &app.spec, &app.selection),
-        "DB 저장됨 · XMP 확인 필요"
-    );
-    app.selection.rating = 3;
-    assert_eq!(
-        theme::save_state(Some(photo), &app.spec, &app.selection),
-        "미저장 변경 · Ctrl+S로 저장"
-    );
+    for (state, expected, warning) in [
+        ("synced", "앱과 보정 파일에 저장됨", false),
+        ("pending", "앱에 저장됨 · 보정 파일 저장 대기", false),
+        ("failed", "앱에 저장됨 · 보정 파일 저장 실패", true),
+        ("conflict", "앱에 저장됨 · 보정 파일 검토 필요", true),
+    ] {
+        photo.sync_state = state.into();
+        assert_eq!(
+            theme::save_state(Some(photo), &app.spec, &app.selection),
+            expected
+        );
+        assert_eq!(theme::xmp_save_warning(state), warning.then_some(expected));
+        let mut selection = app.selection.clone();
+        selection.rating = 3;
+        assert_eq!(
+            theme::save_state(Some(photo), &app.spec, &selection),
+            "미저장 변경 · Ctrl+S로 저장"
+        );
+        let mut spec = app.spec;
+        spec.set_exposure_ev(1.0);
+        assert_eq!(
+            theme::save_state(Some(photo), &spec, &app.selection),
+            "미저장 변경 · Ctrl+S로 저장"
+        );
+    }
+}
+
+/// 오류 상세가 없어도 보존 여부·파일 의미·조치를 설명하고 있으면 원문을 보존한다.
+#[test]
+fn workspace_xmp_save_help_explains_action_without_error() {
+    let (_dir, _db, mut app) = fixture();
+    let photo = app.current.as_mut().unwrap();
+    for error in [None, Some(""), Some("XMP가 읽기 전용입니다.")] {
+        photo.sync_error = error.map(str::to_owned);
+        let help = theme::xmp_save_help(photo);
+        assert!(help.contains("편집 내용은 앱 안에 저장되어 있습니다."));
+        assert!(help.contains("보정 파일(XMP)은 사진 옆에"));
+        assert!(help.contains("사진 메뉴의 ‘XMP 검토’"));
+        if let Some(error) = error.filter(|error| !error.is_empty()) {
+            assert!(help.ends_with(error));
+            assert!(help.contains("자세한 원인:"));
+        } else {
+            assert!(!help.contains("자세한 원인:"));
+        }
+    }
 }
 
 /// 실제 패널 배치가 정한 캔버스를 팬 입력과 공유하고 패널 접기로 최소 창 사진 영역이 넓어진다.

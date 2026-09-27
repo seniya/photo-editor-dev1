@@ -249,11 +249,38 @@ pub fn save_state(
     if photo.spec != *spec || photo.selection != *selection {
         return "미저장 변경 · Ctrl+S로 저장";
     }
-    match photo.sync_state.as_str() {
-        "synced" => "저장됨 · XMP 동기화됨",
-        "failed" | "conflict" => "DB 저장됨 · XMP 확인 필요",
-        _ => "DB 저장됨 · XMP 대기",
+    if let Some(warning) = xmp_save_warning(&photo.sync_state) {
+        return warning;
     }
+    match photo.sync_state.as_str() {
+        "synced" => "앱과 보정 파일에 저장됨",
+        _ => "앱에 저장됨 · 보정 파일 저장 대기",
+    }
+}
+
+/// 앱에 저장된 편집과 보정 파일의 문제를 구분해 두 화면에 같은 문구를 제공한다.
+pub fn xmp_save_warning(state: &str) -> Option<&'static str> {
+    match state {
+        "failed" => Some("앱에 저장됨 · 보정 파일 저장 실패"),
+        "conflict" => Some("앱에 저장됨 · 보정 파일 검토 필요"),
+        _ => None,
+    }
+}
+
+/// 보정 파일의 뜻과 다음 조치를 먼저 설명하고 실제 오류를 덧붙인다.
+pub fn xmp_save_help(photo: &photo_catalog::Photo) -> String {
+    let mut help = String::from(
+        "편집 내용은 앱 안에 저장되어 있습니다.\n보정 파일(XMP)은 사진 옆에 편집 내용을 따로 기록하는 파일입니다.\n이 파일에 최신 편집을 저장하지 못했습니다. 사진 메뉴의 ‘XMP 검토’에서 내용을 확인하세요.",
+    );
+    if let Some(error) = photo
+        .sync_error
+        .as_deref()
+        .filter(|error| !error.is_empty())
+    {
+        help.push_str("\n\n자세한 원인: ");
+        help.push_str(error);
+    }
+    help
 }
 
 /// 파일 접근 없이 이미 확인한 출력 계획과 최근 폴더를 화면에 제공한다.
