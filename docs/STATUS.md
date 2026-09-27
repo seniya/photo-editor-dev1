@@ -102,6 +102,12 @@ Linux 전체 기본947개·LibRaw/실제 RAW/Vulkan1,020개, 최종 배치의 st
 
 ## 1. 지금 되는 것 / 안 되는 것
 
+**Lightroom 격차 진단(2026-09-27):** 오너의 "혼란스러운 UI·부족한 기능" 지적에 따라 `dev@d1d51ef`를 1920×1080으로 새로 캡처하고,
+Lightroom Classic 공식 도움말(v15.5, 58개 출처)·YouTube 45편(자막 확인 18편)·커뮤니티와 대조한 [HTML 보고서](research/lightroom-gap-review.html)를 작성했다.
+96개 항목 중 있음 9·부분 49·없음 38. 원인을 화면 문법(창 25개, 모드별 다른 구조), 기본 보정 결손(Presence·켈빈 WB·자동 톤·전후 나란히·가상 사본·Sync 계층),
+개발 방식(v1 범위 고정 후 8일간 문서 65,173줄 대 코드 18,121줄)으로 진단하고 골격A→기본 보정B→선별C→반복·비교D→도구E·내보내기F 순서를 제안했다.
+범위 고정 해제 등 오너 결정은 [OWNER-ACTIONS I](OWNER-ACTIONS.md#i-lightroom-격차-보고서-기반-방향-결정). 코드 변경·Windows 확인은 없다.
+
 **Lightroom 비교 검토(2026-09-27):** Adobe 공식 자료·이미지와 `dev@2d1f6d6` 코드·기존 Linux 캡처를
 대조한 [HTML 보고서](research/lightroom-ui-review.html)를 작성했다. 18개 기능/UI 비교, 6개 화면 분석,
 개선 우선순위·Windows 사용성 과제·원문/코드 근거를 담았다. 기본 보정의 발견성, 현재/체크/채택 구분,

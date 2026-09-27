@@ -29,7 +29,8 @@
 | 출시 판정 기록 | [release-results.json](validation/release-results.json), [결과 양식](guides/release-owner-results.md), [최종 대조](validation/v1-release-review.md) |
 | 배포 고지 | [third-party-notices](legal/third-party-notices.md), [notice-inventory](legal/notice-inventory.md) — 실제 배포/법률 판정은 미완료 |
 | 개발 시간·검증 범위 | [development-timing](guides/development-timing.md) |
-| Lightroom 대비 기능·UI 차이와 개선 후보 | [HTML 비교 보고서](research/lightroom-ui-review.html) — 단일 파일·이미지 내장·검색·인쇄, 2026-09-27 검토 |
+| Lightroom 대비 기능 격차·작업 흐름·개발 방향 | [Lightroom 격차 진단](research/lightroom-gap-review.html) — 96개 항목 대조, 1920×1080 캡처, 공식 문서·YouTube 근거, A~F 단계 제안, 2026-09-27 |
+| Lightroom 대비 기능·UI 차이와 개선 후보(이전) | [HTML 비교 보고서](research/lightroom-ui-review.html) — 단일 파일·이미지 내장·검색·인쇄, 2026-09-27 검토 |
 
 ## 폴더
 
