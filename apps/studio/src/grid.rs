@@ -1,4 +1,4 @@
-//! 100장 페이지와 보이는 행만 구성하는 소량 라이브러리 화면.
+//! 1,000장 목록 창에서 보이는 행만 구성하는 라이브러리 화면.
 use super::{
     Action,
     library::{PAGE_SIZE, Pixels, Worker},
@@ -791,7 +791,10 @@ impl Grid {
                         self.selection_tools(ui, busy);
                         let next = self.keyboard_control(ui, busy, columns);
                         if ui
-                            .add_enabled(self.offset > 0, egui::Button::new("이전 100장"))
+                            .add_enabled(
+                                self.offset > 0,
+                                egui::Button::new(format!("이전 {PAGE_SIZE}장")),
+                            )
                             .clicked()
                         {
                             action = Action::Page(self.offset.saturating_sub(PAGE_SIZE));
@@ -799,7 +802,7 @@ impl Grid {
                         if ui
                             .add_enabled(
                                 u64::from(self.offset + PAGE_SIZE) < self.total,
-                                egui::Button::new("다음 100장"),
+                                egui::Button::new(format!("다음 {PAGE_SIZE}장")),
                             )
                             .clicked()
                         {
@@ -1171,7 +1174,7 @@ impl Grid {
         } else if self.total > 0 {
             (
                 "이 페이지에 사진이 없습니다",
-                "이전 100장으로 돌아가 사진을 선택하세요.",
+                "이전 목록 창으로 돌아가 사진을 선택하세요.",
             )
         } else {
             (
@@ -1275,56 +1278,75 @@ impl Grid {
                 });
                 // 필름스트립 위에서는 일반 세로 휠도 사진 목록의 가로 이동에 쓴다.
                 ui.style_mut().always_scroll_the_only_direction = true;
-                egui::ScrollArea::horizontal()
-                    .id_salt("filmstrip-scroll")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for photo in &self.photos {
-                                let response = ui
-                                    .push_id(&photo.id, |ui| {
-                                        ui.vertical(|ui| {
-                                            ui.set_width(112.0);
-                                            ui.spacing_mut().item_spacing.y = 3.0;
-                                            ui.spacing_mut().interact_size.y = 18.0;
-                                            let mut checked = self.selected.contains(&photo.id);
-                                            ui.horizontal(|ui| {
-                                                if ui
-                                                    .add_enabled(
-                                                        !busy,
-                                                        egui::Checkbox::without_text(&mut checked),
-                                                    )
-                                                    .on_hover_text("일괄 출력/보정 대상 선택")
-                                                    .changed()
-                                                {
-                                                    if checked {
-                                                        self.selected.insert(photo.id.clone());
-                                                    } else {
-                                                        self.selected.remove(&photo.id);
-                                                    }
-                                                }
-                                                // Lightroom 필름스트립처럼 값이 있을 때만 별·깃발·색 라벨을 보인다.
-                                                let hovered =
-                                                    ui.rect_contains_pointer(ui.max_rect());
-                                                if let Some(click) = crate::badges::row(
-                                                    ui,
-                                                    &photo.selection,
-                                                    hovered,
+                // 보이는 칸만 그린다(가상화). 칸 폭이 고정이라 스크롤 위치로 범위를 바로 구한다.
+                const CELL: f32 = 112.0;
+                let step = CELL + ui.spacing().item_spacing.x;
+                let count = self.photos.len();
+                let view_width = ui.available_width();
+                let mut area = egui::ScrollArea::horizontal().id_salt("filmstrip-scroll");
+                if changed
+                    && let Some(index) =
+                        current.and_then(|id| self.photos.iter().position(|p| &p.id == id))
+                {
+                    area = area.horizontal_scroll_offset(
+                        (index as f32 * step + CELL / 2.0 - view_width / 2.0).max(0.0),
+                    );
+                }
+                let photos = std::mem::take(&mut self.photos);
+                area.show_viewport(ui, |ui, viewport| {
+                    let height = ui.available_height();
+                    ui.set_width((count as f32 * step - ui.spacing().item_spacing.x).max(0.0));
+                    ui.set_height(height);
+                    let origin = ui.min_rect().min;
+                    let first = ((viewport.min.x / step).floor().max(0.0)) as usize;
+                    let last = ((viewport.max.x / step).ceil() as usize + 1).min(count);
+                    for (index, photo) in photos.iter().enumerate().take(last).skip(first) {
+                        let cell = egui::Rect::from_min_size(
+                            origin + egui::vec2(index as f32 * step, 0.0),
+                            egui::vec2(CELL, height),
+                        );
+                        let response = ui
+                            .scope_builder(egui::UiBuilder::new().max_rect(cell), |ui| {
+                                ui.push_id(&photo.id, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(112.0);
+                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                        ui.spacing_mut().interact_size.y = 18.0;
+                                        let mut checked = self.selected.contains(&photo.id);
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .add_enabled(
                                                     !busy,
-                                                ) {
-                                                    let mut selection = photo.selection.clone();
-                                                    if crate::badges::apply(&mut selection, click) {
-                                                        action = Action::Select(Box::new(
-                                                            library_save(photo, selection),
-                                                        ));
-                                                    }
-                                                }
-                                            });
-                                            let current = current == Some(&photo.id);
-                                            let response = match self
-                                                .textures
-                                                .get(&photo.id)
-                                                .map(|t| &t.pixels)
+                                                    egui::Checkbox::without_text(&mut checked),
+                                                )
+                                                .on_hover_text("일괄 출력/보정 대상 선택")
+                                                .changed()
                                             {
+                                                if checked {
+                                                    self.selected.insert(photo.id.clone());
+                                                } else {
+                                                    self.selected.remove(&photo.id);
+                                                }
+                                            }
+                                            // Lightroom 필름스트립처럼 값이 있을 때만 별·깃발·색 라벨을 보인다.
+                                            let hovered = ui.rect_contains_pointer(ui.max_rect());
+                                            if let Some(click) = crate::badges::row(
+                                                ui,
+                                                &photo.selection,
+                                                hovered,
+                                                !busy,
+                                            ) {
+                                                let mut selection = photo.selection.clone();
+                                                if crate::badges::apply(&mut selection, click) {
+                                                    action = Action::Select(Box::new(
+                                                        library_save(photo, selection),
+                                                    ));
+                                                }
+                                            }
+                                        });
+                                        let current = current == Some(&photo.id);
+                                        let response =
+                                            match self.textures.get(&photo.id).map(|t| &t.pixels) {
                                                 Some(Ok((texture, _))) => filmstrip_thumbnail(
                                                     ui, texture, navigating, current,
                                                 ),
@@ -1350,42 +1372,41 @@ impl Grid {
                                                 ),
                                             }
                                             .on_hover_text(photo.path.display().to_string());
-                                            crate::badges::dim_rejected(
-                                                ui,
-                                                response.rect,
-                                                &photo.selection,
-                                            );
-                                            ui.add(
-                                                egui::Label::new(
-                                                    photo
-                                                        .path
-                                                        .file_name()
-                                                        .unwrap_or_default()
-                                                        .to_string_lossy(),
-                                                )
-                                                .truncate(),
+                                        crate::badges::dim_rejected(
+                                            ui,
+                                            response.rect,
+                                            &photo.selection,
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                photo
+                                                    .path
+                                                    .file_name()
+                                                    .unwrap_or_default()
+                                                    .to_string_lossy(),
                                             )
-                                            .on_hover_text(photo.path.display().to_string());
-                                            response
-                                        })
-                                        .inner
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(photo.path.display().to_string());
+                                        response
                                     })
-                                    .inner;
-                                if response.rect.intersects(ui.clip_rect()) {
-                                    visible.push((photo.id.clone(), photo.revision));
-                                }
-                                if response.has_focus() {
-                                    response.scroll_to_me(None);
-                                }
-                                if response.clicked() {
-                                    action = Action::OpenPath(photo.path.clone());
-                                }
-                                if changed && current == Some(&photo.id) {
-                                    response.scroll_to_me(Some(egui::Align::Center));
-                                }
-                            }
-                        });
-                    });
+                                    .inner
+                                })
+                                .inner
+                            })
+                            .inner;
+                        if response.rect.intersects(ui.clip_rect()) {
+                            visible.push((photo.id.clone(), photo.revision));
+                        }
+                        if response.has_focus() {
+                            response.scroll_to_me(None);
+                        }
+                        if response.clicked() {
+                            action = Action::OpenPath(photo.path.clone());
+                        }
+                    }
+                });
+                self.photos = photos;
             });
         ctx.data_mut(|d| d.insert_temp(focus_id, focus));
         self.set_visible(visible, worker);
@@ -2190,6 +2211,51 @@ mod navigation_tests {
             );
             grid.textures.clear();
         }
+    }
+
+    /// 사진이 많아도 필름스트립은 보이는 칸만 그리고, 현재 사진이 바뀌면 그 칸으로 스크롤한다.
+    #[test]
+    fn filmstrip_virtualizes_large_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let mut grid = Grid::default();
+        for i in 0..300 {
+            let path = dir.path().join(format!("{i:03}.raw"));
+            std::fs::write(&path, b"raw").unwrap();
+            grid.photos
+                .push(catalog.register(&path, &Default::default()).unwrap());
+        }
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let target = grid.photos[250].id.clone();
+        let mut names = Vec::new();
+        for _ in 0..3 {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    grid.filmstrip(ctx, None, false, Some(&target));
+                },
+            );
+            names = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.text().ends_with(".raw") => {
+                        Some(t.galley.text().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        assert!(names.len() < 20, "보이는 칸만: {}", names.len());
+        assert!(names.iter().any(|n| n == "250.raw"), "현재 사진으로 스크롤: {names:?}");
+        assert_eq!(grid.photos.len(), 300, "그리기 뒤 목록을 되돌린다");
     }
 
     /// 목록 순서와 경계를 검증하고 실제 사진 이동 영역의 다음 버튼으로 같은 경로를 연다.

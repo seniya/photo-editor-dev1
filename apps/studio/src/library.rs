@@ -33,8 +33,11 @@ mod xmp_inventory;
 mod xmp_tasks;
 pub(crate) use xmp_apply::Progress as XmpApplyProgress;
 
-pub const PAGE_SIZE: u32 = 100;
+/// 한 번에 읽는 목록 창의 크기. 보이는 행만 그리므로 한 촬영분을 끊김 없이 스크롤한다(roadmap_131 C3).
+pub const PAGE_SIZE: u32 = 1000;
 pub const THUMB_EDGE: u32 = 256;
+/// 전체 썸네일 준비가 한 번에 읽는 ID 수(메모리 상한). 목록 창 크기와 별개다.
+const PREPARATION_BATCH: u32 = 100;
 
 /// 요청 세대는 파일 작업 전후와 UI 업로드 전에 검사한다.
 pub struct ImageRequest {
@@ -2992,7 +2995,7 @@ impl Preparation {
     fn next(&mut self, catalog: &Catalog) -> Result<Option<Photo>, String> {
         if self.ids.is_empty() {
             let photos = catalog
-                .list(self.offset, PAGE_SIZE)
+                .list(self.offset, PREPARATION_BATCH)
                 .map_err(|error| error.to_string())?;
             self.offset = self
                 .offset
