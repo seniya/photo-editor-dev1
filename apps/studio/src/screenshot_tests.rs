@@ -188,6 +188,7 @@ fn capture_workspaces() {
         })
         .collect();
     for (width, height, ppp) in [
+        (1920, 1080, 1.0),
         (1440, 900, 1.0),
         (800, 600, 1.0),
         (800, 600, 1.5),

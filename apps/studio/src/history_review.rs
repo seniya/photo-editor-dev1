@@ -547,7 +547,7 @@ impl State {
                 ui.label(format!("현재 위치 {} / {} · undo {} · redo {}", t.cursor, t.specs.len()-1,
                     if t.cursor > 0 { "가능" } else { "없음" },
                     if t.cursor+1 < t.specs.len() { "가능" } else { "없음" }));
-                ui.weak("최근 100조작·100사진. 저장/이동/정상 종료 시 이력을 함께 보존합니다.\n강제 종료 전 미저장 입력은 복구되지 않습니다. Ctrl+Z/Y는 현재 사진만 이동합니다.");
+                ui.weak("최근 100조작·100사진. 저장/이동/정상 종료 시 이력을 함께 보존합니다.\n조작을 멈추면 약 1초 뒤 자동 저장합니다. Ctrl+Z/Y는 현재 사진만 이동합니다.");
                 if ui.add_enabled(self.selected != t.cursor, egui::Button::new("선택 시점 복원 검토")).clicked() {
                     self.restore_review = Some((t.revision, self.selected));
                     self.compare_current = true;

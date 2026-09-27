@@ -19,7 +19,7 @@ impl Default for Preferences {
         Self {
             panel_width: crate::theme::PANEL_WIDTH,
             filmstrip: true,
-            category: 0,
+            category: 4,
             batch_tools: false,
             grid_density: 1,
             grid_details: false,
@@ -108,35 +108,41 @@ pub fn filmstrip_toggle(ui: &mut egui::Ui) {
         .data_mut(|d| d.insert_temp(Id::new("filmstrip-visible"), visible));
 }
 
-/// 분류별로 같은 보정값을 보여 주고 각 분류의 스크롤 위치를 독립적으로 보존한다.
-pub fn categories(ui: &mut egui::Ui) -> usize {
+/// Lightroom 도구 줄: 자르기(R)·마스크. 누르면 도구 서랍을 열고 다시 누르면 닫는다.
+///
+/// 반환값은 3(자르기)·4(보정 전체)·5(마스크)다. 이전 작업 공간의 탭 번호(0~2)는 4로 읽는다.
+pub fn tool_strip(ui: &mut egui::Ui, enabled: bool) -> usize {
     crate::workspace_keyboard::region(ui, "develop-controls", ui.max_rect());
     let id = Id::new("adjustment-category");
-    let mut category = ui
-        .ctx()
-        .data(|d| d.get_temp::<usize>(id).unwrap_or(0))
-        .min(5);
-    ui.horizontal_wrapped(|ui| {
-        for (index, label) in ["기본", "색상", "디테일", "구도", "전체", "마스크"]
-            .iter()
-            .enumerate()
-        {
-            let response = crate::theme::tab(ui, label, category == index, true);
+    let mut category = ui.ctx().data(|d| d.get_temp::<usize>(id).unwrap_or(4));
+    if !matches!(category, 3 | 5) {
+        category = 4;
+    }
+    ui.horizontal(|ui| {
+        for (label, index, hint) in [
+            ("자르기", 3usize, "자르기·수평 · R"),
+            ("마스크", 5, "국소 마스크: 선형·방사형·브러시"),
+        ] {
+            let response =
+                crate::theme::tab(ui, label, category == index, enabled).on_hover_text(hint);
             if response.clicked() {
-                category = index;
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(Id::new("develop-search"), String::new());
-                    d.insert_temp(Id::new("develop-changed-only"), false);
-                    d.remove::<String>(Id::new("develop-solo-group"));
-                    d.insert_temp(Id::new("mask-draw"), false);
-                });
+                if category == index {
+                    category = 4;
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(Id::new("crop-overlay-enabled"), false);
+                        d.insert_temp(Id::new("crop-active"), false);
+                        d.insert_temp(Id::new("mask-draw"), false);
+                    });
+                } else {
+                    crate::develop_tools::open(ui.ctx(), index);
+                    category = index;
+                }
             }
-            if index == 0 {
+            if index == 3 {
                 crate::workspace_keyboard::apply(&response, "develop-controls");
             }
         }
     });
-    ui.separator();
     ui.ctx().data_mut(|d| d.insert_temp(id, category));
     category
 }
@@ -184,7 +190,7 @@ pub fn status_bar(ctx: &Context, status: &str, error: bool) {
                 crate::theme::status_badge(ui, if error { "확인 필요" } else { &activity }, error);
                 ui.separator();
                 ui.weak(format!(
-                    "{} · F6",
+                    "{} · Ctrl+F6",
                     crate::workspace_keyboard::region_label(ctx)
                 ));
                 if ctx.data(|data| {
@@ -298,7 +304,10 @@ mod tests {
             }
             let captured = Preferences::capture(&ctx);
             assert!(captured.valid());
-            assert_eq!(captured.category, 2);
+            assert_eq!(
+                captured.category, 4,
+                "이전 탭 번호는 탭 없는 패널(4)로 읽는다"
+            );
             assert!(!captured.filmstrip);
             assert!(captured.batch_tools);
             assert_eq!(spec, before);
@@ -378,24 +387,19 @@ mod tests {
         assert_eq!(activity(false, false, false, true, false), "작업 처리 중");
     }
 
-    /// 실제 보정 패널 분류를 바꿔도 편집 명세를 변경하지 않고 해당 그룹만 노출한다.
+    /// 탭 없는 Lightroom 순서 패널은 모든 보정 그룹을 한 목록에 보이고 편집 명세를 바꾸지 않는다.
+    /// 이전 작업 공간의 탭 번호(0~2)도 같은 목록으로 읽는다.
     #[test]
-    fn categories_filter_real_panel_without_mutating_edits() {
-        let ctx = Context::default();
-        let mut spec = photo_core::edit::EditSpec::default();
-        spec.set_exposure_ev(1.25);
-        let before = spec;
-        let mut path = String::new();
-        let mut band = 0;
-        let mut selection = photo_catalog::Selection::default();
-        for (category, label) in [
-            (0usize, "기본 보정"),
-            (1, "색상 믹서"),
-            (2, "선명화"),
-            (3, "수동 렌즈 보정"),
-            (4, "카메라 색감"),
-        ] {
-            ctx.data_mut(|d| d.insert_temp(Id::new("adjustment-category"), category));
+    fn lightroom_panel_lists_every_group_without_mutating_edits() {
+        for stored in [0usize, 2, 4] {
+            let ctx = Context::default();
+            let mut spec = photo_core::edit::EditSpec::default();
+            spec.set_exposure_ev(1.25);
+            let before = spec;
+            let mut path = String::new();
+            let mut band = 0;
+            let mut selection = photo_catalog::Selection::default();
+            ctx.data_mut(|d| d.insert_temp(Id::new("adjustment-category"), stored));
             let mut output = None;
             for _ in 0..3 {
                 output = Some(ctx.run(
@@ -423,8 +427,28 @@ mod tests {
                     },
                 ));
             }
-            position(output.as_ref().unwrap(), label);
+            let output = output.unwrap();
+            let mut last = f32::MIN;
+            for label in [
+                "자르기",
+                "기본",
+                "노출",
+                "자유 곡선 · RGB 그레이딩",
+                "색상 믹서 · HSL",
+                "디테일",
+                "렌즈 교정",
+                "톤 범위 · 고급",
+                "초기화",
+            ] {
+                let y = position(&output, label).y;
+                assert!(y > last, "{label}는 Lightroom 순서 아래에 있어야 한다");
+                last = y;
+            }
             assert_eq!(spec, before);
+            assert_eq!(
+                ctx.data(|d| d.get_temp::<usize>(Id::new("adjustment-category"))),
+                Some(4)
+            );
         }
     }
 
@@ -520,7 +544,7 @@ mod tests {
             .unwrap_or_else(|| panic!("라벨 없음: {label}"))
     }
 
-    /// 목록과 분류를 포인터로 바꾸고 긴 오류 상세에 접근한다.
+    /// 목록과 도구 줄을 포인터로 바꾸고 긴 오류 상세에 접근한다.
     #[test]
     fn view_controls_and_status_details_accept_pointer_input() {
         let ctx = Context::default();
@@ -528,13 +552,13 @@ mod tests {
         let message = "저장 오류 · ".repeat(80);
         let mut output = None;
         let mut selected = 0;
-        for label in ["사진 목록", "디테일", "상세"] {
+        for label in ["사진 목록", "마스크", "상세"] {
             for _ in 0..2 {
                 output = Some(ctx.run(Default::default(), |ctx| {
                     status_bar(ctx, &message, true);
                     egui::CentralPanel::default().show(ctx, |ui| {
                         filmstrip_toggle(ui);
-                        selected = categories(ui);
+                        selected = tool_strip(ui, true);
                     });
                 }));
             }
@@ -556,13 +580,13 @@ mod tests {
                     status_bar(ctx, &message, true);
                     egui::CentralPanel::default().show(ctx, |ui| {
                         filmstrip_toggle(ui);
-                        selected = categories(ui);
+                        selected = tool_strip(ui, true);
                     });
                 }));
             }
         }
         assert!(!filmstrip_visible(&ctx));
-        assert_eq!(selected, 2);
+        assert_eq!(selected, 5);
         assert!(ctx.data(|d| {
             d.get_temp::<bool>(Id::new("workspace-status-details"))
                 .unwrap()

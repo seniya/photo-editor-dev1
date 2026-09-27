@@ -6,6 +6,9 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
     if busy || dialog || ctx.wants_keyboard_input() {
         return Action::None;
     }
+    if let Some(next) = lightroom_keys(ctx, developing) {
+        return next;
+    }
     ctx.input(|input| {
         for event in &input.events {
             let egui::Event::Key {
@@ -20,7 +23,6 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
             };
             if developing && modifiers.is_none() {
                 match key {
-                    egui::Key::B => return Action::SnapshotToggle,
                     egui::Key::ArrowLeft => return Action::Navigate(-1),
                     egui::Key::ArrowRight => return Action::Navigate(1),
                     _ => {}
@@ -43,6 +45,40 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
         }
         Action::None
     })
+}
+
+/// Lightroom Classic의 한 글자 단축키(ADR-0136). 수정키 없는 새 누름만 쓴다.
+///
+/// 현상: G 격자, \\ 전후, B 빠른 컬렉션, R 자르기, P/X/U·0~5 선별(Shift는 다음 사진).
+/// 라이브러리: D 현상, R 자르기. 라이브러리의 선별·B는 사진 목록이 처리한다. F6~F8은 두 화면 공통이다.
+fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
+    use crate::{lr_keys, workspace_keyboard::pressed};
+    use egui::{Key, Modifiers};
+    if let Some(panels) = lr_keys::panel_key(ctx) {
+        return Some(Action::Panels(panels));
+    }
+    if developing {
+        if let Some(cull) = lr_keys::cull(ctx) {
+            return Some(Action::Cull(cull));
+        }
+        for (key, next) in [
+            (Key::G, Action::Library),
+            (Key::Backslash, Action::SnapshotToggle),
+            (Key::B, Action::QuickCollection),
+            (Key::R, Action::CropTool),
+        ] {
+            if pressed(ctx, key, Modifiers::NONE) {
+                return Some(next);
+            }
+        }
+        return None;
+    }
+    for (key, next) in [(Key::D, Action::DevelopFocused), (Key::R, Action::CropTool)] {
+        if pressed(ctx, key, Modifiers::NONE) {
+            return Some(next);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -221,7 +257,7 @@ mod copy_tests {
 mod snapshot_tests {
     use super::*;
 
-    /// B 전환은 새 무수정 현상 키에만 반응하고 입력칸/모달/잠금을 보호한다.
+    /// \\ 전환은 새 무수정 현상 키에만 반응하고 입력칸/모달/잠금을 보호한다.
     #[test]
     fn snapshot_key_guards() {
         for (busy, dialog, developing, repeat, allowed) in [
@@ -236,7 +272,7 @@ mod snapshot_tests {
                 let _ = ctx.run(
                     egui::RawInput {
                         events: vec![egui::Event::Key {
-                            key: egui::Key::B,
+                            key: egui::Key::Backslash,
                             physical_key: None,
                             pressed: true,
                             repeat: false,
@@ -250,7 +286,7 @@ mod snapshot_tests {
             let _ = ctx.run(
                 egui::RawInput {
                     events: vec![egui::Event::Key {
-                        key: egui::Key::B,
+                        key: egui::Key::Backslash,
                         physical_key: None,
                         pressed: true,
                         repeat,

@@ -486,13 +486,13 @@ fn workspace_save_badge_distinguishes_db_and_xmp() {
         selection.rating = 3;
         assert_eq!(
             theme::save_state(Some(photo), &app.spec, &selection),
-            "미저장 변경 · Ctrl+S로 저장"
+            "변경됨 · 자동 저장 대기"
         );
         let mut spec = app.spec;
         spec.set_exposure_ev(1.0);
         assert_eq!(
             theme::save_state(Some(photo), &spec, &app.selection),
-            "미저장 변경 · Ctrl+S로 저장"
+            "변경됨 · 자동 저장 대기"
         );
     }
 }
@@ -537,7 +537,7 @@ fn canvas_layout_and_panel_toggle_at_three_dpi_scales() {
             canvas.top() >= 80. && canvas.bottom() <= 470. && canvas.height() > 250.,
             "{canvas:?}"
         );
-        for label in ["보기", "보정 패널"] {
+        for label in ["보기", "보정 패널 · F8"] {
             let pos = out
                 .shapes
                 .iter()
@@ -2324,4 +2324,64 @@ fn current_checked_and_picked_targets_are_independent() {
     assert_eq!(catalog.load(&photos[3].id).unwrap().selection.flag, 1);
     app.save(AfterSave::Close);
     wait_for_edit(&mut app);
+}
+
+/// 편집이 멈춘 뒤 대기 시간이 지나면 Ctrl+S 없이 카탈로그에 저장하고, 값이 바뀌면 대기를 다시 센다.
+#[test]
+fn autosave_commits_after_idle_and_restarts_on_change() {
+    let (_dir, db, mut app) = fixture();
+    let start = Instant::now();
+    app.spec.set_exposure_ev(0.5);
+    app.autosave_tick(start);
+    assert!(!app.busy, "첫 변경은 대기만 시작한다");
+    app.spec.set_exposure_ev(0.75);
+    app.autosave_tick(start + App::AUTOSAVE_DELAY);
+    assert!(!app.busy, "값이 바뀌면 대기를 새로 센다");
+    app.autosave_tick(start + App::AUTOSAVE_DELAY * 2 + Duration::from_millis(1));
+    assert!(app.busy, "같은 값이 대기 시간 동안 유지되면 저장한다");
+    wait_for_edit(&mut app);
+    let photo = app.current.as_ref().unwrap();
+    assert_eq!(
+        Catalog::open(&db)
+            .unwrap()
+            .load(&photo.id)
+            .unwrap()
+            .spec
+            .exposure_ev(),
+        0.75
+    );
+    assert!(app.pending_edit().is_none());
+    app.autosave_tick(Instant::now());
+    assert!(app.autosave.is_none(), "저장된 뒤에는 대기가 없다");
+}
+
+/// 현상 화면의 P/X/0~5는 현재 사진 선별을 바꾸고 Shift는 다음 사진으로 넘어간다(Lightroom).
+#[test]
+fn develop_cull_keys_change_current_selection_and_advance() {
+    let (dir, db, mut app) = fixture();
+    let next_path = dir.path().join("다음.raw");
+    std::fs::write(&next_path, b"invalid RAW fixture").unwrap();
+    let next = Catalog::open(&db)
+        .unwrap()
+        .register(&next_path, &PhotoMetadata::default())
+        .unwrap();
+    let first = app.current.clone().unwrap();
+    app.grid.photos = vec![first.clone(), next];
+    app.grid.shown = false;
+    app.handle(Action::Cull(lr_keys::Cull {
+        flag: Some(1),
+        rating: None,
+        advance: false,
+    }));
+    assert_eq!(app.selection.flag, 1);
+    assert!(!app.busy, "자동 다음이 없으면 이동하지 않는다");
+    app.handle(Action::Cull(lr_keys::Cull {
+        flag: None,
+        rating: Some(3),
+        advance: true,
+    }));
+    assert!(app.busy, "Shift 판정은 저장 뒤 다음 사진을 연다");
+    wait_for_edit(&mut app);
+    let stored = Catalog::open(&db).unwrap().load(&first.id).unwrap();
+    assert_eq!((stored.selection.flag, stored.selection.rating), (1, 3));
 }

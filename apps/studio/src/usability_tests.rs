@@ -1,7 +1,7 @@
 //! 사용성 피드백의 실제 입력과 공개 데이터 경계를 검증한다.
 use crate::*;
 
-/// 최소창에서도 노출과 WB가 처음부터 보이고 분석 표본을 기다려도 위치가 유지된다.
+/// 최소창에서도 노출과 WB가 처음부터 보이고, 1920×1080에서는 Basic 전체가 보인다.
 #[test]
 fn review_basic_controls_are_visible_before_analysis_at_all_sizes() {
     for (width, height) in [(800., 600.), (1366., 768.), (1920., 1080.)] {
@@ -35,11 +35,14 @@ fn review_basic_controls_are_visible_before_analysis_at_all_sizes() {
                         );
                     },
                 );
-                for label in [
-                    "노출 · EV",
-                    "색온도 · 차갑게 / 따뜻하게",
-                    "색조 · 녹색 / 자홍",
-                ] {
+                // 1920×1080에서는 Basic 전체가 스크롤 없이 보여야 한다(roadmap_131 A2).
+                let full = width >= 1920.0 && scale == 1.0;
+                let labels: &[&str] = if full {
+                    &["색온도", "색조", "노출", "대비", "밝은 영역", "어두운 영역"]
+                } else {
+                    &["색온도", "색조", "노출"]
+                };
+                for &label in labels {
                     let shape = out.shapes.iter().find(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
                         .unwrap_or_else(|| panic!("missing {label} at {width}x{height}/{scale}"));
                     let egui::Shape::Text(text) = &shape.shape else {

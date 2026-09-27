@@ -49,6 +49,10 @@ pub fn show(
                             .unwrap_or(false)
                     });
                     window_chrome::controls(ui, maximized);
+                    let next = catalog_menu(ui, busy);
+                    if !matches!(next, Action::None) {
+                        action = next;
+                    }
                     ui.menu_button("더보기", |ui| {
                         if ui
                             .add_enabled(
@@ -125,6 +129,45 @@ pub fn show(
                 });
             });
         });
+    action
+}
+
+/// 일상 흐름 밖의 관리·복구 작업을 한 메뉴에 모은다(Lightroom의 카탈로그/파일 메뉴에 해당).
+///
+/// 가져오기·썸네일 준비 중에는 `library-working` 표시로 막는다.
+fn catalog_menu(ui: &mut egui::Ui, busy: bool) -> Action {
+    let working = ui.ctx().data(|d| {
+        d.get_temp::<bool>(egui::Id::new("library-working"))
+            .unwrap_or(false)
+    });
+    let idle = !busy && !working;
+    let mut action = Action::None;
+    ui.menu_button("카탈로그", |ui| {
+        for (label, next) in [
+            ("원본 연결 확인", Action::VerifySources),
+            ("원본 루트 일괄 재연결…", Action::BatchRelinkOpen),
+            ("XMP sidecar 일괄 검토…", Action::BatchXmpOpen),
+            ("카탈로그 정본에서 XMP 재구축…", Action::XmpRebuildOpen),
+            ("카탈로그 무결성 점검…", Action::IntegrityOpen),
+            ("카탈로그 백업…", Action::Backup),
+            ("백업 복원…", Action::Restore),
+            ("작업 묶음 백업…", Action::BundleBackupOpen),
+            ("작업 묶음 복원…", Action::BundleRestoreOpen),
+            ("전체 썸네일 준비", Action::Prepare),
+        ] {
+            if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
+                action = next;
+                ui.close();
+            }
+        }
+        if ui
+            .add_enabled(!busy, egui::Button::new("마지막 일괄 적용 되돌리기"))
+            .clicked()
+        {
+            action = Action::UndoBatch;
+            ui.close();
+        }
+    });
     action
 }
 

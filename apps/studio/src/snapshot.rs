@@ -2199,7 +2199,28 @@ mod tests {
         for _ in 0..3 {
             ui.frame(vec![]);
         }
-        ui.frame(compact_key(egui::Key::F6));
+        // 영역 순환은 Ctrl+F6이다(F6은 필름스트립).
+        ui.frame(
+            compact_key(egui::Key::F6)
+                .into_iter()
+                .map(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        physical_key,
+                        pressed,
+                        repeat,
+                        ..
+                    } => egui::Event::Key {
+                        key,
+                        physical_key,
+                        pressed,
+                        repeat,
+                        modifiers: egui::Modifiers::COMMAND,
+                    },
+                    other => other,
+                })
+                .collect(),
+        );
         ui.frame(vec![]);
         assert_eq!(
             ui.ctx.memory(|m| m.focused()),

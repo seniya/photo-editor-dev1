@@ -141,32 +141,15 @@ impl Grid {
                 return Action::Page(offset);
             }
         }
-        let photo = &self.photos[index];
+        let photo = &self.photos[index].clone();
         let mut selection = photo.selection.clone();
-        let mut changed = false;
-        for (rating, key) in [
-            Key::Num0,
-            Key::Num1,
-            Key::Num2,
-            Key::Num3,
-            Key::Num4,
-            Key::Num5,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if keys::pressed(ctx, key, Modifiers::NONE) {
-                selection.rating = rating as u8;
-                changed = true;
-                break;
-            }
-        }
-        for (key, flag) in [(Key::P, 1), (Key::X, -1), (Key::U, 0)] {
-            if keys::pressed(ctx, key, Modifiers::NONE) {
-                selection.flag = flag;
-                changed = true;
-                break;
-            }
+        // Lightroom처럼 Shift를 함께 누르면 판정 뒤 커서를 다음 사진으로 옮긴다(ADR-0136).
+        let cull = crate::lr_keys::cull(ctx);
+        let changed = cull.is_some_and(|c| crate::lr_keys::apply_cull(&mut selection, c));
+        if cull.is_some_and(|c| c.advance) {
+            self.keyboard.range_base = None;
+            self.keyboard.anchor = self.photos.get((index + 1).min(last)).map(|p| p.id.clone());
+            self.move_cursor((index + 1).min(last));
         }
         // 라이트룸처럼 B는 초점 사진을 빠른 컬렉션에 넣거나 뺀다.
         if let Some(quick) = self.sources.quick_id()
@@ -529,6 +512,20 @@ mod tests {
             panic!("flag request");
         };
         assert_eq!(save.selection.flag, -1);
+        // Shift+P는 초점 사진을 판정하고 커서를 다음 사진으로 옮긴다(Lightroom 자동 다음).
+        let Action::Select(save) = frame(&mut grid, &ctx, Some((Key::P, Modifiers::SHIFT)), false)
+        else {
+            panic!("advance request");
+        };
+        assert_eq!(save.photo.id, grid.photos[1].id);
+        assert_eq!(save.selection.flag, 1);
+        assert_eq!(grid.keyboard.id.as_ref(), Some(&grid.photos[2].id));
+        frame(
+            &mut grid,
+            &ctx,
+            Some((Key::ArrowLeft, Modifiers::NONE)),
+            false,
+        );
         // B는 빠른 컬렉션이 목록에 있을 때만 초점 사진의 넣기/빼기 요청을 만든다.
         assert!(matches!(
             frame(&mut grid, &ctx, Some((Key::B, Modifiers::NONE)), false),
@@ -568,8 +565,14 @@ mod tests {
             keys::request(&ctx, "library-search");
             for step in 0..8 {
                 let key = match step {
-                    2 | 6 => Some((Key::F6, Modifiers::NONE)),
-                    4 => Some((Key::F6, Modifiers::SHIFT)),
+                    2 | 6 => Some((Key::F6, Modifiers::COMMAND)),
+                    4 => Some((
+                        Key::F6,
+                        Modifiers {
+                            shift: true,
+                            ..Modifiers::COMMAND
+                        },
+                    )),
                     _ => None,
                 };
                 let events = key

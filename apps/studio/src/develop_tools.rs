@@ -12,25 +12,21 @@ pub enum Group {
     Range,
     Color,
     Hsl,
-    Crop,
-    Camera,
-    Masks,
 }
 impl Group {
     /// 기존 탭과 검색어를 같은 보정 그룹에 연결한다.
     fn terms(self) -> &'static str {
         match self {
-            Self::Basic => "기본 보정 노출 EV 대비 섀도 하이라이트 exposure contrast",
-            Self::Wb => "화이트밸런스 WB 색온도 색조 warmth tint",
-            Self::Denoise => "디테일 수동 노이즈 감소 denoise noise",
-            Self::Sharpen => "디테일 선명화 sharpen",
-            Self::Lens => "구도 수동 렌즈 보정 왜곡 lens",
-            Self::Range => "톤 범위 블랙 화이트 포인트 하이라이트 여유 levels",
-            Self::Color => "색상 자유 곡선 RGB 그레이딩 curve grading",
-            Self::Hsl => "색상 믹서 HSL 채도 명도",
-            Self::Crop => "구도 자르기 수평 회전 crop rotate",
-            Self::Camera => "카메라 색감 중립 RAW camera",
-            Self::Masks => "국소 마스크 브러시 선형 방사형 칠하기 지우개 mask brush",
+            Self::Basic => {
+                "기본 basic 프로필 profile 카메라 색감 노출 exposure 대비 contrast 밝은 영역 highlights 어두운 영역 shadows"
+            }
+            Self::Wb => "기본 화이트밸런스 WB 색온도 색조 temp tint",
+            Self::Denoise => "디테일 detail 노이즈 감소 noise reduction",
+            Self::Sharpen => "디테일 detail 선명하게 하기 sharpening",
+            Self::Lens => "렌즈 교정 lens corrections 왜곡 비네팅",
+            Self::Range => "톤 범위 고급 블랙 화이트 포인트 하이라이트 여유 levels",
+            Self::Color => "톤 곡선 tone curve 자유 곡선 RGB 색 보정 color grading",
+            Self::Hsl => "색상 믹서 color mixer HSL 색조 채도 광도",
         }
     }
 
@@ -43,6 +39,7 @@ impl Group {
                     || spec.contrast() != neutral.contrast()
                     || spec.shadows() != 0.0
                     || spec.highlights() != 0.0
+                    || spec.camera_look() != neutral.camera_look()
             }
             Self::Wb => spec.adjustments()[..2] != neutral.adjustments()[..2],
             Self::Denoise => spec.denoise() != neutral.denoise(),
@@ -55,36 +52,19 @@ impl Group {
             }
             Self::Color => spec.color_edit() != neutral.color_edit(),
             Self::Hsl => spec.hsl() != neutral.hsl(),
-            Self::Crop => spec.adjustments()[2..] != neutral.adjustments()[2..],
-            Self::Camera => spec.camera_look() != neutral.camera_look(),
-            Self::Masks => spec.masks() != neutral.masks(),
         }
-    }
-
-    /// 보정값의 저장 위치와 관계없이 기존 탭의 작업 분류를 유지한다.
-    fn in_category(self, category: usize) -> bool {
-        category == 4
-            || match self {
-                Self::Basic | Self::Range => category == 0,
-                Self::Wb => category == 0 || category == 1,
-                Self::Color | Self::Hsl | Self::Camera => category == 1,
-                Self::Denoise | Self::Sharpen => category == 2,
-                Self::Lens | Self::Crop => category == 3,
-                Self::Masks => category == 5,
-            }
     }
 }
 
+/// 도구 찾기 메뉴의 검색어와 "변경 보정만" 조건.
 pub struct Filter {
-    category: usize,
     query: String,
     changed_only: bool,
 }
 impl Filter {
     /// 접힌 검색 메뉴에서도 현재 필터를 유지하고 적용 여부를 표시할 수 있게 읽는다.
-    pub fn current(ctx: &Context, category: usize) -> Self {
+    pub fn current(ctx: &Context) -> Self {
         ctx.data(|d| Self {
-            category,
             query: d
                 .get_temp::<String>(Id::new("develop-search"))
                 .unwrap_or_default(),
@@ -102,8 +82,7 @@ impl Filter {
     /// 검색/변경 보정은 전체 그룹에서 찾고 일반 보기만 현재 탭에 한정한다.
     pub fn shows(&self, group: Group, spec: &EditSpec) -> bool {
         let searching = !self.query.trim().is_empty();
-        (searching || self.changed_only || group.in_category(self.category))
-            && (!self.changed_only || group.changed(spec))
+        (!self.changed_only || group.changed(spec))
             && (!searching
                 || group
                     .terms()
@@ -113,7 +92,7 @@ impl Filter {
 }
 
 /// 도구 탐색은 보기 상태만 수정하며 키보드 포커스가 검색에 있을 때 사진 단축키를 막는다.
-pub fn search(ui: &mut egui::Ui, category: usize) -> Filter {
+pub fn search(ui: &mut egui::Ui) -> Filter {
     let mut query = ui.ctx().data(|d| {
         d.get_temp::<String>(Id::new("develop-search"))
             .unwrap_or_default()
@@ -147,7 +126,6 @@ pub fn search(ui: &mut egui::Ui, category: usize) -> Filter {
         d.insert_temp(Id::new("develop-solo"), solo);
     });
     Filter {
-        category,
         query,
         changed_only,
     }
@@ -247,40 +225,33 @@ pub fn open(ctx: &Context, category: usize) {
 mod tests {
     use super::*;
 
-    /// 전체 검색과 변경 보정 보기는 현재 탭 밖의 값도 찾고 편집 정본은 유지한다.
+    /// 도구 찾기와 변경 보정 보기는 모든 보정 그룹에서 찾고 편집 정본은 유지한다.
     #[test]
     fn search_finds_hidden_changes_without_editing() {
         let mut spec = EditSpec::neutral();
         spec.set_exposure_ev(1.0);
         spec.set_wb(0.2, 0.0);
-        let mut masks = spec.masks();
-        masks.0[2] = photo_core::masks::Mask::new(1).unwrap();
-        spec.set_masks(masks);
         let before = spec;
         let filter = Filter {
-            category: 2,
-            query: " MASK ".into(),
-            changed_only: true,
+            query: " SHARPENING ".into(),
+            changed_only: false,
         };
-        assert!(filter.shows(Group::Masks, &spec));
+        assert!(filter.shows(Group::Sharpen, &spec));
         assert!(!filter.shows(Group::Basic, &spec));
         let filter = Filter {
-            category: 2,
             query: String::new(),
             changed_only: true,
         };
         assert!(filter.shows(Group::Basic, &spec));
         assert!(filter.shows(Group::Wb, &spec));
-        assert!(!filter.shows(Group::Crop, &spec));
         assert!(!filter.shows(Group::Sharpen, &spec));
-        assert_eq!(spec, before);
         let filter = Filter {
-            category: 5,
-            query: String::new(),
+            query: "밝은 영역".into(),
             changed_only: false,
         };
-        assert!(filter.shows(Group::Masks, &spec));
+        assert!(filter.shows(Group::Basic, &spec));
         assert!(!filter.shows(Group::Color, &spec));
+        assert_eq!(spec, before);
     }
 
     /// 실제 헤더 도형을 포인터 대상으로 찾는다.

@@ -69,6 +69,7 @@ mod lens_tests;
 mod library;
 mod library_filters;
 mod library_sources;
+mod lr_keys;
 mod mask_editor;
 mod mask_grids;
 mod memory_snapshot;
@@ -289,6 +290,8 @@ struct App {
     catalog_override: Option<PathBuf>,
     metrics: metrics::Metrics,
     pending_input: Option<std::time::Instant>,
+    /// 자동 저장 대기: 마지막으로 바뀐 편집·선별과 그 시각(ADR-0136, roadmap_131 A3).
+    autosave: Option<(EditSpec, photo_catalog::Selection, std::time::Instant)>,
     ctx: Option<GpuContext>,
     pipeline: Option<DevelopPipeline>,
     live: Option<Live>,
@@ -400,6 +403,7 @@ impl App {
             histogram_requested: None,
             metrics: metrics::Metrics::from_environment(),
             pending_input: None,
+            autosave: None,
             ctx: None,
             pipeline: None,
             live: None,
@@ -1880,15 +1884,21 @@ fn preview_wait_policy(pending: bool, now: std::time::Instant) -> ControlFlow {
 impl ApplicationHandler for App {
     /// 대기 중에는 250ms 타이머를 예약하고 완료 뒤에는 입력/작업자 알림만 기다린다.
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        el.set_control_flow(preview_wait_policy(
-            self.preview_pending,
-            std::time::Instant::now(),
-        ));
+        let now = std::time::Instant::now();
+        let mut policy = preview_wait_policy(self.preview_pending, now);
+        // 자동 저장 시각에 한 번 깨어나 입력이 없어도 저장한다.
+        if let Some(deadline) = self.autosave_deadline() {
+            policy = match policy {
+                ControlFlow::WaitUntil(t) => ControlFlow::WaitUntil(t.min(deadline)),
+                _ => ControlFlow::WaitUntil(deadline),
+            };
+        }
+        el.set_control_flow(policy);
     }
 
     /// egui의 지연 repaint를 자동 처리하지 않는 창 루프에서 작업 경과 표시를 갱신한다.
     fn new_events(&mut self, _el: &ActiveEventLoop, cause: winit::event::StartCause) {
-        if self.preview_pending
+        if (self.preview_pending || self.autosave.is_some())
             && matches!(cause, winit::event::StartCause::ResumeTimeReached { .. })
             && let Some(live) = &self.live
         {
@@ -2237,6 +2247,7 @@ impl App {
                 .is_some_and(|l| l.egui_ctx.input(|i| i.pointer.any_down()));
             self.history.observe(&photo.id, self.spec, dragging);
         }
+        self.autosave_tick(std::time::Instant::now());
         self.rebuild_if_window_changed();
         if self
             .live
@@ -2386,7 +2397,8 @@ impl App {
         } = self;
         let live = live.as_mut()?;
 
-        let raw_input = live.egui_state.take_egui_input(&live.window);
+        let mut raw_input = live.egui_state.take_egui_input(&live.window);
+        let panel_request = lr_keys::filter_raw(&live.egui_ctx, &mut raw_input);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
             ui_ctx.data_mut(|data| { data.insert_temp(egui::Id::new("undo-availability"), undo_available); data.insert_temp(egui::Id::new("redo-availability"), redo_available); });
@@ -2401,6 +2413,7 @@ impl App {
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
                 *preview_pending || *dirty || (preview_worker.is_none() && photo.as_ref().is_some_and(|p| p.rendered_spec != Some(if presets.draft.is_none() && presets.precision.is_none() { snapshot.visible(current.as_ref().map(|p| &p.id), *spec) } else { presets.visible(current.as_ref().map(|p| &p.id), *spec) }))));
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("workspace-activity"), progress.to_owned()));
+            ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("library-working"), grid.importing || grid.preparing));
             let xmp_status = [batch_xmp.summary().map(|s| format!("XMP 검토: {s}")), xmp_rebuild.summary().map(|s| format!("XMP 재구축: {s}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let applied = current.as_ref().and_then(|p| presets.label(&p.id, spec)).unwrap_or_default();
             ui_ctx.data_mut(|d| {
@@ -2569,7 +2582,7 @@ impl App {
                         ui.collapsing("탐색 응답성", |ui| { ui.label(metrics.report()); });
                         ui.collapsing("저장할 기록 미리보기", |ui| { ui.label(format!("{}\n\n{}\n{}\n{}\n{}\n{}", diagnostics.report(environment), metrics.report(), batch_xmp.range_notice.report(false), xmp_rebuild.range_notice.report(true), snapshot.diagnostics(current.as_ref().map(|p| &p.id), *spec), history_review.diagnostics())); });
                         ui.collapsing("서드파티 고지 (초안)", |ui| { ui.label(diagnostics::NOTICES); });
-                        ui.label("Tab/Shift+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
+                        ui.label("G/D: 격자/현상 · Tab/Shift+Tab: 패널 숨김 · Ctrl+Tab: 버튼 탐색 · Enter/Space: 실행\nCtrl+O: 열기 · Ctrl+S: 저장 · Ctrl+E: 출력\nCtrl+Z/Y: 편집 이력 · Ctrl+Shift+L: 라이브러리\nCtrl+Shift+C/V: 보정 복사/붙여넣기\n입력칸·대화상자·작업 잠금 중에는 전역 단축키를 적용하지 않습니다.");
                     });
             }
             let next = camera_analysis.ui(ui_ctx);
@@ -2605,6 +2618,10 @@ impl App {
             });
             if !matches!(command, Action::None) { action = command; }
             workspace_keyboard::cycle(ui_ctx, dialog_open || presets.draft.is_some());
+            lr_keys::remember_blocked(ui_ctx, blocking_tools || dialog_open || presets.draft.is_some() || workspace_keyboard::help_open(ui_ctx));
+            if matches!(action, Action::None) && let Some(panels) = panel_request {
+                action = Action::Panels(panels);
+            }
             if matches!(action, Action::None) {
                 action = shortcuts::action(ui_ctx, *busy && !source_navigation::enabled(ui_ctx), dialog_open || presets.draft.is_some(), !grid.shown && photo.is_some());
             }
@@ -3453,6 +3470,43 @@ impl App {
                     self.grid.shown = false;
                 }
             }
+            Action::Panels(panels) => {
+                if let Some(live) = &self.live {
+                    let ctx = live.egui_ctx.clone();
+                    let left = self.grid.sources_visible(&ctx);
+                    let next = lr_keys::PanelState::read(&ctx, left).toggle(panels);
+                    next.write(&ctx);
+                    if next.left != left {
+                        self.grid.sources_open = Some(next.left);
+                    }
+                }
+            }
+            Action::Cull(cull) => {
+                if !self.grid.shown && self.current.is_some() {
+                    lr_keys::apply_cull(&mut self.selection, cull);
+                    if cull.advance {
+                        self.handle(Action::Navigate(1));
+                    }
+                }
+            }
+            Action::QuickCollection => {
+                if let (Some(quick), Some(photo)) = (self.grid.sources.quick_id(), &self.current) {
+                    let photos = vec![photo.id.clone()];
+                    self.handle(Action::Collection(library::CollectionChange::Toggle {
+                        id: quick,
+                        photos,
+                    }));
+                }
+            }
+            Action::DevelopFocused => self.develop_focused(),
+            Action::CropTool => {
+                if self.grid.shown {
+                    self.develop_focused();
+                }
+                if let Some(live) = &self.live {
+                    develop_tools::open(&live.egui_ctx, 3);
+                }
+            }
             Action::Navigate(delta) => {
                 let selected = self
                     .source_navigation
@@ -3701,6 +3755,67 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// 편집·선별이 멈춘 뒤 이 시간이 지나면 저장한다. Ctrl+S 없이 카탈로그에 남는다.
+    const AUTOSAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(800);
+
+    /// 저장 안 된 변경이 같은 값으로 [`Self::AUTOSAVE_DELAY`]만큼 유지되면 저장을 시작한다.
+    ///
+    /// 드래그 중(포인터 누름)·다른 작업 중에는 기다린다. 값이 바뀌면 대기 시간을 새로 센다.
+    /// 저장 경로는 Ctrl+S와 같아 이력·XMP 동기화 규칙이 그대로 적용된다.
+    fn autosave_tick(&mut self, now: std::time::Instant) {
+        let Some(save) = self.pending_edit() else {
+            self.autosave = None;
+            return;
+        };
+        let same = self
+            .autosave
+            .as_ref()
+            .is_some_and(|(spec, selection, _)| *spec == save.spec && *selection == save.selection);
+        if !same {
+            self.autosave = Some((save.spec, save.selection, now));
+            return;
+        }
+        let dragging = self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.egui_ctx.input(|i| i.pointer.any_down()));
+        let due = self
+            .autosave
+            .as_ref()
+            .is_some_and(|(_, _, since)| now.duration_since(*since) >= Self::AUTOSAVE_DELAY);
+        if due && !dragging && !self.busy {
+            self.autosave = None;
+            self.save(AfterSave::None);
+        }
+    }
+
+    /// 다음 자동 저장 확인 시각.
+    fn autosave_deadline(&self) -> Option<std::time::Instant> {
+        self.autosave
+            .as_ref()
+            .map(|(_, _, since)| *since + Self::AUTOSAVE_DELAY)
+    }
+
+    /// 라이브러리 탐색 커서의 사진을 현상으로 연다. 이미 열린 사진이면 화면만 바꾼다.
+    fn develop_focused(&mut self) {
+        let focused = self
+            .grid
+            .keyboard
+            .id
+            .as_ref()
+            .and_then(|id| self.grid.photos.iter().find(|p| &p.id == id))
+            .map(|p| (p.id.clone(), p.path.clone()));
+        match focused {
+            Some((id, _))
+                if self.photo.is_some() && self.current.as_ref().map(|p| &p.id) == Some(&id) =>
+            {
+                self.handle(Action::Develop)
+            }
+            Some((_, path)) => self.handle(Action::OpenPath(path)),
+            None => self.handle(Action::Develop),
         }
     }
 
@@ -4287,6 +4402,16 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    /// Lightroom 패널 숨김 키(Tab·Shift+Tab·F6~F8).
+    Panels(lr_keys::Panels),
+    /// 현상 화면의 선별 키. Shift면 판정 뒤 다음 사진으로 간다.
+    Cull(lr_keys::Cull),
+    /// 현상 화면 B: 현재 사진을 빠른 컬렉션에 넣거나 뺀다.
+    QuickCollection,
+    /// R: 자르기 도구. 라이브러리에서는 탐색 커서 사진을 현상으로 연 뒤 연다.
+    CropTool,
+    /// 라이브러리 D: 탐색 커서 사진을 현상으로 연다.
+    DevelopFocused,
     /// 라이브러리 소스 패널·선택 막대의 컬렉션 변경.
     Collection(library::CollectionChange),
     /// 소스 패널에서 고른 폴더를 다시 가져온다(새 파일만 새 가져오기가 된다).
@@ -4478,7 +4603,6 @@ fn ui(
     capture: Option<&photo_core::capture::CaptureMetadata>,
 ) -> Action {
     theme::install(ctx);
-    let crop_was_active = view::crop_active(ctx);
     view::clear_crop_frame(ctx);
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-controls-visible"), false));
     if ctx
@@ -4501,89 +4625,78 @@ fn ui(
     }
     egui::TopBottomPanel::top("develop-toolbar")
         .frame(theme::toolbar_frame())
-        .show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
+        .show_animated(ctx, lr_keys::toolbar_visible(ctx), |ui| {
+            // 한 줄 도구 막대: 이력 · 보기 배율 · 전후 · 보정 메뉴 · 보기 · 파일명.
+            // 저장은 자동이고(Ctrl+S도 동작), 자르기·마스크는 오른쪽 도구 줄과 R 키로 연다.
+            ui.horizontal(|ui| {
                 ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
                     for (label, help, next) in [
                         ("↶", "되돌리기 · Ctrl+Z", Action::Undo),
                         ("↷", "다시 실행 · Ctrl+Y", Action::Redo),
-                        ("저장", "편집 저장 · Ctrl+S", Action::Save),
-                        ("맞춤", "화면 맞춤", Action::Fit),
-                        ("100%", "원본 픽셀 보기", Action::Native),
                     ] {
-                        if matches!(label, "저장" | "맞춤" | "사전 설정") {
-                            ui.separator();
-                        }
-                        let response = if label == "↶" || label == "↷" {
-                            let key = if label == "↷" {
-                                "redo-availability"
-                            } else {
-                                "undo-availability"
-                            };
-                            let state = ctx
-                                .data(|d| d.get_temp::<history::Availability>(egui::Id::new(key)))
-                                .unwrap_or_default();
-                            ui.add_enabled_ui(state.reason.is_none(), |ui| {
+                        let key = if label == "↷" {
+                            "redo-availability"
+                        } else {
+                            "undo-availability"
+                        };
+                        let state = ctx
+                            .data(|d| d.get_temp::<history::Availability>(egui::Id::new(key)))
+                            .unwrap_or_default();
+                        let response = ui
+                            .add_enabled_ui(state.reason.is_none(), |ui| {
                                 theme::history_button(ui, label == "↷")
                             })
                             .inner
-                            .on_disabled_hover_text(state.reason.unwrap_or(help))
-                        } else {
-                            ui.button(label)
-                        };
+                            .on_disabled_hover_text(state.reason.unwrap_or(help));
                         if response.on_hover_text(help).clicked() {
                             action = next;
                         }
                     }
-                });
-                ui.separator();
-                ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
-                    for (label, category) in [("자르기", 3), ("마스크", 5)] {
-                        let active = if category == 5 {
-                            mask_editor::active(ctx)
-                        } else {
-                            crop_was_active
-                        };
-                        if ui
-                            .add(egui::Button::new(label).selected(active))
-                            .on_hover_text(if active {
-                                "사진 위 도구 사용 중"
-                            } else {
-                                "사진 위 도구 열기"
-                            })
-                            .clicked()
-                        {
-                            develop_tools::open(ctx, category);
-                            panel_open = true;
+                    ui.separator();
+                    for (label, help, next) in [
+                        ("맞춤", "화면 맞춤", Action::Fit),
+                        ("100%", "원본 픽셀 보기", Action::Native),
+                    ] {
+                        if ui.button(label).on_hover_text(help).clicked() {
+                            action = next;
                         }
                     }
-                    if ui.button("보정 전후").clicked() {
+                    ui.separator();
+                    if ui
+                        .button("보정 전후")
+                        .on_hover_text("기준과 현재 보정 비교 · \\")
+                        .clicked()
+                    {
                         ctx.data_mut(|d| {
                             d.insert_temp(egui::Id::new("snapshot-tools-open-request"), true)
                         });
                     }
                     ui.menu_button("보정", |ui| {
                         for (label, next) in [
-                            ("보정 복사", Action::Copy),
-                            ("보정 붙여넣기", Action::Paste),
-                            ("사전 설정", Action::Presets),
-                            ("정밀 값", Action::Precision),
+                            ("보정 복사 · Ctrl+Shift+C", Action::Copy),
+                            ("보정 붙여넣기 · Ctrl+Shift+V", Action::Paste),
+                            ("사전 설정…", Action::Presets),
                         ] {
                             if ui.button(label).clicked() {
                                 action = next;
                                 ui.close();
                             }
                         }
-                    });
-                    ui.menu_button("선별", |ui| {
-                        if selection_ui(ui, selection) {
-                            action = Action::Changed;
-                        }
-                        ui.weak("현재 사진의 별점·채택·거부 · 체크 집합은 유지");
+                        ui.separator();
+                        ui.menu_button("고급", |ui| {
+                            if ui
+                                .button("정밀 값 · 재현 기록…")
+                                .on_hover_text("수치 편집·카메라 곡선·재현 JSON")
+                                .clicked()
+                            {
+                                action = Action::Precision;
+                                ui.close();
+                            }
+                        });
                     });
                 });
                 ui.menu_button("보기", |ui| {
-                    ui.toggle_value(&mut panel_open, "보정 패널");
+                    ui.toggle_value(&mut panel_open, "보정 패널 · F8");
                     workspace_ui::filmstrip_toggle(ui);
                 });
                 if let Some(photo) = photo {
@@ -4618,9 +4731,25 @@ fn ui(
         )
         .show(ctx, |ui| {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("develop-controls-scope"), true));
-            let category = workspace_ui::categories(ui);
-            let mut tools = develop_tools::Filter::current(ctx, category);
+            // Lightroom 오른쪽 패널 순서: 히스토그램 → 도구 줄 → Basic → 곡선 → 색 → 디테일 → 렌즈(ADR-0136).
+            let histogram = photo
+                .filter(|p| p.rendered_spec == Some(*spec))
+                .and_then(|p| p.histogram.as_ref())
+                .filter(|(s, _)| s == spec)
+                .map(|(_, histogram)| histogram);
+            histogram_ui(ui, histogram);
+            let error = ui
+                .ctx()
+                .data(|data| data.get_temp::<Option<String>>(egui::Id::new("histogram-error")))
+                .flatten();
+            if histogram_status_ui(ui, error.as_deref()) {
+                action = Action::RetryHistogram;
+            }
+            // 도구 줄 한 줄: 자르기·마스크 서랍과 사전 설정·도구 찾기.
+            let mut category = 4;
+            let mut tools = develop_tools::Filter::current(ctx);
             ui.horizontal(|ui| {
+                category = workspace_ui::tool_strip(ui, !busy && photo.is_some());
                 ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
                     if ui
                         .button("사전 설정…")
@@ -4632,232 +4761,29 @@ fn ui(
                 });
                 ui.menu_button(
                     if tools.active() {
-                        "도구 찾기 · 적용 중"
+                        "찾기 · 적용 중"
                     } else {
-                        "도구 찾기"
+                        "찾기"
                     },
                     |ui| {
-                        tools = develop_tools::search(ui, category);
+                        tools = develop_tools::search(ui);
                     },
-                );
+                )
+                .response
+                .on_hover_text("보정 도구 찾기 · 변경 보정만 보기");
             });
+            ui.separator();
             use develop_tools::Group;
+            let bottom = ui.available_height() - 36.0;
             egui::ScrollArea::vertical()
-                .id_salt(("develop-controls", category))
+                .id_salt("develop-controls")
+                .max_height(bottom.max(80.0))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    // 구도 탭은 직접 조작과 결과를 먼저 보여 작은 창에서도 자동 수평을 찾게 한다.
-                    if category == 3 && tools.shows(Group::Crop, spec) {
-                        ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
-                            if let Some(photo) = photo {
-                                let m = &photo.frame.metadata;
-                                if view::crop_ui(
-                                    ui,
-                                    spec,
-                                    m.orientation
-                                        .output_size(m.active_area.width, m.active_area.height),
-                                ) {
-                                    action = Action::Changed;
-                                }
-                            }
-                        });
-                        ui.separator();
-                    }
                     ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
                         let mut changed = false;
-                        if tools.shows(Group::Basic, spec) {
-                            develop_tools::section(ui, "기본 보정", true, |ui| {
-                                let mut exposure = spec.exposure_ev();
-                                if theme::adjustment(
-                                    ui,
-                                    "노출 · EV",
-                                    &mut exposure,
-                                    -EXPOSURE_EV_MAX..=EXPOSURE_EV_MAX,
-                                    0.0,
-                                ) {
-                                    spec.set_exposure_ev(exposure);
-                                    changed = true;
-                                }
-                            });
-                            ui.separator();
-                        }
-                        if tools.shows(Group::Wb, spec) {
-                            develop_tools::section(ui, "화이트밸런스", true, |ui| {
-                                ui.weak("촬영값을 기준으로 조절합니다.");
-                                let [mut warmth, mut tint, ..] = spec.adjustments();
-                                let wb = theme::adjustment(
-                                    ui,
-                                    "색온도 · 차갑게 / 따뜻하게",
-                                    &mut warmth,
-                                    -1.0..=1.0,
-                                    0.0,
-                                ) | theme::adjustment(
-                                    ui,
-                                    "색조 · 녹색 / 자홍",
-                                    &mut tint,
-                                    -1.0..=1.0,
-                                    0.0,
-                                );
-                                if wb {
-                                    spec.set_wb(warmth, tint);
-                                    changed = true;
-                                }
-                            });
-                            ui.separator();
-                        }
-                        if tools.shows(Group::Basic, spec) {
-                            develop_tools::section(ui, "톤 조절", true, |ui| {
-                                let mut contrast = spec.contrast();
-                                if theme::adjustment(
-                                    ui,
-                                    "대비",
-                                    &mut contrast,
-                                    CONTRAST_MIN..=CONTRAST_MAX,
-                                    1.0,
-                                ) {
-                                    spec.set_contrast(contrast);
-                                    changed = true;
-                                }
-                                let mut shadows = spec.shadows();
-                                if theme::adjustment(
-                                    ui,
-                                    "섀도",
-                                    &mut shadows,
-                                    -REGION_ADJUST_LIMIT..=REGION_ADJUST_LIMIT,
-                                    0.0,
-                                ) {
-                                    spec.set_shadows(shadows);
-                                    changed = true;
-                                }
-                                let mut highlights = spec.highlights();
-                                if theme::adjustment(
-                                    ui,
-                                    "하이라이트",
-                                    &mut highlights,
-                                    -REGION_ADJUST_LIMIT..=REGION_ADJUST_LIMIT,
-                                    0.0,
-                                ) {
-                                    spec.set_highlights(highlights);
-                                    changed = true;
-                                }
-                            });
-                            ui.separator();
-                        }
-                        if tools.shows(Group::Denoise, spec) {
-                            develop_tools::section(
-                                ui,
-                                "수동 노이즈 감소",
-                                category == 2 || !spec.denoise().is_identity(),
-                                |ui| {
-                                    changed |= denoise_editor::ui(ui, spec);
-                                },
-                            );
-                        }
-                        if tools.shows(Group::Sharpen, spec) {
-                            develop_tools::section(
-                                ui,
-                                "선명화",
-                                category == 2 || !spec.sharpen().is_identity(),
-                                |ui| {
-                                    changed |= sharpen_editor::ui(ui, spec);
-                                },
-                            );
-                        }
-                        if tools.shows(Group::Lens, spec) {
-                            develop_tools::section(
-                                ui,
-                                "수동 렌즈 보정",
-                                spec.lens() != Default::default(),
-                                |ui| {
-                                    changed |= lens_editor::ui(ui, spec);
-                                },
-                            );
-                        }
-                        if tools.shows(Group::Range, spec) {
-                            develop_tools::section(ui, "톤 범위", false, |ui| {
-                                let mut headroom = spec.highlight_headroom();
-                                if theme::adjustment(
-                                    ui,
-                                    "하이라이트 여유",
-                                    &mut headroom,
-                                    HEADROOM_NEUTRAL..=HEADROOM_MAX,
-                                    HEADROOM_NEUTRAL,
-                                ) {
-                                    spec.set_highlight_headroom(headroom);
-                                    changed = true;
-                                }
-                                ui.weak("1.0은 끔. 올리면 밝은 영역의 계조를 보존합니다.");
-                                let mut black = spec.black_point();
-                                if theme::adjustment(
-                                    ui,
-                                    "블랙 포인트",
-                                    &mut black,
-                                    0.0..=BLACK_POINT_MAX,
-                                    0.0,
-                                ) {
-                                    spec.set_black_point(black);
-                                    changed = true;
-                                }
-                                let mut white = spec.white_point();
-                                if theme::adjustment(
-                                    ui,
-                                    "화이트 포인트",
-                                    &mut white,
-                                    WHITE_POINT_MIN..=WHITE_POINT_MAX,
-                                    1.0,
-                                ) {
-                                    spec.set_white_point(white);
-                                    changed = true;
-                                }
-                            });
-                        }
-                        if tools.shows(Group::Color, spec) {
-                            changed |= color_editor::ui(ui, spec);
-                        }
-                        if tools.shows(Group::Masks, spec) {
-                            changed |= mask_editor::controls(ui, spec, true);
-                        }
-                        if tools.shows(Group::Hsl, spec) {
-                            develop_tools::section(ui, "색상 믹서", false, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    for (i, name) in HSL_BAND_NAMES.iter().enumerate() {
-                                        let label = if spec.hsl()[i].iter().any(|v| *v != 0.0) {
-                                            format!("• {name}")
-                                        } else {
-                                            name.to_string()
-                                        };
-                                        ui.selectable_value(hsl_band, i, label);
-                                    }
-                                });
-                                let band = (*hsl_band).min(HSL_BAND_NAMES.len() - 1);
-                                let [mut hue, mut sat, mut lum] = spec.hsl()[band];
-                                let edited = theme::adjustment(
-                                    ui,
-                                    "색상 회전",
-                                    &mut hue,
-                                    -HSL_HUE_LIMIT..=HSL_HUE_LIMIT,
-                                    0.0,
-                                ) | theme::adjustment(
-                                    ui,
-                                    "채도",
-                                    &mut sat,
-                                    -HSL_GAIN_LIMIT..=HSL_GAIN_LIMIT,
-                                    0.0,
-                                ) | theme::adjustment(
-                                    ui,
-                                    "명도",
-                                    &mut lum,
-                                    -HSL_GAIN_LIMIT..=HSL_GAIN_LIMIT,
-                                    0.0,
-                                );
-                                if edited {
-                                    spec.set_hsl_band(band, hue, sat, lum);
-                                    changed = true;
-                                }
-                            });
-                        }
-                        if category != 3
-                            && tools.shows(Group::Crop, spec)
+                        // 도구 서랍: 자르기·마스크는 Lightroom처럼 도구 줄 바로 아래에 연다.
+                        if category == 3
                             && let Some(photo) = photo
                         {
                             let m = &photo.frame.metadata;
@@ -4867,36 +4793,54 @@ fn ui(
                                 m.orientation
                                     .output_size(m.active_area.width, m.active_area.height),
                             );
+                            ui.separator();
                         }
-                        if tools.shows(Group::Camera, spec) {
-                            develop_tools::section(ui, "카메라 색감", false, |ui| {
-                                ui.weak("카메라 프리뷰를 참고한 선택적 근사입니다.");
-                                if ui
-                                    .add_enabled(
-                                        !ui.ctx().data(|data| {
-                                            data.get_temp::<bool>(egui::Id::new(
-                                                "camera-analysis-pending",
-                                            ))
-                                            .unwrap_or(false)
-                                        }),
-                                        egui::Button::new("카메라 색감 맞추기"),
-                                    )
-                                    .clicked()
-                                {
-                                    action = Action::MatchCamera;
-                                }
-                                if ui
-                                    .add_enabled(
-                                        spec.camera_look().is_some(),
-                                        egui::Button::new("중립 RAW로 복귀"),
-                                    )
-                                    .clicked()
-                                {
-                                    spec.set_camera_look(None);
-                                    changed = true;
-                                }
+                        if category == 5 {
+                            changed |= mask_editor::controls(ui, spec, true);
+                            ui.separator();
+                        }
+                        if tools.shows(Group::Basic, spec) || tools.shows(Group::Wb, spec) {
+                            develop_tools::section(ui, "기본", true, |ui| {
+                                changed |= basic_panel(ui, spec, &mut action);
                             });
                             ui.separator();
+                        }
+                        if tools.shows(Group::Color, spec) {
+                            changed |= color_editor::ui(ui, spec);
+                        }
+                        if tools.shows(Group::Hsl, spec) {
+                            develop_tools::section(ui, "색상 믹서 · HSL", false, |ui| {
+                                changed |= hsl_panel(ui, spec, hsl_band);
+                            });
+                        }
+                        if tools.shows(Group::Sharpen, spec) || tools.shows(Group::Denoise, spec) {
+                            develop_tools::section(
+                                ui,
+                                "디테일",
+                                !spec.denoise().is_identity() || !spec.sharpen().is_identity(),
+                                |ui| {
+                                    ui.label(egui::RichText::new("선명하게 하기").strong());
+                                    changed |= sharpen_editor::ui(ui, spec);
+                                    ui.separator();
+                                    ui.label(egui::RichText::new("노이즈 감소").strong());
+                                    changed |= denoise_editor::ui(ui, spec);
+                                },
+                            );
+                        }
+                        if tools.shows(Group::Lens, spec) {
+                            develop_tools::section(
+                                ui,
+                                "렌즈 교정",
+                                spec.lens() != Default::default(),
+                                |ui| {
+                                    changed |= lens_editor::ui(ui, spec);
+                                },
+                            );
+                        }
+                        if tools.shows(Group::Range, spec) {
+                            develop_tools::section(ui, "톤 범위 · 고급", false, |ui| {
+                                changed |= range_panel(ui, spec);
+                            });
                         }
                         egui::CollapsingHeader::new("선별").show(ui, |ui| {
                             changed |= selection_ui(ui, selection);
@@ -4921,37 +4865,30 @@ fn ui(
                                     p.plan.scale()
                                 ));
                             }
-                            if ui.button("보정 전체 초기화").clicked() {
-                                action = Action::Reset;
-                            }
                             if ui.button("XMP 동기화 재시도").clicked() {
                                 action = Action::Sync;
                             }
                         });
-                    });
-                    ui.collapsing("히스토그램 · 분석", |ui| {
-                        let histogram = photo
-                            .filter(|p| p.rendered_spec == Some(*spec))
-                            .and_then(|p| p.histogram.as_ref())
-                            .filter(|(s, _)| s == spec)
-                            .map(|(_, histogram)| histogram);
-                        histogram_ui(ui, histogram);
-                        let error = ui
-                            .ctx()
-                            .data(|data| {
-                                data.get_temp::<Option<String>>(egui::Id::new("histogram-error"))
-                            })
-                            .flatten();
-                        if histogram_status_ui(ui, error.as_deref()) {
-                            action = Action::RetryHistogram;
-                        }
-                        ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
+                        ui.collapsing("히스토그램에서 톤 조절", |ui| {
                             if histogram_controls(ui, spec) {
                                 action = Action::Changed;
                             }
                         });
                     });
                 });
+            // Lightroom처럼 패널 맨 아래에 초기화를 고정한다.
+            ui.separator();
+            ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("초기화")
+                        .on_hover_text("모든 보정을 기본값으로 되돌립니다 · Ctrl+Z로 취소")
+                        .clicked()
+                    {
+                        action = Action::Reset;
+                    }
+                });
+            });
         });
     if !ctx.data(|d| {
         d.get_temp::<bool>(egui::Id::new("mask-controls-visible"))
@@ -4961,6 +4898,153 @@ fn ui(
     }
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("develop-controls-scope"), false));
     action
+}
+
+/// Lightroom Basic 패널: 프로필 · 화이트밸런스 · 톤. 이름과 표시 척도는 Lightroom을 따른다.
+///
+/// 저장 값은 기존 편집 명세 그대로다. 대비·밝은/어두운 영역·색온도/색조는 −100~+100으로 보인다.
+fn basic_panel(ui: &mut egui::Ui, spec: &mut EditSpec, action: &mut Action) -> bool {
+    use theme::Scale;
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label("프로필");
+        let look = spec.camera_look().is_some();
+        if ui
+            .selectable_label(!look, "기본")
+            .on_hover_text("중립 RAW 현상")
+            .clicked()
+            && look
+        {
+            spec.set_camera_look(None);
+            changed = true;
+        }
+        let pending = ui.ctx().data(|data| {
+            data.get_temp::<bool>(egui::Id::new("camera-analysis-pending"))
+                .unwrap_or(false)
+        });
+        if ui
+            .add_enabled(!pending, egui::Button::selectable(look, "카메라 색감"))
+            .on_hover_text("카메라 프리뷰를 참고한 선택적 근사를 만듭니다")
+            .clicked()
+        {
+            *action = Action::MatchCamera;
+        }
+    });
+    ui.label(egui::RichText::new("화이트밸런스 · 촬영 설정 기준").weak());
+    let [mut warmth, mut tint, ..] = spec.adjustments();
+    let wb = theme::scaled(ui, "색온도", &mut warmth, -1.0..=1.0, 0.0, Scale::Percent)
+        | theme::scaled(ui, "색조", &mut tint, -1.0..=1.0, 0.0, Scale::Percent);
+    if wb {
+        spec.set_wb(warmth, tint);
+        changed = true;
+    }
+    ui.label(egui::RichText::new("톤").weak());
+    let mut exposure = spec.exposure_ev();
+    if theme::scaled(
+        ui,
+        "노출",
+        &mut exposure,
+        -EXPOSURE_EV_MAX..=EXPOSURE_EV_MAX,
+        0.0,
+        Scale::Plain(2),
+    ) {
+        spec.set_exposure_ev(exposure);
+        changed = true;
+    }
+    let mut contrast = spec.contrast();
+    if theme::scaled(
+        ui,
+        "대비",
+        &mut contrast,
+        CONTRAST_MIN..=CONTRAST_MAX,
+        photo_core::edit::CONTRAST_NEUTRAL,
+        Scale::Contrast,
+    ) {
+        spec.set_contrast(contrast);
+        changed = true;
+    }
+    let mut highlights = spec.highlights();
+    if theme::scaled(
+        ui,
+        "밝은 영역",
+        &mut highlights,
+        -REGION_ADJUST_LIMIT..=REGION_ADJUST_LIMIT,
+        0.0,
+        Scale::Percent,
+    ) {
+        spec.set_highlights(highlights);
+        changed = true;
+    }
+    let mut shadows = spec.shadows();
+    if theme::scaled(
+        ui,
+        "어두운 영역",
+        &mut shadows,
+        -REGION_ADJUST_LIMIT..=REGION_ADJUST_LIMIT,
+        0.0,
+        Scale::Percent,
+    ) {
+        spec.set_shadows(shadows);
+        changed = true;
+    }
+    changed
+}
+
+/// 색상 밴드 선택과 색조·채도·광도 세 슬라이더.
+fn hsl_panel(ui: &mut egui::Ui, spec: &mut EditSpec, hsl_band: &mut usize) -> bool {
+    ui.horizontal_wrapped(|ui| {
+        for (i, name) in HSL_BAND_NAMES.iter().enumerate() {
+            let label = if spec.hsl()[i].iter().any(|v| *v != 0.0) {
+                format!("• {name}")
+            } else {
+                name.to_string()
+            };
+            ui.selectable_value(hsl_band, i, label);
+        }
+    });
+    let band = (*hsl_band).min(HSL_BAND_NAMES.len() - 1);
+    let [mut hue, mut sat, mut lum] = spec.hsl()[band];
+    let edited = theme::adjustment(ui, "색조", &mut hue, -HSL_HUE_LIMIT..=HSL_HUE_LIMIT, 0.0)
+        | theme::adjustment(ui, "채도", &mut sat, -HSL_GAIN_LIMIT..=HSL_GAIN_LIMIT, 0.0)
+        | theme::adjustment(ui, "광도", &mut lum, -HSL_GAIN_LIMIT..=HSL_GAIN_LIMIT, 0.0);
+    if edited {
+        spec.set_hsl_band(band, hue, sat, lum);
+    }
+    edited
+}
+
+/// 레벨 방식 블랙/화이트 포인트와 하이라이트 여유. Lightroom에는 없는 고급 조절이다.
+fn range_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
+    let mut changed = false;
+    let mut headroom = spec.highlight_headroom();
+    if theme::adjustment(
+        ui,
+        "하이라이트 여유",
+        &mut headroom,
+        HEADROOM_NEUTRAL..=HEADROOM_MAX,
+        HEADROOM_NEUTRAL,
+    ) {
+        spec.set_highlight_headroom(headroom);
+        changed = true;
+    }
+    ui.weak("1.0은 끔. 올리면 화이트를 넘는 밝은 영역의 계조를 담습니다.");
+    let mut black = spec.black_point();
+    if theme::adjustment(ui, "블랙 포인트", &mut black, 0.0..=BLACK_POINT_MAX, 0.0) {
+        spec.set_black_point(black);
+        changed = true;
+    }
+    let mut white = spec.white_point();
+    if theme::adjustment(
+        ui,
+        "화이트 포인트",
+        &mut white,
+        WHITE_POINT_MIN..=WHITE_POINT_MAX,
+        1.0,
+    ) {
+        spec.set_white_point(white);
+        changed = true;
+    }
+    changed
 }
 
 /// 별점·플래그·자유 라벨을 조작한다. 파일 접근 없이 변경 여부만 반환한다.
@@ -5029,9 +5113,10 @@ fn capture_text(capture: Option<&photo_core::capture::CaptureMetadata>) -> Strin
 
 /// 오류 유무와 무관하게 한 줄 높이를 예약해 아래 보정 도구가 이동하지 않게 한다.
 fn histogram_status_ui(ui: &mut egui::Ui, error: Option<&str>) -> bool {
+    // 오류가 생겨도 아래 슬라이더가 움직이지 않도록 같은 높이의 한 줄을 늘 확보한다.
     let mut retry = false;
     let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.), egui::Sense::hover());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.), egui::Sense::hover());
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -5042,11 +5127,6 @@ fn histogram_status_ui(ui: &mut egui::Ui, error: Option<&str>) -> bool {
         child
             .add(egui::Label::new(error).truncate())
             .on_hover_text(error);
-    } else {
-        child.label(egui::RichText::new("어두움").small().color(theme::MUTED));
-        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new("밝음").small().color(theme::MUTED));
-        });
     }
     retry
 }
@@ -5063,7 +5143,7 @@ fn histogram_ui(ui: &mut egui::Ui, histogram: Option<&photo_core::histogram::His
     });
     ui.ctx().data_mut(|d| d.insert_temp(id, channel));
     let (plot, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 78.0), egui::Sense::hover());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), egui::Sense::hover());
     ui.painter().rect_filled(plot, 2.0, theme::CANVAS);
     let rect = plot.shrink2(egui::vec2(6.0, 4.0));
     for fraction in [0.25, 0.5, 0.75] {
@@ -5117,25 +5197,23 @@ fn histogram_ui(ui: &mut egui::Ui, histogram: Option<&photo_core::histogram::His
             ));
         }
     }
-    // 갱신 전후에 같은 두 줄을 확보해 아래 슬라이더가 이동하지 않게 한다.
+    // 갱신 전후에 같은 한 줄을 확보해 아래 슬라이더가 이동하지 않게 한다.
     let summary =
         histogram.map(|h| histogram_summary(h, if channel == 0 { 3 } else { channel - 1 }));
     ui.add(
-        egui::Label::new(summary.as_ref().map_or_else(
-            || "sRGB 표본 · 갱신 중…".to_owned(),
-            |s| {
-                format!(
-                    "sRGB {}픽셀 · 평균 {:.1}/255",
-                    histogram.unwrap().samples,
-                    s[0]
-                )
-            },
-        ))
+        egui::Label::new(
+            egui::RichText::new(summary.map_or_else(
+                || "갱신 중…".to_owned(),
+                |s| format!("평균 {:.0} · 검정 {:.2}% · 흰색 {:.2}%", s[0], s[1], s[2]),
+            ))
+            .small()
+            .color(theme::MUTED),
+        )
         .truncate(),
+    )
+    .on_hover_text(
+        "화면 표본(sRGB)에서 선택 채널의 평균과 값 0·255 비율입니다. RGB 보기는 휘도 기준이며 RAW 센서 클리핑 판정이 아닙니다.",
     );
-    ui.add(egui::Label::new(summary.map_or_else(|| "검정 — · 흰색 —".to_owned(),
-        |s| format!("검정 {:.2}% · 흰색 {:.2}%", s[1], s[2]))).truncate())
-        .on_hover_text("선택 채널의 값 0과 255 비율입니다. RGB 보기의 수치는 휘도 기준이며, RAW 센서 클리핑 판정이 아닙니다.");
 }
 
 /// 선택 채널의 표시값 평균과 양끝 비율을 빈 표본에서도 유한한 수치로 반환한다.

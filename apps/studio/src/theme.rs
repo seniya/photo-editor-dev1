@@ -176,7 +176,59 @@ pub fn status_badge(ui: &mut egui::Ui, label: &str, error: bool) {
         });
 }
 
-/// 라벨·고정폭 수치·초기화를 정렬하고 얇은 레일을 네이티브 슬라이더로 조작한다.
+/// 슬라이더의 표시 척도. 저장 값은 그대로 두고 화면 숫자만 Lightroom 척도로 보인다(ADR-0136).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scale {
+    /// 저장 값을 그대로 보이며 소수 자릿수만 정한다.
+    Plain(usize),
+    /// −1~1 저장 값을 −100~+100 정수로 보인다.
+    Percent,
+    /// 대비 기울기 0.2~3.0을 −100~+100으로 보인다. 1.0이 0이다.
+    Contrast,
+}
+
+impl Scale {
+    /// 저장 값을 화면 숫자로 바꾼다.
+    pub fn to_ui(self, value: f32) -> f32 {
+        match self {
+            Self::Plain(_) => value,
+            Self::Percent => value * 100.0,
+            Self::Contrast => {
+                let value = value.max(1e-6);
+                if value >= 1.0 {
+                    100.0 * value.ln() / 3.0f32.ln()
+                } else {
+                    100.0 * value.ln() / 5.0f32.ln()
+                }
+            }
+        }
+    }
+
+    /// 화면 숫자에 해당하는 저장 값.
+    pub fn stored(self, value: f32) -> f32 {
+        match self {
+            Self::Plain(_) => value,
+            Self::Percent => value / 100.0,
+            Self::Contrast => {
+                if value >= 0.0 {
+                    3.0f32.powf(value / 100.0)
+                } else {
+                    5.0f32.powf(value / 100.0)
+                }
+            }
+        }
+    }
+
+    /// 화면 숫자의 소수 자릿수.
+    fn decimals(self) -> usize {
+        match self {
+            Self::Plain(decimals) => decimals,
+            Self::Percent | Self::Contrast => 0,
+        }
+    }
+}
+
+/// 공통 보정 슬라이더. 저장 값 그대로 소수 둘째 자리까지 보인다.
 pub fn adjustment(
     ui: &mut egui::Ui,
     label: &str,
@@ -184,56 +236,91 @@ pub fn adjustment(
     range: std::ops::RangeInclusive<f32>,
     neutral: f32,
 ) -> bool {
+    scaled(ui, label, value, range, neutral, Scale::Plain(2))
+}
+
+/// Lightroom식 한 줄 슬라이더: 이름 · 막대 · 숫자.
+///
+/// 이름이나 막대를 더블클릭하면 중립으로 돌아간다. 숫자 칸은 클릭해 직접 입력하고,
+/// 막대는 포커스 뒤 화살표 키로 움직인다. 표시값은 `scale`로 변환하지만 저장 값의 범위와
+/// 중립은 그대로다. 화면 값이 실제로 바뀐 때만 저장 값을 다시 계산해 왕복 오차를 막는다.
+pub fn scaled(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    neutral: f32,
+    scale: Scale,
+) -> bool {
     ui.push_id(label, |ui| {
         let before = *value;
-        ui.spacing_mut().item_spacing.y = 2.0;
+        let shown = scale.to_ui(*value);
+        let mut edited = shown;
+        // 정수 척도는 범위 끝을 정수로 맞춘다. 눈금(step_by)은 쓰지 않는다: egui 슬라이더는 매 프레임
+        // 범위 시작점 기준으로 눈금 반올림을 적용해 조작 없이도 저장 값을 바꾼다.
+        let (low, high) = (scale.to_ui(*range.start()), scale.to_ui(*range.end()));
+        let ui_range = if scale.decimals() == 0 {
+            low.round()..=high.round()
+        } else {
+            low..=high
+        };
+        let step = if scale.decimals() == 0 { 1.0 } else { 0.01 };
+        let mut reset = false;
         ui.spacing_mut().interact_size.y = ROW_HEIGHT;
         ui.horizontal(|ui| {
-            // 긴 한글 라벨이 숫자 칸을 밀어내지 않도록 남은 폭에서 줄인다.
-            let label_width = (ui.available_width() - 102.0).max(40.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(label_width, ROW_HEIGHT),
-                egui::Layout::left_to_right(egui::Align::Center),
+            // 이름 칸을 고정 폭으로 잡아 모든 막대가 같은 x에서 시작하게 한다.
+            let label_width = (ui.available_width() * 0.30).clamp(56.0, 104.0);
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(label_width, ROW_HEIGHT), egui::Sense::click());
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
-                    ui.add(egui::Label::new(RichText::new(label).size(13.0)).truncate())
-                        .on_hover_text(label);
+                    ui.add(
+                        egui::Label::new(RichText::new(label).size(13.0))
+                            .truncate()
+                            .selectable(false),
+                    );
                 },
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button("↺")
-                    .on_hover_text(format!("{label} 초기화: {neutral}"))
-                    .clicked()
-                {
-                    *value = neutral;
-                }
-                ui.add_sized(
-                    egui::vec2(62.0, ROW_HEIGHT),
-                    egui::DragValue::new(value)
-                        .range(range.clone())
-                        .speed(0.01)
-                        .fixed_decimals(2),
-                )
-                .on_hover_text(format!("{label} · 클릭하여 숫자 입력"));
+            reset |= response
+                .on_hover_text(format!("{label} · 더블클릭: 초기화"))
+                .double_clicked();
+            let number_width = 52.0;
+            ui.scope(|ui| {
+                ui.spacing_mut().slider_width =
+                    (ui.available_width() - number_width - ui.spacing().item_spacing.x).max(40.0);
+                ui.spacing_mut().interact_size.y = 18.0;
+                let visuals = &mut ui.style_mut().visuals;
+                visuals.widgets.inactive.bg_fill = BORDER;
+                visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, MUTED);
+                visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5_f32, TEXT);
+                visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5_f32, ACCENT);
+                let response = ui
+                    .add(
+                        egui::Slider::new(&mut edited, ui_range.clone())
+                            .show_value(false)
+                            .handle_shape(egui::style::HandleShape::Circle)
+                            .trailing_fill(false),
+                    )
+                    .on_hover_text(format!("{label} · 더블클릭: 초기화 · 화살표 키로 조절"));
+                reset |= response.double_clicked();
             });
-        });
-        ui.scope(|ui| {
-            ui.spacing_mut().slider_width = ui.available_width();
-            ui.spacing_mut().interact_size.y = 18.0;
-            let visuals = &mut ui.style_mut().visuals;
-            visuals.widgets.inactive.bg_fill = BORDER;
-            visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, MUTED);
-            visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5_f32, TEXT);
-            visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5_f32, ACCENT);
-            ui.add(
-                egui::Slider::new(value, range)
-                    .show_value(false)
-                    .handle_shape(egui::style::HandleShape::Circle)
-                    .trailing_fill(false),
+            ui.add_sized(
+                egui::vec2(number_width, ROW_HEIGHT),
+                egui::DragValue::new(&mut edited)
+                    .range(ui_range)
+                    .speed(step)
+                    .fixed_decimals(scale.decimals()),
             )
-            .on_hover_text(format!("{label} · 화살표 키로 조절"));
+            .on_hover_text(format!("{label} · 클릭하여 숫자 입력"));
         });
-        ui.add_space(2.0);
+        if reset {
+            *value = neutral;
+        } else if edited != shown {
+            *value = scale.stored(edited).clamp(*range.start(), *range.end());
+        }
         before != *value
     })
     .inner
@@ -249,7 +336,7 @@ pub fn save_state(
         return "사진을 열어 시작하세요";
     };
     if photo.spec != *spec || photo.selection != *selection {
-        return "미저장 변경 · Ctrl+S로 저장";
+        return "변경됨 · 자동 저장 대기";
     }
     if let Some(warning) = xmp_save_warning(&photo.sync_state) {
         return warning;
@@ -548,16 +635,23 @@ mod tests {
                         continue;
                     }
                     let number = label_position(&output, "-1.00");
-                    let reset = label_position(&output, "↺");
-                    assert!(number.x < reset.x && (number.y - reset.y).abs() < 2.0);
-                    assert!(reset.x <= width + 8.0, "{width}: {reset:?}");
-                    for shape in &output.shapes {
-                        if let egui::epaint::Shape::Text(text) = &shape.shape
-                            && text.galley.text().starts_with("색온도")
-                        {
-                            assert!(text.pos.x + text.galley.size().x < number.x - 20.0);
-                        }
-                    }
+                    let label_end = output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::epaint::Shape::Text(text)
+                                if text.galley.text().starts_with("색온도") =>
+                            {
+                                Some(text.pos.x + text.galley.size().x)
+                            }
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert!(
+                        label_end < number.x - 40.0,
+                        "{width}: 이름과 숫자 사이에 막대가 있다"
+                    );
+                    assert!(number.x <= width + 8.0, "{width}: {number:?}");
                 }
                 assert_eq!(value, -1.0);
             }
@@ -708,7 +802,7 @@ mod tests {
             ..Default::default()
         }
     }
-    /// 공통 초기화 버튼은 실제 입력으로 값을 중립으로 돌리고 변경을 반환한다.
+    /// 이름을 더블클릭하면 Lightroom처럼 값을 중립으로 돌리고 변경을 반환한다. 한 번 클릭은 바꾸지 않는다.
     #[test]
     fn adjustment_reset_uses_pointer_and_reports_change() {
         let ctx = egui::Context::default();
@@ -721,18 +815,55 @@ mod tests {
                     adjustment(ui, "노출", &mut value, -5.0..=5.0, 0.0);
                 });
             });
-            pos = Some(label_position(&out, "↺"));
+            pos = Some(label_position(&out, "노출"));
         }
         let mut changed = false;
-        for pressed in [true, false] {
+        for (index, pressed) in [true, false, true, false].into_iter().enumerate() {
             let _ = ctx.run(pointer(pos.unwrap(), pressed), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     changed |= adjustment(ui, "노출", &mut value, -5.0..=5.0, 0.0);
                 });
             });
+            if index == 1 {
+                assert_eq!(value, 1.25, "한 번 클릭은 초기화하지 않는다");
+            }
         }
         assert!(changed);
         assert_eq!(value, 0.0);
+    }
+
+    /// Lightroom 척도는 저장 값 중립을 0으로 보이고 조작 없이 저장 값을 바꾸지 않는다.
+    #[test]
+    fn lightroom_scales_roundtrip_and_keep_neutral() {
+        for scale in [Scale::Percent, Scale::Contrast, Scale::Plain(2)] {
+            for stored in [0.2f32, 0.5, 1.0, 1.5, 3.0] {
+                let back = scale.stored(scale.to_ui(stored));
+                assert!((back - stored).abs() < 1e-5, "{scale:?} {stored} → {back}");
+            }
+        }
+        assert_eq!(Scale::Contrast.to_ui(1.0), 0.0);
+        assert!((Scale::Contrast.to_ui(3.0) - 100.0).abs() < 1e-3);
+        assert!((Scale::Contrast.to_ui(0.2) + 100.0).abs() < 1e-3);
+        let ctx = egui::Context::default();
+        install(&ctx);
+        for stored in [1.0f32, 1.5, 0.37] {
+            let mut value = stored;
+            for _ in 0..3 {
+                let _ = ctx.run(Default::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        assert!(!scaled(
+                            ui,
+                            "대비",
+                            &mut value,
+                            0.2..=3.0,
+                            1.0,
+                            Scale::Contrast
+                        ));
+                    });
+                });
+            }
+            assert_eq!(value, stored);
+        }
     }
     /// 슬라이더 옆 숫자를 클릭하고 키보드로 입력하면 같은 값과 변경 신호를 전달한다.
     #[test]

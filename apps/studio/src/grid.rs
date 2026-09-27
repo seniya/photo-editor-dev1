@@ -441,33 +441,6 @@ impl Grid {
                             self.query = cleared_search(&self.filter);
                             action = Action::Search(self.query.clone());
                         }
-                        ui.menu_button("관리 · 복구", |ui| {
-                            let idle = !busy && !self.importing && !self.preparing;
-                            for (label, next) in [
-                                ("원본 연결 확인", Action::VerifySources),
-                                ("원본 루트 일괄 재연결…", Action::BatchRelinkOpen),
-                                ("XMP sidecar 일괄 검토…", Action::BatchXmpOpen),
-                                ("카탈로그 정본에서 XMP 재구축…", Action::XmpRebuildOpen),
-                                ("카탈로그 무결성 점검…", Action::IntegrityOpen),
-                                ("카탈로그 백업…", Action::Backup),
-                                ("백업 복원…", Action::Restore),
-                                ("작업 묶음 백업…", Action::BundleBackupOpen),
-                                ("작업 묶음 복원…", Action::BundleRestoreOpen),
-                                ("전체 썸네일 준비", Action::Prepare),
-                            ] {
-                                if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
-                                    action = next;
-                                    ui.close();
-                                }
-                            }
-                            if ui
-                                .add_enabled(!busy, egui::Button::new("마지막 일괄 적용 되돌리기"))
-                                .clicked()
-                            {
-                                action = Action::UndoBatch;
-                                ui.close();
-                            }
-                        });
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -1560,6 +1533,14 @@ impl Grid {
 
 /// 이 폭(논리 px) 이상인 창에서만 소스 패널을 기본으로 연다.
 const SOURCES_AUTO_WIDTH: f32 = 1000.0;
+
+impl Grid {
+    /// 사용자가 고르지 않았으면 창 폭 기준 기본값을 쓰는 실제 소스 패널 표시 상태다.
+    pub fn sources_visible(&self, ctx: &egui::Context) -> bool {
+        self.sources_open
+            .unwrap_or(ctx.content_rect().width() >= SOURCES_AUTO_WIDTH)
+    }
+}
 
 /// 스크롤 트랙을 제외한 폭을 카드에 균등 배분하고 가상화 높이를 함께 계산한다.
 struct GridLayout {
@@ -2662,7 +2643,7 @@ mod workflow_tests {
                             &mut photo_core::edit::EditSpec::neutral(),
                             &mut String::new(),
                             None,
-                            "미저장 변경 · Ctrl+S로 저장",
+                            "변경됨 · 자동 저장 대기",
                             false,
                             &mut 0,
                             busy,

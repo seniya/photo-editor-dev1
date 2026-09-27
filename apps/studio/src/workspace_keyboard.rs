@@ -152,20 +152,22 @@ pub fn help(ctx: &Context, library: bool) {
         let response = ui.button("안내 닫기");
         entry(&response, "help");
         close |= response.clicked();
-        ui.label("Tab / Shift+Tab: 컨트롤 이동 · Enter / Space: 버튼 실행");
+        ui.label("G: 격자 · D: 현상 · R: 자르기 · \\: 전후 · Tab: 좌우 패널 · Shift+Tab: 모든 패널");
+        ui.label("F6: 필름스트립 · F7: 왼쪽 패널 · F8: 오른쪽 패널 · Ctrl+Tab: 컨트롤 이동 · Enter / Space: 버튼 실행");
         ui.label("F1: 이 안내 · Ctrl+K: 명령 검색 · Ctrl+Shift+L: 라이브러리");
-        ui.label("F6 / Shift+F6: 다음 / 이전 작업 영역 (숨김 영역 제외)");
+        ui.label("Ctrl+F6 / Ctrl+Shift+F6: 다음 / 이전 작업 영역 (숨김 영역 제외)");
         if library {
             ui.label("검색 결과로 이동: 검색을 유지하고 목록 탐색에 진입");
             ui.label("목록: 화살표 이동 · Home/End 처음/끝 · PageUp/PageDown 페이지");
             ui.label("Enter: 현재 위치 사진 열기 · Space: 현재 위치 체크");
             ui.label("Shift+화살표/Home/End: 현재 페이지 범위 체크");
             ui.label("Ctrl+A: 페이지 체크 · Ctrl+Shift+A: 해제 · Ctrl+I: 반전");
-            ui.label("0~5: 현재 위치 별점 · P/X/U: 선택/거부/미지정 · B: 빠른 컬렉션 넣기/빼기");
+            ui.label("0~5: 현재 위치 별점 · P/X/U: 채택/거부/미지정 (Shift: 판정 후 다음) · B: 빠른 컬렉션 넣기/빼기");
         } else {
             ui.label("← / →: 이전 / 다음 사진 (입력칸 밖)");
             ui.label("Ctrl+S: 저장 · Ctrl+E: 출력 · Ctrl+Z/Y: 실행 취소/다시 실행");
-            ui.label("Ctrl+Shift+C/V: 보정 복사/붙여넣기 · B: 기준/현재 보기");
+            ui.label("Ctrl+Shift+C/V: 보정 복사/붙여넣기 · \\: 기준/현재 보기 · B: 빠른 컬렉션");
+            ui.label("P/X/U·0~5: 현재 사진 선별 (Shift: 판정 후 다음 사진)");
         }
         ui.weak("입력칸·대화상자·작업 잠금에서는 배경 명령을 실행하지 않습니다. 체크와 열린 사진은 별개입니다.");
     });
@@ -241,8 +243,16 @@ pub fn cycle(ctx: &Context, blocked: bool) {
                 || (region.layer == r.layer_id && region.rect.contains(r.rect.center()))
         })
     });
-    let reverse = pressed(ctx, Key::F6, Modifiers::SHIFT);
-    if reverse || pressed(ctx, Key::F6, Modifiers::NONE) {
+    // F6은 Lightroom처럼 필름스트립 숨김에 쓰므로 영역 순환은 Ctrl+F6이다(ADR-0136).
+    let reverse = pressed(
+        ctx,
+        Key::F6,
+        Modifiers {
+            shift: true,
+            ..Modifiers::COMMAND
+        },
+    );
+    if reverse || pressed(ctx, Key::F6, Modifiers::COMMAND) {
         let next = match (current, reverse) {
             (Some(i), true) => (i + ordered.len() - 1) % ordered.len(),
             (Some(i), false) => (i + 1) % ordered.len(),
@@ -330,7 +340,7 @@ mod tests {
                     physical_key: None,
                     pressed: true,
                     repeat: false,
-                    modifiers: Modifiers::NONE,
+                    modifiers: Modifiers::COMMAND,
                 }]
             } else {
                 vec![]
