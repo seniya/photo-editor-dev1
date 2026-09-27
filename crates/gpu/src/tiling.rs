@@ -233,6 +233,10 @@ const MS_PER_MP_BAYER: f32 = 1.21;
 /// (DJI FC6310)의 비다. 데모자이킹이 출력 화소마다 이웃을 스무 번 넘게 읽고 그
 /// 표본마다 나머지 연산 두 번과 스토리지 읽기 한 번을 더하기 때문이다.
 ///
+/// 로드맵120부터 DJI FC6310처럼 CFA 색마다 값이 하나인 패턴은 채널별 보정으로 접혀
+/// (`develop::cfa_black_fold`) 이 배수를 치르지 않는다. 배수는 색으로 접히지 않는
+/// 패턴(두 녹색이 다르거나 주기가 CFA와 어긋나는 경우)에만 남는다.
+///
 /// **X-Trans에 대해서는 추정이다.** 코퍼스에 위치별 블랙 레벨을 가진 X-Trans 파일이
 /// 없다. X-Trans도 표본마다 같은 조회를 하므로 비슷하거나 더 클 것으로 본다.
 const POSITIONAL_BLACK_PENALTY: f32 = 1.65;
@@ -252,7 +256,9 @@ impl RenderCost {
         };
         Self {
             kind,
-            positional_black: metadata.black_level.uniform_base().is_none(),
+            // CFA 색별로 접히는 패턴(DJI FC6310)도 위치 조회를 치르지 않는다.
+            positional_black: metadata.black_level.uniform_base().is_none()
+                && crate::develop::cfa_black_fold(metadata).is_none(),
         }
     }
 

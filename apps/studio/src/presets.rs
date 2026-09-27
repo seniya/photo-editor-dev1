@@ -786,8 +786,8 @@ mod tests {
     /// 사진별 영속 값은 정의 lookup 없이 DB/XMP/정밀 문자열에서 동일하게 복원한다.
     #[test]
     fn frozen_values_survive_catalog_restart_and_manual_replay() {
-        let (_dir, db, app) = fixture();
-        let mut photo = app.current.unwrap();
+        let (_dir, db, mut app) = fixture();
+        let mut photo = app.current.take().unwrap();
         for preset in BUILT_INS {
             for strength in [0, 33, 100] {
                 let spec = preset.apply(&EditSpec::neutral(), strength).unwrap();

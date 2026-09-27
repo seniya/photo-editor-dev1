@@ -20,7 +20,7 @@ $env:WGPU_BACKEND = 'dx12'
 cargo run --release -p studio --features libraw
 ```
 
-v1(`dev`) 실행본은 DB v6이며, 낮은 스키마의 카탈로그는 같은 폴더에 이행 전 백업을 남긴다.
+현재 `dev` 실행본은 DB v9이며, 낮은 스키마의 카탈로그는 같은 폴더에 이행 전 백업을 남긴다.
 편집/선별/ID는 유지한다. 가져온 시간이 없던 과거 사진은 미기록으로 남는다.
 후속 개발선은 DB v9다([후속 안내](followup-owner-validation.md)). 높은 버전 DB를 구형 앱으로 열지 않는다.
 이행 전 백업과 기존 XMP는 지우지 않는다.

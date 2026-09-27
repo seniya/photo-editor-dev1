@@ -46,14 +46,24 @@ pub fn render(
     frame: &RawFrame,
     spec: &EditSpec,
     cancel: &AtomicBool,
-) -> Result<LinearPixels, String> {
+) -> Result<super::work_budget::Retained<LinearPixels>, String> {
     let area = frame.metadata.active_area;
     let (w, h) = (area.width, area.height);
     let edge = 512.min(DevelopPipeline::max_output_tile(ctx, 1));
     let params = DevelopParams::from_edit(spec, 1);
     let scratch = super::render::export_scratch_budget(frame, params, edge, true, cancel)?;
-    budget_with_scratch(frame.data().len() as u64 * 2, w, h, scratch)?;
+    let reservation = budget_with_scratch(frame.data().len() as u64 * 2, w, h, scratch)?;
+    let retained = super::resident_budget::global().reserve_kind(
+        super::resident_budget::Kind::Export,
+        u64::from(w) * u64::from(h) * 12,
+    )?;
+    let _lease =
+        super::work_budget::global().acquire(reservation, &|| cancel.load(Ordering::Relaxed))?;
     check_cancel(cancel)?;
+    // 출력은 누락 격자로 다른 결과를 만들지 않도록 모든 격자를 요구한다.
+    let grids = super::mask_grids::required(spec)?;
+    let grid_refs: [Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT] =
+        std::array::from_fn(|i| grids[i].as_deref());
     let mut rgb = Vec::new();
     rgb.try_reserve_exact(w as usize * h as usize * 3)
         .map_err(|_| "TIFF 현상 메모리 할당 실패")?;
@@ -68,7 +78,7 @@ pub fn render(
                 height: edge.min(h - y),
             };
             let bytes = pipeline
-                .render_tile_cancellable(ctx, frame, params, tile, &|| {
+                .render_tile_with_masks(ctx, frame, params, tile, &grid_refs, &|| {
                     cancel.load(Ordering::Relaxed)
                 })
                 .map_err(|e| e.to_string())?;
@@ -92,10 +102,13 @@ pub fn render(
             }
         }
     }
-    Ok(LinearPixels {
-        width: w,
-        height: h,
-        rgb,
+    Ok(super::work_budget::Retained {
+        value: LinearPixels {
+            width: w,
+            height: h,
+            rgb,
+        },
+        lease: Some(retained),
     })
 }
 
@@ -171,6 +184,8 @@ pub fn write(
 ) -> Result<(u32, u32), String> {
     budget(0, pixels.width, pixels.height)?;
     check_cancel(cancel)?;
+    let _scratch =
+        super::work_budget::global().acquire(SCRATCH, &|| cancel.load(Ordering::Relaxed))?;
     if edge > 65535
         || pixels.rgb.len() as u64 != u64::from(pixels.width) * u64::from(pixels.height) * 3
         || pixels

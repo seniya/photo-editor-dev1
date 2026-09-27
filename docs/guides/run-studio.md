@@ -10,13 +10,13 @@ DXC 준비 도구는 Python 3.11+를 사용한다. 아래 명령은 저장소 �
 
 | 확인할 빌드 | 브랜치·절차 | 데이터 경계 |
 |---|---|---|
-| v1 후보·공통 UI 수정 | `dev`, [W1~W6](v1-owner-validation.md) | DB v6 |
-| 영속 이력·자유 곡선·마스크·라이브러리 소스 | `followup/roadmap-108-116`, [후속 Windows 안내](followup-owner-validation.md) | DB v9·작업 공간 v10, 구형 실행본으로 복귀 불가 |
+| 모든 개발된 기능·공통 UI | `dev`, [W1~W6](v1-owner-validation.md) 및 [추가 기능 확인](followup-owner-validation.md) | DB v9·작업 공간 v10·래스터 편집 PED9 |
+| 병합 전 v1 기준선(과거 재현용) | 고정 커밋 `7d404e8` | DB v6, 현재 DB를 열 수 없음 |
 
-후속 기능은 `dev`에 포함되지 않는다. 후속 빌드에는 **새 카탈로그나 복사한 DB**를 사용하고,
+기존 후속 기능도 모두 `dev`에 포함된다. 첫 통합본 확인에는 **새 카탈로그나 복사한 DB**를 사용하고,
 구버전 복귀는 해당 버전에서 만든 백업을 별도 경로에 복원한다([복귀 지침](update-rollback.md)).
 
-v1 실행 예시다. 단계가 실패하면 다음 명령을 실행하지 않는다.
+통합 `dev` 실행 예시다. 단계가 실패하면 다음 명령을 실행하지 않는다.
 
 ```powershell
 git fetch origin
@@ -32,11 +32,11 @@ $env:WGPU_BACKEND = 'dx12'
 $env:WGPU_DX12_COMPILER = 'dxc'
 git rev-parse HEAD
 .\target\release\studio.exe --version
-.\target\release\studio.exe
+.\target\release\studio.exe --catalog '.\target\owner-dev-trial.sqlite'
 ```
 
 LibRaw 소스를 받아 두면 Cargo가 C++ 소스를 직접 컴파일한다. 첫 빌드는 수 분 걸릴 수 있다.
-후속 빌드는 위 명령의 브랜치만 임의로 바꾸어 실제 작업 DB를 열지 말고 후속 안내의 시험 카탈로그 절차를 따른다.
+기존 DB를 시험하려면 [추가 기능 안내](followup-owner-validation.md)의 복사 절차를 따른다. v6~v8은 v9로 이행하며 구형 앱으로 열 수 없다.
 
 상단 **파일 → RAW 열기…**, 탐색기에서 끌어다 놓기, 파일 메뉴의 경로 입력으로 사진을 연다.
 시작 인자로 RAW와 카탈로그 경로도 지정할 수 있다.
@@ -57,7 +57,7 @@ LibRaw 소스를 받아 두면 Cargo가 C++ 소스를 직접 컴파일한다. �
 - 노출·톤·HSL·상대 WB·히스토그램·자르기/수평·확대/팬·수동 렌즈·노이즈 감소·선명화.
 - 사전 설정·정밀 입력·명시적 보정 복사·비교·세션 이력, JPEG/PNG/16-bit TIFF 일괄 출력.
 - DB 편집 저장·XMP 보존 동기화/충돌 검토·카탈로그 백업/복원·원본 재연결.
-- 후속 전용: 영속 편집 이력·자유 곡선/그레이딩·수동/래스터 마스크·가져오기/폴더/컬렉션 소스.
+- 통합된 추가 기능: 영속 편집 이력·자유 곡선/그레이딩·수동/래스터 마스크·가져오기/폴더/컬렉션 소스.
 
 편집 저장·사진 전환·라이브러리 복귀·정상 종료에서 변경 값을 저장한다. **DB 저장 성공과 XMP 동기화 성공은 별도**다.
 강제 종료 직전의 미저장 화면 값까지 복구를 보장하지 않는다. 백업/복원 UI를 사용하고,
@@ -69,7 +69,7 @@ Sony 사진의 **카메라 색감 맞추기**는 카메라 JPEG를 참고하는 
 
 ## 3. Windows 검증 순서와 결과
 
-v1은 [W1~W6 통합 절차](v1-owner-validation.md), 후속은 [후속 Windows 안내](followup-owner-validation.md)를 따른다.
+`dev`에서 [W1~W6 통합 절차](v1-owner-validation.md)와 [추가 기능 Windows 안내](followup-owner-validation.md)를 함께 따른다.
 상세 재현이 필요할 때 [라이브러리·복구](library-owner-validation.md)와 [편집·출력](editing-owner-validation.md)을 참고한다.
 초기 로드맵별 시나리오를 별도 완료 목록으로 중복 실행하지 않는다.
 
@@ -91,7 +91,7 @@ cargo run -p studio --features libraw -- '/path/to/sample.ARW'
 그래픽 세션(`DISPLAY`/`WAYLAND_DISPLAY`)은 준비되어 있어야 한다. 성능 측정에는 release 빌드를 사용한다.
 변경 범위별 검증은 [개발 시간 지침](development-timing.md)을 따른다. GitHub Actions는 실행하지 않는다.
 
-손실 DNG 개발 검증은 **후속 브랜치에서** `scripts/build-libjpeg.sh` 후 `scripts/build-libraw.sh`를 실행한다.
+손실 DNG 개발 검증은 **`dev`에서** `scripts/build-libjpeg.sh` 후 `scripts/build-libraw.sh`를 실행한다.
 Windows 대응 도구는 `scripts\build-libjpeg.ps1`이며 MSVC 실기 확인은 오너 대기다.
 Linux autotools와 소스 컴파일 경로의 vendor libjpeg 연결은 검증했고, v1 패키지는 손실 DNG를 명시적으로 끈다.
 선택 기능은 OS 이름이 아니라 실행본의 빌드 능력으로 판단한다([카메라 매트릭스](../validation/camera-matrix.md)).

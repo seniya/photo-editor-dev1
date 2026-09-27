@@ -1,6 +1,6 @@
 # Windows 설치·업데이트·이전 버전 복귀
 
-v1(`dev`) ZIP의 로컬 버전 폴더 계약이다. 이 ZIP 경로는 자동 다운로드·자동 실행·레지스트리·관리자
+`dev` ZIP의 로컬 버전 폴더 계약이다. 이 ZIP 경로는 자동 다운로드·자동 실행·레지스트리·관리자
 권한을 사용하지 않는다. 후속 사용자 설치 EXE는 [별도 설치 안내](development-installer.md)를 따른다.
 실제 Windows 통합 시험 결과는 별도 대기다.
 
@@ -45,7 +45,7 @@ Copy-Item -LiteralPath 'D:\백업\catalog-backup.sqlite' -Destination 'D:\시험
 & 'C:\새 버전 폴더\studio.exe' --catalog 'D:\시험\catalog-upgrade-test.sqlite'
 ```
 
-현재 v1 실행본(`dev`)은 DB v6, 후속 실행본은 DB v9다. 낮은 버전은 이행 전 백업을 만들며,
+현재 `dev` 실행본은 DB v9다. 병합 전 v1 기준선 `7d404e8`은 DB v6다. 낮은 버전은 이행 전 백업을 만들며,
 각 실행본보다 높은 스키마나 다른 앱의 DB는 거부한다. 편집 payload(PED)와 작업 공간의 호환도
 실행 버전에 의존한다. 후속 v9 DB·PED9를 구형 앱과 왕복 편집하지 않는다.
 

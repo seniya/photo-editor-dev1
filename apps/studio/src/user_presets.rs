@@ -20,6 +20,11 @@ pub struct Definition {
     pub name: String,
     pub groups: [bool; 3],
     pub values: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_edit: Option<Vec<f32>>,
+    /// 명시적으로 선택한 원본 정규화 마스크. None이면 대상 마스크 보존.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masks: Option<Vec<f32>>,
 }
 impl Definition {
     /// 공개 필드 중 명암/WB/HSL만 선택하고 구도와 곡선은 항상 제외한다.
@@ -39,7 +44,10 @@ impl Definition {
             revision: 1,
             name: name.trim().into(),
             groups,
+            color_edit: (groups[2] && !spec.color_edit().is_identity())
+                .then(|| spec.color_edit().values().to_vec()),
             values: vec![],
+            masks: None,
         };
         definition.values = Field::all()
             .enumerate()
@@ -51,7 +59,7 @@ impl Definition {
 
     /// 목표 전체를 먼저 검증하고 기준과 비누적 보간한다. 제외 값은 대상 사진 것을 보존한다.
     pub fn apply(&self, base: &EditSpec, strength: u8) -> Result<EditSpec, String> {
-        if strength > 100 || !self.groups.iter().any(|v| *v) {
+        if strength > 100 || (!self.groups.iter().any(|v| *v) && self.masks.is_none()) {
             return Err("보정 그룹과 0~100% 강도를 확인하세요.".into());
         }
         let original: Vec<_> = Field::all().map(|f| f.value(base).unwrap()).collect();
@@ -73,7 +81,33 @@ impl Definition {
                 _ => original + f32::from(strength) / 100.0 * (*value - original),
             };
         }
-        Ok(preset::from_values(base, &target)?)
+        let mut result = preset::from_values(base, &target)?;
+        if let Some(values) = &self.color_edit {
+            if !self.groups[2] {
+                return Err("색 그룹이 없는 새 색 편집입니다.".into());
+            }
+            let color = photo_core::color_edit::ColorEdit::from_values(values)
+                .ok_or("색 편집 값이 잘못되었습니다.")?;
+            result.set_color_edit(
+                base.color_edit()
+                    .blend(color, strength)
+                    .ok_or("혼합 곡선이 8점을 넘습니다. 0% 또는 100% 강도를 사용하세요.")?,
+            );
+        }
+        if let Some(values) = &self.masks {
+            let mut masks = photo_core::masks::Masks::from_values(values)
+                .ok_or("마스크 명세가 잘못되었습니다.")?;
+            if strength > 0 {
+                for mask in &mut masks.0 {
+                    let mut values = mask.values();
+                    values[3] *= f32::from(strength) / 100.;
+                    *mask = photo_core::masks::Mask::from_values(&values)
+                        .ok_or("마스크 강도가 잘못되었습니다.")?;
+                }
+                result.set_masks(masks);
+            }
+        }
+        Ok(result)
     }
 
     /// 목록 메타데이터와 실제 목표값을 모두 검증한다.
@@ -105,7 +139,18 @@ pub struct Collection {
 impl Collection {
     /// 알 수 없는 형식과 ID/이름 중복을 거부하며 손상된 항목만 조용히 삭제하지 않는다.
     fn validate(&self) -> Result<(), String> {
-        if self.version != 1 || self.next_id == 0 || self.definitions.len() > 64 {
+        if self.version
+            != if self.definitions.iter().any(|d| d.masks.is_some()) {
+                3
+            } else if self.definitions.iter().any(|d| d.color_edit.is_some()) {
+                2
+            } else {
+                1
+            }
+            || (self.version == 1 && self.definitions.iter().any(|d| d.color_edit.is_some()))
+            || self.next_id == 0
+            || self.definitions.len() > 64
+        {
             return Err("사용자 사전 설정 버전 또는 64개 상한을 확인하세요.".into());
         }
         for (i, d) in self.definitions.iter().enumerate() {
@@ -149,6 +194,31 @@ impl Store {
             return Err("사전 설정 파일이 64KiB를 넘습니다.".into());
         }
         Ok(bytes)
+    }
+
+    /// 마스크를 포함한 정의가 참조하는 래스터 격자 주소. 파일을 읽지 못해 쓰기 금지
+    /// 상태이면 참조를 알 수 없으므로 오류다(격자 정리가 이 오류로 멈춘다).
+    pub fn raster_ids(
+        &self,
+    ) -> Result<std::collections::HashSet<photo_catalog::MaskRasterId>, String> {
+        if !self.writable {
+            return Err("사용자 사전 설정 파일을 읽지 못했습니다.".into());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for definition in &self.state.definitions {
+            if let Some(values) = &definition.masks {
+                let masks = photo_core::masks::Masks::from_values(values)
+                    .ok_or("사전 설정의 마스크 값이 손상되었습니다.")?;
+                ids.extend(
+                    masks
+                        .raster_ids()
+                        .into_iter()
+                        .flatten()
+                        .map(photo_catalog::MaskRasterId),
+                );
+            }
+        }
+        Ok(ids)
     }
 
     /// worker가 이미 읽어 둔 정의와 검토 스냅숏이 일치하는지 저장 직전에 검사한다.
@@ -259,6 +329,13 @@ impl Store {
             }
             Change::Reload => unreachable!(),
         }
+        state.version = if state.definitions.iter().any(|d| d.masks.is_some()) {
+            3
+        } else if state.definitions.iter().any(|d| d.color_edit.is_some()) {
+            2
+        } else {
+            1
+        };
         state.validate()?;
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
@@ -312,6 +389,7 @@ pub struct Browser {
     pub definitions: Vec<Definition>,
     pub name: String,
     pub groups: [bool; 3],
+    pub include_masks: bool,
     pub open: bool,
     pub delete: Option<u64>,
     pub error: Option<String>,
@@ -323,7 +401,9 @@ impl Browser {
         let mut action = Action::None;
         ui.collapsing("저장·이름·이동 관리", |ui| {
             ui.label("이 카탈로그의 사용자 설정");
-            ui.weak("렌즈·곡선·구도·선별은 유지합니다. 다른 사진의 같은 색을 보증하지 않습니다.");
+            ui.weak(
+                "렌즈·카메라 곡선·구도·선별은 유지합니다. 다른 사진의 같은 색을 보증하지 않습니다.",
+            );
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
@@ -348,13 +428,21 @@ impl Browser {
                     ui.checkbox(group, label);
                 }
             });
+            ui.checkbox(
+                &mut self.include_masks,
+                "마스크 포함 · 대상 마스크 전체 교체",
+            );
+            if self.include_masks {
+                ui.weak("원본 상대 위치로 적용 · 강도는 마스크 효과에 적용 · 0%는 대상 유지");
+            }
             ui.horizontal(|ui| {
                 if ui.button("현재 보정 저장").clicked() {
-                    action = Action::UserPreset(Change::Add(Definition::capture(
-                        self.name.clone(),
-                        self.groups,
-                        &draft.base,
-                    )));
+                    let mut definition =
+                        Definition::capture(self.name.clone(), self.groups, &draft.base);
+                    if self.include_masks {
+                        definition.masks = Some(draft.base.masks().values().to_vec());
+                    }
+                    action = Action::UserPreset(Change::Add(definition));
                 }
                 if ui.button("목록 다시 읽기").clicked() {
                     action = Action::UserPreset(Change::Reload);
@@ -421,6 +509,9 @@ impl Browser {
                     }
                 });
                 if draft.user.as_ref() == Some(definition) {
+                    if definition.masks.is_some() {
+                        ui.weak("마스크 전체 교체 · 원본 상대 위치 · 0%는 대상 유지");
+                    }
                     ui.horizontal(|ui| {
                         if ui.button("이름 변경").clicked() {
                             action = Action::UserPreset(Change::Rename(

@@ -1,5 +1,9 @@
 # v1 Windows 통합 검사 W1~W6
 
+> 2026-09-27: 모든 개발된 후속 기능을 `dev`에 통합했다([ADR-0128](../adr/ADR-0128-개발-기능의-dev-통합.md)).
+> 이 문서의 기존 v1 범위·판정은 출시 기준으로 보존한다. 현재 `dev`는 DB v9이며,
+> 새 후보에는 [추가 기능 Windows 확인](../guides/followup-owner-validation.md)도 필요하다. 기존 판정을 자동 승계하지 않는다.
+
 [출시 조건](../product/v1-release-criteria.md)의 실행 자료다. 실제 결과는
 [결과 양식](release-owner-results.md)과 후보 기록에 남긴다. 모든 묶음은 미판정으로 시작한다.
 시험용 RAW 사본·새 카탈로그를 사용하고 실제 작업 DB를 오류 주입에 쓰지 않는다.

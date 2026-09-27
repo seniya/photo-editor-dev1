@@ -80,6 +80,8 @@ fn queue_case(second_format: export::Format) {
     let (saved, failed, _) = crate::library::batch_save(
         &mut catalog,
         vec![crate::library::Save {
+            journal: None,
+            operation: None,
             photo: second.clone(),
             spec: copied,
             selection: second.selection.clone(),
@@ -625,6 +627,8 @@ fn mixed_edit_export_cancel_restart_probe() {
         let save_requested = Instant::now();
         worker
             .request(Command::Save(crate::library::Save {
+                journal: None,
+                operation: None,
                 photo: photo.clone(),
                 spec,
                 selection: photo.selection.clone(),
@@ -900,6 +904,8 @@ fn shutdown_during_export_joins_and_preserves_saved_edit() {
     spec.set_exposure_ev(0.6);
     worker
         .request(Command::Shutdown(Some(crate::library::Save {
+            journal: None,
+            operation: None,
             photo: photo.clone(),
             spec,
             selection: photo.selection.clone(),

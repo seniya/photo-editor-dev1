@@ -54,3 +54,9 @@ pub mod sharpen;
 pub mod copy_edits;
 
 pub mod preset;
+
+pub mod color_edit;
+
+pub mod masks;
+// 자유 브러시/모델 경계를 담는 원본 좌표 래스터 마스크의 저장 형식.
+pub mod raster_mask;

@@ -39,6 +39,106 @@ pub(super) fn neutral_source() -> String {
     )
 }
 
+/// 희소 배치의 좌표 함수. 표본 원점·배율은 현재 작업 영역의 현상 파라미터를 따른다.
+/// 블록 되찾기는 원본 좌표가 아니라 호출 중인 표본(`sparse_index`, 기준 `sparse_sample`)으로
+/// 한다. 렌즈 보정의 쌍선형 표본 위치는 배율 격자에 있지 않고 블록이 겹칠 수 있기 때문이다.
+const SPARSE_WGSL: &str = "
+var<private> sparse_index: vec2<i32>;
+var<private> sparse_sample: vec2<i32>;
+// 출력 표본 i의 기준 원본 위치. 렌즈가 켜지면 main과 같은 산술로 쌍선형 네 위치의 low를 낸다.
+fn sparse_anchor(i: vec2<u32>) -> vec2<u32> {
+    if params.lens_geometry.w == 0.0 { return params.tile_origin + i * params.scale; }
+    let dims = vec2<f32>(params.active_area.zw);
+    let output_size = max(params.active_area.zw / params.scale, vec2<u32>(1u));
+    let index = (params.tile_origin - params.active_area.xy) / params.scale + i;
+    let q = (vec2<f32>(index) + vec2<f32>(0.5)) / vec2<f32>(output_size);
+    let center = params.lens_geometry.yz;
+    var p = q;
+    if params.lens_geometry.x != 0.0 {
+        p = center + (q - center) * (1.0 + params.lens_geometry.x * lens_radius_squared(q));
+    }
+    let pixel = clamp(p * dims - vec2<f32>(0.5), vec2<f32>(0.0), dims - vec2<f32>(1.0));
+    return params.active_area.xy + vec2<u32>(floor(pixel));
+}
+// 희소 텍셀 gid가 담는 원본 좌표: 표본 i의 블록 안 a번째(-off 기준), 활성 영역에 복제 고정.
+// 이 호출이 계산하는 표본을 기록해 이전 단계 되찾기에 쓴다.
+fn sparse_position(gid: vec2<u32>, k: u32, off: u32) -> vec2<u32> {
+    let i = gid / vec2<u32>(k);
+    let a = gid % vec2<u32>(k);
+    let s = vec2<i32>(sparse_anchor(i));
+    sparse_index = vec2<i32>(i);
+    sparse_sample = s;
+    let lo = vec2<i32>(params.active_area.xy);
+    let hi = vec2<i32>(params.active_area.xy + params.active_area.zw - vec2<u32>(1u));
+    return vec2<u32>(clamp(s + vec2<i32>(a) - vec2<i32>(i32(off)), lo, hi));
+}
+// 원본 좌표를 현재 표본 블록의 텍셀로 되돌린다. 좌표는 기준에서 -off..k-1-off 안이 전제다.
+fn sparse_texel(row: u32, col: u32, k: u32, off: u32) -> vec2<i32> {
+    let p = vec2<i32>(vec2<u32>(col, row));
+    return sparse_index * i32(k) + (p - sparse_sample) + vec2<i32>(i32(off));
+}
+";
+
+/// 희소 배치 halo. 표본 블록(선형 2h+1, 렌즈 켬이면 쌍선형 이웃까지 2h+2)이 배율보다
+/// 작아 계산 이득이 있을 때만 쓴다. h는 노이즈 3×3 반경1과 선명화 반경의 합이다.
+/// 0이면 원본 전체를 계산하는 조밀 배치다.
+pub(super) fn sparse_halo(p: DevelopParams) -> u32 {
+    #[cfg(test)]
+    if FORCE_DENSE.with(std::cell::Cell::get) {
+        return 0;
+    }
+    let sharpen = if p.sharpen.is_identity() {
+        0
+    } else {
+        p.sharpen.values()[1] as u32
+    };
+    let halo = 1 + sharpen;
+    if 2 * halo + 1 + sparse_lens(p) < p.scale.max(1) {
+        halo
+    } else {
+        0
+    }
+}
+
+/// 렌즈 보정이 켜져 쌍선형 네 위치를 읽으면 1(블록 한 변이 1 늘어난다).
+fn sparse_lens(p: DevelopParams) -> u32 {
+    u32::from(!p.lens.is_identity())
+}
+
+/// 셰이더에 넘기는 배치 `[h, 렌즈]`. 조밀 배치는 `[0, 0]`이다.
+fn sparse_layout(p: DevelopParams) -> [u32; 2] {
+    match sparse_halo(p) {
+        0 => [0, 0],
+        h => [h, sparse_lens(p)],
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 검사에서 같은 입력을 조밀 배치로 다시 계산해 희소 배치와 바이트 대조한다.
+    static FORCE_DENSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 한 작업 영역의 선형·노이즈 작업면 크기. 희소 배치는 출력 표본 수에 비례한다.
+fn surface_sizes(p: DevelopParams, tile: Tile, region: Tile) -> [(u32, u32); 2] {
+    match sparse_halo(p) {
+        0 => [(region.width, region.height); 2],
+        h => {
+            let (kl, kd) = (2 * h + 1 + sparse_lens(p), 2 * h - 1 + sparse_lens(p));
+            [
+                (kl * tile.width, kl * tile.height),
+                (kd * tile.width, kd * tile.height),
+            ]
+        }
+    }
+}
+
+/// 새 작업 영역에 필요한 논리 바이트(선형·노이즈·준비 결과 RGBA32Float).
+fn fresh_bytes(p: DevelopParams, tile: Tile, region: Tile) -> u64 {
+    let [(lw, lh), (dw, dh)] = surface_sizes(p, tile, region);
+    (u64::from(lw) * u64::from(lh) + u64::from(dw) * u64::from(dh)) * 16 + tile.pixel_count() * 16
+}
+
 #[derive(Clone, Copy)]
 enum Stage {
     Linear,
@@ -50,23 +150,51 @@ enum Stage {
 /// 각 단계가 참조하는 이웃을 RGBA32Float textureLoad로 치환한다. 필터 합산 순서는 유지한다.
 fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
     let mut text = include_str!("../../shaders/develop.wgsl").to_owned();
+    // detail.pad.x = 희소 halo h(0이면 조밀). 희소 배치는 출력 표본마다 원본 이웃 블록을
+    // 모은다: 선형은 K=2h+1, 노이즈는 2h-1 한 변. 블록끼리 겹치지 않으므로(K<배율)
+    // 원본 좌표에서 가장 가까운 표본으로 블록을 되찾는다. ADR-0115.
     text.push_str("\nstruct DetailParams { origin: vec2<u32>, size: vec2<u32>, offset: vec2<u32>, pad: vec2<u32>, }\n@group(1) @binding(0) var prior: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> detail: DetailParams;\n");
-    let load = "fn lens_linear_sample(row: u32, col: u32) -> vec3<f32> { return textureLoad(prior, vec2<i32>(vec2<u32>(col,row)-detail.origin), 0).rgb; }";
+    text.push_str(SPARSE_WGSL);
+    // 조밀 배치는 작업 영역 원점 기준, 희소 배치는 표본 블록 기준으로 이전 단계를 읽는다.
+    let load = |name: &str, k: &str, off: &str| {
+        format!(
+            "fn {name}(row: u32, col: u32) -> vec3<f32> {{ if detail.pad.x > 0u {{ return textureLoad(prior, sparse_texel(row, col, {k}, {off}), 0).rgb; }} return textureLoad(prior, vec2<i32>(vec2<u32>(col,row)-detail.origin), 0).rgb; }}"
+        )
+    };
     match stage {
         Stage::Linear | Stage::Denoise => {
             if matches!(stage, Stage::Denoise) {
-                text = replace_function(&text, "lens_linear_sample", load);
+                // 선형 작업면은 WB 전 카메라 RGB다. 이웃을 읽을 때 직접 경로와 같은 산술로
+                // WB·색 변환·비네팅을 적용한다(ADR-0123).
+                text = replace_function(
+                    &text,
+                    "lens_linear_sample",
+                    &load(
+                        "lens_camera_texel",
+                        "2u*detail.pad.x+1u+detail.pad.y",
+                        "detail.pad.x",
+                    ),
+                );
+                text.push_str("\nfn lens_linear_sample(row: u32, col: u32) -> vec3<f32> { return camera_to_linear(lens_camera_texel(row, col), row, col); }\n");
             }
-            let call = if matches!(stage, Stage::Linear) {
-                "lens_linear_sample"
+            let (call, k, off) = if matches!(stage, Stage::Linear) {
+                (
+                    "camera_sample",
+                    "2u*detail.pad.x+1u+detail.pad.y",
+                    "detail.pad.x",
+                )
             } else {
-                "denoise_sample"
+                (
+                    "denoise_sample",
+                    "2u*detail.pad.x-1u+detail.pad.y",
+                    "detail.pad.x-1u",
+                )
             };
             text = replace_function(
                 &text,
                 "main",
                 &format!(
-                    "fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{ if any(gid.xy >= detail.size) {{ return; }} let pos = detail.origin + gid.xy; textureStore(output, vec2<i32>(gid.xy), vec4<f32>({call}(pos.y,pos.x),1.0)); }}"
+                    "fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{ if any(gid.xy >= detail.size) {{ return; }} var pos = detail.origin + gid.xy; if detail.pad.x > 0u {{ pos = sparse_position(gid.xy, {k}, {off}); }} textureStore(output, vec2<i32>(gid.xy), vec4<f32>({call}(pos.y,pos.x),1.0)); }}"
                 ),
             );
         }
@@ -74,7 +202,11 @@ fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
             text = replace_function(
                 &text,
                 "denoise_sample",
-                &load.replace("lens_linear_sample", "denoise_sample"),
+                &load(
+                    "denoise_sample",
+                    "2u*detail.pad.x-1u+detail.pad.y",
+                    "detail.pad.x-1u",
+                ),
             );
             let end = text.find("    // 선택한 외관 곡선은").unwrap();
             let begin = text.find("fn main(").unwrap();
@@ -83,6 +215,15 @@ fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
                 &text[begin..end]
             );
             let main = main.replace("vec4<f32>(0.0, 0.0, 0.0, 1.0)", "vec4<f32>(0.0)");
+            // 희소 배치: 이 표본의 블록에서 노이즈 결과를 읽는다(기준은 쌍선형 low 또는 표본 위치).
+            let marker = "    // 동적 표본 수를";
+            assert!(main.contains(marker), "디테일 main 표본 위치 표식");
+            let main = main.replace(
+                marker,
+                &format!(
+                    "    if detail.pad.x > 0u {{ sparse_index = vec2<i32>(gid.xy); sparse_sample = vec2<i32>(positions[0]); }}\n{marker}"
+                ),
+            );
             text = replace_function(&text, "main", &main);
         }
         Stage::Tone => {
@@ -129,7 +270,14 @@ struct Pass {
 
 impl Pass {
     /// 명시적 공통 바인딩을 사용해 각 단계의 미사용 리소스 최적화와 호출 인터페이스를 분리한다.
-    fn new(ctx: &GpuContext, stage: Stage, format: wgpu::TextureFormat, label: &str) -> Self {
+    /// 래스터 마스크를 적용하는 톤 단계만 `masks` 레이아웃(그룹 2)을 받는다.
+    fn new(
+        ctx: &GpuContext,
+        stage: Stage,
+        format: wgpu::TextureFormat,
+        label: &str,
+        masks: Option<&wgpu::BindGroupLayout>,
+    ) -> Self {
         let device = ctx.device();
         let started = std::time::Instant::now();
         println!("GPU 단계 준비: {label}");
@@ -193,9 +341,11 @@ impl Pass {
                 },
             ],
         });
+        let mut layouts = vec![&layout, &prior_layout];
+        layouts.extend(masks);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(label),
-            bind_group_layouts: &[&layout, &prior_layout],
+            bind_group_layouts: &layouts,
             push_constant_ranges: &[],
         });
         let shader = device.create_shader_module(shader_descriptor(stage, format));
@@ -232,6 +382,8 @@ impl Pass {
         prior: &wgpu::Texture,
         output: &wgpu::Texture,
         size: [u32; 2],
+        masks: Option<&wgpu::BindGroup>,
+        layout: [u32; 2],
     ) {
         let detail = [
             region.x,
@@ -240,8 +392,8 @@ impl Pass {
             region.height,
             offset[0],
             offset[1],
-            0,
-            0,
+            layout[0],
+            layout[1],
         ];
         let detail_buffer = create_init_buffer(
             ctx.device(),
@@ -299,6 +451,9 @@ impl Pass {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.set_bind_group(1, &input, &[]);
+        if let Some(masks) = masks {
+            pass.set_bind_group(super::mask_raster::GROUP, masks, &[]);
+        }
         pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
     }
 }
@@ -309,17 +464,26 @@ struct Entry {
     tile: Tile,
     region: Tile,
     key: DevelopParams,
+    /// 선형·노이즈 작업면의 배치(희소 halo, 0은 조밀). 배치가 다르면 재사용하지 않는다.
+    halo: u32,
     linear: Option<wgpu::Texture>,
     denoised: Option<wgpu::Texture>,
     prepared: wgpu::Texture,
+    /// 제출했으나 완료를 확인하지 않은 결과. 재사용·축출 대상에서 빠진다.
+    pending: bool,
 }
 impl Entry {
     /// 텍스처 논리 바이트만 합산한다. 드라이버 RSS와 구분한다.
     fn bytes(&self) -> u64 {
-        self.tile.pixel_count() * 16
-            + self.region.pixel_count()
-                * 16
-                * (u64::from(self.linear.is_some()) + u64::from(self.denoised.is_some()))
+        [
+            Some(&self.prepared),
+            self.linear.as_ref(),
+            self.denoised.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|t| u64::from(t.width()) * u64::from(t.height()) * 16)
+        .sum()
     }
 }
 #[derive(Default)]
@@ -328,6 +492,8 @@ pub(super) struct Cache {
     pub(super) hits: u64,
     pub(super) misses: u64,
     dispatches: [u64; 4],
+    /// 완료 대기(CPU-GPU 왕복) 횟수. 묶음 제출의 회귀를 검사에서 확인한다.
+    waits: u64,
     prefer_linear: bool,
     last_key: Option<DevelopParams>,
 }
@@ -337,19 +503,34 @@ impl Cache {
         self.entries.iter().map(Entry::bytes).sum()
     }
     /// 큰 원본 작업면을 먼저 버리고 작은 준비 결과는 가능한 오래 보존한다.
-    fn reserve(&mut self, needed: u64) -> Result<(), GpuError> {
+    ///
+    /// 완료를 기다리지 않은 항목(`pending`)은 GPU가 아직 쓰고 있어 버려도 메모리가 곧바로
+    /// 풀리지 않으므로 건드리지 않는다. 그 항목들만 남아 자리가 없으면 `false`를 돌려주며,
+    /// 호출 측은 [`Self::complete`]로 묶음을 완료시킨 뒤 다시 시도한다.
+    fn make_room(&mut self, needed: u64) -> Result<bool, GpuError> {
         if needed > CACHE_BYTES {
             return Err(GpuError::DeviceUnavailable(
                 "디테일 작업 영역이 384MiB 예산을 넘습니다.".into(),
             ));
         }
+        let pending = self.entries.iter().any(|e| e.pending);
         for preferred in [false, true] {
+            // 기존 순서는 먼저 모든 항목의 덜 필요한 작업면을 버린 뒤에야 더 필요한 쪽을
+            // 버린다. 대기 항목 때문에 첫 단계가 모자라면 더 필요한 작업면을 버리는 대신
+            // 묶음을 완료시켜 대기 항목도 첫 단계의 대상이 되게 한다.
+            if preferred && pending && self.bytes() + needed > CACHE_BYTES {
+                return Ok(false);
+            }
             for index in 0..self.entries.len() {
                 if self.bytes() + needed <= CACHE_BYTES {
                     break;
                 }
+                let prefer_linear = self.prefer_linear;
                 let entry = &mut self.entries[index];
-                if self.prefer_linear == preferred {
+                if entry.pending {
+                    continue;
+                }
+                if prefer_linear == preferred {
                     entry.linear = None;
                 } else {
                     entry.denoised = None;
@@ -357,9 +538,40 @@ impl Cache {
             }
         }
         while self.bytes() + needed > CACHE_BYTES {
-            self.entries.pop_front();
+            let Some(index) = self.entries.iter().position(|e| !e.pending) else {
+                return Ok(false);
+            };
+            self.entries.remove(index);
+        }
+        Ok(true)
+    }
+
+    /// 제출한 작업이 끝날 때까지 기다리고 성공하면 대기 항목을 재사용 가능으로 공개한다.
+    /// 대기에 실패하면 이번 묶음의 결과를 캐시에서 버린다.
+    fn complete(&mut self, ctx: &GpuContext) -> Result<(), GpuError> {
+        if !self.entries.iter().any(|e| e.pending) {
+            return Ok(());
+        }
+        self.waits += 1;
+        let waited = ctx.device().poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        if let Err(e) = waited {
+            self.discard_pending();
+            return Err(GpuError::DeviceUnavailable(format!(
+                "디테일 GPU 대기 실패: {e:?}"
+            )));
+        }
+        for entry in &mut self.entries {
+            entry.pending = false;
         }
         Ok(())
+    }
+
+    /// 완료를 확인하지 못한 결과를 공개하지 않고 버린다.
+    fn discard_pending(&mut self) {
+        self.entries.retain(|e| !e.pending);
     }
 }
 
@@ -374,10 +586,12 @@ fn detail_key(p: DevelopParams) -> DevelopParams {
         ..Default::default()
     }
 }
-/// 선명화/노이즈 변경으로 원본 선형 결과까지 무효화하지 않는다.
+/// 선명화/노이즈/WB 변경으로 원본 선형 결과까지 무효화하지 않는다. 선형 작업면은 WB 전 카메라
+/// RGB이므로 WB 조정과 무관하다(ADR-0123).
 fn linear_key(mut p: DevelopParams) -> DevelopParams {
     p.denoise = Default::default();
     p.sharpen = Default::default();
+    p.wb_adjust = DevelopParams::default().wb_adjust;
     p
 }
 /// 선명화 변경으로 노이즈 결과까지 무효화하지 않는다.
@@ -420,7 +634,16 @@ fn chunks(meta: &RawMetadata, p: DevelopParams, tile: Tile) -> Result<Vec<(Tile,
             width: right.saturating_sub(x).max(1),
             height: bottom.saturating_sub(y).max(1),
         };
-        if r.width <= EDGE && r.height <= EDGE {
+        // 조밀 배치는 원본 영역이, 희소 배치는 표본 블록 작업면(선형 K×출력)이 한 변 EDGE 안이어야
+        // 한다. 희소 배치는 원본 영역이 커도 작업면이 작으므로 더 큰 작업 영역으로 묶는다.
+        let fits = match sparse_halo(p) {
+            0 => r.width <= EDGE && r.height <= EDGE,
+            h => {
+                let k = 2 * h + 1 + sparse_lens(p);
+                t.width.saturating_mul(k) <= EDGE && t.height.saturating_mul(k) <= EDGE
+            }
+        };
+        if fits {
             out.push((t, r));
             continue;
         }
@@ -462,7 +685,7 @@ pub(super) fn memory_estimate(
     let mut bytes = 0u64;
     for tile in tiles {
         for (part, region) in chunks(meta, p, *tile)? {
-            bytes = bytes.saturating_add(part.pixel_count() * 16 + region.pixel_count() * 32);
+            bytes = bytes.saturating_add(fresh_bytes(p, part, region));
         }
     }
     Ok(bytes.min(CACHE_BYTES))
@@ -495,38 +718,51 @@ pub(super) struct Pipeline {
 }
 impl Pipeline {
     /// 단계별 컴파일 시간을 출력한다. Dx12도 같은 작은 컴파일 단위를 사용한다.
-    pub(super) fn new(ctx: &GpuContext, format: wgpu::TextureFormat) -> Self {
+    pub(super) fn new(
+        ctx: &GpuContext,
+        format: wgpu::TextureFormat,
+        masks: &wgpu::BindGroupLayout,
+    ) -> Self {
         Self {
             linear: Pass::new(
                 ctx,
                 Stage::Linear,
                 wgpu::TextureFormat::Rgba32Float,
                 "원본 선형",
+                None,
             ),
             denoise: Pass::new(
                 ctx,
                 Stage::Denoise,
                 wgpu::TextureFormat::Rgba32Float,
                 "노이즈 감소",
+                None,
             ),
             detail: Pass::new(
                 ctx,
                 Stage::Detail,
                 wgpu::TextureFormat::Rgba32Float,
                 "선명화·렌즈",
+                None,
             ),
-            tone: Pass::new(ctx, Stage::Tone, format, "톤·출력"),
+            tone: Pass::new(ctx, Stage::Tone, format, "톤·출력", Some(masks)),
             dummy: texture(ctx, 1, 1),
         }
     }
 
-    /// 제한된 타일마다 제출·완료 후 캐시를 공개한다. 실패한 결과는 재사용하지 않는다.
+    /// 제한된 타일마다 제출하고, 작업면 예산이 찰 때나 끝에서만 완료를 기다린다.
+    ///
+    /// 이전에는 타일마다 완료를 기다려 20MP·1/5 미리보기에서 32번의 CPU-GPU 왕복이
+    /// 생겼다(로드맵117 A3). 이제 결과를 대기 표시로 캐시 뒤에 붙이고, 축출할 완료 항목이
+    /// 없어 384MiB를 넘게 될 때나 끝에서만 완료시킨다. 대기 항목은 재사용·축출하지 않고
+    /// 실패·취소 때 버리므로, 실패한 결과를 재사용하지 않는다는 계약은 그대로다.
     pub(super) fn render(
         &self,
         ctx: &GpuContext,
         meta: &RawMetadata,
         p: DevelopParams,
         targets: &DevelopTargets,
+        masks: &wgpu::BindGroup,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), GpuError> {
         let mut cache = targets
@@ -541,6 +777,37 @@ impl Pipeline {
                 cache.prefer_linear = false;
             }
         }
+        let result = self.render_chunks(ctx, meta, p, targets, masks, cancelled, &mut cache);
+        // 성공이든 실패든 제출한 작업은 끝까지 기다려 작업면 메모리를 예산 안에서 놓는다.
+        // 실패·취소 경로에서는 완료를 확인하지 않은 결과를 공개하지 않는다.
+        match result {
+            Ok(()) => cache.complete(ctx)?,
+            Err(e) => {
+                let _ = ctx.device().poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                });
+                cache.discard_pending();
+                return Err(e);
+            }
+        }
+        cache.last_key = Some(key);
+        Ok(())
+    }
+
+    /// 모든 작업 영역을 인코딩·제출한다. 완료 대기는 예산이 찰 때만 [`Cache::complete`]로 한다.
+    #[allow(clippy::too_many_arguments)]
+    fn render_chunks(
+        &self,
+        ctx: &GpuContext,
+        meta: &RawMetadata,
+        p: DevelopParams,
+        targets: &DevelopTargets,
+        masks: &wgpu::BindGroup,
+        cancelled: &dyn Fn() -> bool,
+        cache: &mut Cache,
+    ) -> Result<(), GpuError> {
+        let key = detail_key(p);
         for (index, target) in targets.tiles.iter().enumerate() {
             for (tile, region) in chunks(meta, p, target.tile)? {
                 if cancelled() {
@@ -565,40 +832,62 @@ impl Pipeline {
                     .iter()
                     .position(|e| e.index == index && e.tile == tile && e.region == region);
                 let old = position.and_then(|i| cache.entries.remove(i));
+                let halo = sparse_halo(p);
+                let layout = sparse_layout(p);
+                let same_layout = |e: &Entry| e.halo == halo;
                 let ready = old.as_ref().is_some_and(|e| e.key == key);
                 let keep_linear = old
                     .as_ref()
-                    .is_some_and(|e| linear_key(e.key) == linear_key(key));
+                    .is_some_and(|e| same_layout(e) && linear_key(e.key) == linear_key(key));
                 let keep_denoise = old
                     .as_ref()
-                    .is_some_and(|e| denoise_key(e.key) == denoise_key(key));
+                    .is_some_and(|e| same_layout(e) && denoise_key(e.key) == denoise_key(key));
+                let fresh = fresh_bytes(p, tile, region);
+                let [(lw, lh), (dw, dh)] = surface_sizes(p, tile, region);
+                let needed = match &old {
+                    None => fresh,
+                    Some(e) if ready => e.bytes(),
+                    Some(e) if keep_denoise && e.denoised.is_some() => e.bytes(),
+                    Some(_) => fresh,
+                };
+                while !cache.make_room(needed)? {
+                    cache.complete(ctx)?;
+                }
                 let mut entry = if let Some(e) = old {
                     e
                 } else {
-                    cache.reserve(region.pixel_count() * 32 + tile.pixel_count() * 16)?;
                     Entry {
                         index,
                         tile,
                         region,
                         key,
+                        halo,
                         linear: None,
                         denoised: None,
                         prepared: texture(ctx, tile.width, tile.height),
+                        pending: false,
                     }
                 };
+                entry.halo = halo;
+                // 무효화된 작업면은 크기가 같으면 버리지 않고 이번 계산의 출력으로 다시 쓴다.
+                // 두 단계 모두 작업면의 모든 텍셀을 덮어쓰므로 결과는 새 텍스처와 같고, 조작마다
+                // 작업 영역 수×2번의 할당·해제가 사라진다. 같은 큐의 이전 제출은 wgpu가 순서를 지킨다.
+                let mut spare_linear = None;
+                let mut spare_denoised = None;
                 if !ready {
                     cache.misses += 1;
                     if !keep_linear {
-                        entry.linear = None;
+                        spare_linear = entry
+                            .linear
+                            .take()
+                            .filter(|t| (t.width(), t.height()) == (lw, lh));
                     }
                     if !keep_denoise {
-                        entry.denoised = None;
+                        spare_denoised = entry
+                            .denoised
+                            .take()
+                            .filter(|t| (t.width(), t.height()) == (dw, dh));
                     }
-                    cache.reserve(if entry.denoised.is_some() {
-                        entry.bytes()
-                    } else {
-                        region.pixel_count() * 32 + tile.pixel_count() * 16
-                    })?;
                 } else {
                     cache.hits += 1;
                 }
@@ -619,35 +908,49 @@ impl Pipeline {
                 if !ready {
                     if entry.linear.is_none() && entry.denoised.is_none() {
                         cache.dispatches[0] += 1;
-                        let output = texture(ctx, region.width, region.height);
+                        let output = spare_linear.take().unwrap_or_else(|| texture(ctx, lw, lh));
                         self.linear.encode(
                             ctx,
                             &mut encoder,
                             targets,
                             target,
                             &uniform,
-                            region,
+                            Tile {
+                                width: lw,
+                                height: lh,
+                                ..region
+                            },
                             [0, 0],
                             &self.dummy,
                             &output,
-                            [region.width, region.height],
+                            [lw, lh],
+                            None,
+                            layout,
                         );
                         entry.linear = Some(output);
                     }
                     if entry.denoised.is_none() {
                         cache.dispatches[1] += 1;
-                        let output = texture(ctx, region.width, region.height);
+                        let output = spare_denoised
+                            .take()
+                            .unwrap_or_else(|| texture(ctx, dw, dh));
                         self.denoise.encode(
                             ctx,
                             &mut encoder,
                             targets,
                             target,
                             &uniform,
-                            region,
+                            Tile {
+                                width: dw,
+                                height: dh,
+                                ..region
+                            },
                             [0, 0],
                             entry.linear.as_ref().unwrap(),
                             &output,
-                            [region.width, region.height],
+                            [dw, dh],
+                            None,
+                            layout,
                         );
                         entry.denoised = Some(output);
                     }
@@ -663,6 +966,8 @@ impl Pipeline {
                         entry.denoised.as_ref().unwrap(),
                         &entry.prepared,
                         [tile.width, tile.height],
+                        None,
+                        layout,
                     );
                 }
                 let offset = [
@@ -681,21 +986,15 @@ impl Pipeline {
                     &entry.prepared,
                     &target.output,
                     [tile.width, tile.height],
+                    Some(masks),
+                    layout,
                 );
                 ctx.queue().submit(Some(encoder.finish()));
-                ctx.device()
-                    .poll(wgpu::PollType::Wait {
-                        submission_index: None,
-                        timeout: None,
-                    })
-                    .map_err(|e| {
-                        GpuError::DeviceUnavailable(format!("디테일 GPU 대기 실패: {e:?}"))
-                    })?;
                 entry.key = key;
+                entry.pending = true;
                 cache.entries.push_back(entry);
             }
         }
-        cache.last_key = Some(key);
         Ok(())
     }
 }
@@ -709,10 +1008,244 @@ mod tests {
         sharpen::Sharpen,
     };
 
+    /// 116의 기준선으로 현재 의존성 캐시와 매번 재계산을 같은 GPU/픽셀에서 비교한다.
+    #[test]
+    #[ignore = "로드맵116 release 의존성 캐시 측정; Windows/Tauri 실측과 별개"]
+    fn dependency_cache_decision_probe() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let pipeline = DevelopPipeline::new(&ctx);
+        let frame = fixture(769, 513);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: 769,
+            height: 513,
+        };
+        let mut targets = Vec::new();
+        for _ in 0..2 {
+            let upload = pipeline.upload(&ctx, &frame, tile, 1).unwrap();
+            targets.push(
+                pipeline
+                    .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+                    .unwrap(),
+            );
+        }
+        let mut times = [Vec::new(), Vec::new()];
+        let mut recomputed = [0_u64; 4];
+        for step in 0..25 {
+            let params = DevelopParams {
+                denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+                sharpen: Sharpen::new([0.7, 2., 0.]).unwrap(),
+                exposure_ev: step as f32 * 0.01,
+                ..Default::default()
+            };
+            targets[0].clear_detail_cache();
+            // 교대 순서로 실행하여 항상 두 번째 경로가 유리한 측정 편향을 줄인다.
+            for index in [step % 2, 1 - step % 2] {
+                let start = std::time::Instant::now();
+                pipeline
+                    .render_frame(&ctx, &frame.metadata, params, &targets[index])
+                    .unwrap();
+                ctx.device()
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: None,
+                    })
+                    .unwrap();
+                if step > 0 {
+                    times[index].push(start.elapsed().as_secs_f64() * 1000.);
+                }
+            }
+            let runs = targets[0].detail_cache.lock().unwrap().dispatches;
+            assert_eq!(runs, [1; 4]);
+            for (total, count) in recomputed.iter_mut().zip(runs) {
+                *total += count;
+            }
+            let a = pipeline.read_frame(&ctx, &targets[0]).unwrap();
+            let b = pipeline.read_frame(&ctx, &targets[1]).unwrap();
+            assert_eq!(a, b, "step {step}");
+        }
+        let cache = targets[1].detail_cache.lock().unwrap();
+        assert_eq!(cache.dispatches, [1, 1, 1, 25]);
+        for (index, values) in times.iter_mut().enumerate() {
+            values.sort_by(f64::total_cmp);
+            println!(
+                "dependency-cache mode={} samples={} p50_ms={:.3} p95_ms={:.3} cache_bytes={} dispatches={:?}",
+                if index == 0 { "recompute" } else { "reuse" },
+                values.len(),
+                values[11],
+                values[22],
+                cache.bytes(),
+                if index == 0 {
+                    recomputed
+                } else {
+                    cache.dispatches
+                }
+            );
+        }
+    }
+
+    /// 렌즈 보정이 켜진 20MP 1/5·1/8 미리보기의 NR 전체 재계산을 희소/조밀 배치로 잰다(로드맵119 C3).
+    #[test]
+    #[ignore = "로드맵119 release 렌즈 켬 희소 배치 비용 측정"]
+    fn detail_lens_sparse_cost_probe() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let pipeline = DevelopPipeline::new(&ctx);
+        let (width, height) = (5472, 3648);
+        let frame = fixture(width, height);
+        for scale in [5, 8] {
+            let tile = Tile {
+                x: 0,
+                y: 0,
+                width: width / scale,
+                height: height / scale,
+            };
+            let params = DevelopParams {
+                scale,
+                denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+                lens: photo_core::lens::Lens::new([-0.05, 0.5, 0.5, 0.6, 1., 0.5]).unwrap(),
+                ..Default::default()
+            };
+            let upload = pipeline
+                .upload_for_params(&ctx, &frame, tile, params)
+                .unwrap();
+            let targets = pipeline
+                .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+                .unwrap();
+            for dense in [true, false] {
+                FORCE_DENSE.with(|f| f.set(dense));
+                let mut times = Vec::new();
+                for _ in 0..13 {
+                    targets.clear_detail_cache();
+                    let start = std::time::Instant::now();
+                    pipeline
+                        .render_frame(&ctx, &frame.metadata, params, &targets)
+                        .unwrap();
+                    ctx.device()
+                        .poll(wgpu::PollType::Wait {
+                            submission_index: None,
+                            timeout: None,
+                        })
+                        .unwrap();
+                    times.push(start.elapsed().as_secs_f64() * 1000.);
+                }
+                times.remove(0);
+                times.sort_by(f64::total_cmp);
+                let n = times.len();
+                println!(
+                    "detail-lens layout={} sensor={width}x{height} scale={scale} samples={n} p50_ms={:.3} p95_ms={:.3} cache_bytes={}",
+                    if dense { "dense" } else { "sparse" },
+                    times[n / 2],
+                    times[(n * 95).div_ceil(100) - 1],
+                    targets.detail_cache_byte_size()
+                );
+            }
+            FORCE_DENSE.with(|f| f.set(false));
+        }
+    }
+
+    /// 20MP 합성 베이어의 1/5 미리보기에서 단계별 재계산 비용을 캐시 무효화 범위로 분리한다.
+    ///
+    /// 로드맵117 A3의 기준선이다. 전체 재계산·노이즈 변경(선형 재사용)·톤만 변경·NR 끔을
+    /// 각각 반복하고 p50/p95와 작업 영역 수를 출력한다. 픽셀 판정은 다른 검사가 맡는다.
+    #[test]
+    #[ignore = "로드맵117 release NR 단계 비용 측정"]
+    fn detail_stage_cost_probe() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let pipeline = DevelopPipeline::new(&ctx);
+        // `DETAIL_PROBE_SCALE`로 배율을 바꿔 Bayer 짝수 배율(예: 20MP 1/4)도 잰다.
+        let scale = std::env::var("DETAIL_PROBE_SCALE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(5);
+        let (width, height) = (5472, 3648);
+        let frame = fixture(width, height);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: width / scale,
+            height: height / scale,
+        };
+        let upload = pipeline.upload(&ctx, &frame, tile, scale).unwrap();
+        let targets = pipeline
+            .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+            .unwrap();
+        let base = DevelopParams {
+            scale,
+            denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+            ..Default::default()
+        };
+        let render = |params: DevelopParams| {
+            let start = std::time::Instant::now();
+            pipeline
+                .render_frame(&ctx, &frame.metadata, params, &targets)
+                .unwrap();
+            ctx.device()
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                })
+                .unwrap();
+            start.elapsed().as_secs_f64() * 1000.
+        };
+        let chunks = chunks(&frame.metadata, base, tile).unwrap().len();
+        render(base);
+        let report = |mode: &str, times: &mut Vec<f64>| {
+            times.sort_by(f64::total_cmp);
+            let n = times.len();
+            println!(
+                "detail-stage mode={mode} sensor={width}x{height} scale={scale} chunks={chunks} samples={n} p50_ms={:.3} p95_ms={:.3} cache_bytes={}",
+                times[n / 2],
+                times[(n * 95).div_ceil(100) - 1],
+                targets.detail_cache_byte_size()
+            );
+        };
+        let mut full = Vec::new();
+        for _ in 0..12 {
+            targets.clear_detail_cache();
+            full.push(render(base));
+        }
+        report("full", &mut full);
+        // 실제 조작: NR을 켠 채 WB 슬라이더를 움직인다. 캐시는 비우지 않지만 선형 키가 바뀐다.
+        let mut wb = Vec::new();
+        for step in 0..12 {
+            let mut p = base;
+            p.wb_adjust = [1.0 + 0.01 * (1 + step % 2) as f32, 1.0, 1.0, 1.0];
+            wb.push(render(p));
+        }
+        report("wb_change", &mut wb);
+        let mut denoise = Vec::new();
+        for step in 0..12 {
+            render(base);
+            let mut p = base;
+            p.denoise = Denoise::new([0.4 + 0.01 * (1 + step % 2) as f32, 0.3, 0.6]).unwrap();
+            denoise.push(render(p));
+        }
+        report("denoise_change", &mut denoise);
+        let mut tone = Vec::new();
+        for step in 0..12 {
+            let mut p = base;
+            p.exposure_ev = 0.01 * (step + 1) as f32;
+            tone.push(render(p));
+        }
+        report("tone_only", &mut tone);
+        let mut neutral = Vec::new();
+        for step in 0..12 {
+            let p = DevelopParams {
+                scale,
+                exposure_ev: 0.01 * step as f32,
+                ..Default::default()
+            };
+            neutral.push(render(p));
+        }
+        report("nr_off", &mut neutral);
+    }
+
     /// 시험용 노이즈 셰이더만 교체하며 제품 파이프라인과 같은 바인딩/출력 형식을 유지한다.
     fn candidate_pipeline(ctx: &GpuContext, replacement: &str) -> DevelopPipeline {
         let pipeline = DevelopPipeline::new_linear(ctx);
-        let mut stages = Pipeline::new(ctx, wgpu::TextureFormat::Rgba32Float);
+        let mut stages =
+            Pipeline::new(ctx, wgpu::TextureFormat::Rgba32Float, &pipeline.mask_layout);
         let text = source(Stage::Denoise, wgpu::TextureFormat::Rgba32Float).replace(
             "let sample = lens_linear_sample(u32(pos.y), u32(pos.x));",
             replacement,
@@ -742,6 +1275,189 @@ mod tests {
                 });
         assert!(pipeline.detail.set(stages).is_ok());
         pipeline
+    }
+
+    /// 선형 단계의 `camera_sample`만 바꾼 후보 파이프라인(측정 전용, 결과는 다를 수 있다).
+    fn linear_candidate_pipeline(ctx: &GpuContext, camera_sample: &str) -> DevelopPipeline {
+        let pipeline = DevelopPipeline::new_linear(ctx);
+        let mut stages =
+            Pipeline::new(ctx, wgpu::TextureFormat::Rgba32Float, &pipeline.mask_layout);
+        let text = replace_function(
+            &source(Stage::Linear, wgpu::TextureFormat::Rgba32Float),
+            "camera_sample",
+            camera_sample,
+        );
+        let shader = ctx
+            .device()
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(text.into()),
+            });
+        let layout = ctx
+            .device()
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("linear candidate"),
+                bind_group_layouts: &[&stages.linear.layout, &stages.linear.prior_layout],
+                push_constant_ranges: &[],
+            });
+        stages.linear.pipeline =
+            ctx.device()
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("linear candidate"),
+                    layout: Some(&layout),
+                    module: &shader,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+        assert!(pipeline.detail.set(stages).is_ok());
+        pipeline
+    }
+
+    /// 새 영역 전체 재계산에서 작업면 할당만의 비용을 잰다(roadmap_121 B6). 작업 영역별로 선형·노이즈·준비
+    /// 텍스처를 만들어 한 번 쓰고 해제한다. 실제 렌더와 같은 크기 조합이다.
+    #[test]
+    #[ignore = "roadmap_121 B6 작업면 할당 비용(release 권장)"]
+    fn detail_surface_allocation_probe() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let scale = std::env::var("DETAIL_PROBE_SCALE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(4);
+        let (width, height) = (5472, 3648);
+        let frame = fixture(width, height);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: width / scale,
+            height: height / scale,
+        };
+        let params = DevelopParams {
+            scale,
+            denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+            ..Default::default()
+        };
+        let plan = chunks(&frame.metadata, params, tile).unwrap();
+        let wait = || {
+            ctx.queue().submit(std::iter::empty());
+            ctx.device()
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                })
+                .unwrap();
+        };
+        let (mut create, mut destroy) = (Vec::new(), Vec::new());
+        let mut bytes = 0u64;
+        for i in 0..13 {
+            let start = std::time::Instant::now();
+            let mut held = Vec::new();
+            bytes = 0;
+            for (tile, region) in &plan {
+                let [(lw, lh), (dw, dh)] = surface_sizes(params, *tile, *region);
+                for (w, h) in [(lw, lh), (dw, dh), (tile.width, tile.height)] {
+                    bytes += u64::from(w) * u64::from(h) * 16;
+                    held.push(texture(&ctx, w, h));
+                }
+            }
+            wait();
+            let created = start.elapsed().as_secs_f64() * 1000.;
+            let start = std::time::Instant::now();
+            drop(held);
+            wait();
+            if i > 0 {
+                create.push(created);
+                destroy.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        create.sort_by(f64::total_cmp);
+        destroy.sort_by(f64::total_cmp);
+        println!(
+            "surface_alloc scale={scale} chunks={} textures={} bytes={bytes} create_p50_ms={:.3} destroy_p50_ms={:.3}",
+            plan.len(),
+            plan.len() * 3,
+            create[6],
+            destroy[6]
+        );
+    }
+
+    /// 선형 단계 비용을 나눈다: 상수 쓰기(위치 계산·저장·디스패치), 녹색만, 현재 전체(roadmap_121 B5).
+    ///
+    /// 새 영역·렌즈 변경은 선형부터 계산한다. 공유 메모리로 녹색 재계산을 없애는 구조의 이득 상한을 가늠한다.
+    #[test]
+    #[ignore = "roadmap_121 B5 선형 단계 비용 분해(release 권장)"]
+    fn linear_stage_cost_breakdown_probe() {
+        let ctx = GpuContext::for_tests().expect("실제 GPU 필요");
+        let scale = std::env::var("DETAIL_PROBE_SCALE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(4);
+        let (width, height) = (5472, 3648);
+        let frame = fixture(width, height);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: width / scale,
+            height: height / scale,
+        };
+        let variants = [
+            ("current", None),
+            (
+                "const_write",
+                Some(
+                    "fn camera_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> { return vec3<f32>(f32(sensor_row & 7u), f32(sensor_col & 7u), 0.5); }",
+                ),
+            ),
+            (
+                "green_only",
+                Some(
+                    "fn camera_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> { let g = bayer_green(i32(sensor_row), i32(sensor_col)); return vec3<f32>(g, g, g); }",
+                ),
+            ),
+            (
+                "one_load",
+                Some(
+                    "fn camera_sample(sensor_row: u32, sensor_col: u32) -> vec3<f32> { let v = linear_sample(sensor_row, sensor_col, cfa_color_at(sensor_row, sensor_col)); return vec3<f32>(v, v, v); }",
+                ),
+            ),
+        ];
+        for (name, body) in variants {
+            let pipeline = match body {
+                None => DevelopPipeline::new_linear(&ctx),
+                Some(body) => linear_candidate_pipeline(&ctx, body),
+            };
+            let upload = pipeline.upload(&ctx, &frame, tile, scale).unwrap();
+            let targets = pipeline
+                .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+                .unwrap();
+            let params = DevelopParams {
+                scale,
+                denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+                ..Default::default()
+            };
+            let mut times = Vec::new();
+            for i in 0..13 {
+                targets.clear_detail_cache();
+                let start = std::time::Instant::now();
+                pipeline
+                    .render_frame(&ctx, &frame.metadata, params, &targets)
+                    .unwrap();
+                ctx.device()
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: None,
+                    })
+                    .unwrap();
+                if i > 0 {
+                    times.push(start.elapsed().as_secs_f64() * 1000.);
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "linear_breakdown variant={name} scale={scale} full_p50_ms={:.3} p95_ms={:.3}",
+                times[6], times[11]
+            );
+        }
     }
 
     /// 동일 12MP/float 픽셀에서 중심 재사용 후보의 품질과 교대 실행 p95를 비교한다.
@@ -895,7 +1611,7 @@ mod tests {
             thumbnail: None,
         };
         let data = (0..width * height)
-            .map(|i| (4000 + (i * 7919) % 45000) as u16)
+            .map(|i| (4000 + i.wrapping_mul(7919) % 45000) as u16)
             .collect();
         RawFrame::new(metadata, data, width).unwrap()
     }
@@ -943,8 +1659,14 @@ mod tests {
                         }
                         _ => {}
                     }
-                    old.render_direct(&ctx, &frame.metadata, params, &old_targets)
-                        .unwrap();
+                    old.render_direct(
+                        &ctx,
+                        &frame.metadata,
+                        params,
+                        &old_targets,
+                        &old_targets.mask_group(params.masks).unwrap(),
+                    )
+                    .unwrap();
                     new.render_frame(&ctx, &frame.metadata, params, &targets)
                         .unwrap();
                     let expected = [
@@ -952,8 +1674,9 @@ mod tests {
                         [1, 1, 1, 2],
                         [1, 1, 2, 3],
                         [1, 2, 3, 4],
-                        [2, 3, 4, 5],
-                        [2, 3, 4, 5],
+                        // WB 변경은 선형(WB 전 카메라 RGB) 결과를 재사용한다(ADR-0123).
+                        [1, 3, 4, 5],
+                        [1, 3, 4, 5],
                     ][step];
                     assert_eq!(targets.detail_cache.lock().unwrap().dispatches, expected);
                     let a = old.read_frame(&ctx, &old_targets).unwrap().remove(0);
@@ -982,6 +1705,255 @@ mod tests {
         }
     }
 
+    /// 희소 배치(출력 표본 주변만 계산)는 조밀 배치와 바이트 단위로 같고 동결한 이전
+    /// 단일 셰이더와도 허용 오차 안이다. 활성 영역 가장자리·타일 원점 오프셋·여러 작업 영역을
+    /// 포함하며, 배치가 바뀌는 값 변경(선명화 반경·배율)에서 작업면을 잘못 재사용하지 않는다.
+    #[test]
+    fn sparse_layout_matches_dense_and_legacy() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let mut frame = fixture(1203, 997);
+        frame.metadata.active_area = ActiveArea {
+            left: 3,
+            top: 2,
+            width: 1195,
+            height: 991,
+        };
+        let variants = [
+            (Denoise::new([0.6, 0.7, 0.3]).unwrap(), Sharpen::default()),
+            (
+                Denoise::new([0.6, 0.7, 0.3]).unwrap(),
+                Sharpen::new([1.4, 1., 0.01]).unwrap(),
+            ),
+            (
+                Denoise::new([0.2, 0.3, 0.8]).unwrap(),
+                Sharpen::new([0.7, 2., 0.]).unwrap(),
+            ),
+            (Denoise::default(), Sharpen::new([1.2, 3., 0.02]).unwrap()),
+        ];
+        for linear in [false, true] {
+            let old = DevelopPipeline::legacy(&ctx, linear);
+            let new = DevelopPipeline::with_output(&ctx, linear);
+            for scale in [4, 5, 6, 8, 10] {
+                let tile = Tile {
+                    x: 3 + scale,
+                    y: 2 + 2 * scale,
+                    width: (1195 - scale) / scale,
+                    height: (991 - 2 * scale) / scale,
+                };
+                let upload = new.upload(&ctx, &frame, tile, scale).unwrap();
+                let targets = new
+                    .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+                    .unwrap();
+                let dense_upload = new.upload(&ctx, &frame, tile, scale).unwrap();
+                let dense_targets = new
+                    .create_targets(&ctx, &frame.metadata, &[tile], &[dense_upload])
+                    .unwrap();
+                let old_upload = old.upload(&ctx, &frame, tile, scale).unwrap();
+                let old_targets = old
+                    .create_targets(&ctx, &frame.metadata, &[tile], &[old_upload])
+                    .unwrap();
+                let mut sparse_seen = 0;
+                for (denoise, sharpen) in variants {
+                    let params = DevelopParams {
+                        scale,
+                        denoise,
+                        sharpen,
+                        exposure_ev: 0.1,
+                        ..Default::default()
+                    };
+                    sparse_seen += u32::from(sparse_halo(params) > 0);
+                    // 같은 타깃을 이어 쓰며 배치 전환 시 재사용 판단을 검사한다.
+                    new.render_frame(&ctx, &frame.metadata, params, &targets)
+                        .unwrap();
+                    FORCE_DENSE.with(|f| f.set(true));
+                    new.render_frame(&ctx, &frame.metadata, params, &dense_targets)
+                        .unwrap();
+                    FORCE_DENSE.with(|f| f.set(false));
+                    old.render_direct(
+                        &ctx,
+                        &frame.metadata,
+                        params,
+                        &old_targets,
+                        &old_targets.mask_group(params.masks).unwrap(),
+                    )
+                    .unwrap();
+                    let a = new.read_frame(&ctx, &targets).unwrap().remove(0);
+                    let b = new.read_frame(&ctx, &dense_targets).unwrap().remove(0);
+                    let c = old.read_frame(&ctx, &old_targets).unwrap().remove(0);
+                    assert!(
+                        a == b,
+                        "sparse/dense linear={linear} scale={scale} halo={}",
+                        sparse_halo(params)
+                    );
+                    if linear {
+                        let max = a
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .zip(c.as_chunks::<4>().0.iter())
+                            .map(|(a, b)| (f32::from_le_bytes(*a) - f32::from_le_bytes(*b)).abs())
+                            .fold(0.0_f32, f32::max);
+                        assert!(max <= 2e-5, "legacy linear scale={scale} max={max}");
+                    } else {
+                        let max = a.iter().zip(&c).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                        assert!(max <= 1, "legacy RGBA8 scale={scale} max={max}");
+                    }
+                }
+                assert_eq!(
+                    sparse_seen,
+                    match scale {
+                        4 | 5 => 1,
+                        6 => 2,
+                        8 => 3,
+                        _ => 4,
+                    },
+                    "scale={scale}"
+                );
+                let cache = targets.detail_cache.lock().unwrap();
+                assert!(cache.bytes() <= CACHE_BYTES);
+            }
+        }
+    }
+
+    /// 렌즈 보정(왜곡·중심 이동·비네팅)이 켜진 희소 배치도 조밀 배치와 바이트 단위로 같다.
+    /// 쌍선형 네 위치가 배율 격자에 있지 않으므로 표본별 기준 위치로 블록을 되찾는 경로를
+    /// 검사한다. 빈 경계(양의 왜곡)·활성 영역 오프셋·타일 원점 오프셋을 포함한다.
+    #[test]
+    fn sparse_layout_with_lens_matches_dense() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let mut frame = fixture(1203, 997);
+        frame.metadata.active_area = ActiveArea {
+            left: 3,
+            top: 2,
+            width: 1195,
+            height: 991,
+        };
+        let lenses = [
+            photo_core::lens::Lens::new([0.1, 0.5, 0.5, 0., 1., 0.5]).unwrap(),
+            photo_core::lens::Lens::new([-0.08, 0.45, 0.55, 0.7, 1., 0.3]).unwrap(),
+            photo_core::lens::Lens::new([0., 0.5, 0.5, 1.2, 0.8, 0.4]).unwrap(),
+        ];
+        let variants = [
+            (Denoise::new([0.6, 0.7, 0.3]).unwrap(), Sharpen::default()),
+            (
+                Denoise::new([0.2, 0.3, 0.8]).unwrap(),
+                Sharpen::new([0.7, 2., 0.]).unwrap(),
+            ),
+        ];
+        for linear in [false, true] {
+            let new = DevelopPipeline::with_output(&ctx, linear);
+            for scale in [5, 6, 8, 10] {
+                let tile = Tile {
+                    x: 3 + scale,
+                    y: 2 + 2 * scale,
+                    width: (1195 - scale) / scale,
+                    height: (991 - 2 * scale) / scale,
+                };
+                let mut sparse_seen = 0;
+                for lens in lenses {
+                    let base = DevelopParams {
+                        scale,
+                        lens,
+                        exposure_ev: 0.1,
+                        ..Default::default()
+                    };
+                    let make = || {
+                        let upload = new.upload_for_params(&ctx, &frame, tile, base).unwrap();
+                        new.create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+                            .unwrap()
+                    };
+                    let (targets, dense_targets) = (make(), make());
+                    for (denoise, sharpen) in variants {
+                        let params = DevelopParams {
+                            denoise,
+                            sharpen,
+                            ..base
+                        };
+                        sparse_seen += u32::from(sparse_halo(params) > 0);
+                        new.render_frame(&ctx, &frame.metadata, params, &targets)
+                            .unwrap();
+                        FORCE_DENSE.with(|f| f.set(true));
+                        new.render_frame(&ctx, &frame.metadata, params, &dense_targets)
+                            .unwrap();
+                        FORCE_DENSE.with(|f| f.set(false));
+                        let a = new.read_frame(&ctx, &targets).unwrap().remove(0);
+                        let b = new.read_frame(&ctx, &dense_targets).unwrap().remove(0);
+                        let differing = if linear {
+                            a.as_chunks::<4>()
+                                .0
+                                .iter()
+                                .zip(b.as_chunks::<4>().0)
+                                .filter(|(x, y)| x != y)
+                                .count()
+                        } else {
+                            a.iter().zip(&b).filter(|(x, y)| x != y).count()
+                        };
+                        assert_eq!(
+                            differing,
+                            0,
+                            "lens sparse/dense linear={linear} scale={scale} halo={} lens={:?}",
+                            sparse_halo(params),
+                            lens.values()
+                        );
+                    }
+                }
+                // 블록 한 변 2h+2 < 배율: 5는 NR만(h=1), 6·8은 NR만, 10은 둘 다.
+                assert_eq!(
+                    sparse_seen,
+                    match scale {
+                        5 | 6 | 8 => 3,
+                        _ => 6,
+                    },
+                    "scale={scale}"
+                );
+            }
+        }
+    }
+
+    /// 희소 배치는 출력 표본 수에 비례하는 작업면만 잡아 조밀 배치보다 훨씬 작다.
+    #[test]
+    fn sparse_layout_shrinks_working_surfaces() {
+        let frame = fixture(5472, 3648);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: 5472 / 5,
+            height: 3648 / 5,
+        };
+        let params = DevelopParams {
+            scale: 5,
+            denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(sparse_halo(params), 1);
+        let sparse = memory_estimate(&frame.metadata, &[tile], params).unwrap();
+        FORCE_DENSE.with(|f| f.set(true));
+        let dense = memory_estimate(&frame.metadata, &[tile], params).unwrap();
+        FORCE_DENSE.with(|f| f.set(false));
+        assert!(sparse * 2 < dense, "sparse={sparse} dense={dense}");
+        let lens = DevelopParams {
+            lens: photo_core::lens::Lens::new([0.1, 0.5, 0.5, 0., 1., 0.5]).unwrap(),
+            ..params
+        };
+        assert!(!lens.lens.is_identity());
+        assert_eq!(
+            sparse_halo(lens),
+            1,
+            "렌즈 켬도 블록(4)이 배율보다 작으면 희소 배치"
+        );
+        // 블록 4²/배율 5²라 이득은 NR만 켠 비렌즈(3²/5²)보다 작다.
+        let lens_sparse = memory_estimate(&frame.metadata, &[tile], lens).unwrap();
+        assert!(lens_sparse < dense, "lens={lens_sparse} dense={dense}");
+        let lens_small = DevelopParams { scale: 4, ..lens };
+        assert_eq!(sparse_halo(lens_small), 0, "블록이 배율 이상이면 조밀 배치");
+        let native = DevelopParams { scale: 1, ..params };
+        assert_eq!(sparse_halo(native), 0);
+    }
+
     /// 대형 원본도 작업면 상한과 출력 화소 수를 유지한다.
     #[test]
     fn bounded_chunks_cover_native_and_preview() {
@@ -1002,14 +1974,88 @@ mod tests {
                 parts.iter().map(|(t, _)| t.pixel_count()).sum::<u64>(),
                 tile.pixel_count()
             );
-            assert!(
-                parts
+            // 작업면(조밀은 원본 영역, 희소는 표본 블록)이 한 변 EDGE 안이다.
+            assert!(parts.iter().all(|(t, r)| {
+                surface_sizes(p, *t, *r)
                     .iter()
-                    .all(|(_, r)| r.width <= EDGE && r.height <= EDGE)
-            );
+                    .all(|(w, h)| *w <= EDGE && *h <= EDGE)
+            }));
+            if sparse_halo(p) == 0 {
+                assert!(
+                    parts
+                        .iter()
+                        .all(|(_, r)| r.width <= EDGE && r.height <= EDGE)
+                );
+            }
         }
-        assert!(Cache::default().reserve(CACHE_BYTES + 1).is_err());
+        // 희소 배치는 원본 영역이 EDGE를 넘어도 작업면이 작으면 나누지 않는다.
+        let wide = fixture(4000, 40);
+        let p = DevelopParams {
+            scale: 10,
+            denoise: Denoise::new([0.4, 0.3, 0.6]).unwrap(),
+            ..Default::default()
+        };
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 4,
+        };
+        let parts = chunks(&wide.metadata, p, tile).unwrap();
+        assert_eq!(parts.len(), 2, "선형 작업면 3×400을 반씩 나눠 3×200 두 개");
+        assert!(parts.iter().all(|(_, r)| r.width > EDGE));
+        FORCE_DENSE.with(|f| f.set(true));
+        assert_eq!(
+            chunks(&wide.metadata, p, tile).unwrap().len(),
+            4,
+            "조밀은 원본 1024 기준"
+        );
+        FORCE_DENSE.with(|f| f.set(false));
+        assert!(Cache::default().make_room(CACHE_BYTES + 1).is_err());
     }
+    /// 캐시에 모두 들어가는 여러 작업 영역은 한 번만 완료를 기다리고, 결과는 대기 표시 없이 공개된다.
+    #[test]
+    fn batched_chunks_wait_once_when_cache_fits() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let frame = fixture(2051, 21);
+        let pipeline = DevelopPipeline::new(&ctx);
+        let tile = Tile {
+            x: 0,
+            y: 0,
+            width: 2051,
+            height: 21,
+        };
+        let p = DevelopParams {
+            denoise: Denoise::new([0.5, 0.4, 0.7]).unwrap(),
+            ..Default::default()
+        };
+        assert!(chunks(&frame.metadata, p, tile).unwrap().len() > 1);
+        let upload = pipeline.upload(&ctx, &frame, tile, 1).unwrap();
+        let targets = pipeline
+            .create_targets(&ctx, &frame.metadata, &[tile], &[upload])
+            .unwrap();
+        pipeline
+            .render_frame(&ctx, &frame.metadata, p, &targets)
+            .unwrap();
+        {
+            let cache = targets.detail_cache.lock().unwrap();
+            assert_eq!(cache.waits, 1);
+            assert!(cache.entries.iter().all(|e| !e.pending));
+        }
+        let tone = DevelopParams {
+            exposure_ev: 0.3,
+            ..p
+        };
+        pipeline
+            .render_frame(&ctx, &frame.metadata, tone, &targets)
+            .unwrap();
+        let cache = targets.detail_cache.lock().unwrap();
+        assert_eq!(cache.waits, 2);
+        assert_eq!(cache.hits as usize, cache.entries.len());
+    }
+
     /// 하위 타일 사이 취소는 결과를 반환하지 않으며 다음 요청은 캐시를 안전하게 재사용한다.
     #[test]
     fn split_boundaries_cancel_and_resume_match_legacy() {
@@ -1054,15 +2100,22 @@ mod tests {
                 .to_string()
                 .contains("취소")
         );
-        assert!(targets.detail_cache.lock().unwrap().entries.len() < 3);
+        // 취소 전에 제출한 두 영역은 완료를 확인하지 않았으므로 공개하지 않는다.
+        assert!(targets.detail_cache.lock().unwrap().entries.is_empty());
         new.render_frame(&ctx, &frame.metadata, p, &targets)
             .unwrap();
         let old_upload = old.upload(&ctx, &frame, tile, 1).unwrap();
         let old_targets = old
             .create_targets(&ctx, &frame.metadata, &[tile], &[old_upload])
             .unwrap();
-        old.render_direct(&ctx, &frame.metadata, p, &old_targets)
-            .unwrap();
+        old.render_direct(
+            &ctx,
+            &frame.metadata,
+            p,
+            &old_targets,
+            &old_targets.mask_group(p.masks).unwrap(),
+        )
+        .unwrap();
         let reference = old.read_frame(&ctx, &old_targets).unwrap().remove(0);
         let actual = new.read_frame(&ctx, &targets).unwrap().remove(0);
         assert!(
@@ -1073,7 +2126,7 @@ mod tests {
         );
         assert!(targets.detail_cache_byte_size() <= CACHE_BYTES);
         let mut cache = targets.detail_cache.lock().unwrap();
-        cache.reserve(CACHE_BYTES).unwrap();
+        assert!(cache.make_room(CACHE_BYTES).unwrap());
         assert_eq!(cache.bytes(), 0);
         drop(cache);
         new.render_frame(&ctx, &frame.metadata, p, &targets)

@@ -57,6 +57,8 @@ struct ImageEpochs {
 /// 편집 당시 버전과 값을 함께 보낸다. UI 값을 작업 중 다시 읽지 않는다.
 #[derive(Clone, Debug)]
 pub struct Save {
+    pub journal: Option<photo_catalog::EditJournal>,
+    pub operation: Option<String>,
     pub photo: Photo,
     pub spec: EditSpec,
     pub selection: Selection,
@@ -64,6 +66,14 @@ pub struct Save {
 
 /// 작은 제어 큐. 센서 작업 도중에도 UI는 블로킹 send를 사용하지 않는다.
 pub enum Command {
+    /// 소스 패널 목록(가져오기·폴더·컬렉션)을 다시 읽는다.
+    Sources,
+    /// 컬렉션 만들기·이름 바꾸기·지우기·사진 넣기/빼기.
+    Collection(CollectionChange),
+    /// 사진을 카탈로그에서만 제거한다(원본·XMP 유지).
+    RemovePhotos(Vec<PhotoId>),
+    GlobalHistory,
+    GlobalHistoryApply(Vec<super::global_history::Row>),
     XmpScopeCheck {
         rebuild: bool,
         request: u64,
@@ -72,8 +82,14 @@ pub enum Command {
     IntegrityInspect {
         scope: super::integrity::Scope,
         full: bool,
+        /// 현재 세션이 저장·읽은 격자 주소. 미사용 격자 수를 셀 때 보존한다.
+        keep: std::collections::HashSet<photo_catalog::MaskRasterId>,
     },
     IntegrityVerify(PathBuf),
+    /// 참조·사전 설정·`keep` 어디에도 없는 격자 행을 지운다.
+    MaskRasterPrune {
+        keep: std::collections::HashSet<photo_catalog::MaskRasterId>,
+    },
     XmpRebuildInventory(super::xmp_rebuild::Scope),
     XmpRebuildApply(super::xmp_rebuild::Review),
     BatchXmpInventory(super::batch_xmp::Scope),
@@ -173,8 +189,51 @@ pub enum Command {
     Shutdown(Option<Save>),
 }
 
+/// 컬렉션 변경 요청. 사진·편집 정본은 바꾸지 않는다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CollectionChange {
+    /// 새 컬렉션을 만들고 `photos`를 바로 넣는다(빈 목록 가능).
+    Create {
+        name: String,
+        photos: Vec<PhotoId>,
+    },
+    Rename {
+        id: i64,
+        name: String,
+    },
+    Delete(i64),
+    Add {
+        id: i64,
+        photos: Vec<PhotoId>,
+    },
+    Remove {
+        id: i64,
+        photos: Vec<PhotoId>,
+    },
+    /// 있으면 빼고 없으면 넣는다(빠른 컬렉션 B 키).
+    Toggle {
+        id: i64,
+        photos: Vec<PhotoId>,
+    },
+    /// 구성을 모두 뺀다(빠른 컬렉션 비우기).
+    Clear(i64),
+    /// 스마트 컬렉션(이름 붙인 검색 조건)을 만든다. `filter`는 버전 포함 조건 문자열이다.
+    CreateSmart {
+        name: String,
+        filter: String,
+    },
+    DeleteSmart(i64),
+}
+
 /// 프레임을 포함하는 결과도 최대 두 개만 대기한다.
 pub enum Event {
+    Sources(Result<photo_catalog::Sources, String>),
+    /// 컬렉션 변경 결과 문구. 실패는 카탈로그를 바꾸지 않았다.
+    CollectionChanged(Result<String, String>),
+    /// 카탈로그에서 제거한 사진 수.
+    PhotosRemoved(Result<u64, String>),
+    GlobalHistory(Result<Vec<super::global_history::Row>, String>),
+    GlobalHistoryApplied(Vec<super::global_history::Row>, Vec<Photo>),
     XmpScopeChecked {
         rebuild: bool,
         request: u64,
@@ -195,6 +254,7 @@ pub enum Event {
     ExportRetryReview(Result<Vec<super::export_queue::RetryRow>, String>),
     IntegrityInspected(Result<super::integrity::Report, String>),
     IntegrityVerified(Result<String, String>),
+    MaskRastersPruned(Result<usize, String>),
     XmpApplyProgress(XmpApplyProgress),
     XmpRebuildInventory(Result<super::xmp_rebuild::Review, String>),
     XmpRebuildApplied(Result<super::xmp_rebuild::Outcome, String>),
@@ -284,6 +344,8 @@ pub enum Event {
         wal_pending_frames: u64,
         done: bool,
         last_error: Option<String>,
+        /// 이 시도가 사진을 등록하는 가져오기 단위(현재 가져오기).
+        import_id: Option<i64>,
     },
     Preparing {
         verifying: bool,
@@ -678,11 +740,15 @@ fn run(
     }
     let mut catalog = Catalog::open(&path).map_err(|e| e.to_string())?;
     let mut active_path = path.clone();
+    super::mask_grids::set_catalog(Some(active_path.clone()));
     if let Some(backup) = catalog.migration_backup() {
         println!("카탈로그 이행 전 백업: {}", backup.display());
     }
     if session && let Some(checkpoint) = catalog.pending_import().map_err(|e| e.to_string())? {
         output.send(Event::ImportAvailable(checkpoint));
+    }
+    if session {
+        publish_sources(&catalog, output);
     }
     let mut restored_workspace = false;
     let (mut batch_history_store, batch_history) = super::batch_history::Store::open(&path);
@@ -877,6 +943,56 @@ fn run(
                 _ => Operation::Edit,
             };
             let result = match command {
+                Command::Sources => {
+                    publish_sources(&catalog, output);
+                    Ok(())
+                }
+                Command::RemovePhotos(ids) => {
+                    // 썸네일 준비는 없어진 사진을 실패로 세고 이어 가므로 막지 않는다.
+                    if scan.is_some() {
+                        output.send(Event::PhotosRemoved(Err(
+                            "가져오기가 끝난 뒤 제거하세요.".into()
+                        )));
+                        Ok(())
+                    } else {
+                        let result = catalog.remove_photos(&ids).map_err(|e| e.to_string());
+                        output.send(Event::PhotosRemoved(result));
+                        publish_sources(&catalog, output);
+                        publish_page(
+                            &catalog,
+                            offset,
+                            &filter,
+                            page_generation,
+                            &epochs.pages,
+                            output,
+                        )
+                    }
+                }
+                Command::Collection(change) => {
+                    let outcome = change_collection(&mut catalog, change);
+                    output.send(Event::CollectionChanged(outcome));
+                    publish_sources(&catalog, output);
+                    publish_page(
+                        &catalog,
+                        offset,
+                        &filter,
+                        page_generation,
+                        &epochs.pages,
+                        output,
+                    )
+                }
+                Command::GlobalHistory => {
+                    output.send(Event::GlobalHistory(super::global_history::review(
+                        &catalog,
+                    )));
+                    Ok(())
+                }
+                Command::GlobalHistoryApply(rows) => {
+                    let (rows, photos) = super::global_history::apply(&mut catalog, rows);
+                    output.send(Event::GlobalHistoryApplied(rows, photos));
+                    resume_sync = true;
+                    Ok(())
+                }
                 Command::XmpScopeCheck { rebuild, request } => {
                     let result = catalog
                         .review_change_token()
@@ -888,7 +1004,7 @@ fn run(
                     });
                     Ok(())
                 }
-                Command::IntegrityInspect { scope, full } => {
+                Command::IntegrityInspect { scope, full, keep } => {
                     // 파생 캐시 점검의 여러 읽기 사이에 이미지 작업이 쓰지 않도록 한다.
                     if scan.is_some() || preparation.is_some() || exports.is_some() || images.busy()
                     {
@@ -901,8 +1017,35 @@ fn run(
                     let result =
                         super::integrity::inspect(&catalog, &active_path, scope, full, &|| {
                             cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed)
+                        })
+                        .and_then(|mut report| {
+                            let presets = user_store.raster_ids().map(|mut ids| {
+                                ids.extend(keep);
+                                ids
+                            });
+                            super::integrity::attach_mask_usage(&mut report, &catalog, presets)?;
+                            Ok(report)
                         });
                     output.send(Event::IntegrityInspected(result));
+                    Ok(())
+                }
+                Command::MaskRasterPrune { mut keep } => {
+                    // 격자를 쓰는 저장·출력과 겹치지 않게 다른 작업이 끝난 뒤에만 지운다.
+                    let result = if scan.is_some()
+                        || preparation.is_some()
+                        || exports.is_some()
+                        || images.busy()
+                    {
+                        Err("진행 중인 가져오기/준비/출력/이미지를 마친 뒤 정리하세요.".into())
+                    } else {
+                        user_store.raster_ids().and_then(|ids| {
+                            keep.extend(ids);
+                            catalog
+                                .prune_unreferenced_mask_rasters(&keep)
+                                .map_err(|error| error.to_string())
+                        })
+                    };
+                    output.send(Event::MaskRastersPruned(result));
                     Ok(())
                 }
                 Command::IntegrityVerify(report) => {
@@ -1170,6 +1313,7 @@ fn run(
                                 xmp_apply.reset();
                                 catalog = restored_catalog;
                                 active_path = catalog_path.clone();
+                                super::mask_grids::set_catalog(Some(active_path.clone()));
                                 let (store, user_state) =
                                     super::user_presets::Store::open(&catalog_path);
                                 user_store = store;
@@ -1528,6 +1672,7 @@ fn run(
                                 xmp_apply.reset();
                                 catalog = restored;
                                 active_path = destination.clone();
+                                super::mask_grids::set_catalog(Some(active_path.clone()));
                                 let (store, result) =
                                     super::user_presets::Store::open(&destination);
                                 user_store = store;
@@ -1686,6 +1831,7 @@ fn run(
                                     output.send(previous.progress(true));
                                 }
                                 output.send(job.progress(false, false));
+                                publish_sources(&catalog, output);
                                 scan = Some(job);
                                 Ok(())
                             }
@@ -1869,6 +2015,7 @@ fn run(
                         }
                         refresh_import_wal(&catalog, job);
                         output.send(job.progress(true, canceled));
+                        publish_sources(&catalog, output);
                         scan = None;
                         if !canceled && images.cache_available() {
                             preparation = Some(Preparation::new(
@@ -2130,6 +2277,78 @@ fn open_caches(path: &Path) -> (Option<Cache>, Option<Cache>) {
 }
 
 /// 목록 조회는 파일 접근을 수반하지 않으며 한 페이지로 제한된다.
+/// 소스 패널 목록을 읽어 보낸다. 실패는 목록 이벤트의 오류로만 알린다.
+fn publish_sources(catalog: &Catalog, output: &Output) {
+    output.send(Event::Sources(
+        catalog.sources().map_err(|error| error.to_string()),
+    ));
+}
+
+/// 컬렉션 변경을 적용하고 사용자에게 보일 결과 문구를 만든다.
+fn change_collection(catalog: &mut Catalog, change: CollectionChange) -> Result<String, String> {
+    let error = |e: photo_catalog::CatalogError| e.to_string();
+    match change {
+        CollectionChange::Create { name, photos } => {
+            let id = catalog.create_collection(&name).map_err(error)?;
+            let added = catalog.add_to_collection(id, &photos).map_err(error)?;
+            Ok(format!(
+                "컬렉션 '{}'을 만들었습니다 · {added}장",
+                name.trim()
+            ))
+        }
+        CollectionChange::Rename { id, name } => {
+            catalog.rename_collection(id, &name).map_err(error)?;
+            Ok(format!("컬렉션 이름을 '{}'(으)로 바꿨습니다", name.trim()))
+        }
+        CollectionChange::Delete(id) => {
+            catalog.delete_collection(id).map_err(error)?;
+            Ok("컬렉션을 지웠습니다 · 사진과 보정은 그대로입니다".into())
+        }
+        CollectionChange::Add { id, photos } => {
+            let total = photos.len();
+            let added = catalog.add_to_collection(id, &photos).map_err(error)?;
+            Ok(format!(
+                "컬렉션에 {added}장을 넣었습니다{}",
+                if added < total as u64 {
+                    format!(" · 이미 있던 {}장 제외", total as u64 - added)
+                } else {
+                    String::new()
+                }
+            ))
+        }
+        CollectionChange::Toggle { id, photos } => {
+            let (added, removed) = catalog.toggle_in_collection(id, &photos).map_err(error)?;
+            Ok(match (added, removed) {
+                (a, 0) => format!("빠른 컬렉션에 {a}장을 넣었습니다"),
+                (0, r) => format!("빠른 컬렉션에서 {r}장을 뺐습니다"),
+                (a, r) => format!("빠른 컬렉션: {a}장 넣음 · {r}장 뺌"),
+            })
+        }
+        CollectionChange::CreateSmart { name, filter } => {
+            catalog
+                .create_smart_collection(&name, &filter)
+                .map_err(error)?;
+            Ok(format!("스마트 컬렉션 '{}'을 저장했습니다", name.trim()))
+        }
+        CollectionChange::DeleteSmart(id) => {
+            catalog.delete_smart_collection(id).map_err(error)?;
+            Ok("스마트 컬렉션을 지웠습니다 · 사진은 그대로입니다".into())
+        }
+        CollectionChange::Clear(id) => {
+            let removed = catalog.clear_collection(id).map_err(error)?;
+            Ok(format!(
+                "{removed}장을 비웠습니다 · 사진은 카탈로그에 남습니다"
+            ))
+        }
+        CollectionChange::Remove { id, photos } => {
+            let removed = catalog.remove_from_collection(id, &photos).map_err(error)?;
+            Ok(format!(
+                "컬렉션에서 {removed}장을 뺐습니다 · 사진은 카탈로그에 남습니다"
+            ))
+        }
+    }
+}
+
 fn publish_page(
     catalog: &Catalog,
     offset: u32,
@@ -2172,11 +2391,13 @@ fn publish_page(
 /// 저장 실패는 사진 전환보다 먼저 반환해 이전 사진의 미저장 값을 유지한다.
 fn save_edit(catalog: &mut Catalog, save: Save) -> Result<Photo, String> {
     catalog
-        .save(
+        .save_with_journal(
             &save.photo.id,
             save.photo.revision,
             &save.spec,
             &save.selection,
+            save.journal.as_ref(),
+            save.operation.as_deref(),
         )
         .map_err(|e| e.to_string())?;
     catalog.load(&save.photo.id).map_err(|e| e.to_string())
@@ -2585,21 +2806,51 @@ fn metadata(_path: &Path) -> Result<PhotoMetadata, String> {
     Err("RAW 가져오기는 --features libraw 빌드가 필요합니다.".into())
 }
 
-/// 임베디드 JPEG를 우선하고 사용할 수 없으면 센서 폴백을 명시한다.
-#[cfg(feature = "libraw")]
+/// 테스트에서 임베디드 JPEG 우선과 센서 폴백 경로를 비교한다.
+#[cfg(all(feature = "libraw", test))]
 fn thumbnail(path: &Path, edited: Option<EditSpec>) -> Result<Thumb, String> {
     image(path, edited, THUMB_EDGE)
+}
+
+/// 임베디드 JPEG 해독의 임시 작업량 상한: 원문 사본 + 축소 전 RGB 해독 결과.
+///
+/// 해독기는 목표 폭에 맞춰 1/2·1/4·1/8로 줄여 해독하므로 실제 사용량은 대개 이보다 작다.
+/// 보고된 크기가 없으면 센서 디코딩과 같은 상한을 예약해 과소 예약하지 않는다.
+#[cfg_attr(not(feature = "libraw"), allow(dead_code))]
+fn jpeg_decode_bytes(encoded: usize, info: &photo_core::raw_frame::ThumbnailInfo) -> u64 {
+    let decoded = u64::from(info.width)
+        .saturating_mul(u64::from(info.height))
+        .saturating_mul(3);
+    if decoded == 0 {
+        return super::work_budget::DECODE_BYTES;
+    }
+    (encoded as u64)
+        .saturating_add(decoded)
+        .min(super::work_budget::DECODE_BYTES)
 }
 
 /// 요구한 긴 변에 맞는 JPEG를 선택하고 보정 사진은 센서 현상으로 보낸다.
 #[cfg(feature = "libraw")]
 fn image(path: &Path, edited: Option<EditSpec>, edge: u32) -> Result<Thumb, String> {
+    image_cancelable(path, edited, edge, &|| false)
+}
+
+/// 이미지 작업의 자원 대기는 원래 요청 세대의 취소를 확인한다.
+#[cfg(feature = "libraw")]
+fn image_cancelable(
+    path: &Path,
+    edited: Option<EditSpec>,
+    edge: u32,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Thumb, String> {
     use photo_raw::RawDecoder;
     let mut raw = photo_raw::LibRawFile::open(path).map_err(|e| e.to_string())?;
     let metadata = raw.metadata().map_err(|e| e.to_string())?;
     if edited.is_none()
         && let Ok((bytes, info)) = raw.preview_for_width(edge)
         && info.is_usable_for_grid()
+        && let Ok(_jpeg_lease) =
+            super::work_budget::global().acquire(jpeg_decode_bytes(bytes.len(), &info), cancelled)
         && let Ok(image) = photo_raw::preview::decode_jpeg_scaled(&bytes, edge)
     {
         return Ok(Thumb::Camera(shrink_rgb_to(
@@ -2614,12 +2865,14 @@ fn image(path: &Path, edited: Option<EditSpec>, edge: u32) -> Result<Thumb, Stri
             edge,
         )));
     }
-    raw.unpack()
-        .map(|frame| Thumb::Sensor {
-            frame: Arc::new(frame),
-            spec: edited.unwrap_or_else(EditSpec::neutral),
-        })
-        .map_err(|e| e.to_string())
+    let _lease =
+        super::work_budget::global().acquire(super::work_budget::DECODE_BYTES, cancelled)?;
+    let frame = Arc::new(raw.unpack().map_err(|e| e.to_string())?);
+    super::resident_budget::global().sensor(&frame)?;
+    Ok(Thumb::Sensor {
+        frame,
+        spec: edited.unwrap_or_else(EditSpec::neutral),
+    })
 }
 
 /// LibRaw 없이도 목록을 복원하되 썸네일 실패를 개별 카드에 표시한다.
@@ -2768,6 +3021,7 @@ impl Preparation {
 struct Scan {
     root: PathBuf,
     attempt: u32,
+    import_id: Option<i64>,
     stack: Vec<ReadDir>,
     discovering: bool,
     discovered: u32,
@@ -2790,6 +3044,7 @@ impl Scan {
             discovered: 0,
             root: checkpoint.root,
             attempt: checkpoint.attempt,
+            import_id: checkpoint.import_id,
             pending: Vec::with_capacity(REGISTER_CHUNK_LIMIT),
             input: None,
             started: std::time::Instant::now(),
@@ -2807,6 +3062,7 @@ impl Scan {
         let walker = Self {
             root: self.root.clone(),
             attempt: self.attempt,
+            import_id: self.import_id,
             stack: std::mem::take(&mut self.stack),
             discovering: true,
             discovered: 0,
@@ -2890,6 +3146,7 @@ impl Scan {
             wal_pending_frames: self.wal_pending_frames,
             done,
             last_error: self.last_error.clone(),
+            import_id: self.import_id,
         }
     }
 }
@@ -3062,7 +3319,13 @@ fn export_snapshot(
             Ok(())
         })
     };
-    let frame = measure(telemetry, Phase::Decode, || crate::decode(&item.photo.path))?;
+    let frame = measure(telemetry, Phase::Decode, || -> Result<_, String> {
+        let _lease =
+            super::work_budget::global().acquire(super::work_budget::DECODE_BYTES, &cancelled)?;
+        let frame = Arc::new(crate::decode(&item.photo.path)?);
+        super::resident_budget::global().sensor(&frame)?;
+        Ok(frame)
+    })?;
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
     }
@@ -3105,12 +3368,25 @@ pub(crate) fn batch_save(
     let mut photos = Vec::new();
     let mut failed = Vec::new();
     let mut undo = Vec::new();
-    for save in saves {
+    let operation = catalog.new_edit_operation();
+    for mut save in saves {
         let before = save.photo.clone();
+        match &operation {
+            Ok(id) => save.operation = Some(id.clone()),
+            Err(error) => {
+                failed.push(super::batch_review::Failure {
+                    photo: before,
+                    error: error.to_string(),
+                });
+                continue;
+            }
+        }
         match save_edit(catalog, save) {
             Ok(photo) => {
                 if !undoing {
                     undo.push(Save {
+                        journal: None,
+                        operation: None,
                         photo: photo.clone(),
                         spec: before.spec,
                         selection: before.selection,
@@ -3140,6 +3416,26 @@ mod tests {
                 event => return event,
             }
         }
+    }
+
+    /// JPEG 해독 예약은 원문+RGB 상한이며 크기 미보고와 거대 값은 센서 상한으로 막는다.
+    #[test]
+    fn jpeg_decode_reservation_bounds() {
+        let info = |width, height| photo_core::raw_frame::ThumbnailInfo {
+            width,
+            height,
+            byte_len: 0,
+            format: photo_core::raw_frame::ThumbnailFormat::Jpeg,
+        };
+        assert_eq!(jpeg_decode_bytes(1000, &info(100, 50)), 1000 + 100 * 50 * 3);
+        assert_eq!(
+            jpeg_decode_bytes(10, &info(0, 0)),
+            super::super::work_budget::DECODE_BYTES
+        );
+        assert_eq!(
+            jpeg_decode_bytes(10, &info(u32::MAX, u32::MAX)),
+            super::super::work_budget::DECODE_BYTES
+        );
     }
 
     /// 꽉 찬 명령 큐의 거부는 이미 접수된 원본 준비 세대와 취소 판독을 바꾸지 않는다.
@@ -3240,6 +3536,8 @@ mod tests {
             spec.set_exposure_ev(0.5);
             worker
                 .request(Command::Save(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec,
                     selection: photo.selection.clone(),
@@ -3334,6 +3632,8 @@ mod tests {
             spec.set_exposure_ev(spec.exposure_ev() + 0.125);
             worker
                 .request(Command::Save(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec,
                     selection: photo.selection.clone(),
@@ -3412,6 +3712,7 @@ mod tests {
             discovered: None,
             last_error: None,
             completed: false,
+            import_id: None,
         })
         .unwrap()
     }
@@ -3557,6 +3858,8 @@ mod tests {
             .request(Command::Open {
                 path: photo.path.with_extension("XMP"),
                 save: Some(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec,
                     selection: Selection::default(),
@@ -3578,6 +3881,8 @@ mod tests {
             .request(Command::Open {
                 path: photo.path.with_file_name("missing.raw"),
                 save: Some(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec,
                     selection: Selection::default(),
@@ -3605,6 +3910,8 @@ mod tests {
             .request(Command::Open {
                 path: photo.path.with_file_name("missing.raw"),
                 save: Some(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec,
                     selection: Selection::default(),
@@ -4021,6 +4328,149 @@ mod tests {
         }
     }
 
+    /// 세션 worker는 시작 시 소스 목록을 보내고, 컬렉션 변경 뒤 목록·페이지를 다시 보낸다.
+    /// 가져오기 진행은 현재 가져오기 ID를 싣고, 새 사진이 없으면 완료 후 목록에서 빠진다.
+    #[test]
+    fn session_worker_publishes_sources_and_applies_collection_changes() {
+        let (dir, db, photo) = fixture();
+        let worker = Worker::start_session(db, Arc::new(|| {}));
+        let next_sources = |worker: &Worker| loop {
+            if let Event::Sources(result) =
+                worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+            {
+                break result.unwrap();
+            }
+        };
+        let initial = next_sources(&worker);
+        assert_eq!(initial.total, 1);
+        assert_eq!(initial.imports.len(), 1);
+        worker
+            .request(Command::Collection(CollectionChange::Create {
+                name: "베스트".into(),
+                photos: vec![photo.id.clone()],
+            }))
+            .unwrap();
+        loop {
+            match worker.events.recv_timeout(Duration::from_secs(15)).unwrap() {
+                Event::CollectionChanged(result) => {
+                    assert!(result.unwrap().contains("1장"));
+                    break;
+                }
+                Event::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        let changed = next_sources(&worker);
+        let user: Vec<_> = changed.collections.iter().filter(|c| !c.quick).collect();
+        assert_eq!(user.len(), 1);
+        assert_eq!(user[0].photos, 1);
+        let id = user[0].id;
+        let quick = changed.quick_collection().unwrap().id;
+        for (change, expected) in [
+            (
+                CollectionChange::Toggle {
+                    id: quick,
+                    photos: vec![photo.id.clone()],
+                },
+                "넣었습니다",
+            ),
+            (CollectionChange::Clear(quick), "1장을 비웠습니다"),
+            (CollectionChange::Delete(quick), "지울 수 없습니다"),
+            (
+                CollectionChange::CreateSmart {
+                    name: "모두".into(),
+                    filter: crate::workspace::encode_smart_filter(&Filter::default()),
+                },
+                "저장했습니다",
+            ),
+        ] {
+            worker.request(Command::Collection(change)).unwrap();
+            loop {
+                if let Event::CollectionChanged(result) =
+                    worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+                {
+                    let text = result.unwrap_or_else(|error| error);
+                    assert!(text.contains(expected), "{text}");
+                    break;
+                }
+            }
+        }
+        worker
+            .request(Command::Collection(CollectionChange::Create {
+                name: "베스트".into(),
+                photos: Vec::new(),
+            }))
+            .unwrap();
+        loop {
+            if let Event::CollectionChanged(result) =
+                worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+            {
+                assert!(result.unwrap_err().contains("같은 이름"));
+                break;
+            }
+        }
+        let filter = Filter {
+            source: photo_catalog::Source::Collection(id),
+            ..Default::default()
+        };
+        let generation = worker.page(0, filter.clone()).unwrap();
+        loop {
+            if let Event::Page {
+                generation: g,
+                total,
+                filter: f,
+                ..
+            } = worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+                && g == generation
+            {
+                assert_eq!((total, f), (1, filter.clone()));
+                break;
+            }
+        }
+        // 해독할 수 없는 파일만 있는 가져오기: 진행 중 목록에 나타났다가 완료 후 빠진다.
+        let card = dir.path().join("card");
+        fs::create_dir_all(&card).unwrap();
+        fs::write(card.join("x.ARW"), b"not raw").unwrap();
+        worker.request(Command::Import(card)).unwrap();
+        let mut unit = None;
+        let mut live_listed = false;
+        loop {
+            match worker.events.recv_timeout(Duration::from_secs(15)).unwrap() {
+                Event::Progress {
+                    import_id, done, ..
+                } => {
+                    assert!(import_id.is_some());
+                    unit = import_id;
+                    if done {
+                        break;
+                    }
+                }
+                Event::Sources(Ok(sources)) if unit.is_some() => {
+                    live_listed |= sources.imports.iter().any(|i| Some(i.id) == unit);
+                }
+                _ => {}
+            }
+        }
+        assert!(live_listed);
+        let after = next_sources(&worker);
+        assert!(after.imports.iter().all(|i| Some(i.id) != unit));
+        assert_eq!(after.total, 1);
+        // 카탈로그에서 제거하면 원본은 남고 목록·페이지가 다시 온다.
+        worker
+            .request(Command::RemovePhotos(vec![photo.id.clone()]))
+            .unwrap();
+        loop {
+            if let Event::PhotosRemoved(result) =
+                worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+            {
+                assert_eq!(result.unwrap(), 1);
+                break;
+            }
+        }
+        assert_eq!(next_sources(&worker).total, 0);
+        assert!(photo.path.exists());
+    }
+
     /// 원본이 사라졌을 때 실패를 표시하고 DB의 편집·안정 ID는 유지한다.
     #[test]
     fn missing_thumbnail_source_is_marked_offline_without_deletion() {
@@ -4047,7 +4497,18 @@ mod tests {
         );
     }
 
-    /// 실제 코퍼스 13장 메타 등록·JPEG/센서 폴백·재등록 시 XMP 비파괴를 검증한다.
+    /// libjpeg 없이 빌드된 LibRaw는 손실 DNG를 열기부터 형식 미지원으로 거부한다(ADR-0109).
+    /// 그런 빌드에서 이 파일은 등록 대상이 아니라 **거부 대상**이므로 호출 측이 따로 확인한다.
+    #[cfg(feature = "libraw")]
+    fn rejected_without_libjpeg(path: &Path) -> bool {
+        !photo_raw::BuildInfo::query().supports_lossy_dng()
+            && path
+                .file_name()
+                .is_some_and(|name| name == "Adobe_5D3_lossy.DNG")
+    }
+
+    /// 실제 코퍼스 15장 메타 등록·JPEG/센서 폴백·재등록 시 XMP 비파괴를 검증한다.
+    /// libjpeg 없는 빌드는 손실 DNG 1장을 거부하고 나머지 14장을 같은 방식으로 본다.
     #[cfg(feature = "libraw")]
     #[test]
     fn corpus_import_and_thumbnail_routes() {
@@ -4059,7 +4520,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
         // 공개 매니페스트의 고정된 file 행만 검사한다. 로컬 오너 표본 추가가
-        // 기존 13장 기준선의 개수/경로 기대값을 바꾸지 않아야 한다.
+        // 기존 15장 기준선(2026-09-23 Adobe 손실/무손실 DNG 추가)의 개수/경로 기대값을 바꾸지 않아야 한다.
         let baseline: std::collections::HashSet<_> =
             include_str!("../../../assets/test-raw/manifest.toml")
                 .lines()
@@ -4067,7 +4528,7 @@ mod tests {
                 .collect();
         assert_eq!(
             baseline.len(),
-            13,
+            15,
             "공개 코퍼스 변경 시 기대 경로 수도 갱신할 것"
         );
         let mut scan = scan_for(&corpus);
@@ -4081,6 +4542,13 @@ mod tests {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| baseline.contains(name))
             {
+                continue;
+            }
+            if rejected_without_libjpeg(&path) {
+                assert_eq!(
+                    source_registration(&path, None).err().as_deref(),
+                    Some("지원하지 않는 파일 형식입니다")
+                );
                 continue;
             }
             let photo =
@@ -4106,11 +4574,14 @@ mod tests {
             }
             total += 1;
         }
-        assert_eq!((total, camera, sensor), (13, 11, 2));
-        assert_eq!(catalog.count().unwrap(), 13);
+        let jpeg = photo_raw::BuildInfo::query().supports_lossy_dng();
+        let expected = if jpeg { (15, 13, 2) } else { (14, 12, 2) };
+        assert_eq!((total, camera, sensor), expected);
+        assert_eq!(catalog.count().unwrap(), expected.0);
     }
 
-    /// 실제 혼합 RAW 13종을 제한 chunk로 등록하고 재등록에서 ID·편집/XMP 초기값을 유지한다.
+    /// 실제 혼합 RAW 15종(libjpeg 없는 빌드는 14종)을 제한 chunk로 등록하고 재등록에서
+    /// ID·편집/XMP 초기값을 유지한다.
     #[cfg(feature = "libraw")]
     #[test]
     fn corpus_chunk_import_is_resumable_and_stable() {
@@ -4138,14 +4609,23 @@ mod tests {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| baseline.contains(name))
             {
+                if rejected_without_libjpeg(&path) {
+                    assert!(import_request(&path).is_err(), "손실 DNG 거부");
+                    continue;
+                }
                 requests.push(import_request(&path).unwrap());
             }
         }
-        assert_eq!(requests.len(), 13);
+        let expected = if photo_raw::BuildInfo::query().supports_lossy_dng() {
+            15
+        } else {
+            14
+        };
+        assert_eq!(requests.len(), expected);
         let repeated = requests.clone();
         let first = catalog.register_many(requests).unwrap();
         assert!(first.failures.is_empty());
-        assert_eq!(first.photos.len(), 13);
+        assert_eq!(first.photos.len(), expected);
         assert!(first.photos.iter().all(|photo| photo.revision == 1));
         let ids: std::collections::HashSet<_> =
             first.photos.iter().map(|photo| photo.id.clone()).collect();
@@ -4161,7 +4641,7 @@ mod tests {
                 .collect::<std::collections::HashSet<_>>(),
             ids
         );
-        assert_eq!(catalog.count().unwrap(), 13);
+        assert_eq!(catalog.count().unwrap(), expected as u64);
     }
 
     /// 디코딩할 수 없는 원본도 검증된 캐시로 표시하며 오래된 편집/오프라인 캐시는 사용하지 않는다.

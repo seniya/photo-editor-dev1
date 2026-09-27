@@ -73,6 +73,8 @@ fn analysis_corpus_commands_probe() {
             saved_spec.set_exposure_ev(0.1 * (round + 1) as f32);
             worker
                 .request(Command::Save(Save {
+                    journal: None,
+                    operation: None,
                     photo: photo.clone(),
                     spec: saved_spec,
                     selection: photo.selection.clone(),

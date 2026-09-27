@@ -49,6 +49,10 @@ pub struct Record {
     environment: String,
     output: Output,
     values: Vec<f32>,
+    #[serde(default)]
+    color_edit: Vec<f32>,
+    #[serde(default)]
+    masks: Vec<f32>,
     #[serde(deserialize_with = "required_curve")]
     camera_curve: Option<Vec<[u16; 3]>>,
 }
@@ -65,7 +69,23 @@ impl Record {
     pub fn new(spec: &EditSpec, environment: &str, options: &export::Options) -> Self {
         Self {
             format: "studio-reproduction".into(),
-            version: 5,
+            version: if !spec.masks().is_empty() {
+                7
+            } else if spec.color_edit().is_identity() {
+                5
+            } else {
+                6
+            },
+            masks: if spec.masks().is_empty() {
+                vec![]
+            } else {
+                spec.masks().values().to_vec()
+            },
+            color_edit: if spec.color_edit().is_identity() && spec.masks().is_empty() {
+                vec![]
+            } else {
+                spec.color_edit().values().to_vec()
+            },
             sha256: String::new(),
             byte_size: 0,
             engine: diagnostics::version(),
@@ -89,9 +109,9 @@ impl Record {
     /// 형식/실행본/해시/출력/모든 보정을 검사하며 미지원 데이터는 추정하거나 버리지 않는다.
     pub fn spec(&self) -> Result<EditSpec, String> {
         if self.format != "studio-reproduction"
-            || ![1, 2, 3, 4, 5].contains(&self.version)
+            || ![1, 2, 3, 4, 5, 6, 7].contains(&self.version)
             || self.values.len()
-                != if self.version == 5 {
+                != if self.version >= 5 {
                     44
                 } else if self.version == 4 {
                     41
@@ -132,6 +152,22 @@ impl Record {
                 .ok_or("곡선 끝점/단조성을 확인하세요.")?,
             ),
         };
+        if self.version >= 6 {
+            spec.set_color_edit(
+                photo_core::color_edit::ColorEdit::from_values(&self.color_edit)
+                    .ok_or("색 편집 payload가 잘못되었습니다.")?,
+            );
+        } else if !self.color_edit.is_empty() {
+            return Err("구버전 재현 기록에 새 색 편집이 있습니다.".into());
+        }
+        if self.version == 7 {
+            spec.set_masks(
+                photo_core::masks::Masks::from_values(&self.masks)
+                    .ok_or("마스크 payload가 잘못되었습니다.")?,
+            );
+        } else if !self.masks.is_empty() {
+            return Err("구버전 재현 기록에 마스크가 있습니다.".into());
+        }
         spec.set_camera_look(curve);
         Ok(spec)
     }
@@ -455,6 +491,8 @@ impl App {
                     edit.values = Field::all()
                         .map(|f| f.value(&spec).unwrap().to_string())
                         .collect();
+                    edit.masks = spec.masks();
+                    edit.color_edit = spec.color_edit();
                     edit.curve = crate::curve_editor::CurveEditor::new(spec.camera_look());
                     edit.changes_only = true;
                     edit.replay_note =

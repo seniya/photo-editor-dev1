@@ -182,9 +182,13 @@ impl Cache {
             return Ok(frame);
         }
         self.misses += 1;
-        let started = Instant::now();
+        check_cancel(cancelled)?;
+        phase("공유 자원 대기");
+        let lease =
+            crate::work_budget::global().acquire(crate::work_budget::DECODE_BYTES, cancelled)?;
         check_cancel(cancelled)?;
         phase("RAW 디코딩");
+        let started = Instant::now();
         let frame = decode(&key.path);
         self.decode_ms = started.elapsed().as_secs_f64() * 1000.;
         check_cancel(cancelled)?;
@@ -200,6 +204,8 @@ impl Cache {
         self.tracked.retain(|frame| frame.strong_count() > 0);
         let bytes = sensor_bytes(&frame);
         self.admit(bytes)?;
+        crate::resident_budget::global().sensor(&frame)?;
+        drop(lease);
         self.tracked.push(Arc::downgrade(&frame));
         if bytes <= BUDGET {
             while self.entries.len() >= 2 || self.retained_bytes() + bytes > BUDGET {
@@ -291,7 +297,10 @@ impl Cache {
             BUDGET,
             self.verify_ms,
             self.decode_ms
-        )
+        ) + "\n"
+            + &crate::work_budget::global().report()
+            + "\n"
+            + &crate::resident_budget::global().report()
     }
 }
 
@@ -576,7 +585,10 @@ fn source_roundtrip_probe() {
             baseline.insert(name, hash);
         }
         println!(
-            "source_roundtrip round={rounds} name={name} load_ms={load_ms:.3} prepare_ms={prepare_ms:.3} develop_ms={develop_ms:.3} gpu_bytes={} {}",
+            "source_roundtrip round={rounds} name={name} scale={} active={}x{} load_ms={load_ms:.3} prepare_ms={prepare_ms:.3} develop_ms={develop_ms:.3} gpu_bytes={} {}",
+            photo.plan.scale(),
+            photo.frame.metadata.active_area.width,
+            photo.frame.metadata.active_area.height,
             photo.targets.resident_byte_size(),
             cache.report()
         );

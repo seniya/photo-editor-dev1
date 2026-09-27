@@ -211,6 +211,7 @@ fn camera_match_result_is_scoped_and_durable() {
         look,
         error_before: 30.0,
         error_after: 4.0,
+        diagnostics: Default::default(),
     };
     app.spec.set_exposure_ev(0.75);
     let generation = app
@@ -346,6 +347,7 @@ fn diagnostics_preserve_operation_results_and_cancel_requests() {
         wal_pending_frames: 0,
         done: true,
         last_error: Some("손상된 RAW".into()),
+        import_id: None,
     });
     app.receive(library::Event::Export {
         completed: 2,
@@ -751,6 +753,16 @@ fn bundle_backup_waits_for_edit_and_restores_through_worker() {
         .unwrap();
     wait_for_edit(&mut app);
     let restored = destination.join("catalog.sqlite");
+    let stored_history = Catalog::open(&db).unwrap().load(&photo_id).unwrap().history;
+    assert!(stored_history.is_some());
+    assert_eq!(
+        Catalog::open(&restored)
+            .unwrap()
+            .load(&photo_id)
+            .unwrap()
+            .history,
+        stored_history
+    );
     assert_eq!(app.catalog_path.as_deref(), Some(restored.as_path()));
     assert_eq!(
         Catalog::open(&restored)
@@ -1155,6 +1167,7 @@ fn folder_input_progress_distinguishes_pending_registration() {
         wal_pending_frames: 0,
         done: false,
         last_error: None,
+        import_id: None,
     });
     assert!(app.grid.importing);
     assert!(app.grid.progress.contains("입력 준비·등록 중"));
@@ -1320,7 +1333,7 @@ fn nonmodal_xmp_result_preserves_later_edit_and_selection() {
         },
         photos: vec![updated.clone()],
     })));
-    assert_eq!(app.current.unwrap().revision, updated.revision);
+    assert_eq!(app.current.as_ref().unwrap().revision, updated.revision);
     assert_eq!(app.spec.exposure_ev(), -1.5);
     assert_eq!(app.selection.rating, 5);
 }
@@ -1338,7 +1351,7 @@ fn nonmodal_xmp_acceptance_has_undo_and_rejects_older_revision() {
     assert_eq!(app.history.redo(&original.id), Some(updated.spec));
     app.accept_xmp_photo(original);
     assert_eq!(app.spec, updated.spec);
-    assert_eq!(app.current.unwrap().revision, updated.revision);
+    assert_eq!(app.current.as_ref().unwrap().revision, updated.revision);
 }
 
 /// 카탈로그 복원은 두 검토 수명을 끝내고 이전 완료 결과를 화면에 공개하지 않는다.
@@ -1442,7 +1455,7 @@ fn nonmodal_xmp_other_photo_result_is_isolated() {
     other.spec.set_exposure_ev(3.0);
     app.accept_xmp_photo(other);
     assert_eq!(app.spec, current.spec);
-    assert_eq!(app.current.unwrap().id, current.id);
+    assert_eq!(app.current.as_ref().unwrap().id, current.id);
     assert!(app.history.undo(&current.id).is_none());
 }
 
@@ -1989,7 +2002,7 @@ fn history_lazy_cache_forget_and_restart_preserve_edit() {
     let mut resumed = App::new(None);
     resumed.accept_opened(stored, None);
     assert_eq!(resumed.history_review.logical_bytes(), 0);
-    assert!(resumed.history.undo(&id).is_none());
+    assert_eq!(resumed.history.undo(&id).unwrap().exposure_ev(), 0.8);
     app.handle(Action::HistoryOpen);
     assert!(app.history_review.shown);
     app.handle(Action::HistoryClose);
@@ -2102,4 +2115,128 @@ fn histogram_pending_and_ready_keep_plot_geometry() {
         });
     }
     assert!(positions.windows(2).all(|pair| pair[0] == pair[1]));
+}
+
+/// 정상 저장/재열기에서 redo 위치와 사진별 undo를 복원하고 새 분기는 redo를 자른다.
+#[test]
+fn persistent_history_reopens_cursor_and_branches() {
+    let (_dir, db, mut app) = fixture();
+    app.grid.shown = false;
+    let id = app.current.as_ref().unwrap().id.clone();
+    app.history.observe(&id, app.spec, false);
+    app.spec.set_exposure_ev(0.8);
+    app.history.observe(&id, app.spec, false);
+    let middle = app.spec;
+    app.spec.set_contrast(0.25);
+    app.history.observe(&id, app.spec, false);
+    app.handle(Action::Undo);
+    assert_eq!(app.spec, middle);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    let photo = Catalog::open(&db).unwrap().load(&id).unwrap();
+    assert_eq!(photo.history.as_ref().unwrap().cursor, 1);
+    app.history = Default::default();
+    app.accept_opened(photo, None);
+    assert!(app.history_availability(true).reason.is_none());
+    app.handle(Action::Redo);
+    assert_eq!(app.spec.contrast(), 0.25);
+    app.handle(Action::Undo);
+    app.spec.set_exposure_ev(1.2);
+    app.history.observe(&id, app.spec, false);
+    assert!(app.history_availability(true).reason.is_some());
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    assert_eq!(
+        Catalog::open(&db)
+            .unwrap()
+            .load(&id)
+            .unwrap()
+            .history
+            .unwrap()
+            .specs
+            .len(),
+        3
+    );
+}
+
+/// 도구 잠금/사진 없음/새 입력 직후 공통 undo 상태와 실행이 일치한다.
+#[test]
+fn undo_availability_rechecks_latest_input_and_candidate() {
+    let (_dir, _db, mut app) = fixture();
+    app.grid.shown = false;
+    assert!(app.history_availability(false).reason.is_some());
+    let id = app.current.as_ref().unwrap().id.clone();
+    app.history.observe(&id, app.spec, false);
+    app.spec.set_exposure_ev(0.6);
+    assert!(app.history_availability(false).reason.is_none());
+    app.handle(Action::Undo);
+    assert_eq!(app.spec, EditSpec::neutral());
+    app.busy = true;
+    assert!(app.history_availability(true).reason.is_some());
+    app.handle(Action::Redo);
+    assert_eq!(app.spec, EditSpec::neutral());
+    app.busy = false;
+    app.handle(Action::Redo);
+    assert_eq!(app.spec.exposure_ev(), 0.6);
+}
+
+/// 사진 간 저장 작업은 명시 확인 뒤 실행되고 재시작 이력과 현재 편집을 갱신한다.
+#[test]
+fn global_history_review_is_explicit_and_durable() {
+    let (_dir, db, mut app) = fixture();
+    app.grid.shown = false;
+    let original = app.spec;
+    app.spec.set_exposure_ev(1.);
+    app.save(AfterSave::None);
+    wait_for_edit(&mut app);
+    // 실제 draw가 없는 fixture도 저장된 이력으로 맞춘다.
+    let photo = Catalog::open(&db)
+        .unwrap()
+        .load(&app.current.as_ref().unwrap().id)
+        .unwrap();
+    app.accept_opened(photo, None);
+    app.handle(Action::GlobalHistoryOpen);
+    wait_for_edit(&mut app);
+    assert!(app.global_history.shown);
+    assert_eq!(app.global_history.rows.len(), 1);
+    assert_eq!(app.spec.exposure_ev(), 1.);
+    app.handle(Action::GlobalHistoryApply);
+    wait_for_edit(&mut app);
+    assert_eq!(app.spec, original);
+    assert_eq!(
+        Catalog::open(&db)
+            .unwrap()
+            .load(&app.current.as_ref().unwrap().id)
+            .unwrap()
+            .spec,
+        original
+    );
+}
+
+/// 현상 화면에 열린 사진은 카탈로그 제거를 요청하지 않고 이유를 오류로 보인다. 다른 사진만이면 요청한다.
+#[test]
+fn removing_the_open_photo_is_refused_before_the_worker() {
+    let (_dir, db, mut app) = fixture();
+    let open = app.current.clone().unwrap();
+    app.handle(Action::RemovePhotos(vec![open.id.clone()]));
+    assert!(!app.busy);
+    assert!(app.status_is_error && app.status.contains("열린 사진"));
+    assert_eq!(Catalog::open(&db).unwrap().count().unwrap(), 1);
+    let other = photo_catalog::PhotoId::parse("ffffffffffffffffffffffffffffffff").unwrap();
+    app.handle(Action::RemovePhotos(vec![other]));
+    assert!(app.busy);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.busy && Instant::now() < deadline {
+        if let Ok(event) = app
+            .worker
+            .as_ref()
+            .unwrap()
+            .events
+            .recv_timeout(Duration::from_millis(100))
+        {
+            app.receive(event);
+        }
+    }
+    assert!(!app.busy && !app.status_is_error, "{}", app.status);
+    assert!(app.status.contains("0장"));
 }

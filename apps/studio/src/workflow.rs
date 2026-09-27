@@ -68,6 +68,8 @@ pub fn bar(
                             ui.checkbox(&mut groups.lens, "수동 렌즈");
                             ui.checkbox(&mut groups.denoise, "노이즈 감소");
                             ui.checkbox(&mut groups.sharpen, "선명화");
+                            ui.checkbox(&mut groups.masks, "마스크 전체 교체")
+                                .on_hover_text("원본 센서의 상대 위치로 복사합니다. 대상 사진의 방향·구도에 따라 보이는 위치가 달라집니다. 빈 원본은 대상 마스크를 지웁니다.");
                         });
                         if ui
                             .add_enabled(

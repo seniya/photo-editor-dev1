@@ -1,6 +1,6 @@
 # Roadmap 121 — 남은 일 통합 계획 (문서 정리 이후 진입점)
 
-> 작성: 2026-09-24 · 갱신: 2026-09-27 · 상태: B 트랙 종료 — B1(Windows 확인 대기)·B2(시제품)·B3(예방)·B4 완료, B5·B6 측정 후 보류. 남은 A·C는 오너 입력 대기 · 브랜치: v1 `dev` / 후속 `followup/roadmap-108-116`
+> 작성: 2026-09-24 · 갱신: 2026-09-27 · 상태: B 트랙 종료 — B1(Windows 확인 대기)·B2(시제품)·B3(예방)·B4 완료, B5·B6 측정 후 보류. 남은 A·C는 오너 입력 대기 · 브랜치: 통합 `dev` (기존 후속 기능 포함)
 > 기준: [STATUS](../STATUS.md) · [v1 범위](../product/v1-scope.md) · [출시 조건](../product/v1-release-criteria.md) ·
 > [오너 조치](../OWNER-ACTIONS.md) · [연구 과제](../research/research-agenda.md)
 
@@ -33,8 +33,10 @@ v1 기능은 로드맵100 구현에 고정했다([ADR-0095](../adr/ADR-0095-v1-�
 | A4 | W6 패키지(PACKAGE-DXC P1)·설치/복귀·고지/소스·정책 | 새 폴더 설치에서 DynamicDxc 로드·업데이트/복귀 | [v1-distribution-policy](../product/v1-distribution-policy.md) |
 | A5 | 재판정 | `scripts/release-readiness.py` 차단 0 + 오너 결정 | [ADR-0097](../adr/ADR-0097-v1-통합-시나리오와-후보별-출시-근거.md) |
 
-개발 측 작업: 오너 결과가 들어오면 결함을 재현·수정하고 v1(`dev`)과 후속 브랜치 양쪽에 반영한다.
-v1 결함 수정과 후속 기능을 한 후보에 섞지 않는다.
+개발 측 작업: 오너 결과가 들어오면 결함을 재현·수정하고 모든 개발된 기능과 함께 `dev`에 검증·병합·푸시한다.
+오너에게 Windows 확인 방법과 DB 호환 경계를 안내한다. 통합 `dev`를 후보로 지정하면 W1~W6에 더해
+[추가 기능 시나리오](../guides/followup-owner-validation.md)를 확인한다. 병합 전 후보의 판정을 자동 승계하지 않는다.
+브랜치 분리 규칙은 [ADR-0128](../adr/ADR-0128-개발-기능의-dev-통합.md)로 대체했다.
 
 ## B. 종료한 개발 트랙
 
@@ -64,6 +66,6 @@ DB 호환을 무시한 구버전 자동 실행.
 
 ## 공통 규칙
 
-- 새 저장 형식은 구버전 읽기·왕복·손상·중단/재시작을 검사한다. 현재 후속 브랜치는 DB v9, 래스터 격자 편집은 PED9다.
+- 새 저장 형식은 구버전 읽기·왕복·손상·중단/재시작을 검사한다. 현재 `dev`는 DB v9, 래스터 격자 편집은 PED9다.
 - GPU/RAW/동시성 변경은 기본·LibRaw 두 구성과 실제 Vulkan으로 검증하고 Windows Dx12 확인은 오너 항목으로 남긴다.
 - 주요 결정은 ADR, 실패·보류는 research-agenda, 현재 사실은 STATUS, 오너 조치는 OWNER-ACTIONS에 남긴다.

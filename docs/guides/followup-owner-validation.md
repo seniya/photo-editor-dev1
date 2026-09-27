@@ -1,10 +1,10 @@
-# 후속 개발선 Windows 오너 확인 (로드맵107~122)
+# 통합 dev 추가 기능 Windows 오너 확인 (로드맵107~122)
 
-> 작성: 2026-09-24 · 브랜치 `followup/roadmap-108-116` · 오너 조치: [OWNER-ACTIONS G](../OWNER-ACTIONS.md#followup-windows)
+> 작성: 2026-09-24 · 브랜치 `dev` (2026-09-27 후속 기능 통합) · 오너 조치: [OWNER-ACTIONS G](../OWNER-ACTIONS.md#followup-windows)
 
-v1 후보와 분리된 후속 개발선의 기능을 Windows에서 확인하는 통합 안내서다. 여기의 모든 기능은
-**Linux 개발 머신(GTX 1070/Vulkan)에서만 검증되었고 Windows 결과는 아직 없다.** 이 확인은 v1 출시를
-막지 않으며, v1 통합 검사는 [W1~W6 절차](v1-owner-validation.md)를 따로 따른다.
+기존 후속 브랜치에서 개발해 `dev`로 통합한 기능을 Windows에서 확인하는 안내서다. 추가 기능은
+**Linux 개발 머신(GTX 1070/Vulkan)에서 검증되었고 Windows 결과는 아직 없다.** 현재 `dev`를 출시 후보로
+사용할 때는 이 시나리오와 [W1~W6 절차](v1-owner-validation.md)를 함께 판정한다. 병합 자체는 출시 승인이 아니다.
 
 ## 1. 시작 전 주의
 
@@ -25,7 +25,7 @@ LibRaw 준비 등 기본 설정은 [실행 안내](run-studio.md)를 따른다.
 
 ```powershell
 git fetch origin
-git switch followup/roadmap-108-116
+git switch dev
 git pull --ff-only
 powershell -ExecutionPolicy Bypass -File scripts\fetch-libraw.ps1
 if ($LASTEXITCODE -ne 0) { throw 'LibRaw 준비 실패' }
@@ -144,7 +144,7 @@ NSIS 런타임 고지·배포 서명·제품 경로는 [OWNER-ACTIONS B](../OWNE
 
 ### 4.8 공통 입력·배율
 
-아이콘·중앙 배치·휠 이동·통합 상단 줄은 `dev`에도 반영된 공통 UI다. v1 실행본의 결과는 W4에,
+아이콘·중앙 배치·휠 이동·통합 상단 줄은 통합 `dev`의 공통 UI다. 공통 입력 결과는 W4에,
 후속 실행본의 결과는 G에 실행 커밋과 함께 기록한다.
 
 - [ ] 후속 빌드는 4.1~4.4, v1은 W1~W3의 주요 조작을 800×600 논리 창과 일반 창, DPI 100/150/200%에서 반복한다.

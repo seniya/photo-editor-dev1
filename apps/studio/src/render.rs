@@ -40,6 +40,14 @@ pub struct OpenPhoto {
     pub orientation: Orientation,
     /// 마지막 현상 소요 시간 (ms).
     pub last_render_ms: f64,
+    /// 마지막 화면 현상에서 찾지 못해 덮음 0으로 그린 래스터 마스크 슬롯 수.
+    pub missing_mask_rasters: usize,
+    /// 칠하는 중인 저장 전 격자(화면 전용). 호출 측이 현상 직전에 넣는다.
+    pub mask_draft: Option<super::mask_grids::PaintDraft>,
+    /// 마지막 현상에 반영한 초안 세대(0은 초안 없음). 명세가 같아도 세대가 다르면 다시 그린다.
+    rendered_draft: u64,
+    /// 타깃과 캐시가 해제된 뒤 공유 논리 예약을 반납한다.
+    resource_lease: super::resident_budget::Lease<'static>,
 }
 
 impl OpenPhoto {
@@ -82,7 +90,13 @@ impl OpenPhoto {
         };
         let plan = TilePlan::build(ctx, &frame, params).map_err(|e| format!("타일 계획: {e}"))?;
 
-        preview_budget(&frame, &plan.render_tiles(), params, 0)?;
+        super::resident_budget::global().sensor(&frame)?;
+        let resource_lease = super::resident_budget::global().reserve(preview_budget(
+            &frame,
+            &plan.render_tiles(),
+            params,
+            0,
+        )?)?;
         let mut uploads = Vec::with_capacity(plan.tiles().len());
         for tile in plan.render_tiles() {
             uploads.push(
@@ -98,6 +112,9 @@ impl OpenPhoto {
         Ok(Self {
             prepared_lens: Default::default(),
             prepared_denoise_active: false,
+            missing_mask_rasters: 0,
+            mask_draft: None,
+            rendered_draft: 0,
             prepared_viewport: None,
             requested_viewport: None,
             prepared_sharpen: Default::default(),
@@ -110,14 +127,21 @@ impl OpenPhoto {
             targets,
             built_for_width: target_width,
             last_render_ms: 0.0,
+            resource_lease,
         })
     }
 
     /// 센서/명세는 공유하고 출력은 복사한 불변 표시 결과를 만든다. 디테일 캐시는 작업자에 남긴다.
     pub fn snapshot(&self, ctx: &GpuContext, pipeline: &DevelopPipeline) -> Result<Self, String> {
+        let resource_lease = super::resident_budget::global().reserve(
+            self.targets.output_byte_size() + self.targets.tile_count() as u64 * 4096 + 2,
+        )?;
         Ok(Self {
             prepared_lens: self.prepared_lens,
             prepared_denoise_active: self.prepared_denoise_active,
+            missing_mask_rasters: self.missing_mask_rasters,
+            mask_draft: None,
+            rendered_draft: self.rendered_draft,
             prepared_viewport: self.prepared_viewport,
             requested_viewport: self.requested_viewport,
             prepared_sharpen: self.prepared_sharpen,
@@ -132,6 +156,7 @@ impl OpenPhoto {
                 .map_err(|e| e.to_string())?,
             built_for_width: self.built_for_width,
             last_render_ms: self.last_render_ms,
+            resource_lease,
         })
     }
 
@@ -162,7 +187,13 @@ impl OpenPhoto {
             return Err("미리보기 요청 취소됨".into());
         }
         let scale = lens_display_scale(&self.frame, self.built_for_width, spec);
+        let draft = self
+            .mask_draft
+            .as_ref()
+            .filter(|d| d.applies(spec))
+            .map_or(0, |d| d.generation);
         if self.rendered_spec == Some(*spec)
+            && self.rendered_draft == draft
             && self.plan.scale() == scale
             && self.prepared_viewport == self.requested_viewport
         {
@@ -191,12 +222,14 @@ impl OpenPhoto {
                 && self.prepared_lens.values()[..3] == spec.lens().values()[..3];
             if !reuse {
                 self.targets.clear_detail_cache();
+                let bytes = preview_budget(&self.frame, &tiles, params, 0)?;
                 preview_budget(
                     &self.frame,
                     &tiles,
                     params,
                     self.targets.resident_byte_size(),
                 )?;
+                let resource_lease = super::resident_budget::global().reserve(bytes)?;
                 let uploads = tiles
                     .iter()
                     .map(|tile| pipeline.upload_for_params(ctx, &self.frame, *tile, params))
@@ -206,6 +239,7 @@ impl OpenPhoto {
                     .create_targets(ctx, &self.frame.metadata, &tiles, &uploads)
                     .map_err(|e| e.to_string())?;
                 self.targets = targets;
+                self.resource_lease = resource_lease;
             }
             self.plan = plan;
             self.prepared_lens = spec.lens();
@@ -213,6 +247,15 @@ impl OpenPhoto {
             self.prepared_sharpen = spec.sharpen();
             self.prepared_denoise_active = !spec.denoise().is_identity();
         }
+        // 화면은 누락 격자를 덮음 0으로 그리고 개수를 알린다(출력 경로는 거부한다).
+        self.missing_mask_rasters = super::mask_grids::prepare(
+            ctx,
+            pipeline,
+            &self.targets,
+            spec,
+            false,
+            self.mask_draft.as_ref(),
+        )?;
         if !spec.denoise().is_identity() || !spec.sharpen().is_identity() {
             let current = self
                 .targets
@@ -230,6 +273,20 @@ impl OpenPhoto {
                 );
             }
         }
+        let cache = DevelopPipeline::detail_memory_estimate(
+            &self.frame.metadata,
+            &self.plan.render_tiles(),
+            self.params(spec),
+        )
+        .map_err(|e| e.to_string())?;
+        // 매개변수 변경 시 이전 캐시와 새 캐시의 공존도 한도까지 보수적으로 예약한다.
+        let cache = (self.targets.detail_cache_byte_size() + cache)
+            .min(DevelopPipeline::detail_cache_budget());
+        self.resource_lease.resize(
+            self.targets.resident_byte_size() - self.targets.detail_cache_byte_size()
+                + cache
+                + self.targets.tile_count() as u64 * 4096,
+        )?;
         pipeline
             .render_frame_cancellable(
                 ctx,
@@ -241,6 +298,7 @@ impl OpenPhoto {
             .map_err(|e| format!("현상: {e}"))?;
         self.last_render_ms = start.elapsed().as_secs_f64() * 1000.0;
         self.rendered_spec = Some(*spec);
+        self.rendered_draft = draft;
         Ok(())
     }
 }
@@ -366,19 +424,20 @@ fn preview_budget(
     tiles: &[photo_gpu::Tile],
     params: DevelopParams,
     previous: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let mut bytes = previous
         + DevelopPipeline::detail_memory_estimate(&frame.metadata, tiles, params)
             .map_err(|e| e.to_string())?;
     for tile in tiles {
         bytes += DevelopPipeline::upload_byte_estimate(frame, *tile, params)
             .map_err(|e| e.to_string())?
-            + tile.pixel_count() * 4;
+            + tile.pixel_count() * 4
+            + 4096;
     }
     if bytes > 512 * 1024 * 1024 {
         return Err("렌즈 프리뷰의 GPU 자원 예산(512MiB)을 넘습니다. 사진/표시 크기를 줄여 다시 시도하세요.".into());
     }
-    Ok(())
+    Ok(bytes)
 }
 
 /// 센서·단일 원본 RGBA·최종 버퍼와 제한된 타일/인코더 여유를 함께 검산한다.
@@ -458,7 +517,7 @@ fn render_export(
     spec: &EditSpec,
     edge: u32,
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<super::library::Pixels, String> {
+) -> Result<super::work_budget::Retained<super::library::Pixels>, String> {
     use std::sync::atomic::Ordering;
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
@@ -471,14 +530,25 @@ fn render_export(
     let tile_edge = (if spec.lens().is_identity() { 1024 } else { 512 })
         .min(DevelopPipeline::max_output_tile(ctx, 1));
     let scratch = export_scratch_budget(frame, params, tile_edge, false, cancel)?;
-    export_budget_with_scratch(
+    let reservation = export_budget_with_scratch(
         frame.data().len() as u64 * 2,
         (w, h),
         super::export::output_size(gw, gh, edge),
         scratch,
     )?;
+    let (output_w, output_h) = super::export::output_size(gw, gh, edge);
+    let retained = super::resident_budget::global().reserve_kind(
+        super::resident_budget::Kind::Export,
+        u64::from(output_w) * u64::from(output_h) * 4,
+    )?;
+    let _lease =
+        super::work_budget::global().acquire(reservation, &|| cancel.load(Ordering::Relaxed))?;
     #[cfg(test)]
     let stage = std::time::Instant::now();
+    // 출력은 누락 격자로 다른 결과를 만들지 않도록 모든 격자를 요구한다.
+    let grids = super::mask_grids::required(spec)?;
+    let grid_refs: [Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT] =
+        std::array::from_fn(|i| grids[i].as_deref());
     let mut rgba = Vec::new();
     rgba.try_reserve_exact(w as usize * h as usize * 4)
         .map_err(|_| "원본 현상 메모리 할당 실패")?;
@@ -496,7 +566,7 @@ fn render_export(
                 height: th,
             };
             let data = pipeline
-                .render_tile_cancellable(ctx, frame, params, tile, &|| {
+                .render_tile_with_masks(ctx, frame, params, tile, &grid_refs, &|| {
                     cancel.load(Ordering::Relaxed)
                 })
                 .map_err(|e| e.to_string())?;
@@ -530,7 +600,10 @@ fn render_export(
             stage.elapsed().as_secs_f64() * 1000.0
         );
     }
-    result
+    result.map(|value| super::work_budget::Retained {
+        value,
+        lease: Some(retained),
+    })
 }
 
 /// UI 디바이스의 readback/poll과 경쟁하지 않는 작업 스레드 전용 현상 디바이스다.
@@ -539,6 +612,16 @@ pub struct ThumbnailRenderer {
     gpu: Option<(GpuContext, DevelopPipeline)>,
     linear: Option<DevelopPipeline>,
 }
+impl Drop for ThumbnailRenderer {
+    /// 파이프라인을 작업 디바이스보다 먼저, 수명 락 안에서 놓는다. 튜플은 앞 요소(컨텍스트)부터
+    /// 해제되므로 그대로 두면 디바이스 파괴가 파이프라인 해제에서 락 밖으로 일어난다(ADR-0122).
+    fn drop(&mut self) {
+        if let Some((ctx, pipeline)) = self.gpu.take() {
+            ctx.release_with((pipeline, self.linear.take()));
+        }
+    }
+}
+
 impl ThumbnailRenderer {
     /// 출력 전용 디바이스의 실제 어댑터/백엔드와 드라이버를 사진 경로 없이 반환한다.
     pub fn environment(&self) -> String {
@@ -554,7 +637,7 @@ impl ThumbnailRenderer {
         frame: &RawFrame,
         spec: &EditSpec,
         cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<super::tiff_export::LinearPixels, String> {
+    ) -> Result<super::work_budget::Retained<super::tiff_export::LinearPixels>, String> {
         if self.gpu.is_none() {
             let ctx = GpuContext::new().map_err(|e| e.to_string())?;
             let pipeline = DevelopPipeline::new(&ctx);
@@ -574,7 +657,7 @@ impl ThumbnailRenderer {
         spec: &EditSpec,
         edge: u32,
         cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<super::library::Pixels, String> {
+    ) -> Result<super::work_budget::Retained<super::library::Pixels>, String> {
         if self.gpu.is_none() {
             let ctx = GpuContext::new().map_err(|e| e.to_string())?;
             let pipeline = DevelopPipeline::new(&ctx);
@@ -664,6 +747,8 @@ pub fn preview(
     let targets = pipeline
         .create_targets(ctx, &frame.metadata, &plan.render_tiles(), &uploads)
         .map_err(|e| e.to_string())?;
+    // 썸네일·축소 출력도 저장 결과이므로 누락 격자를 허용하지 않는다.
+    super::mask_grids::prepare(ctx, pipeline, &targets, spec, true, None)?;
     pipeline
         .render_frame(ctx, &frame.metadata, params, &targets)
         .map_err(|e| e.to_string())?;
@@ -695,6 +780,153 @@ pub fn preview(
 #[cfg(all(test, feature = "libraw"))]
 mod tests {
     use super::*;
+
+    /// 래스터 마스크 격자가 썸네일·원본 출력·화면 현상에 같은 주소로 적용되고, 격자가 없으면
+    /// 출력 경로는 거부하며 화면은 덮음 0으로 그리고 누락 수를 알린다.
+    #[test]
+    fn raster_mask_grids_reach_thumbnail_export_and_preview() {
+        use photo_core::masks::{Mask, Masks};
+        use photo_core::raster_mask::RasterMask;
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let pipeline = DevelopPipeline::new(&ctx);
+        let frame = crate::detail_tests::frame(320, 200);
+        let dir = tempfile::tempdir().unwrap();
+        super::super::mask_grids::set_catalog(Some(dir.path().join("catalog.sqlite")));
+        // 왼쪽 절반만 덮는 격자.
+        let grid = RasterMask::from_fn(64, 40, |p| if p[0] < 0.5 { 1. } else { 0. }).unwrap();
+        let id = super::super::mask_grids::store(grid).unwrap();
+        let mut values = Mask::raster(id).values();
+        values[9] = 1.5;
+        let mut spec = EditSpec::neutral();
+        let mut masks = Masks::default();
+        masks.0[2] = Mask::from_values(&values).unwrap();
+        spec.set_masks(masks);
+        let plain = thumbnail(&ctx, &pipeline, &frame, &EditSpec::neutral()).unwrap();
+        let masked = thumbnail(&ctx, &pipeline, &frame, &spec).unwrap();
+        let luma = |px: &super::super::library::Pixels, x: u32, y: u32| {
+            let i = ((y * px.width + x) * 4) as usize;
+            px.rgba[i] as u32 + px.rgba[i + 1] as u32 + px.rgba[i + 2] as u32
+        };
+        let (w, h) = (masked.width, masked.height);
+        assert!(
+            luma(&masked, w / 5, h / 2) > luma(&plain, w / 5, h / 2) + 20,
+            "덮은 쪽이 밝아진다"
+        );
+        assert_eq!(
+            luma(&masked, w * 4 / 5, h / 2),
+            luma(&plain, w * 4 / 5, h / 2),
+            "덮지 않은 쪽은 그대로다"
+        );
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let full = render_export(&ctx, &pipeline, &frame, &spec, 0, &stop).unwrap();
+        let full_plain =
+            render_export(&ctx, &pipeline, &frame, &EditSpec::neutral(), 0, &stop).unwrap();
+        assert!(
+            luma(&full, full.width / 5, full.height / 2)
+                > luma(&full_plain, full.width / 5, full.height / 2) + 20
+        );
+        // 화면 현상은 같은 격자를 올리고 누락이 없다.
+        let mut photo = OpenPhoto::build(
+            &ctx,
+            &pipeline,
+            PathBuf::from("synthetic"),
+            frame.clone(),
+            320,
+        )
+        .unwrap();
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        assert_eq!(photo.missing_mask_rasters, 0);
+        assert!(photo.targets.mask_rasters_ready(spec.masks()));
+        // 다른 카탈로그로 바뀌면 격자를 찾지 못한다: 출력은 거부, 화면은 누락 수를 알린다.
+        super::super::mask_grids::set_catalog(Some(dir.path().join("other.sqlite")));
+        assert!(thumbnail(&ctx, &pipeline, &frame, &spec).is_err());
+        assert!(render_export(&ctx, &pipeline, &frame, &spec, 0, &stop).is_err());
+        let mut other = spec;
+        let mut masks = other.masks();
+        masks.0[2] = masks.0[2].with_raster_id([1; 32]).unwrap();
+        other.set_masks(masks);
+        photo.render(&ctx, &pipeline, &other).unwrap();
+        assert_eq!(photo.missing_mask_rasters, 1);
+        super::super::mask_grids::set_catalog(None);
+    }
+
+    /// 칠하는 중인 초안은 화면 현상에만 세대별로 반영되고, 출력은 저장된 격자만 쓰며,
+    /// 초안을 거두면 참조 격자의 화면으로 돌아간다. 다른 주소의 초안은 무시한다.
+    #[test]
+    fn paint_draft_updates_preview_only() {
+        use super::super::mask_grids::PaintDraft;
+        use photo_core::masks::{Mask, Masks};
+        use photo_core::raster_mask::RasterMask;
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let pipeline = DevelopPipeline::new(&ctx);
+        let frame = crate::detail_tests::frame(320, 200);
+        let dir = tempfile::tempdir().unwrap();
+        super::super::mask_grids::set_catalog(Some(dir.path().join("catalog.sqlite")));
+        let empty = RasterMask::empty(64, 40).unwrap();
+        let id = super::super::mask_grids::store(empty).unwrap();
+        let mut values = Mask::raster(id).values();
+        values[9] = 1.5;
+        let mut spec = EditSpec::neutral();
+        let mut masks = Masks::default();
+        masks.0[0] = Mask::from_values(&values).unwrap();
+        spec.set_masks(masks);
+        let mut photo = OpenPhoto::build(
+            &ctx,
+            &pipeline,
+            PathBuf::from("synthetic"),
+            frame.clone(),
+            320,
+        )
+        .unwrap();
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        let committed = pipeline.read_frame(&ctx, &photo.targets).unwrap();
+        let covered = Arc::new(RasterMask::from_fn(64, 40, |_| 1.).unwrap());
+        let draft = |generation, base| PaintDraft {
+            slot: 0,
+            base,
+            generation,
+            grid: covered.clone(),
+        };
+        photo.mask_draft = Some(draft(7, id));
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        let painted = pipeline.read_frame(&ctx, &photo.targets).unwrap();
+        assert_ne!(painted, committed, "초안 격자가 화면에 보인다");
+        assert!(photo.targets.mask_rasters_ready_tagged(spec.masks(), 7));
+        assert!(!photo.targets.mask_rasters_ready(spec.masks()));
+        // 같은 명세·세대는 다시 그리지 않고, 새 세대는 다시 그린다.
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        assert_eq!(photo.last_render_ms, 0.0);
+        photo.mask_draft = Some(draft(8, id));
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        assert!(photo.targets.mask_rasters_ready_tagged(spec.masks(), 8));
+        // 출력은 초안을 모른다: 저장된 빈 격자 그대로다.
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let exported = render_export(&ctx, &pipeline, &frame, &spec, 0, &stop).unwrap();
+        let plain = render_export(&ctx, &pipeline, &frame, &EditSpec::neutral(), 0, &stop).unwrap();
+        assert_eq!(exported.rgba, plain.rgba);
+        // 다른 주소를 기준으로 한 초안은 무시한다.
+        photo.mask_draft = Some(draft(9, [3; 32]));
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        assert_eq!(
+            pipeline.read_frame(&ctx, &photo.targets).unwrap(),
+            committed
+        );
+        assert!(photo.targets.mask_rasters_ready(spec.masks()));
+        // 초안을 거두면 참조 격자 화면으로 돌아간다.
+        photo.mask_draft = Some(draft(10, id));
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        photo.mask_draft = None;
+        photo.render(&ctx, &pipeline, &spec).unwrap();
+        assert_eq!(
+            pipeline.read_frame(&ctx, &photo.targets).unwrap(),
+            committed
+        );
+        super::super::mask_grids::set_catalog(None);
+    }
 
     /// 편집 썸네일이 노출·색 보정을 전달하며 중립 썸네일을 재사용하지 않는다.
     #[test]

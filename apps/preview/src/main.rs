@@ -210,6 +210,8 @@ mod app {
             let scale = TilePlan::scale_for_max_width(&self.frame, self.args.max_width);
             let params = DevelopParams {
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -330,6 +332,8 @@ mod app {
 
             let params = DevelopParams {
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: ((self.drawn % 200) as f32) * 0.01 - 1.0,
                 contrast: 1.0,

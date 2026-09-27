@@ -42,7 +42,9 @@ $Samples = @(
     @{ Name = 'DJI_FC6310.DNG'; Path = 'DJI/FC6310/DJI_0220.DNG'; Sha256 = '6d10b59405200c84d0a7f1e317bfc2ef5a592f042ba3072b7208dc10da611bda' },
     @{ Name = 'Leica_SL2.DNG'; Path = 'LEICA%20CAMERA%20AG/LEICA%20SL2/L1020010.DNG'; Sha256 = 'd00f05468793e4509b53230e90dcdc078e823b254eee95f1c68b29e217df99bf' },
     @{ Name = 'Sigma_SD1_Merrill_foveon.X3F'; Path = 'Sigma/SIGMA%20SD1%20Merrill/SDIM0042.X3F'; Sha256 = '74c0421f53e82b6a37a9ed63c7963f7cf34e49b5a51e70ff0ea7b41f726b2141' },
-    @{ Name = 'Hasselblad_CFV-50c.3FR'; Path = 'Hasselblad/CFV-50c/20200215_BERLIN_OldNew_WestHafen_B0000420.3FR'; Sha256 = 'e27ff177519298fe7bae64506b975190789dc0e6ad70bea58be7c78fd094eae0' }
+    @{ Name = 'Hasselblad_CFV-50c.3FR'; Path = 'Hasselblad/CFV-50c/20200215_BERLIN_OldNew_WestHafen_B0000420.3FR'; Sha256 = 'e27ff177519298fe7bae64506b975190789dc0e6ad70bea58be7c78fd094eae0' },
+    @{ Name = 'Adobe_5D3_lossy.DNG'; Path = 'Adobe%20DNG%20Converter/Canon%20EOS%205D%20Mark%20III/5G4A9394-compressed-lossy.DNG'; Sha256 = '159326856c29073e845c3c5a9ecf98c6474f43ca15798a88ad5e2baecd0664b7' },
+    @{ Name = 'Adobe_5D3_lossless.DNG'; Path = 'Adobe%20DNG%20Converter/Canon%20EOS%205D%20Mark%20III/5G4A9394-compressed-lossless.DNG'; Sha256 = '3118116735d4f6dd01fd9d6a80ee9aac52a2c2debdc6dcd112bd5e3059044a55' }
 )
 
 function Say($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }

@@ -32,6 +32,8 @@ pub enum Source {
         revision: u32,
         name: String,
         groups: [bool; 3],
+        #[serde(default)]
+        masks: bool,
         strength: u8,
     },
     Clipboard {
@@ -43,6 +45,8 @@ pub enum Source {
         denoise: bool,
         #[serde(default)]
         sharpen: bool,
+        #[serde(default)]
+        masks: bool,
     },
     Undo,
 }
@@ -66,6 +70,7 @@ impl Source {
                 revision: definition.revision,
                 name: definition.name.clone(),
                 groups: definition.groups,
+                masks: definition.masks.is_some(),
                 strength: *strength,
             },
             Some(batch_review::Source::Clipboard { name, groups, .. }) => Self::Clipboard {
@@ -74,6 +79,7 @@ impl Source {
                 lens: groups.lens,
                 denoise: groups.denoise,
                 sharpen: groups.sharpen,
+                masks: groups.masks,
             },
             None => Self::Undo,
         }
@@ -90,12 +96,16 @@ impl Source {
                 lens,
                 denoise,
                 sharpen,
+                masks,
             } => {
                 let mut names: Vec<_> = groups
                     .iter()
                     .zip(["WB", "노출·톤", "HSL", "자르기·수평"])
                     .filter_map(|(enabled, name)| enabled.then_some(name))
                     .collect();
+                if *masks {
+                    names.push("마스크 전체 교체");
+                }
                 if *sharpen {
                     names.push("선명화");
                 }
@@ -133,6 +143,7 @@ impl Source {
                 revision,
                 name,
                 groups,
+                masks,
                 strength,
             } => definitions
                 .iter()
@@ -141,6 +152,7 @@ impl Source {
                         && definition.revision == *revision
                         && definition.name == *name
                         && definition.groups == *groups
+                        && definition.masks.is_some() == *masks
                 })
                 .cloned()
                 .map(|definition| batch_review::Source::User {
@@ -156,10 +168,12 @@ impl Source {
                 lens,
                 denoise,
                 sharpen,
+                masks,
             } if clipboard.is_some()
                 && copy_groups.lens == *lens
                 && copy_groups.denoise == *denoise
                 && copy_groups.sharpen == *sharpen
+                && copy_groups.masks == *masks
                 && clipboard_name == name
                 && [
                     copy_groups.wb,
@@ -200,9 +214,10 @@ impl Source {
                 revision,
                 name,
                 groups,
+                masks,
                 strength,
             } => {
-                if *id == 0 || *revision == 0 || !groups.iter().any(|value| *value) {
+                if *id == 0 || *revision == 0 || (!*masks && !groups.iter().any(|value| *value)) {
                     return Err("사용자 출처 식별자 또는 그룹이 잘못되었습니다.".into());
                 }
                 (name, Some(*strength))
@@ -213,8 +228,10 @@ impl Source {
                 lens,
                 denoise,
                 sharpen,
+                masks,
             } => {
-                if !*sharpen && !*denoise && !*lens && !groups.iter().any(|value| *value) {
+                if !*masks && !*sharpen && !*denoise && !*lens && !groups.iter().any(|value| *value)
+                {
                     return Err("복사 출처 그룹이 비어 있습니다.".into());
                 }
                 (name, None)
@@ -902,7 +919,7 @@ fn safe_label(value: &str) -> String {
 }
 
 /// 플랫폼 시간대 설정에 의존하지 않는 고정 UTC 표시로 저장 시각을 읽기 쉽게 만든다.
-fn timestamp_label(unix_ms: u64) -> String {
+pub(crate) fn timestamp_label(unix_ms: u64) -> String {
     let seconds = unix_ms / 1_000;
     let days = seconds / 86_400;
     let within_day = seconds % 86_400;

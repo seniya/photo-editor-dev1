@@ -22,6 +22,8 @@ pub struct Request {
     pub retained_bytes: u64,
     pub queued: Instant,
     pub input: Option<Instant>,
+    /// 칠하는 중인 래스터 초안(화면 전용). 명세와 함께 현상에 넘긴다.
+    pub mask_draft: Option<crate::mask_grids::PaintDraft>,
 }
 
 /// 완료된 명세와 대기/계산/복사 시간을 함께 공개한다.
@@ -140,6 +142,7 @@ impl Worker {
                     let p = photo.as_mut().unwrap();
                     p.built_for_width = request.width;
                     p.requested_viewport = request.viewport;
+                    p.mask_draft = request.mask_draft.clone();
                     state.phase(request.generation, "보정 계산 중");
                     p.render_cancellable(&ctx, pipeline, &request.spec, &cancelled)?;
                     if cancelled() {
@@ -295,6 +298,7 @@ mod tests {
             retained_bytes: 0,
             queued: Instant::now(),
             input: None,
+            mask_draft: None,
         }
     }
 
@@ -480,6 +484,7 @@ fn async_preview_real_raw_probe() {
                 .map_or(0, |p| p.targets.resident_byte_size()),
             queued: Instant::now(),
             input: None,
+            mask_draft: None,
         });
         let prepared = tests::receive(&worker);
         println!(
@@ -511,6 +516,7 @@ fn async_preview_real_raw_probe() {
                     .map_or(0, |p| p.targets.resident_byte_size()),
                 queued: Instant::now(),
                 input: None,
+                mask_draft: None,
             });
             submit_ms.push(started.elapsed().as_secs_f64() * 1000.0);
             let ui_started = Instant::now();
@@ -630,6 +636,7 @@ fn async_preview_real_raw_probe() {
                 retained_bytes: photo.targets.resident_byte_size(),
                 queued: Instant::now(),
                 input: None,
+                mask_draft: None,
             });
             let completed = tests::receive(&worker);
             assert_eq!(completed.result.as_ref().unwrap().rendered_spec, Some(hot));
@@ -662,6 +669,7 @@ fn async_preview_real_raw_probe() {
                 retained_bytes: photo.targets.resident_byte_size(),
                 queued: Instant::now(),
                 input: None,
+                mask_draft: None,
             });
             let native = loop {
                 if let Some(reply) = worker.poll() {

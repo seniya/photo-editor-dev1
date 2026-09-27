@@ -228,10 +228,14 @@ fn srgb_exif() -> Vec<u8> {
 /// 완성한 임시 파일만 공개하며 목적지 존재·취소·오류에서 기존 파일을 보존한다.
 pub fn write(
     destination: &Path,
-    pixels: Pixels,
+    pixels: impl Into<super::work_budget::Retained<Pixels>>,
     options: &Options,
     cancel: &AtomicBool,
 ) -> Result<(u32, u32), String> {
+    let super::work_budget::Retained {
+        value: pixels,
+        lease: _lease,
+    } = pixels.into();
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
     }
@@ -244,6 +248,11 @@ pub fn write(
     {
         return Err("출력 픽셀 배열 오류".into());
     }
+    let scratch_bytes = (pixels.rgba.len() as u64)
+        .saturating_mul(2)
+        .saturating_add(64 * 1024 * 1024);
+    let _scratch =
+        super::work_budget::global().acquire(scratch_bytes, &|| cancel.load(Ordering::Relaxed))?;
     let pixels = resize(pixels, options.long_edge, cancel)?;
     publish(destination, cancel, |file| {
         encode(

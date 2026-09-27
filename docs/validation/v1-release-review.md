@@ -1,5 +1,9 @@
 # v1 출시 준비 대조 — 로드맵105
 
+> 2026-09-27: 모든 개발된 후속 기능을 `dev`에 통합했다([ADR-0128](../adr/ADR-0128-개발-기능의-dev-통합.md)).
+> 이 문서의 기존 v1 범위·판정은 출시 기준으로 보존한다. 현재 `dev`는 DB v9이며,
+> 새 후보에는 [추가 기능 Windows 확인](../guides/followup-owner-validation.md)도 필요하다. 기존 판정을 자동 승계하지 않는다.
+
 2026-09-19 · **개발 측 No-Go / 오너 결정 대기**. 외부 배포하지 않았다.
 작업/시간, [실제 기록](release-results.json),
 [Windows 실행 순서](../guides/v1-owner-validation.md).

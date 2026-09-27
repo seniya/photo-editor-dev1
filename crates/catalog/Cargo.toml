@@ -18,3 +18,6 @@ tempfile = "3"
 # 원문 위치와 네임스페이스를 검증하고 소유 속성 범위만 교체한다. MIT/Apache-2.0.
 roxmltree = "0.21.1"
 sha2 = "0.10.9"
+# 래스터 격자 이력의 차분 압축 시제품(ADR-0121). png를 통해 studio에 이미 들어 있는 버전이다.
+# MIT OR Zlib OR Apache-2.0.
+miniz_oxide = "0.8.9"

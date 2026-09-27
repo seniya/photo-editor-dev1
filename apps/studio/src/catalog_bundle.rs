@@ -906,6 +906,85 @@ mod tests {
         assert_eq!(fs::read(&raw).unwrap(), b"raw");
     }
 
+    /// 사전 설정만 참조하는 래스터 격자도 DB 백업과 함께 옮겨져, 복원한 카탈로그에서
+    /// 적용·저장·정리 판단이 원본과 같다(로드맵120 D1).
+    #[test]
+    fn preset_raster_grids_travel_with_bundle() {
+        use photo_core::{masks, raster_mask::RasterMask};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("원본.sqlite");
+        let raw = dir.path().join("사진.raw");
+        fs::write(&raw, b"raw").unwrap();
+        let mut catalog = Catalog::open(&db).unwrap();
+        let photo = catalog.register(&raw, &PhotoMetadata::default()).unwrap();
+        let grid = RasterMask::from_alpha(4, 4, (0..16).map(|v| v * 16).collect()).unwrap();
+        let id = catalog.put_mask_raster(&grid).unwrap();
+        let mut preset_masks = masks::Masks::default();
+        preset_masks.0[0] = masks::Mask::raster(id.0);
+        let (mut presets, _) = user_presets::Store::open(&db);
+        let mut definition = user_presets::Definition::capture(
+            "격자 사전 설정".into(),
+            [true, false, false],
+            &photo.spec,
+        );
+        definition.masks = Some(preset_masks.values().to_vec());
+        presets
+            .change(user_presets::Change::Add(definition))
+            .unwrap();
+        // 편집은 격자를 참조하지 않으므로 사전 설정만이 보존 근거다.
+        assert_eq!(
+            catalog
+                .mask_raster_usage(&Default::default())
+                .unwrap()
+                .unreferenced,
+            1
+        );
+        let (history, _) = batch_history::Store::open(&db);
+        let package = dir.path().join("격자.pewb");
+        create(
+            &catalog,
+            &db,
+            &package,
+            &workspace::State::default(),
+            &presets,
+            &history,
+            Selection::default(),
+            || false,
+        )
+        .unwrap();
+
+        let report = restore(
+            &package,
+            &dir.path().join("다른 카탈로그"),
+            Selection::default(),
+            || false,
+        )
+        .unwrap();
+        let (restored_presets, loaded) = user_presets::Store::open(&report.catalog_path);
+        let definitions = loaded.unwrap().definitions;
+        let keep = restored_presets.raster_ids().unwrap();
+        assert_eq!(keep, std::collections::HashSet::from([id]));
+        let mut restored = report.catalog;
+        assert_eq!(restored.mask_raster(&id).unwrap(), Some(grid));
+        let usage = restored.mask_raster_usage(&keep).unwrap();
+        assert_eq!((usage.rows, usage.unreferenced), (1, 0));
+        // 복원한 사진에 사전 설정을 적용해 저장하면 격자 누락 없이 통과한다.
+        let target = restored.list(0, 1).unwrap().remove(0);
+        let applied = definitions[0].apply(&target.spec, 100).unwrap();
+        assert!(restored.missing_mask_rasters(&applied).unwrap().is_empty());
+        restored
+            .save(&target.id, target.revision, &applied, &target.selection)
+            .unwrap();
+        // 이제 복원한 편집도 격자를 참조하므로 사전 설정 없이도 정리되지 않는다.
+        assert_eq!(
+            restored
+                .prune_unreferenced_mask_rasters(&Default::default())
+                .unwrap(),
+            0
+        );
+        assert!(restored.mask_raster(&id).unwrap().is_some());
+    }
+
     /// 해시 손상·절단·추가 바이트·기존 대상·취소에서 묶음과 대상 경로를 보존한다.
     #[test]
     fn corruption_collision_and_cancellation_leave_no_partial_restore() {

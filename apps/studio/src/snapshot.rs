@@ -79,6 +79,8 @@ impl RestoreReview {
         let mut result = photo_core::preset::from_values(&self.current, &values)?;
         if self.selected[Group::Color as usize] {
             result.set_camera_look(self.base.camera_look());
+            result.set_color_edit(self.base.color_edit());
+            result.set_masks(self.base.masks());
         }
         Ok(result)
     }
@@ -720,6 +722,38 @@ pub(crate) fn differences(base: EditSpec, current: EditSpec) -> Vec<Difference> 
             })
         })
         .collect();
+    for (i, (before, after)) in base
+        .color_edit()
+        .values()
+        .iter()
+        .zip(current.color_edit().values())
+        .enumerate()
+    {
+        if *before != after {
+            rows.push(Difference {
+                group: Group::Color,
+                label: format!("자유 곡선/그레이딩 {}", i + 1),
+                before: before.to_string(),
+                after: after.to_string(),
+            });
+        }
+    }
+    for (i, (before, after)) in base
+        .masks()
+        .values()
+        .iter()
+        .zip(current.masks().values())
+        .enumerate()
+    {
+        if *before != after {
+            rows.push(Difference {
+                group: Group::Color,
+                label: format!("마스크 값 {}", i + 1),
+                before: before.to_string(),
+                after: after.to_string(),
+            });
+        }
+    }
     if base.camera_look() != current.camera_look() {
         rows.push(Difference {
             group: Group::Color,
@@ -922,7 +956,8 @@ mod tests {
     /// 명세 하나와 고정 길이 ID만 보관하며 RAW/GPU 버퍼를 추가하지 않는다.
     #[test]
     fn bounded_snapshot_and_replacement() {
-        assert!(std::mem::size_of::<State>() + 32 <= 4096);
+        // 두 개의 고정 마스크 포함 명세를 보존하는 후속 계약은8KiB다(ADR0103).
+        assert!(std::mem::size_of::<State>() + 32 <= 8192);
         let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
         let mut app = App::new(None);
         let mut state = State::default();

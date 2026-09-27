@@ -15,6 +15,7 @@
 mod detail;
 #[cfg(all(test, feature = "reference-tests"))]
 mod detail_reference_tests;
+mod mask_raster;
 
 use photo_core::raw_frame::{CfaColor, CfaPattern, RawFrame, RawMetadata};
 
@@ -59,6 +60,10 @@ const HALO: u32 = 8;
 /// 이 구조체만 갱신해 다시 실행한다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DevelopParams {
+    /// 원본 좌표의 국소 보정.
+    pub masks: photo_core::masks::Masks,
+    /// 렌더 v2 색 편집.
+    pub color_edit: photo_core::color_edit::ColorEdit,
     /// 전체 방향 적용 사진의 수동 렌즈 보정.
     pub lens: photo_core::lens::Lens,
     /// 원본 공간의 밝기/색 노이즈 감소.
@@ -133,6 +138,8 @@ impl Default for DevelopParams {
     /// 보정 없이 원본 해상도로 처리한다.
     fn default() -> Self {
         Self {
+            masks: Default::default(),
+            color_edit: Default::default(),
             lens: Default::default(),
             denoise: Default::default(),
             sharpen: Default::default(),
@@ -155,6 +162,8 @@ impl DevelopParams {
     /// 모든 앱의 화면·썸네일·출력이 같은 편집 필드를 전달하도록 변환한다.
     pub fn from_edit(spec: &photo_core::edit::EditSpec, scale: u32) -> Self {
         Self {
+            masks: spec.masks(),
+            color_edit: spec.color_edit(),
             lens: spec.lens(),
             denoise: spec.denoise(),
             sharpen: spec.sharpen(),
@@ -332,6 +341,10 @@ struct ShaderParams {
     // `#[repr(C)]`는 최대 정렬이 4라 그렇게 맞춰 주지 않으므로 직접 채운다.
     //
     // 스칼라/벡터 및 패딩 208 + HSL 96 + 카메라 곡선 528 = 832바이트다.
+    mask_active: [u32; 4],
+    mask_data: [[f32; 4]; 144],
+    color_active: [u32; 4],
+    color_data: [[f32; 4]; 20],
     _pad2: [u32; 0],
 }
 
@@ -467,6 +480,8 @@ pub struct DevelopTargets {
     _black: wgpu::Buffer,
     /// 사진 타깃 수명에 묶인 제한 디테일 캐시.
     detail_cache: std::sync::Mutex<detail::Cache>,
+    /// 래스터 마스크 격자. 편집마다 바뀔 수 있어 타일 그룹과 따로 교체한다.
+    mask_rasters: std::sync::Mutex<mask_raster::Bindings>,
     metadata: RawMetadata,
     display_only: bool,
 }
@@ -475,6 +490,39 @@ impl DevelopTargets {
     /// 화면 출력은 남겨 둔 채 교체 전에 재계산 가능한 중간 캐시만 비운다.
     pub fn clear_detail_cache(&self) {
         *self.detail_cache.lock().unwrap_or_else(|e| e.into_inner()) = detail::Cache::default();
+    }
+
+    /// 현재 준비된 래스터 마스크 격자 텍스처 바이트(대체 1×1 포함).
+    pub fn mask_raster_byte_size(&self) -> u64 {
+        self.mask_rasters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bytes
+    }
+
+    /// 명세의 래스터 참조가 모두 실제 격자로 준비되어 있는지 반환한다. 누락 격자로
+    /// 준비된 슬롯이 있으면 `false`라서 호출 측이 격자를 얻은 뒤 다시 준비할 수 있다.
+    pub fn mask_rasters_ready(&self, masks: photo_core::masks::Masks) -> bool {
+        self.mask_rasters_ready_tagged(masks, 0)
+    }
+
+    /// [`Self::mask_rasters_ready`]에 화면 전용 초안 세대(`tag`, 0은 참조 격자)까지 대조한다.
+    pub fn mask_rasters_ready_tagged(&self, masks: photo_core::masks::Masks, tag: u64) -> bool {
+        let bindings = self.mask_rasters.lock().unwrap_or_else(|e| e.into_inner());
+        bindings.tag == tag
+            && bindings.check(masks).is_ok()
+            && bindings
+                .ids
+                .iter()
+                .zip(bindings.present)
+                .all(|(id, present)| id.is_none() || present)
+    }
+
+    /// 렌더 명세와 격자 참조를 대조하고 바인드 그룹을 돌려준다.
+    fn mask_group(&self, masks: photo_core::masks::Masks) -> Result<wgpu::BindGroup, GpuError> {
+        let bindings = self.mask_rasters.lock().unwrap_or_else(|e| e.into_inner());
+        bindings.check(masks)?;
+        Ok(bindings.group.clone())
     }
 
     /// 센서/출력과 별도로 보관 중인 디테일 캐시 바이트를 반환한다.
@@ -510,6 +558,7 @@ impl DevelopTargets {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .bytes()
+            + self.mask_raster_byte_size()
     }
     /// 담고 있는 타일 수.
     pub fn tile_count(&self) -> usize {
@@ -559,6 +608,8 @@ fn black_pattern_cells(meta: &RawMetadata) -> ([u32; 2], Vec<f32>) {
     match &meta.black_level.pattern {
         // 균일한 패턴은 위치 정보를 담고 있지 않으므로 스칼라와 같다.
         Some(p) if p.uniform_value().is_some() => ([0, 0], vec![0.0f32]),
+        // CFA 색마다 값이 하나인 패턴은 채널별 보정으로 접는다(`cfa_black_fold`).
+        Some(_) if cfa_black_fold(meta).is_some() => ([0, 0], vec![0.0f32]),
         Some(p) if p.values().len() <= MAX_PATTERN_CELLS => (
             [p.cols(), p.rows()],
             p.values().iter().map(|v| *v as f32).collect(),
@@ -577,9 +628,77 @@ fn black_pattern_cells(meta: &RawMetadata) -> ([u32; 2], Vec<f32>) {
 /// (Leica SL2, DJI FC6310) **차감이 사라지고 검은 부분이 들린다.** 오류가 나지 않는
 /// 종류의 결함이므로 값의 출처를 여기 한곳으로 모았다.
 fn effective_black_scalar(meta: &RawMetadata) -> f32 {
+    if let Some((scalar, _)) = cfa_black_fold(meta) {
+        return scalar as f32;
+    }
     meta.black_level
         .uniform_base()
         .unwrap_or(meta.black_level.global) as f32
+}
+
+/// 셰이더에 넘길 채널별 블랙 보정. 패턴을 접었으면 색별 차이를 더한 값이다.
+fn effective_black_per_channel(meta: &RawMetadata) -> [f32; 4] {
+    let per_channel =
+        cfa_black_fold(meta).map_or(meta.black_level.per_channel, |(_, folded)| folded);
+    per_channel.map(|value| value as f32)
+}
+
+/// 위치별 블랙 패턴이 CFA 색만으로 결정되면 `(스칼라, 채널별 보정)`으로 접는다.
+///
+/// DJI FC6310의 2x2 `[3198, 3193, 3193, 3198]`은 RGGB에서 R·B 3198, G 3193이다.
+/// 데모자이킹 경로는 모든 표본을 그 자리의 실제 CFA 색으로 읽으므로(`black_at`의
+/// `color`), 색별 값이 같으면 위치 조회 없이 같은 차감이 된다. 실측에서 20MP 1/4
+/// NR 전체 재계산이 72.6→39.9ms였다(로드맵120 D2).
+///
+/// 셰이더는 `f32(기준) + f32(보정)`을 더한다. 모든 값이 2^24 미만인 정수이면 두
+/// 경로 모두 정확히 같은 f32가 되어 결과가 바이트 단위로 같다. 이미 색이 분리된
+/// 입력은 한 위치에서 세 색을 모두 읽어 이 전제가 깨지므로 접지 않는다.
+pub(crate) fn cfa_black_fold(meta: &RawMetadata) -> Option<(u32, [u32; 4])> {
+    const EXACT: u64 = 1 << 24;
+    #[cfg(test)]
+    if tests::NO_BLACK_FOLD.with(std::cell::Cell::get) {
+        return None;
+    }
+    let pattern = meta.black_level.pattern.as_ref()?;
+    if !meta.cfa.needs_demosaic() || pattern.uniform_value().is_some() {
+        return None;
+    }
+    let (rows, cols) = (pattern.rows() as usize, pattern.cols() as usize);
+    let (cfa_size, cfa_cells) = flatten_cfa(&meta.cfa);
+    let (cfa_cols, cfa_rows) = (cfa_size[0] as usize, cfa_size[1] as usize);
+    if rows == 0 || cols == 0 || pattern.values().len() != rows * cols {
+        return None;
+    }
+    let mut by_color = [None::<u32>; 4];
+    // 두 주기의 최소공배수 격자를 훑으면 모든 (패턴 칸, CFA 칸) 조합을 한 번씩 본다.
+    for row in 0..lcm(rows, cfa_rows) {
+        for col in 0..lcm(cols, cfa_cols) {
+            let color = cfa_cells[(row % cfa_rows) * cfa_cols + col % cfa_cols] as usize;
+            let value = pattern.values()[(row % rows) * cols + col % cols];
+            match by_color[color] {
+                Some(seen) if seen != value => return None,
+                _ => by_color[color] = Some(value),
+            }
+        }
+    }
+    let base = by_color.iter().flatten().copied().min()?;
+    let mut per_channel = meta.black_level.per_channel;
+    for (offset, value) in per_channel.iter_mut().zip(by_color) {
+        *offset = offset.checked_add(value.unwrap_or(base) - base)?;
+        if u64::from(*offset) >= EXACT {
+            return None;
+        }
+    }
+    (u64::from(base) < EXACT).then_some((base, per_channel))
+}
+
+/// 두 양수의 최소공배수.
+fn lcm(a: usize, b: usize) -> usize {
+    /// 유클리드 호제법으로 최대공약수를 구한다.
+    fn gcd(a: usize, b: usize) -> usize {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    a / gcd(a, b) * b
 }
 
 /// 방향 적용 중심을 센서 정규화 좌표로 옮기며 픽셀 거리와 방사 계수는 유지한다.
@@ -728,12 +847,7 @@ fn build_shader_params(
         exposure_ev: params.exposure_ev,
         needs_demosaic: u32::from(meta.cfa.needs_demosaic()),
         _pad: [0, 0],
-        black_per_channel: [
-            meta.black_level.per_channel[0] as f32,
-            meta.black_level.per_channel[1] as f32,
-            meta.black_level.per_channel[2] as f32,
-            meta.black_level.per_channel[3] as f32,
-        ],
+        black_per_channel: effective_black_per_channel(meta),
         source_origin: [target.source_origin.0, target.source_origin.1],
         source_size: [target.source_size.0, target.source_size.1],
         scale: params.effective_scale(),
@@ -760,6 +874,10 @@ fn build_shader_params(
             }
             None => [0.0; 4],
         }),
+        mask_active: [u32::from(!params.masks.is_empty()), 0, 0, 0],
+        mask_data: params.masks.uniform(),
+        color_active: [u32::from(!params.color_edit.is_identity()), 0, 0, 0],
+        color_data: params.color_edit.uniform(),
         _pad2: [],
     }
 }
@@ -771,6 +889,10 @@ fn build_shader_params(
 pub struct DevelopPipeline {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
+    /// 래스터 마스크 격자(그룹 2) 레이아웃. 직접 경로와 톤 단계가 공유한다.
+    mask_layout: wgpu::BindGroupLayout,
+    /// 직접 경로는 그룹 1을 쓰지 않으므로 빈 그룹으로 자리를 채운다.
+    empty_group: wgpu::BindGroup,
     output_format: wgpu::TextureFormat,
     detail: std::sync::OnceLock<detail::Pipeline>,
 }
@@ -793,7 +915,39 @@ impl DevelopPipeline {
     /// 창이나 원본 없이 모든 디테일 셰이더 컴파일을 명시적으로 점검한다.
     pub fn prepare_detail(&self, ctx: &GpuContext) {
         self.detail
-            .get_or_init(|| detail::Pipeline::new(ctx, self.output_format));
+            .get_or_init(|| detail::Pipeline::new(ctx, self.output_format, &self.mask_layout));
+    }
+
+    /// 명세의 래스터 마스크 슬롯에 격자를 올린다. 격자가 `None`인 래스터 슬롯은 누락으로
+    /// 보고 덮음 0으로 그린다(CPU 기준과 같음). 이후 렌더는 같은 래스터 참조의 명세만
+    /// 허용하므로, 명세의 래스터 참조가 바뀌면 이 함수를 다시 불러야 한다.
+    pub fn set_mask_rasters(
+        &self,
+        ctx: &GpuContext,
+        targets: &DevelopTargets,
+        masks: photo_core::masks::Masks,
+        rasters: &[Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT],
+    ) -> Result<(), GpuError> {
+        self.set_mask_rasters_tagged(ctx, targets, masks, rasters, 0)
+    }
+
+    /// [`Self::set_mask_rasters`]와 같되, 참조 주소와 다른 화면 전용 격자(칠하는 중인 초안)를
+    /// 올렸음을 `tag`(0이 아닌 세대)로 표시한다. 출력 경로는 이 함수를 쓰지 않는다.
+    pub fn set_mask_rasters_tagged(
+        &self,
+        ctx: &GpuContext,
+        targets: &DevelopTargets,
+        masks: photo_core::masks::Masks,
+        rasters: &[Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT],
+        tag: u64,
+    ) -> Result<(), GpuError> {
+        let mut bindings = mask_raster::Bindings::new(ctx, &self.mask_layout, masks, rasters)?;
+        bindings.tag = tag;
+        *targets
+            .mask_rasters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = bindings;
+        Ok(())
     }
 
     /// 할당 전에 렌즈/CFA halo 포함 업로드 바이트를 계산한다.
@@ -943,9 +1097,19 @@ impl DevelopPipeline {
             ],
         });
 
+        let empty_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("develop unused group"),
+            entries: &[],
+        });
+        let empty_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("develop unused group"),
+            layout: &empty_layout,
+            entries: &[],
+        });
+        let mask_layout = mask_raster::layout(device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("develop pipeline layout"),
-            bind_group_layouts: &[&layout],
+            bind_group_layouts: &[&layout, &empty_layout, &mask_layout],
             push_constant_ranges: &[],
         });
 
@@ -961,6 +1125,8 @@ impl DevelopPipeline {
         Self {
             pipeline,
             layout,
+            mask_layout,
+            empty_group,
             output_format,
             detail: std::sync::OnceLock::new(),
         }
@@ -1323,6 +1489,12 @@ impl DevelopPipeline {
             _cfa: cfa_buffer,
             _black: black_buffer,
             detail_cache: std::sync::Mutex::new(detail::Cache::default()),
+            mask_rasters: std::sync::Mutex::new(mask_raster::Bindings::new(
+                ctx,
+                &self.mask_layout,
+                Default::default(),
+                &[None; photo_core::masks::MASK_COUNT],
+            )?),
             metadata: meta.clone(),
             display_only: false,
         })
@@ -1368,13 +1540,14 @@ impl DevelopPipeline {
         if cancelled() {
             return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
         }
+        let masks = targets.mask_group(params.masks)?;
         if !params.denoise.is_identity() || !params.sharpen.is_identity() {
             let pipeline = self
                 .detail
-                .get_or_init(|| detail::Pipeline::new(ctx, self.output_format));
-            return pipeline.render(ctx, meta, params, targets, cancelled);
+                .get_or_init(|| detail::Pipeline::new(ctx, self.output_format, &self.mask_layout));
+            return pipeline.render(ctx, meta, params, targets, &masks, cancelled);
         }
-        self.render_direct(ctx, meta, params, targets)
+        self.render_direct(ctx, meta, params, targets, &masks)
     }
 
     /// 중립/이전 기준 셰이더는 중간 디테일 자원 없이 직접 실행한다.
@@ -1384,6 +1557,7 @@ impl DevelopPipeline {
         meta: &RawMetadata,
         params: DevelopParams,
         targets: &DevelopTargets,
+        masks: &wgpu::BindGroup,
     ) -> Result<(), GpuError> {
         let device = ctx.device();
         let queue = ctx.queue();
@@ -1420,6 +1594,8 @@ impl DevelopPipeline {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(1, &self.empty_group, &[]);
+            pass.set_bind_group(mask_raster::GROUP, masks, &[]);
             for target in &targets.tiles {
                 pass.set_bind_group(0, &target.bind_group, &[]);
                 pass.dispatch_workgroups(
@@ -1600,11 +1776,35 @@ impl DevelopPipeline {
         tile: Tile,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>, GpuError> {
+        self.render_tile_with_masks(
+            ctx,
+            frame,
+            params,
+            tile,
+            &[None; photo_core::masks::MASK_COUNT],
+            cancelled,
+        )
+    }
+
+    /// 래스터 마스크 격자를 함께 받아 한 타일을 현상한다. 격자 규칙은
+    /// [`Self::set_mask_rasters`]와 같다.
+    pub fn render_tile_with_masks(
+        &self,
+        ctx: &GpuContext,
+        frame: &RawFrame,
+        params: DevelopParams,
+        tile: Tile,
+        rasters: &[Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, GpuError> {
         if cancelled() {
             return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
         }
         let upload = self.upload_for_params(ctx, frame, tile, params)?;
         let targets = self.create_targets(ctx, &frame.metadata, &[tile], &[upload])?;
+        if params.masks.has_raster() {
+            self.set_mask_rasters(ctx, &targets, params.masks, rasters)?;
+        }
         self.render_frame_cancellable(ctx, &frame.metadata, params, &targets, cancelled)?;
         if cancelled() {
             return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
@@ -1700,6 +1900,165 @@ fn bytemuck_f32(data: &[f32]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use photo_core::raw_frame::{ActiveArea, BlackLevel, BlackPattern, ColorCalibration};
+
+    thread_local! {
+        /// 검사에서 CFA 색별 블랙 접기를 끄고 위치별 조회 경로로 다시 계산한다.
+        pub(super) static NO_BLACK_FOLD: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    /// 주어진 CFA·블랙 패턴을 가진 작은 합성 프레임.
+    fn black_frame(cfa: CfaPattern, pattern: BlackPattern, per_channel: [u32; 4]) -> RawFrame {
+        let (width, height) = (96, 72);
+        let metadata = RawMetadata {
+            make: "Test".into(),
+            model: "black-fold".into(),
+            orientation: photo_core::orientation::Orientation::NORMAL,
+            sensor_width: width,
+            sensor_height: height,
+            active_area: ActiveArea {
+                left: 0,
+                top: 0,
+                width,
+                height,
+            },
+            cfa,
+            colors: 3,
+            black_level: BlackLevel {
+                global: 0,
+                per_channel,
+                pattern: Some(pattern),
+            },
+            white_level: 16383,
+            color: ColorCalibration {
+                white_balance_applied: false,
+                camera_multipliers: [1.9, 1., 1.6, 1.],
+                reference_multipliers: [1.; 4],
+                rgb_from_camera: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+            },
+            thumbnail: None,
+        };
+        let data = (0..width * height)
+            .map(|i| (3000 + i.wrapping_mul(7919) % 13000) as u16)
+            .collect();
+        RawFrame::new(metadata, data, width).unwrap()
+    }
+
+    /// RGGB 베이어 패턴.
+    fn rggb() -> CfaPattern {
+        CfaPattern::Bayer([
+            CfaColor::Red,
+            CfaColor::Green,
+            CfaColor::Green,
+            CfaColor::Blue,
+        ])
+    }
+
+    /// CFA 색마다 값이 하나인 패턴만 접고, 두 녹색이 다르거나 색 분리 입력이면 접지 않는다.
+    #[test]
+    fn cfa_black_fold_accepts_only_color_determined_patterns() {
+        let dji = BlackPattern::new(2, 2, vec![3198, 3193, 3193, 3198]).unwrap();
+        let frame = black_frame(rggb(), dji.clone(), [0, 1, 2, 0]);
+        assert_eq!(cfa_black_fold(&frame.metadata), Some((3193, [5, 1, 7, 0])));
+        assert_eq!(black_pattern_cells(&frame.metadata).0, [0, 0]);
+        assert_eq!(effective_black_scalar(&frame.metadata), 3193.);
+        assert_eq!(
+            effective_black_per_channel(&frame.metadata),
+            [5., 1., 7., 0.]
+        );
+        // 4x4 패턴도 CFA 색으로 결정되면 접는다.
+        let tiled = BlackPattern::new(4, 4, [10, 20, 20, 30].repeat(4)).unwrap();
+        let tiled = BlackPattern::new(
+            4,
+            4,
+            (0..16)
+                .map(|i| tiled.values()[(i / 4 % 2) * 2 + i % 4 % 2])
+                .collect(),
+        )
+        .unwrap();
+        assert_eq!(
+            cfa_black_fold(&black_frame(rggb(), tiled, [0; 4]).metadata),
+            Some((10, [0, 10, 20, 0]))
+        );
+        let split_green = BlackPattern::new(2, 2, vec![600, 601, 602, 600]).unwrap();
+        assert_eq!(
+            cfa_black_fold(&black_frame(rggb(), split_green, [0; 4]).metadata),
+            None
+        );
+        let odd = BlackPattern::new(1, 3, vec![5, 6, 7]).unwrap();
+        assert_eq!(
+            cfa_black_fold(&black_frame(rggb(), odd, [0; 4]).metadata),
+            None
+        );
+        assert_eq!(
+            cfa_black_fold(&black_frame(CfaPattern::NoCfa, dji.clone(), [0; 4]).metadata),
+            None
+        );
+        let huge = BlackPattern::new(2, 2, vec![(1 << 24) + 1, 1, 1, (1 << 24) + 1]).unwrap();
+        assert_eq!(
+            cfa_black_fold(&black_frame(rggb(), huge, [0; 4]).metadata),
+            None
+        );
+        // 비용 모델도 접힌 패턴을 스칼라와 같이 본다.
+        assert_eq!(
+            crate::tiling::RenderCost::of(&frame.metadata).ms_per_megapixel(),
+            crate::tiling::RenderCost::of(
+                &black_frame(rggb(), BlackPattern::new(2, 2, vec![7; 4]).unwrap(), [0; 4]).metadata
+            )
+            .ms_per_megapixel()
+        );
+    }
+
+    /// 접은 결과가 위치별 조회 경로와 RGBA8·선형 출력, NR·선명화·배율에서 바이트 단위로 같다.
+    #[test]
+    fn cfa_black_fold_matches_positional_pixels() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let frames = [
+            black_frame(
+                rggb(),
+                BlackPattern::new(2, 2, vec![3198, 3193, 3193, 3198]).unwrap(),
+                [0, 0, 0, 0],
+            ),
+            black_frame(
+                rggb(),
+                BlackPattern::new(2, 2, vec![510, 500, 500, 490]).unwrap(),
+                [3, 1, 0, 0],
+            ),
+        ];
+        let params = [
+            DevelopParams::default(),
+            DevelopParams {
+                scale: 2,
+                exposure_ev: 0.4,
+                denoise: photo_core::denoise::Denoise::new([0.5, 0.4, 0.6]).unwrap(),
+                sharpen: photo_core::sharpen::Sharpen::new([0.6, 1., 0.]).unwrap(),
+                ..Default::default()
+            },
+        ];
+        for linear in [false, true] {
+            let pipeline = DevelopPipeline::with_output(&ctx, linear);
+            for frame in &frames {
+                assert!(cfa_black_fold(&frame.metadata).is_some());
+                for p in params {
+                    let scale = p.scale.max(1);
+                    let tile = crate::Tile {
+                        x: 0,
+                        y: 0,
+                        width: 96 / scale,
+                        height: 72 / scale,
+                    };
+                    let folded = pipeline.render_tile(&ctx, frame, p, tile).unwrap();
+                    NO_BLACK_FOLD.with(|f| f.set(true));
+                    let positional = pipeline.render_tile(&ctx, frame, p, tile);
+                    NO_BLACK_FOLD.with(|f| f.set(false));
+                    assert_eq!(folded, positional.unwrap(), "linear={linear} scale={scale}");
+                }
+            }
+        }
+    }
 
     /// 원점 타일은 offset이 0이어야 한다.
     #[test]
@@ -1801,7 +2160,7 @@ mod tests {
         // 렌즈 32바이트·활성 영역 16바이트·노이즈/선명화 각 16바이트를 더한다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 912,
+            size, 3568,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

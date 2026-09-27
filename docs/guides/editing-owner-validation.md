@@ -13,7 +13,7 @@ $env:WGPU_BACKEND = 'dx12'
 cargo run --release -p studio --features libraw -- --catalog '.\target\owner-editing.sqlite'
 ```
 
-현재 v1(`dev`)은 DB v6이며 낮은 버전 이행 전 같은 폴더에 백업을 남긴다.
+현재 `dev`는 DB v9이며 낮은 버전 이행 전 같은 폴더에 백업을 남긴다.
 후속 브랜치는 DB v9·영속 이력이므로 [후속 안내](followup-owner-validation.md)를 따른다.
 이 문서의 세션 이력 한도는 v1 기준이다. 낮은 버전 앱에 새 DB를 열지 않는다.
 

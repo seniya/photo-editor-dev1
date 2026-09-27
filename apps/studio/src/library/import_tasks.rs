@@ -434,6 +434,8 @@ mod integration_tests {
         spec.set_exposure_ev(1.25);
         worker
             .request(Command::Save(Save {
+                journal: None,
+                operation: None,
                 photo: photo.clone(),
                 spec,
                 selection: photo.selection,
@@ -450,6 +452,8 @@ mod integration_tests {
         let save_started = Instant::now();
         worker
             .request(Command::Save(Save {
+                journal: None,
+                operation: None,
                 photo: saved.clone(),
                 spec: final_spec,
                 selection: saved.selection.clone(),

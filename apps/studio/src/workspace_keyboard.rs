@@ -161,7 +161,7 @@ pub fn help(ctx: &Context, library: bool) {
             ui.label("Enter: 현재 위치 사진 열기 · Space: 현재 위치 체크");
             ui.label("Shift+화살표/Home/End: 현재 페이지 범위 체크");
             ui.label("Ctrl+A: 페이지 체크 · Ctrl+Shift+A: 해제 · Ctrl+I: 반전");
-            ui.label("0~5: 현재 위치 별점 · P/X/U: 선택/거부/미지정");
+            ui.label("0~5: 현재 위치 별점 · P/X/U: 선택/거부/미지정 · B: 빠른 컬렉션 넣기/빼기");
         } else {
             ui.label("← / →: 이전 / 다음 사진 (입력칸 밖)");
             ui.label("Ctrl+S: 저장 · Ctrl+E: 출력 · Ctrl+Z/Y: 실행 취소/다시 실행");

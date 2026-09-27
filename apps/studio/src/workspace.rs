@@ -1,6 +1,6 @@
 //! 카탈로그별 UI 상태. 편집 정본과 독립적인 버전·원자적 교체·동시 실행 충돌 보호.
 use crate::{export, view::ViewState};
-use photo_catalog::{Filter, SortKey};
+use photo_catalog::{Filter, SortKey, Source};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -9,6 +9,55 @@ use std::{
 };
 
 const MAX_BYTES: u64 = 64 * 1024;
+/// 현재 작업 공간 형식. v10은 라이브러리 소스(가져오기·폴더·컬렉션) 범위를 더했다.
+pub const VERSION: u32 = 10;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Source")]
+enum StoredSource {
+    All,
+    Import(i64),
+    Folder { path: String, recursive: bool },
+    Collection(i64),
+}
+
+/// 스마트 컬렉션 조건 문자열의 형식 버전.
+pub const SMART_FILTER_VERSION: u32 = 1;
+
+/// 스마트 컬렉션에 저장하는 검색 조건. 작업 공간과 같은 `Filter` 직렬화를 쓴다.
+#[derive(Serialize, Deserialize)]
+struct SmartFilter {
+    version: u32,
+    #[serde(with = "StoredFilter")]
+    filter: Filter,
+}
+
+/// 검색 조건을 스마트 컬렉션 조건 문자열(버전 포함 JSON)로 만든다.
+pub fn encode_smart_filter(filter: &Filter) -> String {
+    serde_json::to_string(&SmartFilter {
+        version: SMART_FILTER_VERSION,
+        filter: filter.clone(),
+    })
+    .unwrap_or_default()
+}
+
+/// 조건 문자열을 읽는다. 모르는 버전·잘못된 JSON은 적용하지 않는다.
+pub fn decode_smart_filter(text: &str) -> Result<Filter, String> {
+    let stored: SmartFilter = serde_json::from_str(text)
+        .map_err(|_| "스마트 컬렉션 조건을 읽을 수 없습니다.".to_string())?;
+    if stored.version != SMART_FILTER_VERSION {
+        return Err(format!(
+            "이 빌드가 모르는 스마트 컬렉션 조건 버전({})입니다.",
+            stored.version
+        ));
+    }
+    Ok(stored.filter)
+}
+
+/// 소스 필드가 없는 v9 이하 JSON은 카탈로그 전체로 읽는다.
+fn all_source() -> Source {
+    Source::All
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(remote = "SortKey")]
@@ -35,6 +84,8 @@ struct StoredFilter {
     iso_min: u32,
     iso_max: u32,
     lens: String,
+    #[serde(with = "StoredSource", default = "all_source")]
+    source: Source,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,6 +115,8 @@ pub struct State {
     pub copy_denoise: bool,
     #[serde(default)]
     pub copy_sharpen: bool,
+    #[serde(default)]
+    pub copy_masks: bool,
     pub preset_browser: crate::preset_browser::Preferences,
     pub user_preset_browser: crate::user_preset_browser::Preferences,
 }
@@ -76,7 +129,7 @@ impl Default for State {
     /// UI 저장이 없는 카탈로그는 라이브러리·중립 보기로 시작한다.
     fn default() -> Self {
         Self {
-            version: 8,
+            version: VERSION,
             catalog: PathBuf::new(),
             current: None,
             library: true,
@@ -95,6 +148,7 @@ impl Default for State {
             copy_lens: false,
             copy_denoise: false,
             copy_sharpen: false,
+            copy_masks: false,
             preset_browser: Default::default(),
             user_preset_browser: Default::default(),
         }
@@ -103,9 +157,11 @@ impl Default for State {
 impl State {
     /// JSON이 유효해도 예상 밖 범위·미래 버전은 적용하지 않는다.
     fn validate(&self) -> Result<(), String> {
-        if !(1..=8).contains(&self.version)
+        if !(1..=VERSION).contains(&self.version)
+            || (self.version < 10 && self.filter.source != Source::All)
             || !self.layout.valid()
             || (self.version < 8 && self.layout != Default::default())
+            || (self.version < 9 && self.copy_masks)
             || (self.version < 7 && self.copy_sharpen)
             || (self.version < 6 && self.copy_denoise)
             || (self.version < 4 && self.copy_lens)
@@ -148,7 +204,7 @@ impl State {
 /// 현재 UI 상태를 지정한 카탈로그에 결합한 이동 묶음용 JSON으로 만든다.
 pub fn portable_bytes(state: &State, catalog: &Path) -> Result<Vec<u8>, String> {
     let mut state = state.clone();
-    state.version = 8;
+    state.version = VERSION;
     state.catalog = fs::canonicalize(catalog).unwrap_or_else(|_| catalog.to_path_buf());
     state.validate()?;
     let bytes = serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())?;
@@ -232,7 +288,7 @@ impl Store {
         let mut state = state.clone();
         state.catalog = self.catalog.clone();
         state.validate()?;
-        state.version = 8;
+        state.version = VERSION;
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err("작업 공간 설정이 64KiB를 넘습니다.".into());
@@ -300,7 +356,7 @@ mod tests {
             let restored: State = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(restored.catalog, relocated);
             assert_eq!(restored.layout, loaded.layout);
-            assert_eq!(restored.version, 8);
+            assert_eq!(restored.version, VERSION);
         }
     }
 
@@ -384,7 +440,7 @@ mod tests {
             b"{".to_vec(),
             vec![b' '; MAX_BYTES as usize + 1],
         ];
-        for version in [0, 9] {
+        for version in [0, VERSION + 1] {
             variants.push(
                 serde_json::to_vec(&State {
                     version,
@@ -468,7 +524,7 @@ mod preset_tests {
         assert_eq!(loaded.version, 1);
         assert_eq!(loaded.preset_browser, Preferences::default());
         first.save(&loaded).unwrap();
-        assert_eq!(Store::open(&db).1.unwrap().unwrap().version, 8);
+        assert_eq!(Store::open(&db).1.unwrap().unwrap().version, VERSION);
         let (mut other, _) = Store::open(&db);
         let mut state = State::default();
         state.preset_browser.toggle(3);
@@ -476,7 +532,7 @@ mod preset_tests {
         first.save(&state).unwrap();
         let (_, loaded) = Store::open(&db);
         let loaded = loaded.unwrap().unwrap();
-        assert_eq!(loaded.version, 8);
+        assert_eq!(loaded.version, VERSION);
         assert_eq!(loaded.preset_browser, state.preset_browser);
         let bytes = fs::read(&path).unwrap();
         assert!(other.save(&State::default()).is_err());
@@ -509,12 +565,87 @@ mod tiff_tests {
             state.version = version;
             assert!(state.validate().is_err());
         }
-        state.version = 8;
+        state.version = VERSION;
         let (mut store, _) = Store::open(&db);
         store.save(&state).unwrap();
         assert_eq!(
             Store::open(&db).1.unwrap().unwrap().export.format,
             export::Format::Tiff16
         );
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    /// v10은 라이브러리 범위를 재시작 후에도 복원하고, v9 이하 JSON은 전체 범위로 읽으며
+    /// v9 표시에 범위가 붙은 값(수동 편집)은 거부한다.
+    #[test]
+    fn library_source_round_trips_and_old_versions_read_as_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let mut state = State::default();
+        for source in [
+            Source::Import(3),
+            Source::Folder {
+                path: "C:\\사진\\2026\\".into(),
+                recursive: false,
+            },
+            Source::Collection(7),
+        ] {
+            state.filter.source = source.clone();
+            let (mut store, _) = Store::open(&db);
+            store.save(&state).unwrap();
+            let loaded = Store::open(&db).1.unwrap().unwrap();
+            assert_eq!(loaded.filter.source, source);
+            assert_eq!(loaded.version, VERSION);
+        }
+        let mut old = serde_json::to_value(&state).unwrap();
+        old["version"] = 9.into();
+        old["filter"].as_object_mut().unwrap().remove("source");
+        let parsed: State = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(parsed.filter.source, Source::All);
+        assert!(parsed.validate().is_ok());
+        old["filter"]["source"] = serde_json::json!({"Collection": 7});
+        let tagged: State = serde_json::from_value(old).unwrap();
+        assert!(tagged.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod smart_filter_tests {
+    use super::*;
+
+    /// 스마트 컬렉션 조건은 범위·검색·정렬을 모두 왕복하고, 모르는 버전·깨진 문자열은 적용하지 않는다.
+    #[test]
+    fn smart_filter_round_trips_and_rejects_unknown_versions() {
+        let filter = Filter {
+            sort: SortKey::Captured,
+            descending: true,
+            text: "제주".into(),
+            rating_min: 4,
+            flag: Some(1),
+            label: Some("인화".into()),
+            date_from: "2026-09-01".into(),
+            date_to: "2026-09-30".into(),
+            iso_min: 100,
+            iso_max: 3200,
+            lens: "35mm".into(),
+            source: Source::Folder {
+                path: "D:\\사진\\".into(),
+                recursive: true,
+            },
+        };
+        let text = encode_smart_filter(&filter);
+        assert!(text.len() <= photo_catalog::SMART_FILTER_LIMIT);
+        assert_eq!(decode_smart_filter(&text).unwrap(), filter);
+        let future = text.replacen("\"version\":1", "\"version\":2", 1);
+        assert!(decode_smart_filter(&future).unwrap_err().contains("버전"));
+        assert!(decode_smart_filter("{").is_err());
+        // 필드가 빠진 조건은 기본값으로 채운다(나중 빌드가 필드를 더해도 이전 조건을 읽는다).
+        let partial = decode_smart_filter(r#"{"version":1,"filter":{"rating_min":3}}"#).unwrap();
+        assert_eq!(partial.rating_min, 3);
+        assert_eq!(partial.source, Source::All);
     }
 }

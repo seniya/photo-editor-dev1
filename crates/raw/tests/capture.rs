@@ -20,6 +20,11 @@ fn capture_tz_child() {
             println!("CAPTURE SKIP {name}");
             continue;
         }
+        // libjpeg 없는 빌드는 손실 DNG를 열기부터 거부한다(corpus.rs의 전용 검사가 확인).
+        if name == "Adobe_5D3_lossy.DNG" && !photo_raw::BuildInfo::query().supports_lossy_dng() {
+            println!("CAPTURE SKIP {name}");
+            continue;
+        }
         let file = LibRawFile::open(&path).unwrap();
         let capture = file.capture_metadata().unwrap();
         assert!(capture.errors.is_empty(), "{name}: {:?}", capture.errors);
@@ -32,7 +37,8 @@ fn capture_tz_child() {
         );
         assert_eq!(
             capture.time.offset_minutes.is_some(),
-            !["Canon_5D_", "DJI_", "Sigma_", "Hasselblad_"]
+            // Adobe_는 Canon 5D Mark III 원본을 변환한 DNG라 원본처럼 오프셋이 없다.
+            !["Canon_5D_", "DJI_", "Sigma_", "Hasselblad_", "Adobe_"]
                 .iter()
                 .any(|prefix| name.starts_with(prefix)),
             "{name}: 오프셋 회귀"

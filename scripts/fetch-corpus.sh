@@ -46,6 +46,10 @@ readonly SAMPLES=(
   "Sigma_SD1_Merrill_foveon.X3F|Sigma/SIGMA%20SD1%20Merrill/SDIM0042.X3F|74c0421f53e82b6a37a9ed63c7963f7cf34e49b5a51e70ff0ea7b41f726b2141"
   # 중형 포맷. 썸네일이 Bitmap이라 그리드에서 쓸 수 없다
   "Hasselblad_CFV-50c.3FR|Hasselblad/CFV-50c/20200215_BERLIN_OldNew_WestHafen_B0000420.3FR|e27ff177519298fe7bae64506b975190789dc0e6ad70bea58be7c78fd094eae0"
+  # Adobe DNG Converter 손실 압축(JPEG 타일, 색 분리). libjpeg가 켜진 LibRaw에서만 열린다
+  "Adobe_5D3_lossy.DNG|Adobe%20DNG%20Converter/Canon%20EOS%205D%20Mark%20III/5G4A9394-compressed-lossy.DNG|159326856c29073e845c3c5a9ecf98c6474f43ca15798a88ad5e2baecd0664b7"
+  # 같은 원본의 무손실 압축 DNG. 손실판과 같은 장면·치수 대조 기준선
+  "Adobe_5D3_lossless.DNG|Adobe%20DNG%20Converter/Canon%20EOS%205D%20Mark%20III/5G4A9394-compressed-lossless.DNG|3118116735d4f6dd01fd9d6a80ee9aac52a2c2debdc6dcd112bd5e3059044a55"
 )
 
 mkdir -p "${DEST}"

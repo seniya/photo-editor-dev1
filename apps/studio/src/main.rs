@@ -37,6 +37,9 @@ mod batch_tests;
 mod batch_xmp;
 mod camera_analysis;
 mod catalog_bundle;
+#[cfg(test)]
+mod color_edit_tests;
+mod color_editor;
 mod command_palette;
 mod curve_editor;
 mod denoise_editor;
@@ -50,6 +53,7 @@ mod export_queue;
 #[cfg(all(test, feature = "libraw"))]
 mod export_tests;
 mod fonts;
+mod global_history;
 mod gpu_check;
 mod grid;
 mod grid_keyboard;
@@ -61,6 +65,10 @@ mod lens_editor;
 #[cfg(test)]
 mod lens_tests;
 mod library;
+mod library_sources;
+mod mask_editor;
+mod mask_grids;
+mod memory_snapshot;
 mod metrics;
 mod precision;
 mod preset_browser;
@@ -71,6 +79,7 @@ mod presets;
 mod preview_worker;
 mod render;
 mod replay;
+mod resident_budget;
 mod resume;
 #[cfg(test)]
 mod scale_tests;
@@ -94,6 +103,7 @@ mod user_preset_browser;
 mod user_presets;
 mod view;
 mod window_chrome;
+mod work_budget;
 mod workflow;
 mod workspace;
 mod workspace_keyboard;
@@ -168,7 +178,7 @@ fn main() -> ExitCode {
         eprintln!("이벤트 루프 오류: {e}");
         return ExitCode::FAILURE;
     }
-    if let Some(msg) = app.fatal {
+    if let Some(msg) = app.fatal.take() {
         eprintln!("오류: {msg}");
         return ExitCode::FAILURE;
     }
@@ -245,6 +255,7 @@ struct App {
     export_retry: Option<Result<Vec<export_queue::RetryRow>, String>>,
     export_progress: String,
     history: history::History,
+    global_history: global_history::State,
     history_review: history_review::State,
     clipboard: Option<EditSpec>,
     copy_groups: photo_core::copy_edits::CopyGroups,
@@ -314,6 +325,20 @@ struct App {
     xmp_review: Option<(photo_catalog::Photo, Option<Vec<u8>>)>,
 }
 
+impl Drop for App {
+    /// 창·표시 파이프라인·현상 파이프라인·열린 사진의 GPU 자원을 컨텍스트보다 먼저, 수명 락 안에서 놓는다.
+    ///
+    /// 필드는 선언 순서로 해제되어 `ctx`가 이 자원들보다 먼저 놓인다. 그러면 마지막 디바이스 참조를
+    /// 쥔 자원의 해제에서 `vkDestroyDevice`가 락 밖으로 일어나, 종료 중인 작업자 스레드의 컨텍스트
+    /// 생성·해제와 겹칠 수 있다(ADR-0122). 미리보기 작업자는 같은 디바이스의 복제본을 쥐고 있으며,
+    /// 그 스레드도 자원을 먼저 놓은 뒤 복제본을 놓는다.
+    fn drop(&mut self) {
+        if let Some(ctx) = self.ctx.take() {
+            ctx.release_with((self.live.take(), self.pipeline.take(), self.photo.take()));
+        }
+    }
+}
+
 impl App {
     /// 시작 인자는 창을 만든 뒤 비동기로 연다.
     fn new(initial: Option<PathBuf>) -> Self {
@@ -341,6 +366,7 @@ impl App {
             export_retry: None,
             export_progress: String::new(),
             history: Default::default(),
+            global_history: Default::default(),
             history_review: Default::default(),
             clipboard: None,
             copy_groups: Default::default(),
@@ -460,8 +486,23 @@ impl App {
     fn pending_edit(&self) -> Option<library::Save> {
         self.current
             .as_ref()
-            .filter(|p| p.spec != self.spec || p.selection != self.selection)
+            .filter(|p| {
+                p.spec != self.spec
+                    || p.selection != self.selection
+                    || self
+                        .history
+                        .needs_save(&p.id, self.spec, p.history.as_ref())
+            })
             .map(|photo| library::Save {
+                journal: Some({
+                    let mut journal = self.history.journal(&photo.id, self.spec);
+                    if journal.specs.len() == 1 && photo.spec != self.spec {
+                        journal.specs.insert(0, photo.spec);
+                        journal.cursor = 1;
+                    }
+                    journal
+                }),
+                operation: None,
                 photo: photo.clone(),
                 spec: self.spec,
                 selection: self.selection.clone(),
@@ -542,6 +583,19 @@ impl App {
     }
 
     /// 탐색 세대를 올려 빠른 검색·정렬·페이지 전환의 늦은 응답을 폐기한다.
+    /// 다른 검색 조건은 유지한 채 라이브러리 범위만 바꿔 첫 페이지를 조회한다.
+    fn select_source(&mut self, source: photo_catalog::Source) {
+        if self.grid.filter.source == source {
+            return;
+        }
+        let filter = photo_catalog::Filter {
+            source,
+            ..self.grid.filter.clone()
+        };
+        self.grid.restore_filter_source(&filter);
+        self.handle(Action::Search(filter));
+    }
+
     fn request_page(&mut self, offset: u32, filter: photo_catalog::Filter) -> bool {
         let result = self
             .worker
@@ -686,6 +740,65 @@ impl App {
     /// 작업 종류별 결과를 적용한다. 관계없는 오류는 편집 전환 잠금을 풀지 않는다.
     fn receive(&mut self, event: library::Event) {
         match event {
+            library::Event::Sources(result) => {
+                if let Err(error) = &result {
+                    self.diagnostics.record("라이브러리 소스 오류", error);
+                }
+                if let Some(source) = self.grid.sources.receive(result, &self.grid.filter.source) {
+                    self.select_source(source);
+                }
+            }
+            library::Event::PhotosRemoved(result) => {
+                self.busy = false;
+                match result {
+                    Ok(count) => {
+                        self.diagnostics
+                            .record("카탈로그 제거", &format!("{count}장 · 원본·XMP 유지"));
+                        self.info(format!(
+                            "카탈로그에서 {count}장을 제거했습니다 · 원본 파일과 XMP는 그대로입니다."
+                        ));
+                    }
+                    Err(error) => self.fail(format!("카탈로그 제거 실패: {error}")),
+                }
+            }
+            library::Event::CollectionChanged(result) => {
+                if let Err(error) = &result {
+                    self.diagnostics.record("컬렉션 변경 실패", error);
+                }
+                self.grid.sources.message = Some(result);
+            }
+            library::Event::GlobalHistory(result) => {
+                self.busy = false;
+                self.global_history.shown = true;
+                match result {
+                    Ok(rows) => {
+                        self.global_history.rows = rows;
+                        self.global_history.message.clear();
+                    }
+                    Err(error) => self.global_history.message = error,
+                }
+            }
+            library::Event::GlobalHistoryApplied(rows, photos) => {
+                self.busy = false;
+                self.global_history.rows = rows;
+                self.global_history.message = format!(
+                    "{}사진 저장 완료. 각 사진의 결과를 확인하세요.",
+                    photos.len()
+                );
+                for photo in photos {
+                    self.history
+                        .restore(&photo.id, photo.spec, photo.history.as_ref());
+                    if self.current.as_ref().is_some_and(|p| p.id == photo.id) {
+                        self.spec = photo.spec;
+                        self.selection = photo.selection.clone();
+                        self.current = Some(photo.clone());
+                        self.dirty = true;
+                        self.history_review = Default::default();
+                        self.snapshot = Default::default();
+                    }
+                    self.grid.saved(&photo);
+                }
+            }
             library::Event::IntegrityInspected(result) => {
                 self.busy = false;
                 if let Ok(report) = &result {
@@ -696,6 +809,18 @@ impl App {
                     self.fail(error.clone());
                 }
                 self.integrity.inspected(result);
+            }
+            library::Event::MaskRastersPruned(result) => {
+                self.busy = false;
+                match &result {
+                    Ok(removed) => {
+                        let message = format!("사용되지 않는 마스크 격자 {removed}개 정리");
+                        self.diagnostics.record("마스크 격자 정리", &message);
+                        self.info(message);
+                    }
+                    Err(error) => self.fail(error.clone()),
+                }
+                self.integrity.pruned(result);
             }
             library::Event::IntegrityVerified(result) => {
                 self.busy = false;
@@ -854,6 +979,7 @@ impl App {
             }
             library::Event::BatchRelinkApplied(result) => {
                 self.busy = false;
+                self.request(library::Command::Sources);
                 match result {
                     Ok(outcome) => {
                         let count = outcome.photos.len();
@@ -1173,6 +1299,8 @@ impl App {
                         .applied(&definition, strength);
                 }
                 for photo in &photos {
+                    self.history
+                        .restore(&photo.id, photo.spec, photo.history.as_ref());
                     self.grid.saved(photo);
                     if self.current.as_ref().is_some_and(|p| p.id == photo.id) {
                         self.spec = photo.spec;
@@ -1271,6 +1399,7 @@ impl App {
                 self.spec = EditSpec::neutral();
                 self.selection = Default::default();
                 self.grid = Default::default();
+                self.request(library::Command::Sources);
                 self.xmp_review = None;
                 self.path_input.clear();
                 self.dirty = false;
@@ -1339,7 +1468,11 @@ impl App {
                 wal_pending_frames,
                 done,
                 last_error,
+                import_id,
             } => {
+                if let Some(source) = self.grid.sources.follow_import(import_id, done) {
+                    self.select_source(source);
+                }
                 if let Some(error) = &last_error {
                     self.diagnostics.record("가져오기 오류", error);
                 }
@@ -1364,6 +1497,7 @@ impl App {
                         discovered: discovered.map(u64::from),
                         last_error: last_error.clone(),
                         completed: false,
+                        import_id,
                     })
                 } else if done {
                     None
@@ -1464,6 +1598,16 @@ impl App {
                 self.grid.saved(&photo);
                 // Open 요청 앞의 저장 응답은 Opened/Error가 올 때까지 busy를 유지한다.
                 if self.current.as_ref().is_some_and(|p| p.id == photo.id) {
+                    if self.spec == photo.spec {
+                        self.history.observe(&photo.id, self.spec, false);
+                    }
+                    if self.spec == photo.spec
+                        && photo.history.as_ref()
+                            != Some(&self.history.journal(&photo.id, self.spec))
+                    {
+                        self.history
+                            .restore(&photo.id, photo.spec, photo.history.as_ref());
+                    }
                     self.selection = photo.selection.clone();
                     self.current = Some(photo);
                 }
@@ -2080,6 +2224,13 @@ impl App {
             self.history.observe(&photo.id, self.spec, dragging);
         }
         self.rebuild_if_window_changed();
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|l| mask_editor::take_draft_changed(&l.egui_ctx))
+        {
+            self.dirty = true;
+        }
         self.render_if_dirty();
         self.request_histogram();
         let shown = self.present(output);
@@ -2113,8 +2264,26 @@ impl App {
         );
     }
 
+    /// 화면과 실행기가 같은 이력 명령 상태를 조회한다.
+    fn history_availability(&self, redo: bool) -> history::Availability {
+        self.history.availability(
+            self.current.as_ref().map(|p| &p.id),
+            self.spec,
+            self.busy
+                || self.history_review.shown
+                || self.presets.draft.is_some()
+                || self.presets.precision.is_some()
+                || self
+                    .snapshot
+                    .can_preview(self.current.as_ref().map(|p| &p.id), self.spec),
+            redo,
+        )
+    }
+
     /// UI를 구성하고 사용자 요청과 그릴 것을 함께 반환한다.
     fn run_ui(&mut self) -> Option<(Action, egui::FullOutput)> {
+        let undo_available = self.history_availability(false);
+        let redo_available = self.history_availability(true);
         // 이력 창을 열기 전과 닫힌 동안에는 조회 명세/검색 자료를 생성하지 않는다.
         if self.history_review.shown {
             self.history_review.sync(
@@ -2184,6 +2353,7 @@ impl App {
             copy_groups,
             snapshot,
             history_review,
+            global_history,
             presets,
             replay,
             view,
@@ -2200,11 +2370,12 @@ impl App {
         let raw_input = live.egui_state.take_egui_input(&live.window);
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
-            let blocking_tools = history_review.shown || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
+            ui_ctx.data_mut(|data| { data.insert_temp(egui::Id::new("undo-availability"), undo_available); data.insert_temp(egui::Id::new("redo-availability"), redo_available); });
+            let blocking_tools = global_history.shown || history_review.shown || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
             begin_keyboard_tools(ui_ctx, blocking_tools);
             workspace_keyboard::surface(ui_ctx, "presets", presets.draft.is_some());
             source_navigation.ui(ui_ctx, *busy);
-            let dialog_open = history_review.shown || command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
+            let dialog_open = global_history.shown || history_review.shown || command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
             if dialog_open { ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("source-navigation"), false)); }
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,
@@ -2253,7 +2424,11 @@ impl App {
                     let next=grid.filmstrip(ui_ctx,worker.as_ref(),*busy || dialog_open,focused.as_ref());
                     if !matches!(next,Action::None) {action=next;}
                 }
-                view.ui(ui_ctx,!dialog_open && !*busy);
+                if let Some(p)=photo.as_ref() {let a=&p.frame.metadata.active_area;mask_editor::set_sensor_size(ui_ctx,(a.width,a.height));}
+                if !dialog_open && !*busy && mask_editor::active(ui_ctx) && let Some(p)=photo.as_ref() {
+                    let m=&p.frame.metadata;
+                    if mask_editor::canvas(ui_ctx,view,spec,(m.active_area.width,m.active_area.height),m.orientation,current.as_ref().map(|p|p.id.as_str()).unwrap_or("")) {action=Action::Changed;}
+                } else {view.ui(ui_ctx,!dialog_open && !*busy);}
             }
             if grid.shown {
                 let grid_action = grid.ui(ui_ctx, worker.as_ref(), *busy || dialog_open);
@@ -2374,6 +2549,8 @@ impl App {
             if !matches!(next,Action::None) {action=next;}
             let next = batch_review.ui(ui_ctx, *busy, batch_undo.len());
             if !matches!(next,Action::None) {action=next;}
+            let next = global_history.ui(ui_ctx, *busy);
+            if !matches!(next,Action::None) { action=next; }
             let next = history_review.ui(ui_ctx);
             if !matches!(next,Action::None) {action=next;}
             let next = batch_history.ui(ui_ctx, *busy);
@@ -2392,6 +2569,7 @@ impl App {
             if !matches!(next,Action::None) {action=next;}
             workspace_keyboard::help(ui_ctx, grid.shown);
             let command = command_palette::ui(ui_ctx, command_palette::Availability {
+                undo: undo_available, redo: redo_available,
                 busy: *busy, blocked: blocking_tools || workspace_keyboard::help_open(ui_ctx),
                 developing: !grid.shown, photo: photo.is_some(), selected: !grid.selected.is_empty(),
                 clipboard: clipboard.is_some(), importing: grid.importing,
@@ -2411,6 +2589,41 @@ impl App {
 
     /// 사용자 요청을 처리한다.
     fn handle(&mut self, action: Action) {
+        if matches!(action, Action::GlobalHistoryClose) && !self.busy {
+            self.global_history.shown = false;
+            return;
+        }
+        if self.global_history.shown
+            && !matches!(
+                action,
+                Action::None | Action::GlobalHistoryOpen | Action::GlobalHistoryApply
+            )
+        {
+            return;
+        }
+        if matches!(action, Action::Undo | Action::Redo)
+            && let Some(reason) = self
+                .history_availability(matches!(action, Action::Redo))
+                .reason
+        {
+            self.info(reason.into());
+            return;
+        }
+        if matches!(action, Action::HistoryRestore) {
+            if !self.busy
+                && let Some(photo) = &self.current
+                && let Some(spec) =
+                    self.history_review
+                        .restore_value(&self.history, &photo.id, self.spec)
+            {
+                self.history.observe(&photo.id, self.spec, false);
+                self.spec = spec;
+                self.history.observe(&photo.id, self.spec, false);
+                self.history_review = Default::default();
+                self.dirty = true;
+            }
+            return;
+        }
         // 읽기 진입도 기존 후보 도구를 취소하는 공통 경로에 들어가기 전에 차단한다.
         if matches!(action, Action::HistoryOpen)
             && (self.grid.shown || self.presets.draft.is_some() || self.presets.precision.is_some())
@@ -2437,6 +2650,8 @@ impl App {
                 action,
                 Action::Import
                     | Action::ResumeImport(_)
+                    | Action::ImportFolder(_)
+                    | Action::RemovePhotos(_)
                     | Action::Prepare
                     | Action::VerifySources
                     | Action::Relink(_)
@@ -2548,6 +2763,7 @@ impl App {
                     | Action::IntegrityVerify(_)
                     | Action::IntegrityCancel
                     | Action::IntegrityClose
+                    | Action::IntegrityPruneMasks
                     | Action::IntegrityRestore
                     | Action::IntegrityRelink
                     | Action::IntegrityXmpReview
@@ -2825,8 +3041,10 @@ impl App {
             Action::Support => self.support_open = true,
             Action::SaveDiagnostics => {
                 let report = format!(
-                    "{}\n\n{}\n{}\n{}\n{}\n{}",
+                    "{}\n\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                     self.diagnostics.report(&self.environment),
+                    memory_snapshot::Snapshot::take(self.ctx.as_ref().map(|c| c.device())).report(),
+                    resident_budget::global().report(),
                     self.metrics.report(),
                     self.batch_xmp.range_notice.report(false),
                     self.xmp_rebuild.range_notice.report(true),
@@ -2915,7 +3133,11 @@ impl App {
                 .integrity
                 .open(self.grid.selected.iter().cloned().collect()),
             Action::IntegrityInspect { scope, full } => {
-                if self.request(library::Command::IntegrityInspect { scope, full }) {
+                if self.request(library::Command::IntegrityInspect {
+                    scope,
+                    full,
+                    keep: mask_grids::session_ids(),
+                }) {
                     self.busy = true;
                     self.integrity.pending = true;
                     self.info("DB·RAW·XMP·캐시를 읽기 전용으로 점검하고 있습니다…".into());
@@ -2953,6 +3175,15 @@ impl App {
                     worker.cancel_file_operation();
                 }
                 self.info("카탈로그 무결성 점검 취소를 요청했습니다.".into());
+            }
+            Action::IntegrityPruneMasks => {
+                if self.request(library::Command::MaskRasterPrune {
+                    keep: mask_grids::session_ids(),
+                }) {
+                    self.busy = true;
+                    self.integrity.pending = true;
+                    self.info("사용되지 않는 마스크 격자를 정리합니다…".into());
+                }
             }
             Action::IntegrityClose => self.integrity = Default::default(),
             Action::IntegrityRestore => {
@@ -3167,6 +3398,9 @@ impl App {
                     });
                 }
             }
+            Action::Collection(change) => {
+                self.request(library::Command::Collection(change));
+            }
             Action::Search(filter) => {
                 self.grid.keyboard.landing = None;
                 let offset = self.grid.search_offset(&filter);
@@ -3214,6 +3448,25 @@ impl App {
                     self.grid.importing = true;
                     self.grid.shown = true;
                     self.grid.progress = "가져오기 준비 중…".into();
+                }
+            }
+            Action::RemovePhotos(ids) => {
+                // 현상 중인 사진을 지우면 저장·이력이 사라진 ID를 가리키므로 먼저 닫게 한다.
+                if self
+                    .current
+                    .as_ref()
+                    .is_some_and(|photo| ids.contains(&photo.id))
+                {
+                    self.fail("현상 화면에 열린 사진은 제거할 수 없습니다. 다른 사진을 열거나 닫은 뒤 다시 시도하세요.".into());
+                } else if self.request(library::Command::RemovePhotos(ids)) {
+                    self.busy = true;
+                }
+            }
+            Action::ImportFolder(folder) => {
+                if self.request(library::Command::Import(folder)) {
+                    self.grid.importing = true;
+                    self.grid.shown = true;
+                    self.grid.progress = "폴더를 다시 읽는 중…".into();
                 }
             }
             Action::ResumeImport(folder) => {
@@ -3277,7 +3530,31 @@ impl App {
                     self.info("먼저 보정을 복사하세요.".into());
                 }
             }
-            Action::HistoryClose | Action::HistoryForget => {}
+            Action::GlobalHistoryClose => {}
+            Action::GlobalHistoryOpen => {
+                if self.pending_edit().is_some() {
+                    self.info("현재 보정을 먼저 저장한 뒤 사진 간 작업을 검토하세요.".into());
+                    return;
+                }
+                self.global_history.shown = true;
+                if self.request(library::Command::GlobalHistory) {
+                    self.busy = true;
+                }
+            }
+            Action::GlobalHistoryApply => {
+                if self.pending_edit().is_some() {
+                    self.fail("검토 후 미저장 보정이 생겼습니다. 먼저 저장하세요.".into());
+                    return;
+                }
+                if self.global_history.shown
+                    && self.request(library::Command::GlobalHistoryApply(
+                        self.global_history.rows.clone(),
+                    ))
+                {
+                    self.busy = true;
+                }
+            }
+            Action::HistoryClose | Action::HistoryForget | Action::HistoryRestore => {}
             Action::HistoryOpen => {
                 if !self.grid.shown
                     && self.presets.draft.is_none()
@@ -3291,6 +3568,7 @@ impl App {
             }
             Action::Undo | Action::Redo => {
                 if let Some(photo) = &self.current {
+                    self.history.observe(&photo.id, self.spec, false);
                     let value = if matches!(action, Action::Undo) {
                         self.history.undo(&photo.id)
                     } else {
@@ -3516,8 +3794,11 @@ impl App {
         self.busy = false;
         self.after_save = AfterSave::None;
         self.spec = photo.spec;
+        self.history
+            .restore(&photo.id, photo.spec, photo.history.as_ref());
         self.selection = photo.selection.clone();
         self.path_input = photo.path.to_string_lossy().into_owned();
+        let history_warning = photo.history_warning.clone();
         let warning = photo.sync_state == "conflict";
         self.current = Some(photo);
         self.photo = opened;
@@ -3527,7 +3808,11 @@ impl App {
             self.view = state.view();
         }
         self.dirty = true;
-        if warning {
+        if let Some(warning) = history_warning {
+            self.fail(format!(
+                "현재 편집은 복원했습니다. 이력은 격리했습니다: {warning}"
+            ));
+        } else if warning {
             self.fail(
                 "XMP를 완전히 읽지 못했습니다. 원문을 보존하고 카탈로그 편집을 열었습니다.".into(),
             );
@@ -3654,6 +3939,11 @@ impl App {
             return;
         }
         let visible = self.display_spec();
+        // 칠하는 중인 래스터 초안은 화면 미리보기에만 반영한다(저장·출력·썸네일은 무시).
+        let mask_draft = self
+            .current
+            .as_ref()
+            .and_then(|p| mask_editor::paint_draft(p.id.as_str()));
         if let Some(worker) = &self.preview_worker {
             let source = self.preview_source.clone().or_else(|| {
                 self.photo
@@ -3677,6 +3967,7 @@ impl App {
                         .map_or(0, |p| p.targets.resident_byte_size()),
                     queued: std::time::Instant::now(),
                     input: self.pending_input,
+                    mask_draft,
                 });
                 self.preview_pending = true;
                 self.dirty = false;
@@ -3687,7 +3978,10 @@ impl App {
             return;
         };
         if let Some(photo) = self.photo.as_mut()
-            && let Err(e) = photo.render(ctx, pipeline, &visible)
+            && let Err(e) = {
+                photo.mask_draft = mask_draft;
+                photo.render(ctx, pipeline, &visible)
+            }
         {
             // 실패한 임시 후보를 저장하지 않고 다음 프레임에 확정 편집으로 복귀한다.
             self.dirty = self.presets.draft.take().is_some() | self.suspend_precision_preview();
@@ -3961,7 +4255,17 @@ enum AfterSave {
 /// 사용자가 요청한 동작.
 #[derive(Debug, Clone)]
 enum Action {
+    /// 라이브러리 소스 패널·선택 막대의 컬렉션 변경.
+    Collection(library::CollectionChange),
+    /// 소스 패널에서 고른 폴더를 다시 가져온다(새 파일만 새 가져오기가 된다).
+    ImportFolder(PathBuf),
+    /// 확인 창을 거친 카탈로그 제거(원본·XMP 파일은 남는다).
+    RemovePhotos(Vec<photo_catalog::PhotoId>),
     HistoryOpen,
+    HistoryRestore,
+    GlobalHistoryOpen,
+    GlobalHistoryApply,
+    GlobalHistoryClose,
     HistoryClose,
     HistoryForget,
     SnapshotCapture,
@@ -4037,6 +4341,8 @@ enum Action {
     IntegrityVerify(PathBuf),
     IntegrityCancel,
     IntegrityClose,
+    /// 무결성 점검에서 보인 미사용 마스크 격자를 정리한다.
+    IntegrityPruneMasks,
     IntegrityRestore,
     IntegrityRelink,
     IntegrityXmpReview,
@@ -4272,7 +4578,19 @@ fn ui(
                             ui.separator();
                         }
                         let response = if label == "↶" || label == "↷" {
-                            theme::history_button(ui, label == "↷")
+                            let key = if label == "↷" {
+                                "redo-availability"
+                            } else {
+                                "undo-availability"
+                            };
+                            let state = ctx
+                                .data(|d| d.get_temp::<history::Availability>(egui::Id::new(key)))
+                                .unwrap_or_default();
+                            ui.add_enabled_ui(state.reason.is_none(), |ui| {
+                                theme::history_button(ui, label == "↷")
+                            })
+                            .inner
+                            .on_disabled_hover_text(state.reason.unwrap_or(help))
                         } else {
                             ui.button(label)
                         };
@@ -4478,6 +4796,8 @@ fn ui(
                             });
                         }
                         if category == 1 || category == 4 {
+                            changed |= color_editor::ui(ui, spec);
+                            changed |= mask_editor::controls(ui, spec, true);
                             ui.collapsing("색상 믹서", |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     for (i, name) in HSL_BAND_NAMES.iter().enumerate() {

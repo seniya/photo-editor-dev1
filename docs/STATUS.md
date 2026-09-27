@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-27 · v1 `dev` / 후속 `followup/roadmap-108-116`
+> 기준일: 2026-09-27 · 통합 개발·오너 확인 브랜치: `dev` (DB v9)
 > 상위: [project.md](product/project.md) · 남은 계획: [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
@@ -13,13 +13,15 @@
 
 ## 0. 요약
 
-**v1 (`dev`)** — 기능은 로드맵100 구현에 고정했다([ADR-0095](adr/ADR-0095-v1-범위-고정과-출시-조건-중심-로드맵.md)).
+**출시 판정 기준** — v1 기능 범위는 로드맵100 구현에 고정했다([ADR-0095](adr/ADR-0095-v1-범위-고정과-출시-조건-중심-로드맵.md)).
 개발 측 보존 검증·Windows 측정 준비·고정 DXC 동봉·판정 도구까지 끝났고 [최종 대조](validation/v1-release-review.md)는
 **No-Go / 외부 근거 대기**다. 기존 29개 판정은 통과0·부분4·대기20·차단5이며 Windows W1~W6,
 E2c, 배포 고지/소스·법률, 지원/제품 정책이 남았다. Windows 시작 장애(첫 프레임 교착)는 수정 `733f2bc` 뒤
 오너가 "잘된다"고 보고해 해소 확인했다(백엔드별 상세는 미기록).
 
-**후속 개발선 (`followup/roadmap-108-116`)** — 로드맵107~122로 v1 이후 기능을 개발했다.
+**통합 `dev`** — 로드맵107~122의 개발된 기능을 포함해 기존 후속 브랜치 3개의 이력을 모두 병합했다.
+앞으로 모든 개발된 기능은 검증 후 `dev`에 병합·푸시하고 오너에게 안내한다([ADR-0128](adr/ADR-0128-개발-기능의-dev-통합.md)).
+병합 전 v1 기준선은 `7d404e8`이며, 통합은 기존 출시 근거를 새 실행본의 Windows 통과로 승격하지 않는다.
 
 | 영역 | 구현된 것 | 주요 결정 |
 |---|---|---|
@@ -34,16 +36,20 @@ E2c, 배포 고지/소스·법률, 지원/제품 정책이 남았다. Windows �
 | 배포 도구 | 개발 채널 서명 검증·격리 staging(DB v7 manifest만 허용, 현재 v9 미지원), 독립 설치 EXE 빌더(fixture 검증), 사용자 설치/업그레이드/제거 EXE(`--channel user`, `package-studio.ps1 -Installer`, Linux 컴파일 검증·Windows 실행 미확인) | ADR-0104, 0107, 0124 |
 | 평가 도구 | 로컬 AI 마스크 평가기(모델·추론 미구현), 밝기 구간 진단 | — |
 
-**호환 주의:** 후속 빌드는 DB v9이며 이전 후속 빌드(v7·v8)로 열리지 않는다(이행 전 백업 자동 생성). v8 이하 사진은 "이전 버전에서 가져온 사진" 한 묶음이 된다.
+**호환 주의:** 현재 `dev`는 DB v9이며 병합 전 `dev`(v6)·이전 후속 빌드(v7·v8)로 열리지 않는다(이행 전 백업 자동 생성). v8 이하 사진은 "이전 버전에서 가져온 사진" 한 묶음이 된다.
 래스터 격자가 있는 편집(PED9)은 이전 후속 빌드에서 거부된다.
 
 **최근 Linux 검증(roadmap_122 L1~L5, 2026-09-25):** 워크스페이스 기본 910·LibRaw(+`develop/libraw`) 988 통과, 두 구성 clippy/fmt 통과. 라이브러리 화면은 Vulkan 오프스크린 캡처로 1440×900·800×600(100~200%) 확인.
 소스 컴파일 경로(libjpeg 켬/끔)의 photo-raw 54개·studio 코퍼스 검사도 통과.
-**v1 `dev`의 최근 Linux 검증(2026-09-27):** studio 기본 451·LibRaw/실제 RAW/Vulkan 473개와 두 구성 clippy 통과.
+**병합 전 v1 `dev`의 Linux 검증(2026-09-27):** studio 기본 451·LibRaw/실제 RAW/Vulkan 473개와 두 구성 clippy 통과.
 이후 하단 프리뷰 관련 UI 18개와 상단 줄의 관련 검사·Vulkan 첫 화면을 확인했다. 근거는
 [dev 반영 기록](state/20260927_001056.md), [하단 프리뷰](state/20260927_002144.md), [상단 줄](state/20260927_004701.md)이다.
 
-Windows 판정은 후속 개발선 전체에서 아직 없다([후속 Windows 안내](guides/followup-owner-validation.md)).
+**통합 `dev` Linux 검증(2026-09-27):** 워크스페이스 기본 919개·LibRaw/실제 RAW/Vulkan 997개 통과,
+두 구성 clippy·fmt·core wasm32 빌드 통과. Python 도구는 37개 통과·2개 건너뜀.
+출시 기록 형식 검사는 통과했지만 `ready=false`다([통합 기록](state/20260927_093059.md)).
+
+통합된 추가 기능의 Windows 판정은 아직 없다([후속 Windows 안내](guides/followup-owner-validation.md)).
 
 roadmap_122(라이브러리 소스 L1~L5)는 완료했다. 남은 일은 [roadmap_121](roadmaps/roadmap_121.md)(A 출시 판정·C 자료 대기)에 있다.
 
@@ -51,9 +57,9 @@ roadmap_122(라이브러리 소스 L1~L5)는 완료했다. 남은 일은 [roadma
 
 ## 1. 지금 되는 것 / 안 되는 것
 
-아래는 **후속 개발선** 기준이다. `dev`의 v1 기능은 [v1 범위](product/v1-scope.md)를 따른다.
-`dev`는 DB v6, 후속 개발선은 DB v9이며 후속 DB를 `dev`로 열 수 없다.
-앱 아이콘·썸네일 중앙 배치·사진 목록 휠 이동·통합 상단 줄은 두 브랜치에 반영했다.
+아래는 **통합 `dev`** 기준이다. 기존 [v1 범위](product/v1-scope.md)를 넘는 기능도 포함한다.
+DB v9를 사용하는 현재 `dev`에서 기존 후속 DB를 열 수 있다. v6~v8 DB는 백업 후 자동 이행한다.
+앱 아이콘·썸네일 중앙 배치·사진 목록 휠 이동·통합 상단 줄도 유지한다.
 
 ### 된다
 
@@ -72,7 +78,7 @@ roadmap_122(라이브러리 소스 L1~L5)는 완료했다. 남은 일은 [roadma
 | XMP | `photo-core::xmp`, `studio` | 원문 보존 동기화, 충돌 선택, 일괄 검토·정합·재구축(비모달, 사진별 적용) |
 | 카탈로그 운영 | `studio` | 무결성 점검·보고서, 원본 루트 재연결(SHA-256), 작업 묶음 `.pewb`, 복원 |
 | 사전 설정·재현 | `studio` | 기본/사용자 사전 설정·이동/백업·일괄 검토, 카메라 곡선 정밀 제어, 원본 확인 재현 JSON |
-| 비교·이력 | `studio` | 세션 기준 A/B·그룹 선택 복원·후보 비교, 세션 보정 이력 탐색(후속: 영속 이력) |
+| 비교·이력 | `studio` | 세션 기준 A/B·그룹 선택 복원·후보 비교, 세션 보정 이력 탐색(영속 이력 포함) |
 | 작업 공간 | `studio` | 사진 중심 UI, 라이브러리 소스 패널, 작업 공간 v10 재개(범위 포함), 키보드 작업, 비동기 미리보기. 창 제목과 작업 도구 줄 통합은 Linux Vulkan 첫 화면·UI 테스트 통과, Windows 창 조작 확인 대기. 라이브러리 카드·현상 하단 프리뷰 중앙 배치와 목록의 휠 가로 이동은 Linux UI 테스트 통과, Windows 표시 확인 대기 |
 | 앱 아이콘 | `studio` | `assets/icon/icon.png` 원본에서 창용 PNG와 Windows EXE용 ICO 생성·내장. Linux 아이콘 해독 검사 통과, Windows 표시 확인 대기 |
 | 진단 | `studio` | 버전·환경·GPU·경로, 최근 200건 기록 저장 |
@@ -215,8 +221,8 @@ Linux libjpeg 빌드의 studio 가져오기에서 15/15 등록된다. 코퍼스�
 
 ## 5. 재현 방법 (Linux 개발 검증)
 
-아래 명령은 후속 브랜치 `followup/roadmap-108-116`의 Linux 검증 예시다.
-`dev`에는 vendor libjpeg 개발 도구가 없으며, v1·후속별 실행 절차는 [run-studio](guides/run-studio.md)를 따른다.
+아래 명령은 통합 `dev`의 Linux 검증 예시다. vendor libjpeg 개발 도구도 포함한다.
+Windows 실행 절차는 [run-studio](guides/run-studio.md)를 따른다.
 
 ```bash
 # 빌드 전제 — LibRaw(와 선택적으로 libjpeg)를 vendor/ 아래에 빌드한다

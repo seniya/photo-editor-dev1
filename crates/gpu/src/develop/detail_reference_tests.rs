@@ -72,8 +72,14 @@ fn actual_raw_legacy_linear_samples_match() {
             let old_targets = old
                 .create_targets(&ctx, &frame.metadata, &[tile], &[old_upload])
                 .unwrap();
-            old.render_direct(&ctx, &frame.metadata, params, &old_targets)
-                .unwrap();
+            old.render_direct(
+                &ctx,
+                &frame.metadata,
+                params,
+                &old_targets,
+                &old_targets.mask_group(params.masks).unwrap(),
+            )
+            .unwrap();
             let before = old.read_frame(&ctx, &old_targets).unwrap().remove(0);
             let after = new.render_tile(&ctx, &frame, params, tile).unwrap();
             for (a, b) in before

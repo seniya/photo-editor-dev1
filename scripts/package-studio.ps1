@@ -5,6 +5,8 @@ param(
     [string]$Executable = '',
     [string]$OutputDirectory = '',
     [string]$DxcArchive = '',
+    [switch]$Installer,
+    [string]$NsisCompiler = '',
     [switch]$ValidateOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -41,6 +43,21 @@ function Test-PackageInputs {
     return $required
 }
 
+# 사용자 설치본을 요청하면 긴 빌드 전에 NSIS 컴파일러 위치를 확정한다.
+function Resolve-NsisCompiler {
+    param([string]$Requested)
+    if ($Requested) { $candidates = @($Requested) }
+    else {
+        $candidates = @((Get-Command makensis -ErrorAction SilentlyContinue).Source,
+            (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'), (Join-Path $env:ProgramFiles 'NSIS\makensis.exe'))
+    }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return [IO.Path]::GetFullPath($candidate) }
+    }
+    throw 'NSIS makensis.exe를 찾을 수 없습니다. NSIS 3.x를 설치하거나 -NsisCompiler로 지정하세요.'
+}
+
+if ($Installer -and -not $ValidateOnly) { $NsisCompiler = Resolve-NsisCompiler $NsisCompiler }
 if (-not $ValidateOnly) {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw '실제 빌드/ZIP 생성은 Windows 오너 PC에서 실행하세요. Linux에서는 -ValidateOnly를 사용합니다.' }
     if (-not (Get-Command python -ErrorAction SilentlyContinue)) { throw '패키징 도구에 Python 3.11 이상이 필요합니다. 앱 실행에는 필요 없습니다.' }
@@ -62,16 +79,22 @@ if (-not $ValidateOnly) {
         if ($LASTEXITCODE -ne 0) { throw '고정 LibRaw 빌드 소스 검사 실패' }
         $previousSource = $env:LIBRAW_SRC_DIR
         $previousInstall = $env:LIBRAW_INSTALL_DIR
+        $previousJpeg = $env:LIBJPEG_INSTALL_DIR
         try {
             $env:LIBRAW_SRC_DIR = $sourceRoot
             $env:LIBRAW_INSTALL_DIR = Join-Path $buildInfo 'no-prebuilt'
+            # v1 패키지는 손실 DNG를 지원하지 않으며 고지 목록에 libjpeg가 없다. vendor에
+            # libjpeg 설치본(build-libjpeg.ps1)이 있어도 빈 폴더를 가리켜 명시적으로 끈다.
+            $env:LIBJPEG_INSTALL_DIR = Join-Path $buildInfo 'no-libjpeg'
+            $null = New-Item -ItemType Directory -Path (Join-Path $env:LIBJPEG_INSTALL_DIR 'lib') -Force
+            if (@(Get-ChildItem -LiteralPath $env:LIBJPEG_INSTALL_DIR -Recurse -Force -File).Count -ne 0) { throw '패키지는 libjpeg를 링크하지 않습니다.' }
             # 안정된 빈 lib 폴더를 감시해 고지/기록 파일 생성이 네이티브 재컴파일을 유발하지 않게 한다.
             $emptyLib = Join-Path $env:LIBRAW_INSTALL_DIR 'lib'
             $null = New-Item -ItemType Directory -Path $emptyLib -Force
             if (@(Get-ChildItem -LiteralPath $env:LIBRAW_INSTALL_DIR -Recurse -Force -File).Count -ne 0) { throw '패키지는 미리 빌드된 LibRaw를 사용하지 않습니다.' }
             & cargo build --locked --release -p studio --features libraw --target $target --target-dir (Join-Path $Repository 'target') --message-format=json | Set-Content -LiteralPath (Join-Path $buildInfo 'artifacts.jsonl') -Encoding UTF8
             if ($LASTEXITCODE -ne 0) { throw 'Windows release 빌드 실패' }
-        } finally { $env:LIBRAW_SRC_DIR = $previousSource; $env:LIBRAW_INSTALL_DIR = $previousInstall }
+        } finally { $env:LIBRAW_SRC_DIR = $previousSource; $env:LIBRAW_INSTALL_DIR = $previousInstall; $env:LIBJPEG_INSTALL_DIR = $previousJpeg }
         & cargo metadata --locked --format-version 1 --filter-platform $target --features studio/libraw | Set-Content -LiteralPath (Join-Path $buildInfo 'metadata.json') -Encoding UTF8
         if ($LASTEXITCODE -ne 0) { throw 'Cargo 의존성 조회 실패' }
         $noticeDirectory = Join-Path $buildInfo ('notices-' + [Guid]::NewGuid().ToString('N'))
@@ -119,6 +142,12 @@ try {
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $tempZip
     [IO.File]::Move($tempZip, $zip)
     Get-FileHash -LiteralPath $zip -Algorithm SHA256
+    if ($Installer) {
+        # 검증을 마친 같은 단계 폴더로 사용자 설치 EXE를 만든다. 빌더가 사본을 다시 검증한다.
+        $installerOutput = Join-Path $OutputDirectory ($name + '-installer')
+        & python (Join-Path $Repository 'scripts/build-installer.py') $stage $installerOutput --channel user --compiler $NsisCompiler
+        if ($LASTEXITCODE -ne 0) { throw '사용자 설치 EXE 생성 실패' }
+    }
 } finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force }

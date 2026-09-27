@@ -16,6 +16,8 @@ use photo_gpu::{DevelopParams, DevelopPipeline, GpuContext, GpuError, Tile};
 
 #[path = "develop/lens.rs"]
 mod lens_tests;
+#[path = "develop/mask_raster.rs"]
+mod mask_raster_tests;
 
 /// 프로세스당 하나만 만드는 공유 컨텍스트.
 ///
@@ -248,6 +250,8 @@ fn exposure_doubles_linear_value() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -272,6 +276,8 @@ fn exposure_doubles_linear_value() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 1.0,
                 contrast: 1.0,
@@ -524,6 +530,8 @@ fn scale_produces_decimated_output() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -590,6 +598,8 @@ fn reused_targets_reflect_parameter_changes() {
         denoise: Default::default(),
         sharpen: Default::default(),
         wb_adjust: [1.0; 4],
+        masks: Default::default(),
+        color_edit: Default::default(),
         camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,
@@ -674,6 +684,8 @@ fn batched_tiles_match_individual_rendering() {
         denoise: Default::default(),
         sharpen: Default::default(),
         wb_adjust: [1.0; 4],
+        masks: Default::default(),
+        color_edit: Default::default(),
         camera_look: None,
         exposure_ev: 0.3,
         contrast: 1.0,
@@ -747,6 +759,8 @@ fn non_positive_contrast_is_coerced_to_identity() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -773,6 +787,8 @@ fn non_positive_contrast_is_coerced_to_identity() {
                     denoise: Default::default(),
                     sharpen: Default::default(),
                     wb_adjust: [1.0; 4],
+                    masks: Default::default(),
+                    color_edit: Default::default(),
                     camera_look: None,
                     exposure_ev: 0.0,
                     contrast: bad,
@@ -834,6 +850,8 @@ fn contrast_preserves_neutrality() {
                         denoise: Default::default(),
                         sharpen: Default::default(),
                         wb_adjust: [1.0; 4],
+                        masks: Default::default(),
+                        color_edit: Default::default(),
                         camera_look: None,
                         exposure_ev: 0.0,
                         contrast,
@@ -899,6 +917,8 @@ fn contrast_preserves_tonal_order() {
                         denoise: Default::default(),
                         sharpen: Default::default(),
                         wb_adjust: [1.0; 4],
+                        masks: Default::default(),
+                        color_edit: Default::default(),
                         camera_look: None,
                         exposure_ev: 0.0,
                         contrast,
@@ -962,6 +982,8 @@ fn white_stays_white_across_contrast() {
                     denoise: Default::default(),
                     sharpen: Default::default(),
                     wb_adjust: [1.0; 4],
+                    masks: Default::default(),
+                    color_edit: Default::default(),
                     camera_look: None,
                     exposure_ev: 0.0,
                     contrast,
@@ -1029,6 +1051,8 @@ fn highlight_desaturates_instead_of_shifting_hue() {
                     denoise: Default::default(),
                     sharpen: Default::default(),
                     wb_adjust: [1.0; 4],
+                    masks: Default::default(),
+                    color_edit: Default::default(),
                     camera_look: None,
                     exposure_ev: ev,
                     contrast: 1.0,
@@ -1103,6 +1127,8 @@ fn directional_demosaic_reconstructs_one_dimensional_pattern() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1189,6 +1215,8 @@ fn chroma_does_not_bleed_across_color_edge() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1275,6 +1303,8 @@ fn separated_channels_pass_through_without_demosaic() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1350,6 +1380,8 @@ fn region_adjustments_never_invert_tonal_order() {
                             denoise: Default::default(),
                             sharpen: Default::default(),
                             wb_adjust: [1.0; 4],
+                            masks: Default::default(),
+                            color_edit: Default::default(),
                             camera_look: None,
                             exposure_ev: 0.0,
                             contrast: 1.0,
@@ -1415,6 +1447,8 @@ fn region_adjustments_preserve_black_and_white() {
                             denoise: Default::default(),
                             sharpen: Default::default(),
                             wb_adjust: [1.0; 4],
+                            masks: Default::default(),
+                            color_edit: Default::default(),
                             camera_look: None,
                             exposure_ev: 0.0,
                             contrast: 1.0,
@@ -1478,6 +1512,8 @@ fn region_adjustments_preserve_neutrality() {
                         denoise: Default::default(),
                         sharpen: Default::default(),
                         wb_adjust: [1.0; 4],
+                        masks: Default::default(),
+                        color_edit: Default::default(),
                         camera_look: None,
                         exposure_ev: 0.0,
                         contrast: 1.0,
@@ -1540,6 +1576,8 @@ fn shadow_lift_affects_dark_tones_more() {
                     denoise: Default::default(),
                     sharpen: Default::default(),
                     wb_adjust: [1.0; 4],
+                    masks: Default::default(),
+                    color_edit: Default::default(),
                     camera_look: None,
                     exposure_ev: 0.0,
                     contrast: 1.0,
@@ -1637,6 +1675,8 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1741,6 +1781,8 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -1938,6 +1980,8 @@ fn xtrans_reconstructs_one_dimensional_pattern() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -2002,6 +2046,8 @@ fn xtrans_uniform_sensor_stays_neutral() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -2071,6 +2117,8 @@ fn xtrans_nyquist_pattern_collapses_toward_neutral() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -2157,6 +2205,8 @@ fn neutral_headroom_changes_nothing() {
         denoise: Default::default(),
         sharpen: Default::default(),
         wb_adjust: [1.0; 4],
+        masks: Default::default(),
+        color_edit: Default::default(),
         camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,
@@ -2225,6 +2275,8 @@ fn headroom_preserves_channel_ratios() {
         denoise: Default::default(),
         sharpen: Default::default(),
         wb_adjust: [1.0; 4],
+        masks: Default::default(),
+        color_edit: Default::default(),
         camera_look: None,
         exposure_ev: 0.0,
         contrast: 1.0,
@@ -2311,6 +2363,8 @@ fn headroom_never_inverts_tonal_order() {
                     denoise: Default::default(),
                     sharpen: Default::default(),
                     wb_adjust: [1.0; 4],
+                    masks: Default::default(),
+                    color_edit: Default::default(),
                     camera_look: None,
                     exposure_ev: 0.0,
                     contrast: 1.0,
@@ -2411,6 +2465,8 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                 denoise: Default::default(),
                 sharpen: Default::default(),
                 wb_adjust: [1.0; 4],
+                masks: Default::default(),
+                color_edit: Default::default(),
                 camera_look: None,
                 exposure_ev: 0.0,
                 contrast: 1.0,
@@ -2447,6 +2503,8 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                     denoise: Default::default(),
                     sharpen: Default::default(),
                     wb_adjust: [1.0; 4],
+                    masks: Default::default(),
+                    color_edit: Default::default(),
                     camera_look: None,
                     exposure_ev: 0.0,
                     contrast,
@@ -3318,3 +3376,168 @@ mod denoise_tests;
 
 #[path = "develop/sharpen.rs"]
 mod sharpen;
+
+/// 자유 곡선·그레이딩 CPU 참조, XMP 재현, 타일 경계, 해제 항등을 실제 GPU에서 검사한다.
+#[test]
+fn color_edit_gpu_cpu_and_tiles() {
+    use photo_core::{
+        color_edit::{ColorEdit, Curve},
+        edit::EditSpec,
+        xmp,
+    };
+    let Some(ctx) = context() else {
+        return;
+    };
+    let pipeline = pipeline(ctx);
+    let mut meta = test_metadata(32, 16, BlackLevel::uniform(0, [0; 4]), 65535);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    let data: Vec<u16> = (0..512)
+        .flat_map(|i| {
+            let v = (2000 + (i % 32) * 900) as u16;
+            [v, v, v]
+        })
+        .collect();
+    let frame = RawFrame::new_interleaved(meta, data.clone(), 96, 3).unwrap();
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 16,
+    };
+    let neutral = pipeline
+        .render_tile(ctx, &frame, DevelopParams::default(), tile)
+        .unwrap();
+    let c = Curve::new(&[[0., 0.], [0.4, 0.5], [1., 1.]]).unwrap();
+    let edit = ColorEdit::new(
+        [c, Curve::default(), Curve::default(), Curve::default()],
+        [[0.1, 0., -0.1], [-0.1, 0.1, 0.], [0., -0.1, 0.1]],
+    )
+    .unwrap();
+    let mut spec = EditSpec::neutral();
+    spec.set_color_edit(edit);
+    let output = pipeline
+        .render_tile(ctx, &frame, DevelopParams::from_edit(&spec, 1), tile)
+        .unwrap();
+    assert_ne!(output, neutral);
+    for (i, pixel) in output.as_chunks::<4>().0.iter().enumerate() {
+        let rgb = edit.apply([data[i * 3] as f32 / 65535.; 3]);
+        for c in 0..3 {
+            assert_close(pixel[c], expected_byte(rgb[c]), 2, "자유 곡선 CPU/GPU");
+        }
+    }
+    let restored = xmp::from_xmp(&xmp::to_xmp(&spec)).unwrap();
+    assert_eq!(
+        output,
+        pipeline
+            .render_tile(ctx, &frame, DevelopParams::from_edit(&restored, 1), tile)
+            .unwrap()
+    );
+    for x in [0, 16] {
+        let part = pipeline
+            .render_tile(
+                ctx,
+                &frame,
+                DevelopParams::from_edit(&spec, 1),
+                Tile {
+                    x,
+                    y: 0,
+                    width: 16,
+                    height: 16,
+                },
+            )
+            .unwrap();
+        for y in 0..16 {
+            assert_eq!(
+                &part[y * 64..(y + 1) * 64],
+                &output[y * 128 + x as usize * 4..y * 128 + x as usize * 4 + 64]
+            );
+        }
+    }
+    spec.set_color_edit(Default::default());
+    assert_eq!(
+        neutral,
+        pipeline
+            .render_tile(ctx, &frame, DevelopParams::from_edit(&spec, 1), tile)
+            .unwrap()
+    );
+}
+
+/// 원본 정규 좌표의 선형/방사/브러시가 CPU와 일치하고 타일 분할에 불변이다.
+#[test]
+fn masks_gpu_cpu_and_tiles() {
+    use photo_core::{
+        edit::EditSpec,
+        masks::{Mask, Masks},
+    };
+    let Some(ctx) = context() else {
+        return;
+    };
+    let pipeline = pipeline(ctx);
+    let mut meta = test_metadata(32, 16, BlackLevel::uniform(0, [0; 4]), 65535);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    let frame = RawFrame::new_interleaved(meta, vec![8000; 32 * 16 * 3], 96, 3).unwrap();
+    for case in 1..=6 {
+        let kind = (case - 1) % 3 + 1;
+        let mut mask = Mask::new(kind).unwrap();
+        if kind == 3 {
+            mask = mask.stroke([0.1, 0.4, 0.9, 0.6, 0.1, 0.3, 0.8]).unwrap();
+        }
+        let mut v = mask.values();
+        v[9] = 0.7;
+        v[10] = 0.1;
+        v[11] = -0.1;
+        mask = Mask::from_values(&v).unwrap();
+        let masks = Masks([mask, Mask::default(), Mask::default(), Mask::default()]);
+        let mut spec = EditSpec::neutral();
+        spec.set_masks(masks);
+        if case > 3 {
+            spec.set_denoise(photo_core::denoise::Denoise::new([0.1, 0.1, 0.5]).unwrap());
+        }
+        let params = DevelopParams::from_edit(&spec, 1);
+        let output = pipeline
+            .render_tile(
+                ctx,
+                &frame,
+                params,
+                Tile {
+                    x: 0,
+                    y: 0,
+                    width: 32,
+                    height: 16,
+                },
+            )
+            .unwrap();
+        for (i, pixel) in output.as_chunks::<4>().0.iter().enumerate() {
+            let rgb = masks.apply(
+                [((i % 32) as f32 + 0.5) / 32., ((i / 32) as f32 + 0.5) / 16.],
+                [8000. / 65535.; 3],
+            );
+            for c in 0..3 {
+                assert_close(pixel[c], expected_byte(rgb[c]), 2, "마스크 CPU/GPU");
+            }
+        }
+        for x in [0, 16] {
+            let part = pipeline
+                .render_tile(
+                    ctx,
+                    &frame,
+                    params,
+                    Tile {
+                        x,
+                        y: 0,
+                        width: 16,
+                        height: 16,
+                    },
+                )
+                .unwrap();
+            for y in 0..16 {
+                assert_eq!(
+                    &part[y * 64..(y + 1) * 64],
+                    &output[y * 128 + x as usize * 4..y * 128 + x as usize * 4 + 64]
+                );
+            }
+        }
+    }
+}
