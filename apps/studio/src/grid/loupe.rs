@@ -146,6 +146,7 @@ impl Grid {
                         }
                     }
                 });
+                crate::color_label_ui(ui, &mut selection.label);
                 if selection != photo.selection && !busy {
                     action = Action::Select(Box::new(crate::library::Save {
                         journal: None,

@@ -2371,6 +2371,7 @@ fn develop_cull_keys_change_current_selection_and_advance() {
     app.handle(Action::Cull(lr_keys::Cull {
         flag: Some(1),
         rating: None,
+        label: None,
         advance: false,
     }));
     assert_eq!(app.selection.flag, 1);
@@ -2378,6 +2379,7 @@ fn develop_cull_keys_change_current_selection_and_advance() {
     app.handle(Action::Cull(lr_keys::Cull {
         flag: None,
         rating: Some(3),
+        label: None,
         advance: true,
     }));
     assert!(app.busy, "Shift 판정은 저장 뒤 다음 사진을 연다");

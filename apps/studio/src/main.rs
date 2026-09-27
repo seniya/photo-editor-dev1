@@ -29,6 +29,7 @@
 
 #[cfg(test)]
 mod background_tests;
+mod badges;
 mod batch_history;
 mod batch_relink;
 mod batch_review;
@@ -3454,7 +3455,11 @@ impl App {
                 self.grid.keyboard.landing = None;
                 let offset = self.grid.search_offset(&filter);
                 if self.request_page(offset, filter.clone()) {
+                    self.grid.failed_query = None;
                     self.grid.filter = filter;
+                } else {
+                    // 필터 바는 조건이 바뀌면 자동 요청한다. 실패한 같은 조건을 반복하지 않는다.
+                    self.grid.failed_query = Some(filter);
                 }
             }
             Action::Select(save) => {
@@ -5418,6 +5423,7 @@ fn selection_ui(ui: &mut egui::Ui, selection: &mut photo_catalog::Selection) -> 
                 .changed();
         }
     });
+    changed |= color_label_ui(ui, &mut selection.label);
     changed |= ui
         .add(
             egui::TextEdit::singleline(&mut selection.label)
@@ -5425,6 +5431,37 @@ fn selection_ui(ui: &mut egui::Ui, selection: &mut photo_catalog::Selection) -> 
                 .char_limit(256),
         )
         .changed();
+    changed
+}
+
+/// 색 라벨 다섯 칸. 누르면 그 색, 같은 색을 다시 누르면 해제한다(6~9 키와 같다).
+fn color_label_ui(ui: &mut egui::Ui, label: &mut String) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        for (name, korean, color, key) in badges::COLOR_LABELS {
+            let on = label.eq_ignore_ascii_case(name);
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect.shrink(if on { 1.0 } else { 3.0 }), 3.0, color);
+            if on {
+                ui.painter().rect_stroke(
+                    rect,
+                    3.0,
+                    egui::Stroke::new(1.5_f32, theme::TEXT),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let hint = match key {
+                Some(k) => format!("색 라벨 {korean} · {k}"),
+                None => format!("색 라벨 {korean}"),
+            };
+            if response.on_hover_text(hint).clicked() {
+                *label = if on { String::new() } else { name.to_owned() };
+                changed = true;
+            }
+        }
+    });
     changed
 }
 

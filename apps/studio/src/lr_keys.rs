@@ -26,6 +26,8 @@ pub struct Cull {
     pub flag: Option<i8>,
     /// 0~5 별점.
     pub rating: Option<u8>,
+    /// 6~9 색 라벨(Lightroom 저장 문자열). 같은 라벨이면 해제한다.
+    pub label: Option<&'static str>,
     /// Shift를 함께 눌렀으면 판정 뒤 다음 사진으로 이동한다.
     pub advance: bool,
 }
@@ -102,6 +104,7 @@ pub fn cull(ctx: &Context) -> Option<Cull> {
                 return Some(Cull {
                     flag: Some(flag),
                     rating: None,
+                    label: None,
                     advance,
                 });
             }
@@ -121,6 +124,22 @@ pub fn cull(ctx: &Context) -> Option<Cull> {
                 return Some(Cull {
                     flag: None,
                     rating: Some(rating as u8),
+                    label: None,
+                    advance,
+                });
+            }
+        }
+        for (digit, key) in [
+            (6u8, Key::Num6),
+            (7, Key::Num7),
+            (8, Key::Num8),
+            (9, Key::Num9),
+        ] {
+            if pressed_physical(ctx, key, modifiers) {
+                return Some(Cull {
+                    flag: None,
+                    rating: None,
+                    label: crate::badges::label_for_key(digit),
                     advance,
                 });
             }
@@ -149,6 +168,13 @@ pub fn apply_cull(selection: &mut photo_catalog::Selection, cull: Cull) -> bool 
     }
     if let Some(rating) = cull.rating {
         selection.rating = rating;
+    }
+    if let Some(label) = cull.label {
+        selection.label = if selection.label == label {
+            String::new()
+        } else {
+            label.to_owned()
+        };
     }
     *selection != before
 }
@@ -279,6 +305,7 @@ mod tests {
             Some(Cull {
                 flag: None,
                 rating: Some(1),
+                label: None,
                 advance: true
             })
         );
@@ -319,10 +346,20 @@ mod tests {
         let pick = Cull {
             flag: Some(1),
             rating: None,
+            label: None,
             advance: false,
         };
         assert!(apply_cull(&mut selection, pick));
         assert!(!apply_cull(&mut selection, pick));
         assert_eq!(selection.rating, 0);
+        let red = Cull {
+            label: Some("Red"),
+            flag: None,
+            ..pick
+        };
+        assert!(apply_cull(&mut selection, red));
+        assert_eq!(selection.label, "Red");
+        assert!(apply_cull(&mut selection, red), "같은 색은 해제");
+        assert!(selection.label.is_empty());
     }
 }

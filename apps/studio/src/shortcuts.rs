@@ -106,6 +106,15 @@ fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
         }
         return None;
     }
+    if pressed(ctx, Key::Backslash, Modifiers::NONE) {
+        // 라이브러리의 \\는 Lightroom처럼 필터 바를 숨기거나 보인다.
+        let shown = ctx.data(|d| {
+            d.get_temp::<bool>(egui::Id::new("library-filter-visible"))
+                .unwrap_or(true)
+        });
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("library-filter-visible"), !shown));
+        return Some(Action::None);
+    }
     for (key, next) in [
         (Key::D, Action::DevelopFocused),
         (Key::R, Action::CropTool),

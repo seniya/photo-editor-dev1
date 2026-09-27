@@ -120,6 +120,8 @@ pub struct Grid {
     comparison: Option<crate::photo_compare::Compare>,
     /// 한 장 보기(E) 중인가. 격자와 같은 커서를 쓴다.
     loupe: bool,
+    /// 요청 자체가 실패한 조건. 같은 조건을 매 프레임 다시 요청하지 않는다.
+    pub failed_query: Option<Filter>,
 }
 impl Default for Grid {
     /// 시작 화면은 DB 목록이며 사진은 선택했을 때만 센서 디코딩한다.
@@ -146,6 +148,7 @@ impl Default for Grid {
             preview: None,
             comparison: None,
             loupe: false,
+            failed_query: None,
             filter: Filter::default(),
             sources: Default::default(),
             sources_open: None,
@@ -458,6 +461,12 @@ impl Grid {
                         }
                     });
                 });
+                // Lightroom 필터 바(\\로 숨김/표시). 조건을 바꾸면 곧바로 목록에 반영한다.
+                let filter_bar = ctx.data(|d| {
+                    d.get_temp::<bool>(egui::Id::new("library-filter-visible"))
+                        .unwrap_or(true)
+                });
+                if filter_bar {
                 ui.horizontal_wrapped(|ui| {
                     let input = ui.add(
                         egui::TextEdit::singleline(&mut self.query.text)
@@ -497,17 +506,34 @@ impl Grid {
                                 ui.selectable_value(&mut self.query.flag, value, name);
                             }
                         });
-                    if ui.button("검색 적용").clicked()
-                        || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                    {
-                        action = Action::Search(self.query.clone());
+                    // 색 라벨 필터: 누르면 그 색만, 다시 누르면 해제.
+                    for (name, korean, color, _) in crate::badges::COLOR_LABELS {
+                        let on = self.query.label.as_deref() == Some(name);
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+                        ui.painter()
+                            .rect_filled(rect.shrink(if on { 1.0 } else { 3.0 }), 3.0, color);
+                        if on {
+                            ui.painter().rect_stroke(
+                                rect,
+                                3.0,
+                                egui::Stroke::new(1.5_f32, crate::theme::TEXT),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        if response.on_hover_text(format!("색 라벨 {korean}만")).clicked() {
+                            self.query.label = if on { None } else { Some(name.to_owned()) };
+                        }
                     }
                 });
-                if self.query != self.filter {
-                    ui.colored_label(
-                        crate::theme::ACCENT,
-                        "입력한 조건 미적용 · 검색 적용으로 목록을 갱신하세요",
-                    );
+                }
+                // 조회가 끝난 뒤 바뀐 조건을 곧바로 적용한다. 조회 중 입력은 끝나면 이어서 반영된다.
+                if self.query != self.filter
+                    && !self.query_pending
+                    && self.failed_query.as_ref() != Some(&self.query)
+                    && matches!(action, Action::None)
+                {
+                    action = Action::Search(self.query.clone());
                 }
                 if let Some(filter) = crate::library_filters::active(ui, &self.filter, navigating) {
                     self.query = filter.clone();
@@ -906,6 +932,11 @@ impl Grid {
                                                                 )),
                                                             ),
                                                         }.on_hover_text("한 번 클릭: 탐색 위치 선택 · 두 번 클릭/Enter: 현상 열기");
+                                                        crate::badges::dim_rejected(
+                                                            ui,
+                                                            response.rect,
+                                                            &photo.selection,
+                                                        );
                                                         if response.has_focus() {
                                                             self.keyboard.id =
                                                                 Some(photo.id.clone());
@@ -922,53 +953,33 @@ impl Grid {
                                                                 photo.path.clone(),
                                                             );
                                                         }
+                                                        // 선별 배지: 값이 있을 때만 보이고 마우스를 올리면 빈 별·깃발을 흐리게 보인다.
+                                                        let hovered = ui.rect_contains_pointer(ui.max_rect());
                                                         ui.horizontal(|ui| {
-                                                            if ui
-                                                                .add_enabled(
-                                                                    !busy,
-                                                                    egui::Button::new(format!(
-                                                                        "★ {}",
-                                                                        photo.selection.rating
-                                                                    )),
-                                                                )
-                                                                .on_hover_text("별점 변경")
-                                                                .clicked()
-                                                            {
+                                                            if let Some(click) = crate::badges::row(
+                                                                ui,
+                                                                &photo.selection,
+                                                                hovered,
+                                                                !busy,
+                                                            ) {
                                                                 let mut selection =
                                                                     photo.selection.clone();
-                                                                selection.rating =
-                                                                    (selection.rating + 1) % 6;
-                                                                action = Action::Select(Box::new(
-                                                                    library_save(photo, selection),
-                                                                ));
+                                                                if crate::badges::apply(
+                                                                    &mut selection,
+                                                                    click,
+                                                                ) {
+                                                                    action = Action::Select(
+                                                                        Box::new(library_save(
+                                                                            photo, selection,
+                                                                        )),
+                                                                    );
+                                                                }
                                                             }
-                                                            if ui
-                                                                .add_enabled(
-                                                                    !busy,
-                                                                    egui::Button::new(match photo
-                                                                        .selection
-                                                                        .flag
-                                                                    {
-                                                                        -1 => "거부",
-                                                                        1 => "채택",
-                                                                        _ => "미지정",
-                                                                    }),
-                                                                )
-                                                                .on_hover_text("플래그 변경")
-                                                                .clicked()
-                                                            {
-                                                                let mut selection =
-                                                                    photo.selection.clone();
-                                                                selection.flag =
-                                                                    match selection.flag {
-                                                                        0 => 1,
-                                                                        1 => -1,
-                                                                        _ => 0,
-                                                                    };
-                                                                action = Action::Select(Box::new(
-                                                                    library_save(photo, selection),
-                                                                ));
-                                                            }
+                                                            ui.with_layout(
+                                                                egui::Layout::right_to_left(
+                                                                    egui::Align::Center,
+                                                                ),
+                                                                |ui| {
                                                             ui.menu_button("···", |ui| {
                                                                 ui.label(super::capture_text(
                                                                     photo.metadata.capture.as_ref(),
@@ -1023,6 +1034,8 @@ impl Grid {
                                                                     ui.close();
                                                                 }
                                                             });
+                                                                },
+                                                            );
                                                         });
                                                         if !photo.online {
                                                             ui.colored_label(
@@ -1060,19 +1073,6 @@ impl Grid {
                                                                     "현재 현상 · 보정 저장됨"
                                                                 }
                                                                 None => "프리뷰 준비/실패 확인",
-                                                            });
-                                                        } else {
-                                                            let origin = self
-                                                                .textures
-                                                                .get(&photo.id)
-                                                                .and_then(|t| {
-                                                                    t.pixels.as_ref().ok()
-                                                                })
-                                                                .map(|(_, camera)| *camera);
-                                                            ui.small(match origin {
-                                                                Some(true) => "카메라 프리뷰",
-                                                                Some(false) => "저장된 현상",
-                                                                None => "준비 중",
                                                             });
                                                         }
                                                     });
@@ -1302,18 +1302,22 @@ impl Grid {
                                                         self.selected.remove(&photo.id);
                                                     }
                                                 }
-                                                ui.add(
-                                                    egui::Label::new(format!(
-                                                        "★ {} · {}",
-                                                        photo.selection.rating,
-                                                        match photo.selection.flag {
-                                                            1 => "채택",
-                                                            -1 => "거부",
-                                                            _ => "미지정",
-                                                        }
-                                                    ))
-                                                    .truncate(),
-                                                );
+                                                // Lightroom 필름스트립처럼 값이 있을 때만 별·깃발·색 라벨을 보인다.
+                                                let hovered =
+                                                    ui.rect_contains_pointer(ui.max_rect());
+                                                if let Some(click) = crate::badges::row(
+                                                    ui,
+                                                    &photo.selection,
+                                                    hovered,
+                                                    !busy,
+                                                ) {
+                                                    let mut selection = photo.selection.clone();
+                                                    if crate::badges::apply(&mut selection, click) {
+                                                        action = Action::Select(Box::new(
+                                                            library_save(photo, selection),
+                                                        ));
+                                                    }
+                                                }
                                             });
                                             let current = current == Some(&photo.id);
                                             let response = match self
@@ -1346,6 +1350,11 @@ impl Grid {
                                                 ),
                                             }
                                             .on_hover_text(photo.path.display().to_string());
+                                            crate::badges::dim_rejected(
+                                                ui,
+                                                response.rect,
+                                                &photo.selection,
+                                            );
                                             ui.add(
                                                 egui::Label::new(
                                                     photo
@@ -1774,7 +1783,10 @@ mod tests {
             })
             .collect();
         assert!(texts.iter().any(|text| text == "목록 조회 중 · 입력 가능"));
-        assert!(texts.iter().any(|text| text == "검색 적용"));
+        assert!(
+            !texts.iter().any(|text| text == "검색 적용"),
+            "필터는 즉시 반영하므로 적용 버튼이 없다"
+        );
         grid.page(0, 0, Vec::new());
         assert!(!grid.query_pending);
     }
@@ -1813,6 +1825,8 @@ mod tests {
             )),
         );
         grid.selected.insert(photos[99].id.clone());
+        // 원본 종류 글자는 "사진 정보 자세히"에서만 보인다(기본 카드는 배지만).
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("grid-details"), true));
         let mut count = 0;
         for _ in 0..2 {
             let output = ctx.run(
@@ -1869,9 +1883,10 @@ mod tests {
             0
         );
     }
-    /// 실제 검색 버튼 클릭이 촬영정보와 기존 선별 조건을 함께 전달한다.
+    /// 필터 바는 적용 버튼 없이 조건이 바뀐 첫 프레임에 촬영정보·선별 조건을 함께 전달한다.
+    /// 조회 중에는 기다렸다가 끝난 뒤 반영한다. 색 라벨 칩은 누르면 그 색만 거른다.
     #[test]
-    fn search_button_submits_capture_and_selection_filters() {
+    fn filter_bar_applies_changes_immediately() {
         let mut grid = Grid {
             query: Filter {
                 sort: SortKey::Rating,
@@ -1887,52 +1902,61 @@ mod tests {
         };
         let expected = grid.query.clone();
         let ctx = egui::Context::default();
-        let mut position = None;
-        for _ in 0..2 {
+        let frame = |grid: &mut Grid, events: Vec<egui::Event>| {
+            let mut action = Action::None;
             let output = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(1200.0, 700.0),
                     )),
+                    events,
                     ..Default::default()
                 },
-                |ctx| {
-                    grid.ui(ctx, None, false);
-                },
+                |ctx| action = grid.ui(ctx, None, false),
             );
-            position = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::epaint::Shape::Text(text) if text.galley.text() == "검색 적용" => {
-                    Some(text.pos + text.galley.size() / 2.0)
-                }
-                _ => None,
-            });
-        }
-        let pos = position.expect("실제 검색 버튼 텍스트");
-        let mut action = Action::None;
-        for pressed in [true, false] {
-            let _ = ctx.run(
-                egui::RawInput {
-                    events: vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
-                },
-                |ctx| {
-                    action = grid.ui(ctx, None, false);
-                },
-            );
-        }
+            (action, output)
+        };
+        assert!(grid.query_pending, "시작 조회 중");
+        assert!(
+            matches!(frame(&mut grid, vec![]).0, Action::None),
+            "조회 중에는 기다린다"
+        );
+        grid.query_pending = false;
+        let (action, output) = frame(&mut grid, vec![]);
         let Action::Search(actual) = action else {
             panic!("검색 동작 누락: {action:?}");
         };
         assert_eq!(actual, expected);
+        grid.filter = actual;
+        // 빨강 칩(첫 번째 색 칸)을 누르면 빨강만 거른다.
+        let chip = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Rect(r) if r.fill == crate::badges::COLOR_LABELS[0].2 => {
+                    Some(r.rect.center())
+                }
+                _ => None,
+            })
+            .expect("빨강 칩");
+        let mut last = Action::None;
+        for pressed in [true, false] {
+            last = frame(
+                &mut grid,
+                vec![
+                    egui::Event::PointerMoved(chip),
+                    egui::Event::PointerButton {
+                        pos: chip,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .0;
+        }
+        assert!(matches!(last, Action::Search(f) if f.label.as_deref() == Some("Red")));
     }
 }
 
