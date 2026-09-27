@@ -114,7 +114,7 @@ impl Panel {
             }
             Source::Folder { path, recursive } => format!(
                 "폴더 · {}{}",
-                trim_separator(path),
+                display_path(trim_separator(path)),
                 if *recursive { " (하위 포함)" } else { "" }
             ),
             Source::Collection(id) => match self
@@ -465,7 +465,7 @@ impl Panel {
         let count = if self.recursive { node.total } else { node.own };
         let mut action = None;
         let pick = |response: egui::Response, action: &mut Option<SourceAction>| {
-            let response = response.on_hover_text(trim_separator(&node.path));
+            let response = response.on_hover_text(display_path(trim_separator(&node.path)));
             if response.clicked() {
                 *action = Some(SourceAction::Select(Source::Folder {
                     path: node.path.clone(),
@@ -527,11 +527,9 @@ pub fn import_label(import: &ImportSummary) -> String {
     if import.legacy {
         return "이전 버전에서 가져온 사진".into();
     }
-    let folder = import
-        .root
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| import.root.display().to_string());
+    let root = import.root.to_string_lossy();
+    let readable = display_path(&root);
+    let folder = last_component(&readable);
     format!("{folder} · {}", minute_label(import.started_ms))
 }
 
@@ -542,7 +540,7 @@ fn import_hover(import: &ImportSummary) -> String {
     }
     format!(
         "{}\n{}\n{}",
-        import.root.display(),
+        display_path(&import.root.to_string_lossy()),
         minute_label(import.started_ms),
         if import.finished_ms.is_some() {
             "완료"
@@ -550,6 +548,19 @@ fn import_hover(import: &ImportSummary) -> String {
             "진행 중 또는 중단됨 — 재개하면 같은 묶음에 이어집니다"
         }
     )
+}
+
+/// Windows 확장 경로의 구현용 접두사만 표시에서 감춘다. 실제 조회·열기 경로는 보존한다.
+fn display_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}").into();
+    }
+    if let Some(drive) = path.strip_prefix(r"\\?\")
+        && drive.as_bytes().get(1) == Some(&b':')
+    {
+        return drive.into();
+    }
+    path.into()
 }
 
 /// 표시용으로 폴더 끝 구분자를 뗀다. 루트("/", "C:\")는 그대로 둔다.
@@ -566,7 +577,7 @@ fn trim_separator(path: &str) -> &str {
 fn last_component(path: &str) -> &str {
     let trimmed = trim_separator(path);
     match trimmed.rfind(['/', '\\']) {
-        Some(index) if index + 1 < trimmed.len() && trimmed != path => &trimmed[index + 1..],
+        Some(index) if index + 1 < trimmed.len() => &trimmed[index + 1..],
         _ => trimmed,
     }
 }
@@ -611,7 +622,7 @@ impl FolderTree {
             let parent = stack.last().copied();
             let label = match parent {
                 Some(p) => trim_separator(&folder.path[nodes[p].path.len()..]).to_owned(),
-                None => last_component(&folder.path).to_owned(),
+                None => last_component(&display_path(&folder.path)).to_owned(),
             };
             let index = nodes.len();
             nodes.push(FolderNode {
@@ -646,6 +657,23 @@ impl FolderTree {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// 드라이브·UNC의 확장 접두사는 표시에서만 감추고 한글·일반 경로는 보존한다.
+    #[test]
+    fn readable_windows_folder_paths_preserve_source_identity() {
+        for (raw, display, label) in [
+            (r"\\?\C:\", r"C:\", r"C:\"),
+            (r"\\?\C:\사진\서울\", r"C:\사진\서울\", "서울"),
+            (r"\\?\UNC\server\share\", r"\\server\share\", "share"),
+            ("/photos/서울", "/photos/서울", "서울"),
+        ] {
+            assert_eq!(display_path(raw), display);
+            let tree = FolderTree::build(&folders(&[(raw, 2)]));
+            assert_eq!(tree.nodes[0].path, raw);
+            assert_eq!(tree.nodes[0].label, label);
+        }
+        assert_eq!(display_path("/photos/why?"), "/photos/why?");
+    }
 
     /// 폴더 문자열 목록을 테스트용 요약으로 만든다.
     fn folders(items: &[(&str, u64)]) -> Vec<FolderSummary> {

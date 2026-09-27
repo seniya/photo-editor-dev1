@@ -30,16 +30,17 @@ fn centered_thumbnail(
     ui: &mut egui::Ui,
     texture: &egui::TextureHandle,
     enabled: bool,
+    size: egui::Vec2,
 ) -> egui::Response {
     let sense = if enabled {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(198.0, 146.0), sense);
+    let (rect, response) = ui.allocate_exact_size(size, sense);
     response.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::Button));
     let source = texture.size_vec2();
-    let scale = (190.0 / source.x).min(140.0 / source.y).min(1.0);
+    let scale = ((rect.width() - 8.0) / source.x).min((rect.height() - 6.0) / source.y);
     let image = egui::Rect::from_center_size(rect.center(), source * scale);
     egui::Image::from_texture(texture).paint_at(ui, image);
     response
@@ -436,7 +437,10 @@ impl Grid {
                         crate::workspace_keyboard::request(ctx, "library-list");
                         self.keyboard.reveal = true;
                     }
-                    ui.add(egui::Slider::new(&mut self.query.rating_min, 0..=5).text("★ 이상"));
+                    ui.scope(|ui| {
+                        ui.spacing_mut().slider_width = 70.0;
+                        ui.add(egui::Slider::new(&mut self.query.rating_min, 0..=5).text("★ 이상"));
+                    });
                     egui::ComboBox::from_id_salt("flag-filter")
                         .width(110.0)
                         .selected_text(match self.query.flag {
@@ -610,21 +614,6 @@ impl Grid {
                     {
                         action = Action::ExportBatch;
                     }
-                    if ui
-                        .add_enabled(self.offset > 0, egui::Button::new("이전 100장"))
-                        .clicked()
-                    {
-                        action = Action::Page(self.offset.saturating_sub(PAGE_SIZE));
-                    }
-                    if ui
-                        .add_enabled(
-                            u64::from(self.offset + PAGE_SIZE) < self.total,
-                            egui::Button::new("다음 100장"),
-                        )
-                        .clicked()
-                    {
-                        action = Action::Page(self.offset.saturating_add(PAGE_SIZE));
-                    }
                 });
                 if self.importing || self.preparing {
                     ui.horizontal(|ui| {
@@ -682,7 +671,11 @@ impl Grid {
                     });
                 }
                 ui.add_space(8.0);
-                let columns = ((ui.available_width() + 8.0) / 224.0).floor().max(1.0) as usize;
+                let layout = GridLayout::new(
+                    ui.available_width() - ui.spacing().scroll.allocated_width(),
+                    ui.spacing().item_spacing.x,
+                );
+                let columns = layout.columns;
                 crate::workspace_keyboard::region(
                     ui,
                     "library-search",
@@ -696,12 +689,35 @@ impl Grid {
                     "library-list",
                     egui::Rect::from_min_max(ui.cursor().min, ui.max_rect().max),
                 );
-                self.selection_tools(ui, busy);
-                let next = self.keyboard_control(ui, busy, columns);
+                let next = ui
+                    .horizontal_wrapped(|ui| {
+                        self.selection_tools(ui, busy);
+                        let next = self.keyboard_control(ui, busy, columns);
+                        if ui
+                            .add_enabled(self.offset > 0, egui::Button::new("이전 100장"))
+                            .clicked()
+                        {
+                            action = Action::Page(self.offset.saturating_sub(PAGE_SIZE));
+                        }
+                        if ui
+                            .add_enabled(
+                                u64::from(self.offset + PAGE_SIZE) < self.total,
+                                egui::Button::new("다음 100장"),
+                            )
+                            .clicked()
+                        {
+                            action = Action::Page(self.offset.saturating_add(PAGE_SIZE));
+                        }
+                        next
+                    })
+                    .inner;
                 if !matches!(next, Action::None) {
                     action = next;
                 }
-                let mut scroll = egui::ScrollArea::vertical().id_salt("library-grid");
+                let mut scroll = egui::ScrollArea::vertical()
+                    .id_salt("library-grid")
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
                 if self.keyboard.reveal
                     && let Some(index) = self
                         .photos
@@ -709,13 +725,14 @@ impl Grid {
                         .position(|p| Some(&p.id) == self.keyboard.id.as_ref())
                 {
                     scroll = scroll.vertical_scroll_offset(
-                        (index / columns) as f32 * (264.0 + ui.spacing().item_spacing.y),
+                        (index / columns) as f32
+                            * (layout.row_height + ui.spacing().item_spacing.y),
                     );
                     self.keyboard.reveal = false;
                 }
                 scroll.show_rows(
                     ui,
-                    264.0,
+                    layout.row_height,
                     self.photos.len().div_ceil(columns),
                     |ui, rows| {
                         for row in rows {
@@ -747,8 +764,8 @@ impl Grid {
                                                     .corner_radius(crate::theme::RADIUS)
                                                     .inner_margin(8)
                                                     .show(ui, |ui| {
-                                                        ui.set_width(198.0);
-                                                        ui.set_min_height(238.0);
+                                                        ui.set_width(layout.inner_width);
+                                                        ui.set_min_height(layout.row_height - 18.0);
                                                         ui.horizontal(|ui| {
                                                             let mut checked = selected;
                                                             if ui
@@ -791,7 +808,13 @@ impl Grid {
                                                         {
                                                             Some(Ok((texture, _))) => {
                                                                 centered_thumbnail(
-                                                                    ui, texture, navigating,
+                                                                    ui,
+                                                                    texture,
+                                                                    navigating,
+                                                                    egui::vec2(
+                                                                        layout.inner_width,
+                                                                        layout.image_height,
+                                                                    ),
                                                                 )
                                                             }
                                                             other => ui.add_enabled(
@@ -803,7 +826,10 @@ impl Grid {
                                                                         "준비 중 · 열기"
                                                                     },
                                                                 )
-                                                                .min_size(egui::vec2(198.0, 146.0)),
+                                                                .min_size(egui::vec2(
+                                                                    layout.inner_width,
+                                                                    layout.image_height,
+                                                                )),
                                                             ),
                                                         };
                                                         if response.has_focus() {
@@ -1396,6 +1422,29 @@ impl Grid {
 
 /// 이 폭(논리 px) 이상인 창에서만 소스 패널을 기본으로 연다.
 const SOURCES_AUTO_WIDTH: f32 = 1000.0;
+
+/// 스크롤 트랙을 제외한 폭을 카드에 균등 배분하고 가상화 높이를 함께 계산한다.
+struct GridLayout {
+    columns: usize,
+    inner_width: f32,
+    image_height: f32,
+    row_height: f32,
+}
+
+impl GridLayout {
+    /// 최소 카드 폭을 기준으로 열 수를 정한 다음 남는 폭을 사진 영역에 배분한다.
+    fn new(width: f32, gap: f32) -> Self {
+        let columns = ((width + gap) / (216.0 + gap)).floor().max(1.0) as usize;
+        let inner_width = ((width - gap * (columns - 1) as f32) / columns as f32 - 18.0).max(1.0);
+        let image_height = inner_width * 146.0 / 198.0;
+        Self {
+            columns,
+            inner_width,
+            image_height,
+            row_height: image_height + 118.0,
+        }
+    }
+}
 
 /// 검색 조건 해제는 적용된 정렬 방향과 라이브러리 범위를 유지하고 검색 필드만 초기화한다.
 fn cleared_search(filter: &Filter) -> Filter {
@@ -2040,6 +2089,84 @@ mod navigation_tests {
 #[cfg(test)]
 mod card_layout_tests {
     use super::*;
+    /// 창 폭 전체에서 카드가 트랙 앞까지 채워지고 최소 크기와 가상 행 높이를 유지한다.
+    #[test]
+    fn responsive_cards_fill_available_width() {
+        for width in 216..2200 {
+            let layout = GridLayout::new(width as f32, 8.0);
+            let used = (layout.inner_width + 18.0) * layout.columns as f32
+                + 8.0 * (layout.columns - 1) as f32;
+            assert!((used - width as f32).abs() < 0.001);
+            assert!(layout.inner_width >= 198.0 - 0.001);
+            assert_eq!(layout.row_height, layout.image_height + 118.0);
+        }
+        assert!(GridLayout::new(790.0, 8.0).inner_width > GridLayout::new(760.0, 8.0).inner_width);
+    }
+
+    /// 실제 UI의 마지막 카드가 스크롤 트랙에 맞닿고 DPI·창 변경 후에도 같은 행에 정렬된다.
+    #[test]
+    fn responsive_grid_actual_cards_reach_scroll_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let mut grid = Grid::default();
+        for i in 0..30 {
+            let path = dir.path().join(format!("image-{i}.RAW"));
+            std::fs::write(&path, b"raw").unwrap();
+            grid.photos
+                .push(catalog.register(&path, &Default::default()).unwrap());
+        }
+        grid.sources_open = Some(false);
+        for ppp in [1.0, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            ctx.set_pixels_per_point(ppp);
+            for width in [800.0, 1000.0, 1440.0] {
+                for pass in 0..3 {
+                    let output = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 900.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            grid.ui(ctx, None, false);
+                        },
+                    );
+                    if pass < 2 {
+                        continue;
+                    }
+                    let cards: Vec<_> = output
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(r)
+                                if r.fill == crate::theme::PANEL
+                                    && r.rect.width() > 200.0
+                                    && r.rect.height() > 200.0 =>
+                            {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let top = cards[0].top();
+                    let last = cards
+                        .iter()
+                        .filter(|r| (r.top() - top).abs() < 1.0)
+                        .last()
+                        .unwrap();
+                    let edge = width - 16.0 - ctx.style().spacing.scroll.allocated_width();
+                    assert!(
+                        (last.right() - edge).abs() < 1.5,
+                        "{width}/{ppp}: {last:?}, edge {edge}"
+                    );
+                }
+            }
+        }
+    }
+
     /// 가로·세로 텍스처가 모두 카드 사진 칸의 정중앙에 실제 크기로 그려진다.
     #[test]
     fn thumbnail_image_is_centered_for_both_orientations() {
@@ -2053,7 +2180,9 @@ mod card_layout_tests {
             let mut button_rect = egui::Rect::NOTHING;
             let output = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    button_rect = centered_thumbnail(ui, &texture, true).rect;
+                    ui.set_width(198.0);
+                    button_rect =
+                        centered_thumbnail(ui, &texture, true, egui::vec2(198.0, 146.0)).rect;
                 });
             });
             let image = output
@@ -2130,7 +2259,7 @@ mod card_layout_tests {
                 .collect();
             assert!(warnings.len() >= 3);
             for warning in warnings {
-                assert!(warning.galley.size().x <= 198.0);
+                assert!(warning.galley.size().x <= 240.0);
                 assert!(warning.galley.rows.len() <= 2);
             }
             if let Some(previous) = previous_positions.as_ref() {
@@ -2140,7 +2269,7 @@ mod card_layout_tests {
             assert!(positions.len() >= 3);
             assert!((positions[0].y - positions[2].y).abs() < 1.0);
             assert!(
-                (positions[1].x - positions[0].x - 224.0).abs() < 4.0,
+                (positions[1].x - positions[0].x - positions[2].x + positions[1].x).abs() < 1.0,
                 "{positions:?}"
             );
             assert!(positions.iter().all(|p| p.x < 700.0), "{positions:?}");

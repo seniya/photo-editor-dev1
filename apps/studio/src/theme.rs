@@ -42,7 +42,9 @@ pub fn install(ctx: &egui::Context) {
     style.spacing.interact_size = egui::vec2(28.0, 28.0);
     style.spacing.slider_width = 175.0;
     style.spacing.slider_rail_height = 3.0;
+    style.spacing.scroll = egui::style::ScrollStyle::solid();
     style.visuals = egui::Visuals::dark();
+    style.visuals.handle_shape = egui::style::HandleShape::Circle;
     style.visuals.panel_fill = PANEL;
     style.visuals.window_fill = WINDOW;
     style.visuals.extreme_bg_color = CANVAS;
@@ -53,7 +55,7 @@ pub fn install(ctx: &egui::Context) {
     style.visuals.selection.bg_fill = SELECTED;
     style.visuals.selection.stroke = egui::Stroke::new(1.5_f32, ACCENT);
     style.visuals.widgets.inactive.bg_fill = CARD;
-    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.hovered.bg_fill = HOVER;
     style.visuals.widgets.hovered.weak_bg_fill = HOVER;
@@ -74,7 +76,7 @@ pub fn install(ctx: &egui::Context) {
     style.visuals.error_fg_color = ERROR;
     style.visuals.striped = true;
     style.animation_time = 0.0;
-    style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    style.visuals.widgets.inactive.weak_bg_fill = CARD;
     style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
     style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, ACCENT);
     style.visuals.window_corner_radius = egui::CornerRadius::same(6);
