@@ -267,3 +267,65 @@ mod tests {
         assert!(!grid.survey, "한 장이 남으면 격자로 돌아간다");
     }
 }
+
+#[cfg(test)]
+mod rename_delete_tests {
+    use super::*;
+
+    /// F2는 커서 사진 이름 창을 열고 Enter로 이름 바꾸기 동작을 낸다. Delete는 선택을 제거 확인에 올린다.
+    #[test]
+    fn f2_renames_and_delete_asks_to_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let mut grid = Grid::default();
+        for i in 0..2 {
+            let path = dir.path().join(format!("{i}.ARW"));
+            std::fs::write(&path, b"raw").unwrap();
+            grid.photos
+                .push(db.register(&path, &Default::default()).unwrap());
+        }
+        grid.query_pending = false;
+        grid.keyboard.id = Some(grid.photos[1].id.clone());
+        let ctx = egui::Context::default();
+        let press = |key| {
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect::<Vec<_>>()
+        };
+        let run = |grid: &mut Grid, events: Vec<egui::Event>| {
+            let mut action = Action::None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| action = grid.ui(ctx, None, false),
+            );
+            action
+        };
+        run(&mut grid, press(egui::Key::F2));
+        assert!(grid.rename.is_some());
+        run(&mut grid, vec![]);
+        let mut events = vec![egui::Event::Text("x".into())];
+        events.extend(press(egui::Key::Enter));
+        let mut action = run(&mut grid, events);
+        if matches!(action, Action::None) {
+            action = run(&mut grid, press(egui::Key::Enter));
+        }
+        assert!(
+            matches!(action, Action::RenamePhoto { ref id, .. } if *id == grid.photos[1].id),
+            "{action:?}"
+        );
+        assert!(grid.rename.is_none());
+        grid.selected = [grid.photos[0].id.clone()].into();
+        run(&mut grid, press(egui::Key::Delete));
+        assert_eq!(grid.remove_pending, Some(vec![grid.photos[0].id.clone()]));
+    }
+}

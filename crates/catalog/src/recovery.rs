@@ -527,6 +527,83 @@ impl Catalog {
         self.load(id)
     }
 
+    /// 사진 파일 이름을 바꾼다(Lightroom F2). 같은 폴더 안에서만 바꾸고 이름이 같은 XMP 사이드카도 함께 옮긴다.
+    ///
+    /// 디스크 이름을 먼저 바꾼 뒤 한 트랜잭션으로 위치를 갱신한다. DB 갱신이 실패하면 디스크 이름을
+    /// 되돌린다. 목적지 이름이 이미 있거나, 경로 구분자가 들어 있거나, 확장자를 바꾸면 거부한다.
+    pub fn rename_file(
+        &mut self,
+        id: &PhotoId,
+        expected_path: &Path,
+        new_name: &str,
+    ) -> Result<Photo> {
+        let (old, _, _) = self.identity(id)?;
+        if old != expected_path {
+            return Err(CatalogError::Conflict);
+        }
+        let name = new_name.trim();
+        let same_ext = Path::new(name).extension().map(|e| e.to_ascii_lowercase())
+            == old.extension().map(|e| e.to_ascii_lowercase());
+        if name.is_empty()
+            || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+            || name.starts_with('.')
+            || !same_ext
+        {
+            return Err(CatalogError::InvalidData(
+                "새 이름에는 폴더 구분자·특수 문자를 쓸 수 없고 확장자는 그대로여야 합니다.".into(),
+            ));
+        }
+        let parent = old.parent().ok_or(CatalogError::NotFound)?;
+        let new = parent.join(name);
+        if new == old {
+            return self.load(id);
+        }
+        if new.exists() {
+            return Err(CatalogError::InvalidData(
+                "같은 이름의 파일이 이미 있습니다.".into(),
+            ));
+        }
+        let (old_xmp, new_xmp) = (old.with_extension("xmp"), new.with_extension("xmp"));
+        if old_xmp.is_file() && new_xmp.exists() {
+            return Err(CatalogError::InvalidData(
+                "같은 이름의 XMP 파일이 이미 있습니다.".into(),
+            ));
+        }
+        let text = new
+            .to_str()
+            .ok_or_else(|| CatalogError::InvalidData("UTF-8로 표현할 수 없는 경로".into()))?
+            .to_owned();
+        fs::rename(&old, &new)?;
+        let moved_xmp = old_xmp.is_file() && fs::rename(&old_xmp, &new_xmp).is_ok();
+        let update = (|| -> Result<()> {
+            let tx = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let count = tx.execute(
+                "UPDATE locations SET path=?3 WHERE photo_id=?1 AND path=?2",
+                params![id.as_str(), old.to_str(), text],
+            )?;
+            if count != 1 {
+                return Err(CatalogError::Conflict);
+            }
+            tx.execute(
+                "UPDATE photos SET file_name=?2 WHERE id=?1",
+                params![id.as_str(), name],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })();
+        if let Err(error) = update {
+            // DB가 옛 경로를 가리키므로 디스크도 되돌린다.
+            let _ = fs::rename(&new, &old);
+            if moved_xmp {
+                let _ = fs::rename(&new_xmp, &old_xmp);
+            }
+            return Err(error);
+        }
+        self.load(id)
+    }
+
     /// 읽기 전용 백업을 임시 사본에서 이행·검증한 뒤 새 경로에 공개한다. 덮어쓰지 않는다.
     pub fn restore_backup(source: &Path, destination: &Path) -> Result<Self> {
         if destination.exists() {

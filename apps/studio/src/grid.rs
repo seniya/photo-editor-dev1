@@ -124,6 +124,8 @@ pub struct Grid {
     loupe: bool,
     /// 선택 보기(N) 중인가.
     survey: bool,
+    /// 이름 바꾸기(F2) 창: 사진 ID·현재 경로·입력 중인 이름.
+    pub rename: Option<(PhotoId, std::path::PathBuf, String)>,
     /// 요청 자체가 실패한 조건. 같은 조건을 매 프레임 다시 요청하지 않는다.
     pub failed_query: Option<Filter>,
 }
@@ -153,6 +155,7 @@ impl Default for Grid {
             comparison: None,
             loupe: false,
             survey: false,
+            rename: None,
             failed_query: None,
             filter: Filter::default(),
             sources: Default::default(),
@@ -1103,10 +1106,84 @@ impl Grid {
         if let Some(next) = self.remove_confirm_ui(ctx, busy) {
             action = next;
         }
+        if let Some(next) = self.rename_ui(ctx, busy) {
+            action = next;
+        }
+        // F2: 커서 사진 이름 바꾸기 · Delete: 선택을 카탈로그에서 제거(확인 창).
+        if !busy
+            && !ctx.wants_keyboard_input()
+            && self.rename.is_none()
+            && self.remove_pending.is_none()
+        {
+            if crate::workspace_keyboard::pressed(ctx, egui::Key::F2, egui::Modifiers::NONE)
+                && let Some(photo) = self
+                    .keyboard
+                    .id
+                    .as_ref()
+                    .and_then(|id| self.photos.iter().find(|p| &p.id == id))
+            {
+                let name = photo
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                self.rename = Some((photo.id.clone(), photo.path.clone(), name));
+            } else if crate::workspace_keyboard::pressed(
+                ctx,
+                egui::Key::Delete,
+                egui::Modifiers::NONE,
+            ) && !self.selected.is_empty()
+            {
+                self.remove_pending = Some(
+                    self.photos
+                        .iter()
+                        .filter(|p| self.selected.contains(&p.id))
+                        .map(|p| p.id.clone())
+                        .collect(),
+                );
+            }
+        }
         action
     }
 
     /// 카탈로그 제거 확인 창. 무엇이 남고 무엇이 사라지는지 적고 명시적으로 누를 때만 요청한다.
+    /// F2 이름 바꾸기 창. Enter로 바꾸고 Esc로 닫는다. 확장자는 바꾸지 않는다.
+    fn rename_ui(&mut self, ctx: &egui::Context, busy: bool) -> Option<Action> {
+        let (id, path, name) = self.rename.as_mut()?;
+        let mut decision = None;
+        let mut close = false;
+        egui::Window::new("이름 바꾸기")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.weak(path.display().to_string());
+                let input = ui.add(egui::TextEdit::singleline(name).desired_width(320.0));
+                if !input.has_focus() && !input.lost_focus() {
+                    input.request_focus();
+                }
+                ui.weak("같은 폴더 안에서 바꾸며 이름이 같은 XMP도 함께 바뀝니다. 확장자는 그대로 둡니다.");
+                ui.horizontal(|ui| {
+                    let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (ui.add_enabled(!busy, egui::Button::new("바꾸기")).clicked() || enter) && !busy {
+                        decision = Some(Action::RenamePhoto {
+                            id: id.clone(),
+                            path: path.clone(),
+                            name: name.clone(),
+                        });
+                    }
+                    if ui.button("취소").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        close = true;
+                    }
+                });
+            });
+        if decision.is_some() || close {
+            self.rename = None;
+        }
+        decision
+    }
+
     fn remove_confirm_ui(&mut self, ctx: &egui::Context, busy: bool) -> Option<Action> {
         let count = self.remove_pending.as_ref()?.len();
         let mut decision = None;

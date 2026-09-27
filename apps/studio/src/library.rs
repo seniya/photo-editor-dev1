@@ -75,6 +75,12 @@ pub enum Command {
     Collection(CollectionChange),
     /// 사진을 카탈로그에서만 제거한다(원본·XMP 유지).
     RemovePhotos(Vec<PhotoId>),
+    /// 파일 이름을 바꾼다(Lightroom F2). 같은 폴더·같은 확장자, 사이드카 함께.
+    RenamePhoto {
+        id: PhotoId,
+        path: PathBuf,
+        name: String,
+    },
     GlobalHistory,
     GlobalHistoryApply(Vec<super::global_history::Row>),
     XmpScopeCheck {
@@ -235,6 +241,8 @@ pub enum Event {
     CollectionChanged(Result<String, String>),
     /// 카탈로그에서 제거한 사진 수.
     PhotosRemoved(Result<u64, String>),
+    /// 이름 바꾸기 결과. 성공이면 새 위치의 사진이다.
+    PhotoRenamed(Result<Photo, String>),
     GlobalHistory(Result<Vec<super::global_history::Row>, String>),
     GlobalHistoryApplied(Vec<super::global_history::Row>, Vec<Photo>),
     XmpScopeChecked {
@@ -950,6 +958,20 @@ fn run(
                 Command::Sources => {
                     publish_sources(&catalog, output);
                     Ok(())
+                }
+                Command::RenamePhoto { id, path, name } => {
+                    let result = catalog
+                        .rename_file(&id, &path, &name)
+                        .map_err(|e| e.to_string());
+                    output.send(Event::PhotoRenamed(result));
+                    publish_page(
+                        &catalog,
+                        offset,
+                        &filter,
+                        page_generation,
+                        &epochs.pages,
+                        output,
+                    )
                 }
                 Command::RemovePhotos(ids) => {
                     // 썸네일 준비는 없어진 사진을 실패로 세고 이어 가므로 막지 않는다.

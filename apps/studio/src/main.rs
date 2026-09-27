@@ -771,6 +771,19 @@ impl App {
                     self.select_source(source);
                 }
             }
+            library::Event::PhotoRenamed(result) => {
+                self.busy = false;
+                match result {
+                    Ok(photo) => {
+                        self.info(format!(
+                            "이름을 바꿨습니다: {}",
+                            photo.path.file_name().unwrap_or_default().to_string_lossy()
+                        ));
+                        self.grid.saved(&photo);
+                    }
+                    Err(error) => self.fail(format!("이름 바꾸기 실패: {error}")),
+                }
+            }
             library::Event::PhotosRemoved(result) => {
                 self.busy = false;
                 match result {
@@ -3601,6 +3614,13 @@ impl App {
                 }
             }
             Action::ImportStart => self.start_import(),
+            Action::RenamePhoto { id, path, name } => {
+                if self.current.as_ref().is_some_and(|p| p.id == id) && self.photo.is_some() {
+                    self.fail("현상에 열린 사진은 이름을 바꿀 수 없습니다. 다른 사진을 연 뒤 다시 시도하세요.".into());
+                } else if self.request(library::Command::RenamePhoto { id, path, name }) {
+                    self.busy = true;
+                }
+            }
             Action::RemovePhotos(ids) => {
                 // 현상 중인 사진을 지우면 저장·이력이 사라진 ID를 가리키므로 먼저 닫게 한다.
                 if self
@@ -4630,6 +4650,12 @@ enum Action {
     AutoWhiteBalance,
     /// 가져오기 창: 목적지 폴더 고르기.
     ImportDestination,
+    /// 파일 이름 바꾸기(F2).
+    RenamePhoto {
+        id: photo_catalog::PhotoId,
+        path: PathBuf,
+        name: String,
+    },
     /// 가져오기 창 닫기 또는 진행 중인 복사·이동 취소.
     ImportCancel,
     /// 가져오기 창의 선택대로 시작한다.
