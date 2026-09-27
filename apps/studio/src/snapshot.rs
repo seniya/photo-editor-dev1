@@ -112,10 +112,15 @@ impl State {
         if let Some(candidate) = self.preview_candidate(id, current) {
             return candidate;
         }
-        if self.viewing_from == Some(current) {
-            self.baseline(id).unwrap_or(current)
-        } else {
-            current
+        // 저장한 기준이 없으면 보정 전(초기값)과 비교한다(Lightroom \\: 준비 없이 전후 비교).
+        if self.viewing_from != Some(current) {
+            return current;
+        }
+        match (&self.baseline, self.baseline(id)) {
+            (_, Some(base)) => base,
+            // 다른 사진의 기준만 있으면 그 사진의 비교 상태를 이 사진에 쓰지 않는다.
+            (Some(_), None) => current,
+            (None, None) => EditSpec::neutral(),
         }
     }
 
@@ -150,7 +155,7 @@ impl State {
         let before = self.visible(id, current);
         let mut action = Action::None;
         let baseline = self.baseline(id);
-        let showing = baseline.is_some() && self.viewing_from == Some(current);
+        let showing = self.viewing_from == Some(current);
         let ready = rendered == Some(self.visible(id, current));
         egui::TopBottomPanel::top("snapshot-bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -162,8 +167,10 @@ impl State {
                     }
                 } else {
                     match (showing, ready) {
-                        (true, true) => "저장한 기준 표시",
-                        (true, false) => "저장한 기준 준비 중…",
+                        (true, true) if baseline.is_some() => "저장한 기준 표시",
+                        (true, false) if baseline.is_some() => "저장한 기준 준비 중…",
+                        (true, true) => "보정 전 표시 · \\",
+                        (true, false) => "보정 전 준비 중…",
                         (false, true) => "현재 보정 표시",
                         (false, false) => "현재 보정 준비 중…",
                     }
@@ -913,9 +920,6 @@ impl App {
             }
             Action::SnapshotToggle => {
                 self.snapshot.candidate_view = false;
-                if self.snapshot.baseline(Some(&id)).is_none() {
-                    return;
-                }
                 self.snapshot.viewing_from = if self.snapshot.viewing_from == Some(self.spec) {
                     None
                 } else {
@@ -1104,7 +1108,7 @@ mod tests {
                     output
                         .shapes
                         .iter()
-                        .any(|s| center(&s.shape, "현재 보정 표시").is_some())
+                        .any(|s| center(&s.shape, "보정 전 준비 중…").is_some())
                 );
                 point = output
                     .shapes
