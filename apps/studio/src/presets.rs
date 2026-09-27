@@ -215,9 +215,9 @@ impl State {
             text.push_str("\n사전 설정 출처는 이 실행에 없습니다. 아래 최종 숫자는 출처와 독립적으로 재현할 수 있습니다.\n");
         }
         if photo.spec.camera_look().is_some() {
-            text.push_str("\n카메라 곡선이 있습니다. 중립부터 정밀 값의 카메라 곡선을 켜고 아래 33점 RGB 정수와 44개 숫자를 입력해 함께 반영하세요. 입력축은 i/32, 출력은 정수/65535입니다.\n");
+            text.push_str(&format!("\n카메라 곡선이 있습니다. 중립부터 정밀 값의 카메라 곡선을 켜고 아래 33점 RGB 정수와 {}개 숫자를 입력해 함께 반영하세요. 입력축은 i/32, 출력은 정수/65535입니다.\n", Field::all().count()));
         } else {
-            text.push_str("\n중립 초기 현상에서 ‘정밀 값’에 아래 44개 최종 숫자를 입력하고 함께 반영하세요.\n");
+            text.push_str(&format!("\n중립 초기 현상에서 ‘정밀 값’에 아래 {}개 최종 숫자를 입력하고 함께 반영하세요.\n", Field::all().count()));
         }
         if let Some(curve) = photo.spec.camera_look() {
             text.push_str("\n## 카메라 곡선 점\n\n| i/32 | R | G | B |\n|---|---:|---:|---:|\n");

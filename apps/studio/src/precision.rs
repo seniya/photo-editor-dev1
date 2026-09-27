@@ -137,7 +137,10 @@ impl Precision {
         let spec = self.result()?;
         serde_json::to_string_pretty(&Packet {
             format: "studio-precision".into(),
-            version: if !spec.masks().is_empty() {
+            // v8은 Basic 확장(51개 값)을 담는다. 확장이 없으면 이전 버전·44개 값 그대로다.
+            version: if !spec.basic().is_identity() {
+                8
+            } else if !spec.masks().is_empty() {
                 7
             } else if spec.color_edit().is_identity() {
                 5
@@ -157,7 +160,14 @@ impl Precision {
             engine: diagnostics::version(),
             photo_id: self.id.as_str().into(),
             camera_curve: spec.camera_look().map(|c| c.samples().to_vec()),
-            values: Field::all().map(|f| f.value(&spec).unwrap()).collect(),
+            values: Field::all()
+                .map(|f| f.value(&spec).unwrap())
+                .take(if spec.basic().is_identity() {
+                    44
+                } else {
+                    preset::FULL
+                })
+                .collect(),
         })
         .map_err(|e| e.to_string())
     }
@@ -170,10 +180,12 @@ impl Precision {
         let mut packet: Packet = serde_json::from_str(&self.paste)
             .map_err(|_| "‘입력값 복사’로 만든 숫자 묶음을 붙여넣으세요.".to_string())?;
         if packet.format != "studio-precision"
-            || ![1, 2, 3, 4, 5, 6, 7].contains(&packet.version)
+            || ![1, 2, 3, 4, 5, 6, 7, 8].contains(&packet.version)
             || packet.engine != diagnostics::version()
             || packet.values.len()
-                != if packet.version >= 5 {
+                != if packet.version >= 8 {
+                    preset::FULL
+                } else if packet.version >= 5 {
                     44
                 } else if packet.version == 4 {
                     41
@@ -218,7 +230,12 @@ impl Precision {
         if packet.version < 5 {
             packet.values.extend(photo_core::sharpen::NEUTRAL);
         }
-        let color_edit = if packet.version >= 6 {
+        if packet.version < 8 {
+            packet.values.extend([0.0; photo_core::basic::USED]);
+        }
+        let color_edit = if packet.version == 8 && packet.color_edit.is_empty() {
+            Default::default()
+        } else if packet.version >= 6 {
             photo_core::color_edit::ColorEdit::from_values(&packet.color_edit)
                 .ok_or("색 편집 payload가 잘못되었습니다.")?
         } else {
@@ -228,7 +245,9 @@ impl Precision {
             Default::default()
         };
         preset::from_values(&self.base, &packet.values)?;
-        let masks = if packet.version == 7 {
+        let masks = if packet.version == 8 && packet.masks.is_empty() {
+            Default::default()
+        } else if packet.version >= 7 {
             photo_core::masks::Masks::from_values(&packet.masks)
                 .ok_or("마스크 payload가 잘못되었습니다.")?
         } else {
@@ -423,6 +442,29 @@ mod tests {
                 assert_eq!(target.base, EditSpec::neutral());
             }
         }
+    }
+
+    /// Basic 확장이 있으면 v8·51개 값으로 복사하고, 없으면 이전 형식 그대로라 둘 다 정확히 되읽는다.
+    #[test]
+    fn basic_extension_packet_uses_v8_and_roundtrips() {
+        use photo_core::basic::{Basic, Slot};
+        let (_dir, mut target) = fixture();
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(0.4);
+        let legacy: serde_json::Value =
+            serde_json::from_str(&Precision::new(target.id.clone(), spec).copy().unwrap()).unwrap();
+        assert_eq!(legacy["version"], 5);
+        assert_eq!(legacy["values"].as_array().unwrap().len(), 44);
+        let mut basic = Basic::default();
+        basic.set(Slot::Blacks, -0.3);
+        basic.set(Slot::Saturation, 0.2);
+        spec.set_basic(basic);
+        target.paste = Precision::new(target.id.clone(), spec).copy().unwrap();
+        let packet: serde_json::Value = serde_json::from_str(&target.paste).unwrap();
+        assert_eq!(packet["version"], 8);
+        assert_eq!(packet["values"].as_array().unwrap().len(), preset::FULL);
+        target.review().unwrap();
+        assert_eq!(target.result().unwrap(), spec);
     }
 
     /// 사진/실행본/곡선/스키마/유한 숫자/범위 오류는 기존 입력 전체를 보존한다.

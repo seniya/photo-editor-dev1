@@ -142,6 +142,18 @@ pub fn to_xmp(spec: &EditSpec) -> String {
             "   <{NS_PREFIX}:ColorEditV2>{values}</{NS_PREFIX}:ColorEditV2>\n"
         ));
     }
+    if !spec.basic().is_identity() {
+        let values = spec
+            .basic()
+            .values()
+            .iter()
+            .map(f32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        hsl.push_str(&format!(
+            "   <{NS_PREFIX}:BasicV1>{values}</{NS_PREFIX}:BasicV1>\n"
+        ));
+    }
     if spec.denoise() != crate::denoise::Denoise::default() {
         let values = spec
             .denoise()
@@ -403,6 +415,19 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
         found = true;
     }
 
+    let tag = format!("{NS_PREFIX}:BasicV1");
+    if let Some(raw) = find_property(text, &tag) {
+        let values = raw
+            .split_whitespace()
+            .map(|v| parse_number(&tag, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let basic = crate::basic::Basic::from_values(&values).ok_or(XmpError::InvalidValue {
+            property: tag,
+            value: raw,
+        })?;
+        spec.set_basic(basic);
+        found = true;
+    }
     let tag = format!("{NS_PREFIX}:DenoiseV1");
     if let Some(raw) = find_property(text, &tag) {
         let values = raw
@@ -558,6 +583,27 @@ mod tests {
     use crate::edit::{CONTRAST_MAX, CONTRAST_NEUTRAL, EXPOSURE_EV_MAX};
 
     /// 중립 명세가 왕복해야 한다.
+    #[test]
+    fn basic_extension_round_trips_and_is_strict() {
+        use crate::basic::{Basic, Slot};
+        let mut spec = EditSpec::neutral();
+        assert!(
+            !to_xmp(&spec).contains("BasicV1"),
+            "값이 없으면 쓰지 않는다"
+        );
+        let mut basic = Basic::default();
+        basic.set(Slot::Whites, 0.3);
+        basic.set(Slot::Saturation, -0.45);
+        spec.set_basic(basic);
+        let text = to_xmp(&spec);
+        assert_eq!(from_xmp(&text).unwrap(), spec);
+        let broken = text.replace("-0.45", "-1.45");
+        assert!(matches!(
+            from_xmp(&broken),
+            Err(XmpError::InvalidValue { .. })
+        ));
+    }
+
     #[test]
     fn neutral_spec_round_trips() {
         let spec = EditSpec::neutral();

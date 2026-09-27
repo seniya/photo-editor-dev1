@@ -41,7 +41,7 @@ fn lens_edit_xmp_precision_and_copy_are_exact() {
     spec.set_lens(Lens::new([-0.123_456_79, 0.3, 0.7, 1.234_567_9, 1.25, 0.6]).unwrap());
     assert!(!spec.is_neutral());
     let values: Vec<_> = Field::all().map(|f| f.value(&spec).unwrap()).collect();
-    assert_eq!(values.len(), 44);
+    assert_eq!(values.len(), photo_core::preset::FULL);
     assert_eq!(from_values(&EditSpec::neutral(), &values).unwrap(), spec);
     let xml = xmp::to_xmp(&spec);
     assert_eq!(xmp::from_xmp(&xml).unwrap(), spec);

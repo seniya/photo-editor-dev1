@@ -60,6 +60,8 @@ const HALO: u32 = 8;
 /// 이 구조체만 갱신해 다시 실행한다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DevelopParams {
+    /// Lightroom Basic 확장(흰색·검정 계열, 외관). 모두 0이면 셰이더가 건너뛴다.
+    pub basic: photo_core::basic::Basic,
     /// 원본 좌표의 국소 보정.
     pub masks: photo_core::masks::Masks,
     /// 렌더 v2 색 편집.
@@ -138,6 +140,7 @@ impl Default for DevelopParams {
     /// 보정 없이 원본 해상도로 처리한다.
     fn default() -> Self {
         Self {
+            basic: Default::default(),
             masks: Default::default(),
             color_edit: Default::default(),
             lens: Default::default(),
@@ -162,6 +165,7 @@ impl DevelopParams {
     /// 모든 앱의 화면·썸네일·출력이 같은 편집 필드를 전달하도록 변환한다.
     pub fn from_edit(spec: &photo_core::edit::EditSpec, scale: u32) -> Self {
         Self {
+            basic: spec.basic(),
             masks: spec.masks(),
             color_edit: spec.color_edit(),
             lens: spec.lens(),
@@ -345,6 +349,8 @@ struct ShaderParams {
     mask_data: [[f32; 4]; 144],
     color_active: [u32; 4],
     color_data: [[f32; 4]; 20],
+    /// Lightroom Basic 확장. 셰이더 `Params.basic`과 같은 두 vec4다.
+    basic: [[f32; 4]; 2],
     _pad2: [u32; 0],
 }
 
@@ -878,6 +884,10 @@ fn build_shader_params(
         mask_data: params.masks.uniform(),
         color_active: [u32::from(!params.color_edit.is_identity()), 0, 0, 0],
         color_data: params.color_edit.uniform(),
+        basic: {
+            let v = params.basic.values();
+            [[v[0], v[1], v[2], v[3]], [v[4], v[5], v[6], 0.0]]
+        },
         _pad2: [],
     }
 }
@@ -2160,7 +2170,7 @@ mod tests {
         // 렌즈 32바이트·활성 영역 16바이트·노이즈/선명화 각 16바이트를 더한다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 3568,
+            size, 3600,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

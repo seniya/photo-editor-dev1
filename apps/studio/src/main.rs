@@ -4998,6 +4998,40 @@ fn basic_panel(ui: &mut egui::Ui, spec: &mut EditSpec, action: &mut Action) -> b
         spec.set_shadows(shadows);
         changed = true;
     }
+    use photo_core::basic::Slot;
+    let mut basic = spec.basic();
+    let before = basic;
+    for slot in [Slot::Whites, Slot::Blacks] {
+        let mut value = basic.get(slot);
+        if theme::scaled(
+            ui,
+            slot.label(),
+            &mut value,
+            -1.0..=1.0,
+            0.0,
+            Scale::Percent,
+        ) {
+            basic.set(slot, value);
+        }
+    }
+    ui.label(egui::RichText::new("외관").weak());
+    for slot in [Slot::Vibrance, Slot::Saturation] {
+        let mut value = basic.get(slot);
+        if theme::scaled(
+            ui,
+            slot.label(),
+            &mut value,
+            -1.0..=1.0,
+            0.0,
+            Scale::Percent,
+        ) {
+            basic.set(slot, value);
+        }
+    }
+    if basic != before {
+        spec.set_basic(basic);
+        changed = true;
+    }
     changed
 }
 

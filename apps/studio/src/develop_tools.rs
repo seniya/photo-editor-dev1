@@ -40,6 +40,7 @@ impl Group {
                     || spec.shadows() != 0.0
                     || spec.highlights() != 0.0
                     || spec.camera_look() != neutral.camera_look()
+                    || !spec.basic().is_identity()
             }
             Self::Wb => spec.adjustments()[..2] != neutral.adjustments()[..2],
             Self::Denoise => spec.denoise() != neutral.denoise(),

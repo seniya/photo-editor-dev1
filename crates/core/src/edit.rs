@@ -81,6 +81,8 @@ pub const HEADROOM_MAX: f32 = 4.0;
 /// 파이프라인 파라미터로 변환한다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EditSpec {
+    /// Lightroom Basic 확장 값(흰색·검정 계열, 외관). 모두 0이면 이전 형식 그대로다.
+    basic: crate::basic::Basic,
     /// 원본 좌표의 제한 비파괴 마스크.
     masks: crate::masks::Masks,
     /// 후속 렌더 v2의 자유 곡선과 영역별 그레이딩.
@@ -132,6 +134,16 @@ pub struct EditSpec {
 }
 
 impl EditSpec {
+    /// Lightroom Basic 확장 값(흰색·검정 계열, 외관)을 반환한다.
+    pub fn basic(&self) -> crate::basic::Basic {
+        self.basic
+    }
+
+    /// 검증된 Basic 확장 값을 원자 교체한다.
+    pub fn set_basic(&mut self, value: crate::basic::Basic) {
+        self.basic = value;
+    }
+
     /// 전체 마스크 명세를 반환한다.
     pub fn masks(&self) -> crate::masks::Masks {
         self.masks
@@ -165,6 +177,7 @@ impl EditSpec {
     /// 임포트 직후의 사진이 갖는 초기 상태이며, `Default`와 동일한 값을 돌려준다.
     pub fn neutral() -> Self {
         Self {
+            basic: Default::default(),
             masks: Default::default(),
             color_edit: Default::default(),
             lens: crate::lens::Lens::default(),
@@ -395,7 +408,8 @@ impl EditSpec {
     /// 참이면 렌더링 계층이 보정 단계를 건너뛸 수 있어, 임포트 직후 그리드를 그릴 때
     /// 불필요한 연산을 피할 수 있다.
     pub fn is_neutral(&self) -> bool {
-        self.masks.is_empty()
+        self.basic.is_identity()
+            && self.masks.is_empty()
             && self.color_edit.is_identity()
             && self.sharpen == crate::sharpen::Sharpen::default()
             && self.denoise == crate::denoise::Denoise::default()

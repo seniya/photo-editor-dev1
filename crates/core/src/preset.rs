@@ -40,6 +40,8 @@ pub enum Field {
     Denoise(usize),
     /// 선명화 강도/정수 반경/문턱값.
     Sharpen(usize),
+    /// Lightroom Basic 확장 슬롯(흰색·검정 계열, 텍스처·부분 대비·안개 제거·생동감·채도).
+    Basic(usize),
 }
 
 impl Field {
@@ -66,6 +68,7 @@ impl Field {
         .chain((0..6).map(Self::Lens))
         .chain((0..3).map(Self::Denoise))
         .chain((0..3).map(Self::Sharpen))
+        .chain((0..crate::basic::USED).map(Self::Basic))
     }
 
     /// 공개 정밀 도구의 표시 이름과 단위다.
@@ -98,6 +101,10 @@ impl Field {
             Self::Denoise(i) => ["밝기 노이즈 감소", "색 노이즈 감소", "세부 보존"]
                 .get(i)
                 .unwrap_or(&"지원하지 않는 노이즈 필드")
+                .to_string(),
+            Self::Basic(i) => crate::basic::Slot::ALL
+                .get(i)
+                .map_or("지원하지 않는 Basic 필드", |slot| slot.label())
                 .to_string(),
             Self::Lens(i) => [
                 "렌즈 왜곡",
@@ -134,14 +141,18 @@ impl Field {
             Self::Lens(i) => *spec.lens().values().get(i)?,
             Self::Denoise(i) => *spec.denoise().values().get(i)?,
             Self::Sharpen(i) => *spec.sharpen().values().get(i)?,
+            Self::Basic(i) => spec.basic().get(*crate::basic::Slot::ALL.get(i)?),
         })
     }
 }
 
+/// 현재 필드 전체 개수(44개 + Basic 확장 7개).
+pub const FULL: usize = 51;
+
 /// 모든 정밀 입력을 검증한 후 반환한다. 클램프/부분 적용으로 사용자의 값을 바꾸지 않는다.
 pub fn from_values(base: &EditSpec, values: &[f32]) -> Result<EditSpec, &'static str> {
-    if ![32, 38, 41, 44].contains(&values.len()) || values.iter().any(|v| !v.is_finite()) {
-        return Err("32/38/41개 또는 선명화 포함 44개 유한 숫자가 필요합니다.");
+    if ![32, 38, 41, 44, FULL].contains(&values.len()) || values.iter().any(|v| !v.is_finite()) {
+        return Err("32/38/41/44개 또는 Basic 확장 포함 51개 유한 숫자가 필요합니다.");
     }
     let mut result = *base;
     result.set_exposure_ev(values[0]);
@@ -170,7 +181,15 @@ pub fn from_values(base: &EditSpec, values: &[f32]) -> Result<EditSpec, &'static
     } else {
         Default::default()
     });
-    result.set_sharpen(if values.len() == 44 {
+    // 이전 개수(44개 이하)는 Basic 확장이 없던 시점의 기록이므로 중립으로 읽는다.
+    let mut basic = crate::basic::Basic::default();
+    if values.len() == FULL {
+        for (slot, value) in crate::basic::Slot::ALL.iter().zip(&values[44..FULL]) {
+            basic.set(*slot, *value);
+        }
+    }
+    result.set_basic(basic);
+    result.set_sharpen(if values.len() >= 44 {
         crate::sharpen::Sharpen::new(values[41..44].try_into().unwrap())
             .ok_or("선명화 범위를 확인하세요.")?
     } else {

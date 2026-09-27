@@ -38,7 +38,18 @@ fn review_basic_controls_are_visible_before_analysis_at_all_sizes() {
                 // 1920×1080에서는 Basic 전체가 스크롤 없이 보여야 한다(roadmap_131 A2).
                 let full = width >= 1920.0 && scale == 1.0;
                 let labels: &[&str] = if full {
-                    &["색온도", "색조", "노출", "대비", "밝은 영역", "어두운 영역"]
+                    &[
+                        "색온도",
+                        "색조",
+                        "노출",
+                        "대비",
+                        "밝은 영역",
+                        "어두운 영역",
+                        "흰색 계열",
+                        "검정 계열",
+                        "생동감",
+                        "채도",
+                    ]
                 } else {
                     &["색온도", "색조", "노출"]
                 };

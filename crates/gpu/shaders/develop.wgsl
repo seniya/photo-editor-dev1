@@ -125,6 +125,9 @@ struct Params {
     mask_data: array<vec4<f32>,144>,
     color_active: vec4<u32>,
     color_data: array<vec4<f32>, 20>,
+    // Lightroom Basic 확장(PED10). [0] = 흰색·검정·텍스처·부분 대비, [1] = 안개 제거·생동감·채도·여백.
+    // 끝에 붙여 이전 레이아웃을 읽는 동결 셰이더도 같은 버퍼를 그대로 쓴다.
+    basic: array<vec4<f32>, 2>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -956,8 +959,57 @@ fn apply_tone(rgb: vec3<f32>, contrast: f32) -> vec3<f32> {
     // 대비를 먼저 걸고 영역 보정을 얹는다. 순서가 중요하다 — 영역 가중 함수가
     // 0~1 범위를 전제하므로 어깨를 거쳐 범위가 정리된 뒤에 적용해야 한다.
     let curved = tone_curve(lum, contrast);
-    let adjusted = apply_regions(curved, params.shadows, params.highlights);
+    let adjusted = apply_whites_blacks(apply_regions(curved, params.shadows, params.highlights));
     return rgb * (adjusted / lum);
+}
+
+/// 흰색·검정 계열(Lightroom Whites/Blacks). `photo_core::basic::whites_blacks`와 같은 식이다.
+///
+/// 감마 2.2 지각 공간에서 양 끝을 움직인다: 흰색 `p + a·p⁴`, 검정 `p + b·(1−p)⁴`.
+/// 계수 상한(0.25, 0.15) 안에서 단조 증가하며 두 값이 0이면 왕복 없이 그대로 돌려준다.
+fn apply_whites_blacks(lum: f32) -> f32 {
+    let whites = params.basic[0].x;
+    let blacks = params.basic[0].y;
+    if (whites == 0.0 && blacks == 0.0) || lum <= 0.0 {
+        return lum;
+    }
+    let p = pow(lum, 1.0 / 2.2);
+    let pc = min(p, 1.0);
+    let inv = 1.0 - pc;
+    let a = clamp(whites, -1.0, 1.0) * 0.25;
+    let b = clamp(blacks, -1.0, 1.0) * 0.15;
+    let q = p + a * pc * pc * pc * pc + b * inv * inv * inv * inv;
+    if q <= 0.0 {
+        return 0.0;
+    }
+    return pow(q, 2.2);
+}
+
+/// 생동감·채도(Lightroom Vibrance/Saturation). `photo_core::basic::vibrance_saturation`과 같은 식이다.
+///
+/// 휘도를 축으로 색 차이를 늘이거나 줄인다. 생동감은 이미 채도가 높은 색과 주황(피부) 계열을
+/// 덜 움직인다. 두 값이 0이면 그대로 돌려준다.
+fn apply_vibrance_saturation(rgb: vec3<f32>) -> vec3<f32> {
+    let vibrance = params.basic[1].y;
+    let saturation = params.basic[1].z;
+    if vibrance == 0.0 && saturation == 0.0 {
+        return rgb;
+    }
+    let lum = dot(rgb, LUMA_709);
+    let mx = max(rgb.r, max(rgb.g, rgb.b));
+    let mn = min(rgb.r, min(rgb.g, rgb.b));
+    var sat = 0.0;
+    if mx > 1e-6 {
+        sat = clamp((mx - mn) / mx, 0.0, 1.0);
+    }
+    var skin = 0.0;
+    if rgb.r >= rgb.g && rgb.g >= rgb.b && mx - mn > 1e-6 {
+        let t = (rgb.g - rgb.b) / (rgb.r - rgb.b);
+        skin = clamp(1.0 - abs((t - 0.45) / 0.3), 0.0, 1.0);
+    }
+    let v = clamp(vibrance, -1.0, 1.0) * (1.0 - sat) * (1.0 - 0.5 * skin);
+    let factor = max((1.0 + clamp(saturation, -1.0, 1.0)) * (1.0 + v), 0.0);
+    return vec3<f32>(lum) + (rgb - vec3<f32>(lum)) * factor;
 }
 
 /// 범위를 넘는 색을 **색상을 유지한 채** 표현 가능한 범위로 되돌린다.
@@ -1561,6 +1613,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // 밴드 가중치가 의도한 색에 걸린다. 채도를 올리면 색역 밖으로 나갈 수 있고
     // 그것은 뒤의 색역 맞춤이 처리한다.
     srgb_linear = apply_hsl(srgb_linear);
+    srgb_linear = apply_vibrance_saturation(srgb_linear);
     srgb_linear = apply_color_edit(srgb_linear);
     srgb_linear = apply_masks(srgb_linear,mask_source_uv(gid.xy));
 

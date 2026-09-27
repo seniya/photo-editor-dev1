@@ -619,6 +619,9 @@ impl Group {
     fn field(field: Field) -> Self {
         match field {
             Field::Warmth | Field::Tint | Field::Hsl(..) => Self::Color,
+            // 생동감·채도(5, 6)는 색상, 나머지 Basic 확장은 기본 톤이다.
+            Field::Basic(5 | 6) => Self::Color,
+            Field::Basic(_) => Self::Basic,
             Field::Denoise(_) | Field::Sharpen(_) => Self::Detail,
             Field::Left
             | Field::Top
@@ -1164,7 +1167,7 @@ mod tests {
             .iter()
             .map(|g| Field::all().filter(|f| Group::field(*f) == *g).count())
             .collect();
-        assert_eq!(counts, [7, 20, 6, 11]);
+        assert_eq!(counts, [12, 22, 6, 11]);
     }
 
     /// 항등 곡선의 활성/해제와 활성 곡선 내부 변화도 별도 차이이며 비활성 디테일을 숨기지 않는다.

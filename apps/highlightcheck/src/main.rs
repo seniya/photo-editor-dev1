@@ -193,6 +193,7 @@ fn run() -> Result<(), String> {
                 &ctx,
                 &f,
                 DevelopParams {
+                    basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
                     sharpen: Default::default(),

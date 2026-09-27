@@ -1,0 +1,251 @@
+//! Lightroom Basic 패널의 확장 값: 흰색·검정 계열, 외관(텍스처·부분 대비·안개 제거·생동감·채도).
+//!
+//! 이름과 −100~+100 척도는 Lightroom Classic을 따르지만 저장 값은 −1~1이고 렌더 결과가
+//! Lightroom과 같다고 약속하지 않는다(ADR-0136). 모든 값이 0이면 **정확히 항등**이며,
+//! 편집 형식은 이전 태그를 그대로 쓴다(PED10은 값이 하나라도 있을 때만 붙는다).
+//!
+//! 슬롯 7~15는 예약이며 0이어야 한다. 이후 기능이 예약 슬롯을 쓰면 그것을 모르는 빌드는
+//! 이 형식을 거부한다 — 모르는 값을 조용히 버리지 않기 위해서다.
+
+/// 저장 슬롯 수.
+pub const VALUE_COUNT: usize = 16;
+
+/// 사용 중인 슬롯 수. 나머지는 예약(0)이다.
+pub const USED: usize = 7;
+
+/// 슬롯 이름. 저장 순서와 같다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Slot {
+    /// 흰색 계열(Whites). 밝은 끝을 밀거나 당긴다.
+    Whites = 0,
+    /// 검정 계열(Blacks). 어두운 끝을 밀거나 당긴다.
+    Blacks = 1,
+    /// 텍스처(Texture). 중간 크기 세부 대비.
+    Texture = 2,
+    /// 부분 대비(Clarity). 큰 반경 국소 대비.
+    Clarity = 3,
+    /// 안개 제거(Dehaze).
+    Dehaze = 4,
+    /// 생동감(Vibrance). 채도가 낮은 색을 더 많이 올린다.
+    Vibrance = 5,
+    /// 채도(Saturation). 모든 색을 고르게 올리거나 내린다.
+    Saturation = 6,
+}
+
+impl Slot {
+    /// 저장 순서의 모든 사용 슬롯.
+    pub const ALL: [Slot; USED] = [
+        Slot::Whites,
+        Slot::Blacks,
+        Slot::Texture,
+        Slot::Clarity,
+        Slot::Dehaze,
+        Slot::Vibrance,
+        Slot::Saturation,
+    ];
+
+    /// 한국어 Lightroom 이름.
+    pub fn label(self) -> &'static str {
+        match self {
+            Slot::Whites => "흰색 계열",
+            Slot::Blacks => "검정 계열",
+            Slot::Texture => "텍스처",
+            Slot::Clarity => "부분 대비",
+            Slot::Dehaze => "안개 제거",
+            Slot::Vibrance => "생동감",
+            Slot::Saturation => "채도",
+        }
+    }
+}
+
+/// 검증된 확장 값 묶음. 모든 사용 슬롯은 −1~1, 예약 슬롯은 0이다.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Basic {
+    values: [f32; VALUE_COUNT],
+}
+
+impl Basic {
+    /// 저장 값 전체를 원자 검증한다. 비유한 값·범위 밖·예약 슬롯 사용은 거부한다.
+    pub fn from_values(values: &[f32]) -> Option<Self> {
+        let values: [f32; VALUE_COUNT] = values.try_into().ok()?;
+        let valid = values.iter().enumerate().all(|(i, v)| {
+            v.is_finite()
+                && if i < USED {
+                    (-1.0..=1.0).contains(v)
+                } else {
+                    *v == 0.0
+                }
+        });
+        valid.then_some(Self { values })
+    }
+
+    /// 저장 순서의 값.
+    pub fn values(&self) -> [f32; VALUE_COUNT] {
+        self.values
+    }
+
+    /// 한 슬롯의 값.
+    pub fn get(&self, slot: Slot) -> f32 {
+        self.values[slot as usize]
+    }
+
+    /// 한 슬롯을 −1~1로 설정한다. 비유한 값은 무시한다.
+    pub fn set(&mut self, slot: Slot, value: f32) {
+        if value.is_finite() {
+            self.values[slot as usize] = value.clamp(-1.0, 1.0);
+        }
+    }
+
+    /// 모든 값이 0인가. 참이면 렌더와 저장 형식이 이전과 같다.
+    pub fn is_identity(&self) -> bool {
+        self.values.iter().all(|v| *v == 0.0)
+    }
+}
+
+/// 흰색·검정 계열의 지각 공간 곡선 계수 상한. 단조성을 보장하는 범위다.
+///
+/// 흰색 `p + a·p⁴`는 `a > −1/4`, 검정 `p + b·(1−p)⁴`는 `b < 1/4`에서 단조 증가한다.
+pub const WHITES_GAIN: f32 = 0.25;
+/// 검정 계열 계수 상한. [`WHITES_GAIN`] 참고.
+pub const BLACKS_GAIN: f32 = 0.15;
+
+/// 흰색·검정 계열을 선형 휘도에 적용한다(CPU 기준 구현, 셰이더와 같은 식).
+///
+/// 감마 2.2 지각 공간에서 양 끝을 움직인다. 흰색 +는 밝은 끝을 1 위로 밀어 잘리게 하고
+/// −는 1 아래로 당긴다. 검정 +는 어두운 끝을 띄우고 −는 0 아래로 눌러 잘리게 한다.
+/// 두 값이 0이면 입력을 그대로 돌려준다(왕복 오차 없이).
+pub fn whites_blacks(lum: f32, whites: f32, blacks: f32) -> f32 {
+    if whites == 0.0 && blacks == 0.0 || lum <= 0.0 {
+        return lum;
+    }
+    let p = lum.powf(1.0 / 2.2);
+    let a = whites.clamp(-1.0, 1.0) * WHITES_GAIN;
+    let b = blacks.clamp(-1.0, 1.0) * BLACKS_GAIN;
+    let inv = 1.0 - p.min(1.0);
+    let q = (p + a * p.min(1.0).powi(4) + b * inv.powi(4)).max(0.0);
+    q.powf(2.2)
+}
+
+/// 생동감·채도를 선형 RGB에 적용한다(CPU 기준 구현, 셰이더와 같은 식).
+///
+/// 휘도를 축으로 색 차이를 늘이거나 줄인다. 채도 −1은 흑백이다. 생동감은 이미 채도가
+/// 높은 색일수록 덜 움직이고, 주황 계열(피부)은 절반만 움직인다.
+pub fn vibrance_saturation(rgb: [f32; 3], vibrance: f32, saturation: f32) -> [f32; 3] {
+    if vibrance == 0.0 && saturation == 0.0 {
+        return rgb;
+    }
+    let lum = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+    let max = rgb[0].max(rgb[1]).max(rgb[2]);
+    let min = rgb[0].min(rgb[1]).min(rgb[2]);
+    let sat = if max > 1e-6 {
+        ((max - min) / max).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    // 주황(피부) 판정: R ≥ G ≥ B이고 G가 R과 B의 가운데 근처.
+    let skin = if rgb[0] >= rgb[1] && rgb[1] >= rgb[2] && max - min > 1e-6 {
+        let t = (rgb[1] - rgb[2]) / (rgb[0] - rgb[2]);
+        (1.0 - ((t - 0.45) / 0.3).abs()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let v = vibrance.clamp(-1.0, 1.0) * (1.0 - sat) * (1.0 - 0.5 * skin);
+    let factor = ((1.0 + saturation.clamp(-1.0, 1.0)) * (1.0 + v)).max(0.0);
+    rgb.map(|c| lum + (c - lum) * factor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 기본값은 항등이고 예약 슬롯·범위 밖·비유한 값은 원자적으로 거부한다.
+    #[test]
+    fn values_are_strict_and_default_is_identity() {
+        let basic = Basic::default();
+        assert!(basic.is_identity());
+        let mut values = [0.0; VALUE_COUNT];
+        values[Slot::Vibrance as usize] = 0.4;
+        let parsed = Basic::from_values(&values).unwrap();
+        assert_eq!(parsed.get(Slot::Vibrance), 0.4);
+        assert!(!parsed.is_identity());
+        values[USED] = 0.1;
+        assert!(Basic::from_values(&values).is_none(), "예약 슬롯");
+        values[USED] = 0.0;
+        values[0] = 1.5;
+        assert!(Basic::from_values(&values).is_none(), "범위");
+        values[0] = f32::NAN;
+        assert!(Basic::from_values(&values).is_none(), "비유한");
+        assert!(Basic::from_values(&values[..8]).is_none(), "길이");
+        let mut basic = Basic::default();
+        basic.set(Slot::Whites, 3.0);
+        basic.set(Slot::Blacks, f32::NAN);
+        assert_eq!(
+            (basic.get(Slot::Whites), basic.get(Slot::Blacks)),
+            (1.0, 0.0)
+        );
+    }
+
+    /// 흰색·검정은 중립에서 정확히 항등이고 모든 값에서 단조 증가한다.
+    #[test]
+    fn whites_blacks_is_identity_and_monotone() {
+        for lum in [0.0, 0.001, 0.18, 0.5, 1.0, 1.4] {
+            assert_eq!(whites_blacks(lum, 0.0, 0.0), lum);
+        }
+        for (w, b) in [
+            (1.0, 0.0),
+            (-1.0, 0.0),
+            (0.0, 1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (-1.0, 1.0),
+        ] {
+            let mut previous = -1.0;
+            for i in 0..=400 {
+                let y = whites_blacks(i as f32 / 400.0, w, b);
+                assert!(y >= previous, "{w} {b} {i}");
+                previous = y;
+            }
+        }
+        assert!(
+            whites_blacks(0.9, 1.0, 0.0) > 0.9,
+            "흰색 +는 밝은 끝을 올린다"
+        );
+        assert!(whites_blacks(0.9, -1.0, 0.0) < 0.9);
+        assert!(
+            whites_blacks(0.01, 0.0, 1.0) > 0.01,
+            "검정 +는 어두운 끝을 띄운다"
+        );
+        assert_eq!(
+            whites_blacks(0.001, 0.0, -1.0),
+            0.0,
+            "검정 −는 가장 어두운 곳을 잘라 낸다"
+        );
+        let mid = whites_blacks(0.18, 1.0, 0.0);
+        assert!(
+            (mid - 0.18).abs() < 0.01,
+            "중간 회색은 거의 그대로다: {mid}"
+        );
+    }
+
+    /// 채도 −1은 흑백, 생동감은 채도 낮은 색을 더 올리고 회색은 그대로 둔다.
+    #[test]
+    fn vibrance_and_saturation_follow_lightroom_intent() {
+        let grey = [0.3, 0.3, 0.3];
+        assert_eq!(vibrance_saturation(grey, 1.0, 1.0), grey);
+        let color = [0.6, 0.2, 0.1];
+        assert_eq!(vibrance_saturation(color, 0.0, 0.0), color);
+        let mono = vibrance_saturation(color, 0.0, -1.0);
+        assert!((mono[0] - mono[1]).abs() < 1e-6 && (mono[1] - mono[2]).abs() < 1e-6);
+        let spread = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+        let muted = [0.35, 0.3, 0.4];
+        let vivid = [0.8, 0.1, 0.9];
+        let gain = |c: [f32; 3]| spread(vibrance_saturation(c, 1.0, 0.0)) / spread(c);
+        assert!(
+            gain(muted) > gain(vivid),
+            "생동감은 채도 낮은 색을 더 올린다"
+        );
+        let skin = [0.8, 0.5, 0.3];
+        let sky = [0.3, 0.5, 0.8];
+        assert!(gain(skin) < gain(sky), "피부 계열은 덜 올린다");
+    }
+}

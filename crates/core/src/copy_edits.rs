@@ -6,9 +6,9 @@ use crate::edit::EditSpec;
 pub struct CopyGroups {
     /// 사용자 상대 WB.
     pub wb: bool,
-    /// 노출·톤·레벨.
+    /// 노출·톤·레벨·흰색/검정 계열·텍스처·부분 대비·안개 제거.
     pub tone: bool,
-    /// 여섯 색상 밴드.
+    /// 여섯 색상 밴드·자유 곡선·생동감·채도.
     pub hsl: bool,
     /// 수평·정규화 구도. 기본 제외.
     pub crop: bool,
@@ -85,6 +85,18 @@ impl CopyGroups {
             result.set_white_point(source.white_point());
             result.set_black_point(source.black_point());
         }
+        // Basic 확장: 흰색·검정·텍스처·부분 대비·안개 제거는 톤, 생동감·채도는 색 그룹을 따른다.
+        let mut basic = target.basic();
+        for slot in crate::basic::Slot::ALL {
+            let color = matches!(
+                slot,
+                crate::basic::Slot::Vibrance | crate::basic::Slot::Saturation
+            );
+            if (color && self.hsl) || (!color && self.tone) {
+                basic.set(slot, source.basic().get(slot));
+            }
+        }
+        result.set_basic(basic);
         if self.hsl {
             result.set_color_edit(source.color_edit());
             for (i, v) in source.hsl().iter().enumerate() {
@@ -116,6 +128,38 @@ mod tests {
             }
             .apply(&source, &target),
             source
+        );
+    }
+
+    /// Basic 확장은 흰색·검정·외관이 톤, 생동감·채도가 색 그룹을 따른다.
+    #[test]
+    fn basic_extension_follows_tone_and_color_groups() {
+        use crate::basic::{Basic, Slot};
+        let mut source = EditSpec::neutral();
+        let mut basic = Basic::default();
+        basic.set(Slot::Whites, 0.5);
+        basic.set(Slot::Vibrance, 0.7);
+        source.set_basic(basic);
+        let target = EditSpec::neutral();
+        let tone_only = CopyGroups {
+            hsl: false,
+            ..Default::default()
+        }
+        .apply(&source, &target)
+        .basic();
+        assert_eq!(
+            (tone_only.get(Slot::Whites), tone_only.get(Slot::Vibrance)),
+            (0.5, 0.0)
+        );
+        let color_only = CopyGroups {
+            tone: false,
+            ..Default::default()
+        }
+        .apply(&source, &target)
+        .basic();
+        assert_eq!(
+            (color_only.get(Slot::Whites), color_only.get(Slot::Vibrance)),
+            (0.0, 0.7)
         );
     }
 }

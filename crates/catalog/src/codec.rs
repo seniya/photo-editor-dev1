@@ -1,9 +1,23 @@
-//! 카탈로그 편집 명세. PED1~9의 곡선·구도·렌즈·노이즈·선명화를 엄격하게 읽는다.
+//! 카탈로그 편집 명세. PED1~10의 곡선·구도·렌즈·노이즈·선명화·마스크·Basic 확장을 엄격하게 읽는다.
 use crate::{CatalogError, Result};
 use photo_core::edit::EditSpec;
 
 /// 확장 보정이 없으면 PED1/PED2를 유지하고 WB·구도가 있으면 PED3로 감싼다.
 pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
+    // PED10(태그 `PEDA`)은 가장 바깥 층이다. Basic 확장 값이 모두 0이면 붙이지 않으므로
+    // 새 도구를 쓰지 않은 편집은 이전 빌드에서도 그대로 열린다(ADR-0137).
+    if !spec.basic().is_identity() {
+        let mut base = *spec;
+        base.set_basic(Default::default());
+        let legacy = encode(&base);
+        let mut bytes = b"PEDA".to_vec();
+        bytes.extend_from_slice(&(legacy.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&legacy);
+        for value in spec.basic().values() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        return bytes;
+    }
     if !spec.masks().is_empty() {
         let mut base = *spec;
         base.set_masks(Default::default());
@@ -107,6 +121,36 @@ pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
 
 /// 길이·버전·유한 값·허용 범위를 확인하고 잘못된 DB 값을 조용히 클램프하지 않는다.
 pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
+    if bytes.starts_with(b"PEDA") {
+        let extra = photo_core::basic::VALUE_COUNT * 4;
+        if bytes.len() < 6 + 104 + extra {
+            return Err(CatalogError::InvalidData("잘린 PED10".into()));
+        }
+        let size = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        if size + 6 + extra != bytes.len()
+            || ![
+                b"PED1", b"PED2", b"PED3", b"PED4", b"PED5", b"PED6", b"PED7", b"PED8", b"PED9",
+            ]
+            .contains(&bytes[6..10].try_into().unwrap())
+        {
+            return Err(CatalogError::InvalidData("잘못된 PED10 기반".into()));
+        }
+        let mut spec = decode(&bytes[6..6 + size])?;
+        let values: Vec<_> = bytes[6 + size..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| f32::from_le_bytes(*v))
+            .collect();
+        spec.set_basic(
+            photo_core::basic::Basic::from_values(&values)
+                .ok_or_else(|| CatalogError::InvalidData("잘못된 Basic 확장 값".into()))?,
+        );
+        if encode(&spec) != bytes {
+            return Err(CatalogError::InvalidData("비정규 PED10".into()));
+        }
+        return Ok(spec);
+    }
     // PED8(벡터 마스크)과 PED9(래스터 참조 포함)는 같은 배치다. 어느 쪽인지는 정규
     // 재인코딩 비교가 강제한다: 래스터를 담은 PED8·래스터 없는 PED9는 거부된다.
     if bytes.starts_with(b"PED8") || bytes.starts_with(b"PED9") {
@@ -491,6 +535,50 @@ mod tests {
         assert!(decode(&bad).is_err());
         spec.set_camera_look(None);
         assert_eq!(encode(&spec), legacy);
+    }
+}
+
+#[cfg(test)]
+mod basic_tests {
+    use super::*;
+    use photo_core::basic::{Basic, Slot};
+
+    /// PED10은 값이 있을 때만 붙고, 모든 이전 형식을 감싸며, 손상·예약 슬롯·비정규 바이트를 거부한다.
+    #[test]
+    fn ped10_wraps_any_legacy_payload_and_is_strict() {
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(0.5);
+        let legacy = encode(&spec);
+        assert!(legacy.starts_with(b"PED1"), "Basic 확장이 없으면 이전 태그");
+        let mut basic = Basic::default();
+        basic.set(Slot::Vibrance, 0.4);
+        basic.set(Slot::Whites, -0.25);
+        spec.set_basic(basic);
+        let bytes = encode(&spec);
+        assert!(bytes.starts_with(b"PEDA"));
+        assert_eq!(decode(&bytes).unwrap(), spec);
+        // 마스크(PED8)까지 감싼다.
+        let mut masks = spec.masks();
+        masks.0[0] = photo_core::masks::Mask::new(1).unwrap();
+        spec.set_masks(masks);
+        let nested = encode(&spec);
+        assert_eq!(&nested[6..10], b"PED8");
+        assert_eq!(decode(&nested).unwrap(), spec);
+        let mut truncated = bytes.clone();
+        truncated.pop();
+        assert!(decode(&truncated).is_err());
+        let mut reserved = bytes.clone();
+        let at = bytes.len() - 4;
+        reserved[at..].copy_from_slice(&0.5f32.to_le_bytes());
+        assert!(decode(&reserved).is_err(), "예약 슬롯 사용 거부");
+        // 값이 모두 0인 PED10은 정규형이 아니다(정규형은 이전 태그).
+        let mut zero = bytes.clone();
+        let tail = zero.len() - photo_core::basic::VALUE_COUNT * 4;
+        zero[tail..].fill(0);
+        assert!(decode(&zero).is_err());
+        let mut nested_tag = bytes.clone();
+        nested_tag[6..10].copy_from_slice(b"PEDA");
+        assert!(decode(&nested_tag).is_err(), "PED10 안의 PED10 거부");
     }
 }
 

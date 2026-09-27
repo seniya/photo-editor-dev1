@@ -14,6 +14,8 @@ use photo_core::raw_frame::{
 };
 use photo_gpu::{DevelopParams, DevelopPipeline, GpuContext, GpuError, Tile};
 
+#[path = "develop/basic.rs"]
+mod basic_tests;
 #[path = "develop/lens.rs"]
 mod lens_tests;
 #[path = "develop/mask_raster.rs"]
@@ -246,6 +248,7 @@ fn exposure_doubles_linear_value() {
             ctx,
             &f,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -272,6 +275,7 @@ fn exposure_doubles_linear_value() {
             ctx,
             &f,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -526,6 +530,7 @@ fn scale_produces_decimated_output() {
             ctx,
             &f,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -594,6 +599,7 @@ fn reused_targets_reflect_parameter_changes() {
     };
 
     let params = DevelopParams {
+        basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
         sharpen: Default::default(),
@@ -680,6 +686,7 @@ fn batched_tiles_match_individual_rendering() {
         },
     ];
     let params = DevelopParams {
+        basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
         sharpen: Default::default(),
@@ -755,6 +762,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
             ctx,
             &f,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -783,6 +791,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
                 ctx,
                 &f,
                 DevelopParams {
+                    basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
                     sharpen: Default::default(),
@@ -846,6 +855,7 @@ fn contrast_preserves_neutrality() {
                     ctx,
                     &f,
                     DevelopParams {
+                        basic: Default::default(),
                         lens: Default::default(),
                         denoise: Default::default(),
                         sharpen: Default::default(),
@@ -913,6 +923,7 @@ fn contrast_preserves_tonal_order() {
                     ctx,
                     &f,
                     DevelopParams {
+                        basic: Default::default(),
                         lens: Default::default(),
                         denoise: Default::default(),
                         sharpen: Default::default(),
@@ -978,6 +989,7 @@ fn white_stays_white_across_contrast() {
                 ctx,
                 &f,
                 DevelopParams {
+                    basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
                     sharpen: Default::default(),
@@ -1047,6 +1059,7 @@ fn highlight_desaturates_instead_of_shifting_hue() {
                 ctx,
                 &f,
                 DevelopParams {
+                    basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
                     sharpen: Default::default(),
@@ -1123,6 +1136,7 @@ fn directional_demosaic_reconstructs_one_dimensional_pattern() {
             ctx,
             &f,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -1211,6 +1225,7 @@ fn chroma_does_not_bleed_across_color_edge() {
             ctx,
             &f,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -1299,6 +1314,7 @@ fn separated_channels_pass_through_without_demosaic() {
             ctx,
             &f,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -1376,6 +1392,7 @@ fn region_adjustments_never_invert_tonal_order() {
                         ctx,
                         &f,
                         DevelopParams {
+                            basic: Default::default(),
                             lens: Default::default(),
                             denoise: Default::default(),
                             sharpen: Default::default(),
@@ -1443,6 +1460,7 @@ fn region_adjustments_preserve_black_and_white() {
                         ctx,
                         &f,
                         DevelopParams {
+                            basic: Default::default(),
                             lens: Default::default(),
                             denoise: Default::default(),
                             sharpen: Default::default(),
@@ -1508,6 +1526,7 @@ fn region_adjustments_preserve_neutrality() {
                     ctx,
                     &f,
                     DevelopParams {
+                        basic: Default::default(),
                         lens: Default::default(),
                         denoise: Default::default(),
                         sharpen: Default::default(),
@@ -1572,6 +1591,7 @@ fn shadow_lift_affects_dark_tones_more() {
                 ctx,
                 &f,
                 DevelopParams {
+                    basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
                     sharpen: Default::default(),
@@ -1671,6 +1691,7 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
             ctx,
             &f,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -1777,6 +1798,7 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
             ctx,
             &frame,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -1976,6 +1998,7 @@ fn xtrans_reconstructs_one_dimensional_pattern() {
             ctx,
             &frame,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -2042,6 +2065,7 @@ fn xtrans_uniform_sensor_stays_neutral() {
             ctx,
             &frame,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -2113,6 +2137,7 @@ fn xtrans_nyquist_pattern_collapses_toward_neutral() {
             ctx,
             &frame,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -2201,6 +2226,7 @@ fn neutral_headroom_changes_nothing() {
         height: h,
     };
     let base = DevelopParams {
+        basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
         sharpen: Default::default(),
@@ -2271,6 +2297,7 @@ fn headroom_preserves_channel_ratios() {
         height: h,
     };
     let params = |headroom: f32| DevelopParams {
+        basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
         sharpen: Default::default(),
@@ -2359,6 +2386,7 @@ fn headroom_never_inverts_tonal_order() {
                 ctx,
                 &frame,
                 DevelopParams {
+                    basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
                     sharpen: Default::default(),
@@ -2461,6 +2489,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
             ctx,
             &frame,
             DevelopParams {
+                basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
                 sharpen: Default::default(),
@@ -2499,6 +2528,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                 ctx,
                 &frame,
                 DevelopParams {
+                    basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
                     sharpen: Default::default(),

@@ -69,7 +69,10 @@ impl Record {
     pub fn new(spec: &EditSpec, environment: &str, options: &export::Options) -> Self {
         Self {
             format: "studio-reproduction".into(),
-            version: if !spec.masks().is_empty() {
+            // v8은 Basic 확장(51개 값)을 담는다. 확장이 없으면 이전 버전·44개 값 그대로다.
+            version: if !spec.basic().is_identity() {
+                8
+            } else if !spec.masks().is_empty() {
                 7
             } else if spec.color_edit().is_identity() {
                 5
@@ -101,7 +104,14 @@ impl Record {
                 quality: options.quality,
                 long_edge: options.long_edge,
             },
-            values: Field::all().map(|f| f.value(spec).unwrap()).collect(),
+            values: Field::all()
+                .map(|f| f.value(spec).unwrap())
+                .take(if spec.basic().is_identity() {
+                    44
+                } else {
+                    photo_core::preset::FULL
+                })
+                .collect(),
             camera_curve: spec.camera_look().map(|c| c.samples().to_vec()),
         }
     }
@@ -109,9 +119,11 @@ impl Record {
     /// 형식/실행본/해시/출력/모든 보정을 검사하며 미지원 데이터는 추정하거나 버리지 않는다.
     pub fn spec(&self) -> Result<EditSpec, String> {
         if self.format != "studio-reproduction"
-            || ![1, 2, 3, 4, 5, 6, 7].contains(&self.version)
+            || ![1, 2, 3, 4, 5, 6, 7, 8].contains(&self.version)
             || self.values.len()
-                != if self.version >= 5 {
+                != if self.version >= 8 {
+                    photo_core::preset::FULL
+                } else if self.version >= 5 {
                     44
                 } else if self.version == 4 {
                     41
@@ -152,6 +164,23 @@ impl Record {
                 .ok_or("곡선 끝점/단조성을 확인하세요.")?,
             ),
         };
+        if self.version == 8 {
+            // v8은 색 편집·마스크가 없으면 빈 목록으로 둔다.
+            if !self.color_edit.is_empty() {
+                spec.set_color_edit(
+                    photo_core::color_edit::ColorEdit::from_values(&self.color_edit)
+                        .ok_or("색 편집 payload가 잘못되었습니다.")?,
+                );
+            }
+            if !self.masks.is_empty() {
+                spec.set_masks(
+                    photo_core::masks::Masks::from_values(&self.masks)
+                        .ok_or("마스크 payload가 잘못되었습니다.")?,
+                );
+            }
+            spec.set_camera_look(curve);
+            return Ok(spec);
+        }
         if self.version >= 6 {
             spec.set_color_edit(
                 photo_core::color_edit::ColorEdit::from_values(&self.color_edit)
@@ -569,6 +598,27 @@ mod tests {
         )
         .unwrap();
         Record::read(path).unwrap()
+    }
+
+    /// Basic 확장이 있으면 v8·51개 값으로 기록하고 정확히 되읽는다. 없으면 이전 버전 그대로다.
+    #[test]
+    fn basic_extension_record_is_v8_and_exact() {
+        use photo_core::basic::{Basic, Slot};
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(0.25);
+        let legacy = Record::new(&spec, "GPU", &Default::default());
+        assert_eq!((legacy.version, legacy.values.len()), (5, 44));
+        let mut basic = Basic::default();
+        basic.set(Slot::Whites, 0.6);
+        basic.set(Slot::Vibrance, -0.4);
+        spec.set_basic(basic);
+        let mut record = Record::new(&spec, "GPU", &Default::default());
+        assert_eq!((record.version, record.values.len()), (8, preset::FULL));
+        record.sha256 = "0".repeat(64);
+        record.byte_size = 1;
+        assert_eq!(record.spec().unwrap(), spec);
+        record.values.truncate(44);
+        assert!(record.spec().is_err(), "v8은 51개 값이 필요하다");
     }
 
     /// 다른 ID의 같은 RAW를 검토/재확인하고 DB 재개·XMP의 정확한 곡선/숫자를 복원한다.

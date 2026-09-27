@@ -8,7 +8,8 @@ const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const X: &str = "adobe:ns:meta/";
-const EDIT_NAMES: [&str; 21] = [
+const EDIT_NAMES: [&str; 22] = [
+    "BasicV1",
     "MasksV1",
     "MasksV2",
     "ColorEditV2",
@@ -200,6 +201,8 @@ fn read_state(parsed: &Parsed<'_>) -> Result<State, String> {
                 photo_core::masks::VALUE_COUNT
             } else if key == "pdev:ColorEditV2" {
                 photo_core::color_edit::VALUE_COUNT
+            } else if key == "pdev:BasicV1" {
+                photo_core::basic::VALUE_COUNT
             } else if key == "pdev:CameraLookV1" {
                 99
             } else if key == "pdev:DenoiseV1" || key == "pdev:SharpenV1" {
@@ -430,6 +433,9 @@ mod tests {
         spec.set_exposure_ev(1.75);
         spec.set_sharpen(photo_core::sharpen::Sharpen::new([1.2, 3.0, 0.01]).unwrap());
         spec.set_denoise(photo_core::denoise::Denoise::new([0.3, 0.8, 0.6]).unwrap());
+        let mut basic = photo_core::basic::Basic::default();
+        basic.set(photo_core::basic::Slot::Vibrance, 0.35);
+        spec.set_basic(basic);
         let selection = Selection {
             rating: 4,
             flag: 1,

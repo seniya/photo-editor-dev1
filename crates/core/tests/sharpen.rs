@@ -33,7 +33,7 @@ fn sharpen_values_and_storage() {
     spec.set_sharpen(Sharpen::new([1.1234568, 3.0, 0.012345679]).unwrap());
     assert!(!spec.is_neutral(), "선명화 단독 편집은 중립이 아니다");
     let values: Vec<_> = Field::all().map(|f| f.value(&spec).unwrap()).collect();
-    assert_eq!(values.len(), 44);
+    assert_eq!(values.len(), photo_core::preset::FULL);
     assert_eq!(
         preset::from_values(&EditSpec::neutral(), &values).unwrap(),
         spec
