@@ -959,6 +959,38 @@ mod tests {
         super::super::mask_grids::set_catalog(None);
     }
 
+    /// JPEG 원본은 중립 편집에서 원본 색을 그대로 다시 보이고, 노출을 올리면 밝아진다(C7a).
+    #[test]
+    fn jpeg_source_round_trips_through_gpu() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jpg");
+        let (w, h) = (64u16, 48u16);
+        let rgb: Vec<u8> = (0..w as usize * h as usize)
+            .flat_map(|_| [200u8, 120, 60])
+            .collect();
+        jpeg_encoder::Encoder::new_file(&path, 100)
+            .unwrap()
+            .encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        let pipeline = DevelopPipeline::new(&ctx);
+        let frame = crate::decode(&path).unwrap();
+        let neutral = thumbnail(&ctx, &pipeline, &frame, &EditSpec::neutral()).unwrap();
+        let center = ((neutral.height / 2 * neutral.width + neutral.width / 2) * 4) as usize;
+        for (got, want) in neutral.rgba[center..center + 3]
+            .iter()
+            .zip([200u8, 120, 60])
+        {
+            assert!(got.abs_diff(want) <= 4, "중립 JPEG 색: {got} vs {want}");
+        }
+        let mut spec = EditSpec::neutral();
+        spec.set_exposure_ev(1.0);
+        let bright = thumbnail(&ctx, &pipeline, &frame, &spec).unwrap();
+        assert!(bright.rgba[center + 1] > neutral.rgba[center + 1] + 20);
+    }
+
     /// 편집 썸네일이 노출·색 보정을 전달하며 중립 썸네일을 재사용하지 않는다.
     #[test]
     fn edited_thumbnail_applies_saved_parameters() {

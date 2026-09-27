@@ -51,9 +51,7 @@ pub fn raw_files(root: &Path) -> Result<Vec<PathBuf>, String> {
             let path = entry.map_err(|e| e.to_string())?.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                photo_catalog::RAW_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())
-            }) {
+            } else if crate::raster::importable(&path) {
                 out.push(path);
             }
         }

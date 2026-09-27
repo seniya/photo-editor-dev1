@@ -86,6 +86,7 @@ mod preset_gpu_tests;
 mod preset_transfer;
 mod presets;
 mod preview_worker;
+mod raster;
 mod reference_view;
 mod render;
 mod replay;
@@ -2004,6 +2005,9 @@ fn validate_raw_input(path: &std::path::Path) -> Result<(), String> {
 #[cfg(feature = "libraw")]
 fn decode(path: &std::path::Path) -> Result<photo_core::raw_frame::RawFrame, String> {
     validate_raw_input(path)?;
+    if raster::is_raster(path) {
+        return raster::decode(path);
+    }
     use photo_raw::{LibRawFile, RawDecoder};
     let mut file = LibRawFile::open(path).map_err(|e| format!("{e}"))?;
     file.unpack().map_err(|e| format!("{e}"))
@@ -2011,7 +2015,10 @@ fn decode(path: &std::path::Path) -> Result<photo_core::raw_frame::RawFrame, Str
 
 /// LibRaw가 없는 빌드는 명확한 오류를 반환한다.
 #[cfg(not(feature = "libraw"))]
-fn decode(_path: &std::path::Path) -> Result<photo_core::raw_frame::RawFrame, String> {
+fn decode(path: &std::path::Path) -> Result<photo_core::raw_frame::RawFrame, String> {
+    if raster::is_raster(path) {
+        return raster::decode(path);
+    }
     Err("LibRaw 백엔드 없이 빌드되었습니다. --features libraw로 빌드하세요.".to_string())
 }
 
@@ -4325,8 +4332,9 @@ impl App {
     /// "경로로 복사"가 따옴표를 붙여 주기 때문에 붙여넣기가 그대로는 실패한다.
     fn browse(&mut self) {
         let mut dialog = rfd::FileDialog::new()
-            .set_title("RAW 파일 열기")
+            .set_title("사진 열기")
             .add_filter("RAW 파일", RAW_EXTENSIONS)
+            .add_filter("JPEG·TIFF", &raster::EXTENSIONS)
             .add_filter("모든 파일", &["*"]);
         // 마지막으로 연 폴더에서 시작한다.
         if let Some(dir) = self

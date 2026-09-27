@@ -512,6 +512,7 @@ fn capture_workspaces() {
                         flag: 1,
                         label: "외부 선별".into(),
                     },
+                    info: None,
                 };
                 let rows = photos
                     .iter()

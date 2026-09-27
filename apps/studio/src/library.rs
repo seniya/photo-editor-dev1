@@ -2955,6 +2955,9 @@ pub fn capture_date(_path: &Path) -> Option<crate::import_plan::Date> {
 /// 카메라·유효 치수는 센서 언팩 없이 확보한다.
 #[cfg(feature = "libraw")]
 fn metadata(path: &Path) -> Result<PhotoMetadata, String> {
+    if super::raster::is_raster(path) {
+        return super::raster::metadata(path);
+    }
     let raw = photo_raw::LibRawFile::open(path).map_err(|e| e.to_string())?;
     let meta = raw.metadata().map_err(|e| e.to_string())?;
     Ok(PhotoMetadata {
@@ -2968,7 +2971,10 @@ fn metadata(path: &Path) -> Result<PhotoMetadata, String> {
 
 /// 백엔드가 없는 빌드는 실제 사진을 등록한 것처럼 위장하지 않는다.
 #[cfg(not(feature = "libraw"))]
-fn metadata(_path: &Path) -> Result<PhotoMetadata, String> {
+fn metadata(path: &Path) -> Result<PhotoMetadata, String> {
+    if super::raster::is_raster(path) {
+        return super::raster::metadata(path);
+    }
     Err("RAW 가져오기는 --features libraw 빌드가 필요합니다.".into())
 }
 
@@ -3010,6 +3016,17 @@ fn image_cancelable(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Thumb, String> {
     use photo_raw::RawDecoder;
+    if super::raster::is_raster(path) {
+        // 그림 파일은 내장 미리 보기가 없으므로 해독해 센서 경로(중립이면 원본 그대로)로 그린다.
+        let _lease =
+            super::work_budget::global().acquire(super::work_budget::DECODE_BYTES, cancelled)?;
+        let frame = Arc::new(super::raster::decode(path)?);
+        super::resident_budget::global().sensor(&frame)?;
+        return Ok(Thumb::Sensor {
+            frame,
+            spec: edited.unwrap_or_else(EditSpec::neutral),
+        });
+    }
     let mut raw = photo_raw::LibRawFile::open(path).map_err(|e| e.to_string())?;
     let metadata = raw.metadata().map_err(|e| e.to_string())?;
     if edited.is_none()
@@ -3277,17 +3294,7 @@ impl Scan {
                 Ok(dir) => self.stack.push(dir),
                 Err(e) => return Some(Err(format!("{}: {e}", entry.path().display()))),
             }
-        } else if kind.is_file()
-            && entry
-                .path()
-                .extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|ext| {
-                    super::RAW_EXTENSIONS
-                        .iter()
-                        .any(|raw| raw.eq_ignore_ascii_case(ext))
-                })
-        {
+        } else if kind.is_file() && super::raster::importable(&entry.path()) {
             if self.discovering {
                 self.discovered = self.discovered.saturating_add(1);
                 return Some(Ok(None));
@@ -3921,7 +3928,7 @@ mod tests {
         );
     }
 
-    /// 폴더 탐색은 하위 폴더·대문자 확장자를 포함하며 비RAW는 건너뛴다.
+    /// 폴더 탐색은 하위 폴더·대문자 확장자와 혼자 있는 JPEG를 포함하고, 사진이 아닌 파일은 건너뛴다.
     #[test]
     fn scan_is_incremental_and_filters_extensions() {
         let dir = tempfile::tempdir().unwrap();
@@ -3940,9 +3947,13 @@ mod tests {
         found.sort();
         assert_eq!(
             found,
-            vec![dir.path().join("A.ARW"), dir.path().join("하위 폴더/B.3Fr")]
+            vec![
+                dir.path().join("A.ARW"),
+                dir.path().join("D.jpg"),
+                dir.path().join("하위 폴더/B.3Fr")
+            ]
         );
-        assert_eq!(scan.discovered, 2);
+        assert_eq!(scan.discovered, 3);
         assert!(!scan.discovering);
         assert!(scan.pending.is_empty());
     }

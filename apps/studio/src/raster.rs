@@ -1,0 +1,354 @@
+//! JPEG·TIFF 원본(roadmap_131 C7a). RAW가 아닌 sRGB 그림을 16비트 선형 3채널 프레임으로 바꿔
+//! RAW와 같은 GPU 현상 경로(`CfaPattern::NoCfa`)에 넣는다.
+//!
+//! 색은 sRGB로 가정하고(내장 ICC는 읽지 않는다), 카메라 행렬은 항등·WB는 이미 적용됨으로 둔다.
+//! 그래서 중립 편집은 원본 그림을 그대로 다시 보인다. 켈빈 WB는 제공하지 않는다(색조 상대값만).
+//! EXIF는 방향만 읽는다. 촬영 정보(ISO·렌즈 등)는 아직 읽지 않는다.
+use photo_catalog::PhotoMetadata;
+use photo_core::{
+    orientation::Orientation,
+    raw_frame::{ActiveArea, BlackLevel, CfaPattern, ColorCalibration, RawFrame, RawMetadata},
+};
+use std::path::Path;
+
+/// 가져올 수 있는 그림 파일 확장자(소문자).
+pub const EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "tif", "tiff"];
+
+/// 한 변 최대 화소 수. 해독 전 머리글로 검사해 비정상 파일이 메모리를 고갈시키지 않게 한다.
+const MAX_EDGE: u32 = 30_000;
+/// 최대 화소 수(약 200MP).
+const MAX_PIXELS: u64 = 200_000_000;
+
+/// 그림 파일(JPEG·TIFF)인지 확장자로 판단한다.
+pub fn is_raster(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+/// 가져오기 대상인지: RAW, 또는 같은 이름의 RAW가 옆에 없는 JPEG·TIFF.
+///
+/// Lightroom 기본값처럼 RAW+JPEG 쌍의 JPEG는 따로 가져오지 않는다. 두 파일이 같은
+/// `이름.xmp`를 쓰게 되어 RAW의 XMP 기록이 충돌하기 때문이다.
+pub fn importable(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    if photo_catalog::RAW_EXTENSIONS
+        .iter()
+        .any(|raw| raw.eq_ignore_ascii_case(ext))
+    {
+        return true;
+    }
+    is_raster(path) && !paired_with_raw(path)
+}
+
+/// 같은 폴더에 같은 이름의 RAW가 있는지.
+fn paired_with_raw(path: &Path) -> bool {
+    photo_catalog::RAW_EXTENSIONS.iter().any(|raw| {
+        path.with_extension(raw).is_file()
+            || path.with_extension(raw.to_ascii_uppercase()).is_file()
+    })
+}
+
+/// JPEG인지.
+fn is_jpeg(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
+}
+
+/// 치수 상한을 검사한다.
+fn check_size(width: u32, height: u32) -> Result<(), String> {
+    if width == 0
+        || height == 0
+        || width > MAX_EDGE
+        || height > MAX_EDGE
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return Err(format!("지원하지 않는 그림 크기입니다: {width}×{height}"));
+    }
+    Ok(())
+}
+
+/// 해독하지 않고 치수와 방향만 읽는다(등록용).
+pub fn metadata(path: &Path) -> Result<PhotoMetadata, String> {
+    let (width, height, _) = header(path)?;
+    Ok(PhotoMetadata {
+        make: String::new(),
+        model: String::new(),
+        width,
+        height,
+        capture: None,
+    })
+}
+
+/// 치수와 방향(LibRaw flip 표기).
+fn header(path: &Path) -> Result<(u32, u32, Orientation), String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let reader = std::io::BufReader::new(file);
+    if is_jpeg(path) {
+        let mut decoder = jpeg_decoder::Decoder::new(reader);
+        decoder
+            .read_info()
+            .map_err(|e| format!("JPEG 머리글 오류: {e}"))?;
+        let info = decoder.info().ok_or("JPEG 머리글이 없습니다.")?;
+        let (w, h) = (u32::from(info.width), u32::from(info.height));
+        check_size(w, h)?;
+        let orientation = decoder
+            .exif_data()
+            .and_then(exif_orientation)
+            .unwrap_or(Orientation::NORMAL);
+        Ok((w, h, orientation))
+    } else {
+        let mut decoder =
+            tiff::decoder::Decoder::new(reader).map_err(|e| format!("TIFF 머리글 오류: {e}"))?;
+        let (w, h) = decoder
+            .dimensions()
+            .map_err(|e| format!("TIFF 치수 오류: {e}"))?;
+        check_size(w, h)?;
+        let orientation = decoder
+            .get_tag_u32(tiff::tags::Tag::Orientation)
+            .ok()
+            .map(exif_to_orientation)
+            .unwrap_or(Orientation::NORMAL);
+        Ok((w, h, orientation))
+    }
+}
+
+/// EXIF 방향(1~8)을 LibRaw flip 방향으로 바꾼다. 거울 방향(2·4·5·7)은 무시한다.
+fn exif_to_orientation(value: u32) -> Orientation {
+    Orientation::from_libraw_flip(match value {
+        3 => 3,
+        6 => 6,
+        8 => 5,
+        _ => 0,
+    })
+}
+
+/// JPEG APP1 EXIF(TIFF 구조)의 0번 IFD에서 방향 태그(0x0112)만 찾는다.
+fn exif_orientation(exif: &[u8]) -> Option<Orientation> {
+    let tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
+    let little = match tiff.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |o: usize| -> Option<u16> {
+        let b: [u8; 2] = tiff.get(o..o + 2)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
+    };
+    let u32_at = |o: usize| -> Option<u32> {
+        let b: [u8; 4] = tiff.get(o..o + 4)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
+    };
+    let ifd = u32_at(4)? as usize;
+    let count = u16_at(ifd)? as usize;
+    (0..count.min(512)).find_map(|i| {
+        let entry = ifd + 2 + i * 12;
+        (u16_at(entry)? == 0x0112)
+            .then(|| u16_at(entry + 8).map(|v| exif_to_orientation(u32::from(v))))?
+    })
+}
+
+/// sRGB 8비트 → 16비트 선형 표.
+fn srgb_table_8() -> [u16; 256] {
+    std::array::from_fn(|i| linear_u16(i as f32 / 255.0))
+}
+
+/// sRGB 부호화 값(0~1)을 16비트 선형으로.
+fn linear_u16(v: f32) -> u16 {
+    let linear = if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    };
+    (linear.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
+/// 그림을 해독해 16비트 선형 RGB 프레임으로 만든다.
+pub fn decode(path: &Path) -> Result<RawFrame, String> {
+    let (width, height, orientation) = header(path)?;
+    let pixels = width as usize * height as usize;
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let reader = std::io::BufReader::new(file);
+    let mut data = Vec::with_capacity(pixels * 3);
+    if is_jpeg(path) {
+        let mut decoder = jpeg_decoder::Decoder::new(reader);
+        let bytes = decoder
+            .decode()
+            .map_err(|e| format!("JPEG 해독 오류: {e}"))?;
+        let info = decoder.info().ok_or("JPEG 머리글이 없습니다.")?;
+        let table = srgb_table_8();
+        match info.pixel_format {
+            jpeg_decoder::PixelFormat::RGB24 => {
+                data.extend(bytes.iter().map(|&b| table[b as usize]))
+            }
+            jpeg_decoder::PixelFormat::L8 => {
+                data.extend(bytes.iter().flat_map(|&b| [table[b as usize]; 3]))
+            }
+            jpeg_decoder::PixelFormat::L16 => data.extend(
+                bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .flat_map(|c| [linear_u16(f32::from(u16::from_be_bytes(*c)) / 65535.0); 3]),
+            ),
+            jpeg_decoder::PixelFormat::CMYK32 => {
+                return Err("CMYK JPEG는 지원하지 않습니다.".into());
+            }
+        }
+    } else {
+        use tiff::{ColorType, decoder::DecodingResult};
+        let mut decoder =
+            tiff::decoder::Decoder::new(reader).map_err(|e| format!("TIFF 머리글 오류: {e}"))?;
+        let color = decoder
+            .colortype()
+            .map_err(|e| format!("TIFF 색 형식 오류: {e}"))?;
+        let image = decoder
+            .read_image()
+            .map_err(|e| format!("TIFF 해독 오류: {e}"))?;
+        let channels = match color {
+            ColorType::RGB(8 | 16) => 3,
+            ColorType::RGBA(8 | 16) => 4,
+            ColorType::Gray(8 | 16) => 1,
+            ColorType::GrayA(8 | 16) => 2,
+            other => return Err(format!("지원하지 않는 TIFF 색 형식입니다: {other:?}")),
+        };
+        let table = srgb_table_8();
+        let mut push = |values: &mut dyn Iterator<Item = u16>| {
+            let values: Vec<u16> = values.collect();
+            for px in values.chunks_exact(channels) {
+                if channels >= 3 {
+                    data.extend_from_slice(&px[..3]);
+                } else {
+                    data.extend_from_slice(&[px[0]; 3]);
+                }
+            }
+        };
+        match image {
+            DecodingResult::U8(v) => push(&mut v.iter().map(|&b| table[b as usize])),
+            DecodingResult::U16(v) => {
+                push(&mut v.iter().map(|&x| linear_u16(f32::from(x) / 65535.0)))
+            }
+            _ => return Err("지원하지 않는 TIFF 표본 형식입니다.".into()),
+        }
+    }
+    if data.len() != pixels * 3 {
+        return Err("그림 해독 결과 크기가 맞지 않습니다.".into());
+    }
+    let metadata = RawMetadata {
+        make: String::new(),
+        model: String::new(),
+        sensor_width: width,
+        sensor_height: height,
+        orientation,
+        active_area: ActiveArea {
+            left: 0,
+            top: 0,
+            width,
+            height,
+        },
+        cfa: CfaPattern::NoCfa,
+        colors: 3,
+        black_level: BlackLevel::uniform(0, [0; 4]),
+        white_level: 65535,
+        color: ColorCalibration {
+            white_balance_applied: true,
+            camera_multipliers: [1.0; 4],
+            reference_multipliers: [1.0; 4],
+            rgb_from_camera: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        },
+        thumbnail: None,
+    };
+    RawFrame::new_interleaved(metadata, data, width * 3, 3).map_err(|e| format!("{e:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 3×2 JPEG을 만든다(품질 100).
+    fn jpeg(path: &Path, rgb: &[u8], w: u16, h: u16) {
+        jpeg_encoder::Encoder::new_file(path, 100)
+            .unwrap()
+            .encode(rgb, w, h, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+    }
+
+    /// 확장자로 그림 파일을 가리고, JPEG 머리글에서 치수를 읽는다.
+    #[test]
+    fn jpeg_metadata_and_decode_are_linear_srgb() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.JPG");
+        let gray = [128u8; 16 * 8 * 3];
+        jpeg(&path, &gray, 16, 8);
+        assert!(is_raster(&path) && !is_raster(&dir.path().join("a.ARW")));
+        let meta = metadata(&path).unwrap();
+        assert_eq!((meta.width, meta.height), (16, 8));
+        let frame = decode(&path).unwrap();
+        assert_eq!(frame.channels(), 3);
+        assert!(!frame.metadata.cfa.needs_demosaic());
+        // sRGB 128 ≈ 선형 0.2158.
+        let v = f32::from(frame.data()[0]) / 65535.0;
+        assert!((v - 0.2158).abs() < 0.01, "{v}");
+    }
+
+    /// 16비트 RGB TIFF와 8비트 회색 TIFF를 읽는다.
+    #[test]
+    fn tiff_rgb16_and_gray8_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("b.tif");
+        {
+            let file = std::fs::File::create(&path).unwrap();
+            let mut encoder = tiff::encoder::TiffEncoder::new(file).unwrap();
+            encoder
+                .write_image::<tiff::encoder::colortype::RGB16>(2, 2, &[65535u16; 12])
+                .unwrap();
+        }
+        let frame = decode(&path).unwrap();
+        assert_eq!(frame.data()[0], 65535);
+        let gray = dir.path().join("g.tiff");
+        {
+            let file = std::fs::File::create(&gray).unwrap();
+            let mut encoder = tiff::encoder::TiffEncoder::new(file).unwrap();
+            encoder
+                .write_image::<tiff::encoder::colortype::Gray8>(2, 1, &[0u8, 255])
+                .unwrap();
+        }
+        let frame = decode(&gray).unwrap();
+        assert_eq!(&frame.data()[..6], &[0, 0, 0, 65535, 65535, 65535]);
+    }
+
+    /// RAW+JPEG 쌍의 JPEG는 가져오지 않고, 혼자 있는 JPEG·TIFF와 RAW는 가져온다.
+    #[test]
+    fn raw_jpeg_pairs_import_only_the_raw() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["pair.ARW", "pair.JPG", "solo.jpeg", "scan.tif", "note.txt"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let importable = |name: &str| importable(&dir.path().join(name));
+        assert!(importable("pair.ARW"));
+        assert!(!importable("pair.JPG"), "RAW 옆 JPEG는 건너뛴다");
+        assert!(importable("solo.jpeg") && importable("scan.tif"));
+        assert!(!importable("note.txt"));
+    }
+
+    /// EXIF 방향 6(시계 방향 90°)을 읽는다.
+    #[test]
+    fn exif_orientation_is_read() {
+        let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0".to_vec();
+        exif.extend_from_slice(&[0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0]);
+        let orientation = exif_orientation(&exif).unwrap();
+        assert_eq!(orientation, Orientation::from_libraw_flip(6));
+        assert!(exif_orientation(b"junk").is_none());
+    }
+}
