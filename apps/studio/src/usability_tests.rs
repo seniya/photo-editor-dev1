@@ -412,3 +412,47 @@ fn histogram_drag_adjusts_zone_and_triangle_toggles_overlay() {
         "삼각형 클릭은 클리핑 표시를 켠다"
     );
 }
+
+/// 가져오기 창은 추가/복사/이동을 고르고, 복사·이동은 목적지가 없으면 시작할 수 없으며 계획을 미리 보인다.
+#[test]
+fn import_window_requires_destination_for_copy_and_previews_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = dir.path().join("card");
+    std::fs::create_dir_all(&card).unwrap();
+    std::fs::write(card.join("DSC001.ARW"), b"a").unwrap();
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let mut options = import_plan::Options {
+        source: card.clone(),
+        mode: import_plan::Mode::Copy,
+        ..Default::default()
+    };
+    let texts = |ctx: &egui::Context, options: &mut import_plan::Options| {
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run(Default::default(), |ctx| {
+                import_window(ctx, options, false);
+            });
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+        }
+        texts
+    };
+    let shown = texts(&ctx, &mut options);
+    for label in ["추가", "복사", "이동", "목적지를 고르세요", "1장 가져오기"] {
+        assert!(shown.iter().any(|t| t == label), "{label}: {shown:?}");
+    }
+    options.destination = Some(dir.path().join("photos"));
+    options.rename = "trip_{seq}".into();
+    let shown = texts(&ctx, &mut options);
+    assert!(
+        shown.iter().any(|t| t.contains("trip_0001.ARW")),
+        "{shown:?}"
+    );
+}

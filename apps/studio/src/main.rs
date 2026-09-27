@@ -63,6 +63,7 @@ mod grid_keyboard;
 mod history;
 mod history_review;
 mod icon;
+mod import_plan;
 mod integrity;
 mod lens_editor;
 #[cfg(test)]
@@ -293,6 +294,10 @@ struct App {
     pending_input: Option<std::time::Instant>,
     /// 자동 저장 대기: 마지막으로 바뀐 편집·선별과 그 시각(ADR-0136, roadmap_131 A3).
     autosave: Option<(EditSpec, photo_catalog::Selection, std::time::Instant)>,
+    /// 가져오기 창의 선택(열려 있을 때만).
+    import_dialog: Option<import_plan::Options>,
+    /// 진행 중인 복사·이동.
+    import_job: Option<import_plan::Job>,
     ctx: Option<GpuContext>,
     pipeline: Option<DevelopPipeline>,
     live: Option<Live>,
@@ -405,6 +410,8 @@ impl App {
             metrics: metrics::Metrics::from_environment(),
             pending_input: None,
             autosave: None,
+            import_dialog: None,
+            import_job: None,
             ctx: None,
             pipeline: None,
             live: None,
@@ -717,6 +724,7 @@ impl App {
 
     /// 결과를 한 프레임에 두 개까지만 소비한다. GPU 업로드는 UI 스레드에 모은다.
     fn poll_worker(&mut self) {
+        self.poll_import_job();
         if let Some(worker) = &self.worker {
             self.diagnostics
                 .responsiveness(false, worker.command_report());
@@ -2360,6 +2368,7 @@ impl App {
             metrics,
             environment,
             export_selection,
+            import_dialog,
             export_from_checks,
             export_options,
             export_directory,
@@ -2482,6 +2491,10 @@ impl App {
                 if !matches!(grid_action, Action::None) {
                     action = grid_action;
                 }
+            }
+            if let Some(options) = import_dialog.as_mut() {
+                let next = import_window(ui_ctx, options, *busy);
+                if !matches!(next, Action::None) { action = next; }
             }
             if let Some(photos) = export_selection.as_ref() {
                 let before = export_options.clone();
@@ -3563,15 +3576,31 @@ impl App {
             }
             Action::Import => {
                 if let Some(folder) = rfd::FileDialog::new()
-                    .set_title("사진 폴더 가져오기")
+                    .set_title("가져올 사진 폴더(메모리 카드) 선택")
                     .pick_folder()
-                    && self.request(library::Command::Import(folder))
                 {
-                    self.grid.importing = true;
-                    self.grid.shown = true;
-                    self.grid.progress = "가져오기 준비 중…".into();
+                    self.import_dialog = Some(import_plan::Options {
+                        source: folder,
+                        ..Default::default()
+                    });
                 }
             }
+            Action::ImportDestination => {
+                if let Some(options) = self.import_dialog.as_mut()
+                    && let Some(folder) = rfd::FileDialog::new()
+                        .set_title("복사·이동할 목적지 폴더")
+                        .pick_folder()
+                {
+                    options.destination = Some(folder);
+                }
+            }
+            Action::ImportCancel => {
+                self.import_dialog = None;
+                if let Some(job) = &self.import_job {
+                    job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Action::ImportStart => self.start_import(),
             Action::RemovePhotos(ids) => {
                 // 현상 중인 사진을 지우면 저장·이력이 사라진 ID를 가리키므로 먼저 닫게 한다.
                 if self
@@ -3845,6 +3874,82 @@ impl App {
         self.autosave
             .as_ref()
             .map(|(_, _, since)| *since + Self::AUTOSAVE_DELAY)
+    }
+
+    /// 가져오기 창의 선택대로 시작한다. 추가는 바로 등록하고, 복사·이동은 파일 작업 뒤 등록한다.
+    fn start_import(&mut self) {
+        let Some(options) = self.import_dialog.clone() else {
+            return;
+        };
+        if options.mode == import_plan::Mode::Add {
+            if self.request(library::Command::Import(options.source)) {
+                self.import_dialog = None;
+                self.grid.importing = true;
+                self.grid.shown = true;
+                self.grid.progress = "가져오기 준비 중…".into();
+            }
+            return;
+        }
+        let Some(live) = &self.live else {
+            return;
+        };
+        let window = live.window.clone();
+        let date_of: import_plan::DateOf = std::sync::Arc::new(|path: &std::path::Path| {
+            library::capture_date(path).or_else(|| import_plan::modified_date(path))
+        });
+        self.import_job = Some(import_plan::Job::start(
+            options,
+            date_of,
+            std::sync::Arc::new(move || window.request_redraw()),
+        ));
+        self.import_dialog = None;
+        self.grid.importing = true;
+        self.grid.shown = true;
+        self.grid.progress = "파일 복사 준비 중…".into();
+    }
+
+    /// 복사·이동 진행을 표시하고, 끝나면 목적지를 등록한다.
+    fn poll_import_job(&mut self) {
+        let Some(job) = &self.import_job else {
+            return;
+        };
+        let Some(report) = job.poll() else {
+            self.grid.progress = format!(
+                "파일 복사 중 {} / {}",
+                job.progress.load(std::sync::atomic::Ordering::Relaxed) + 1,
+                job.total
+            );
+            return;
+        };
+        let destination = job.destination.clone();
+        self.import_job = None;
+        let summary = format!(
+            "복사 {}장 · 이동 {}장 · 중복 건너뜀 {}장{}",
+            report.copied,
+            report.moved,
+            report.skipped,
+            if report.failed.is_empty() {
+                String::new()
+            } else {
+                format!(" · 실패 {}건: {}", report.failed.len(), report.failed[0])
+            }
+        );
+        if report.cancelled {
+            self.grid.importing = false;
+            self.fail(format!("가져오기를 취소했습니다. {summary}"));
+            return;
+        }
+        if report.failed.is_empty() {
+            self.info(summary);
+        } else {
+            self.fail(summary);
+        }
+        if report.copied + report.skipped > 0 && self.request(library::Command::Import(destination))
+        {
+            self.grid.progress = "가져오기 준비 중…".into();
+        } else {
+            self.grid.importing = false;
+        }
     }
 
     /// 안내 영상으로 노출·밝은/어두운 영역·흰색/검정 계열을 정한다. 대비·색·구도는 그대로다.
@@ -4523,6 +4628,12 @@ enum Action {
     LibraryView(bool),
     /// 회색 세계 가정의 자동 WB.
     AutoWhiteBalance,
+    /// 가져오기 창: 목적지 폴더 고르기.
+    ImportDestination,
+    /// 가져오기 창 닫기 또는 진행 중인 복사·이동 취소.
+    ImportCancel,
+    /// 가져오기 창의 선택대로 시작한다.
+    ImportStart,
     /// 자동 톤(Ctrl+U). 결과는 슬라이더 값이라 고치거나 되돌릴 수 있다.
     AutoTone,
     /// 컬러/흑백 처리 전환(V).
@@ -5292,6 +5403,120 @@ fn clip_overlay_on(ctx: &egui::Context) -> bool {
         d.get_temp::<bool>(egui::Id::new("clip-overlay"))
             .unwrap_or(false)
     })
+}
+
+/// 가져오기 창(Lightroom Import): 추가/복사/이동, 목적지, 촬영일 폴더, 이름 템플릿, 미리 보기.
+fn import_window(ctx: &egui::Context, options: &mut import_plan::Options, busy: bool) -> Action {
+    use import_plan::Mode;
+    let mut action = Action::None;
+    // 파일 목록은 원본이 바뀔 때만 다시 읽는다.
+    let key = egui::Id::new("import-files");
+    let files = ctx
+        .data(|d| d.get_temp::<(std::path::PathBuf, std::sync::Arc<Vec<std::path::PathBuf>>)>(key))
+        .filter(|(source, _)| source == &options.source)
+        .map(|(_, files)| files)
+        .unwrap_or_else(|| {
+            let files =
+                std::sync::Arc::new(import_plan::raw_files(&options.source).unwrap_or_default());
+            ctx.data_mut(|d| d.insert_temp(key, (options.source.clone(), files.clone())));
+            files
+        });
+    egui::Window::new("가져오기")
+        .collapsible(false)
+        .default_width(560.0)
+        .show(ctx, |ui| {
+            ui.label(format!("원본: {}", options.source.display()));
+            ui.weak(format!("RAW {}장(하위 폴더 포함)", files.len()));
+            ui.separator();
+            ui.horizontal(|ui| {
+                for (mode, label, hint) in [
+                    (Mode::Add, "추가", "원본 위치 그대로 등록합니다"),
+                    (
+                        Mode::Copy,
+                        "복사",
+                        "목적지로 복사한 뒤 등록합니다. 원본은 그대로입니다",
+                    ),
+                    (
+                        Mode::Move,
+                        "이동",
+                        "목적지로 복사·검증한 뒤 원본을 지우고 등록합니다",
+                    ),
+                ] {
+                    ui.selectable_value(&mut options.mode, mode, label)
+                        .on_hover_text(hint);
+                }
+            });
+            if options.mode != Mode::Add {
+                ui.horizontal(|ui| {
+                    if ui.button("목적지 폴더…").clicked() {
+                        action = Action::ImportDestination;
+                    }
+                    match &options.destination {
+                        Some(path) => {
+                            ui.label(path.display().to_string());
+                        }
+                        None => {
+                            ui.colored_label(theme::ERROR, "목적지를 고르세요");
+                        }
+                    }
+                });
+                ui.checkbox(
+                    &mut options.by_date,
+                    "촬영일 폴더로 나누기 (YYYY/YYYY-MM-DD)",
+                );
+                ui.horizontal(|ui| {
+                    ui.label("파일 이름");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut options.rename)
+                            .hint_text("비우면 원본 이름 · {name} {date} {seq}")
+                            .desired_width(260.0),
+                    );
+                });
+                // 미리 보기: 파일 시각 기준(실제 실행은 촬영일)으로 앞 세 장과 중복 수.
+                match import_plan::plan(options, &files, import_plan::modified_date) {
+                    Ok(items) => {
+                        for item in items.iter().take(3) {
+                            ui.weak(format!(
+                                "{} → {}",
+                                item.source
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy(),
+                                item.destination.display()
+                            ));
+                        }
+                        let duplicates = items.iter().filter(|i| i.duplicate).count();
+                        if duplicates > 0 {
+                            ui.weak(format!("목적지에 이미 있는 {duplicates}장은 건너뜁니다."));
+                        }
+                    }
+                    Err(error) => {
+                        ui.colored_label(theme::ERROR, error);
+                    }
+                }
+                if options.mode == Mode::Move {
+                    ui.colored_label(
+                        theme::ERROR,
+                        "이동은 복사본을 SHA-256으로 확인한 뒤 원본을 지웁니다.",
+                    );
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let ready = !files.is_empty()
+                    && (options.mode == Mode::Add
+                        || import_plan::plan(options, &files, |_| None).is_ok());
+                if theme::primary(ui, &format!("{}장 가져오기", files.len()), ready && !busy)
+                    .clicked()
+                {
+                    action = Action::ImportStart;
+                }
+                if ui.button("취소").clicked() {
+                    action = Action::ImportCancel;
+                }
+            });
+        });
+    action
 }
 
 /// WB 스포이트가 켜져 있는가.

@@ -2790,6 +2790,20 @@ fn read_sidecar(path: &Path) -> Seed {
     seed
 }
 
+/// 가져오기 날짜 폴더용 촬영 현지 날짜(EXIF). 읽지 못하면 `None`.
+#[cfg(feature = "libraw")]
+pub fn capture_date(path: &Path) -> Option<crate::import_plan::Date> {
+    let raw = photo_raw::LibRawFile::open(path).ok()?;
+    let capture = raw.capture_metadata().ok()?;
+    crate::import_plan::parse_local_date(capture.time.local.as_deref()?)
+}
+
+/// 백엔드가 없는 빌드는 촬영일을 모른다(호출자가 파일 시각으로 대신한다).
+#[cfg(not(feature = "libraw"))]
+pub fn capture_date(_path: &Path) -> Option<crate::import_plan::Date> {
+    None
+}
+
 /// 카메라·유효 치수는 센서 언팩 없이 확보한다.
 #[cfg(feature = "libraw")]
 fn metadata(path: &Path) -> Result<PhotoMetadata, String> {
