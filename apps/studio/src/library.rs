@@ -3506,7 +3506,7 @@ fn export_snapshot(
         let pixels = measure(telemetry, Phase::Render, || {
             renderer.export_linear(&frame, &item.photo.spec, cancel)
         })?;
-        let orientation = frame.metadata.orientation;
+        let orientation = item.photo.spec.oriented(frame.metadata.orientation);
         drop(frame);
         verify()?;
         measure(telemetry, Phase::Write, || {

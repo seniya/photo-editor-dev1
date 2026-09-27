@@ -43,6 +43,12 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
                 (egui::Key::S, true, true) => Action::SyncSettings,
                 (egui::Key::O, false, _) => Action::Browse,
                 (egui::Key::Quote, false, _) => Action::VirtualCopy,
+                (egui::Key::OpenBracket, false, _) => {
+                    Action::Rotate(photo_core::orientation::Orientation::ROTATE_CCW)
+                }
+                (egui::Key::CloseBracket, false, _) => {
+                    Action::Rotate(photo_core::orientation::Orientation::ROTATE_CW)
+                }
                 (egui::Key::C, true, true) => Action::Copy,
                 (egui::Key::V, true, true) => Action::Paste,
                 (egui::Key::L, true, _) => Action::Library,
@@ -309,6 +315,33 @@ mod copy_tests {
                     assert!(matches!(next, Action::Paste));
                 }
             }
+        }
+    }
+
+    /// Ctrl+[ / Ctrl+]는 왼쪽·오른쪽 90° 회전이다(라이브러리에서도).
+    #[test]
+    fn bracket_keys_rotate() {
+        use photo_core::orientation::Orientation;
+        for (key, developing, want) in [
+            (egui::Key::CloseBracket, true, Orientation::ROTATE_CW),
+            (egui::Key::OpenBracket, false, Orientation::ROTATE_CCW),
+        ] {
+            let ctx = egui::Context::default();
+            let mut next = Action::None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::COMMAND,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| next = action(ctx, false, false, developing),
+            );
+            assert!(matches!(next, Action::Rotate(o) if o == want), "{key:?}");
         }
     }
 

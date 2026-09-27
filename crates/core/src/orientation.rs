@@ -63,6 +63,88 @@ impl Orientation {
         }
     }
 
+    /// LibRaw `flip` 값(0~7)으로 되돌린다. [`from_libraw_flip`](Self::from_libraw_flip)의 역이다.
+    pub fn to_libraw_flip(self) -> u32 {
+        u32::from(self.swap_xy) * 4 + u32::from(self.flip_y) * 2 + u32::from(self.flip_x)
+    }
+
+    /// 여덟 방향 전체.
+    pub fn all() -> [Self; 8] {
+        std::array::from_fn(|i| Self::from_libraw_flip(i as u32))
+    }
+
+    /// 원본 정규 좌표(0~1)를 이 방향을 적용한 출력 정규 좌표로 보낸다.
+    /// [`source_coords`](Self::source_coords)의 정규 좌표 역방향이다(뒤집기 → 교환).
+    pub fn forward(&self, p: [f32; 2]) -> [f32; 2] {
+        let mut p = p;
+        if self.flip_x {
+            p[0] = 1.0 - p[0];
+        }
+        if self.flip_y {
+            p[1] = 1.0 - p[1];
+        }
+        if self.swap_xy {
+            p.swap(0, 1);
+        }
+        p
+    }
+
+    /// 출력 정규 좌표를 원본 정규 좌표로 되돌린다(교환 → 뒤집기).
+    pub fn inverse(&self, p: [f32; 2]) -> [f32; 2] {
+        let mut p = p;
+        if self.swap_xy {
+            p.swap(0, 1);
+        }
+        if self.flip_x {
+            p[0] = 1.0 - p[0];
+        }
+        if self.flip_y {
+            p[1] = 1.0 - p[1];
+        }
+        p
+    }
+
+    /// 이 방향을 적용한 뒤 `next`를 적용한 합성 방향.
+    pub fn then(self, next: Self) -> Self {
+        // 여덟 원소 중 한 점의 상이 같은 것은 하나뿐이다(대칭축 밖의 표본점, 이진수로 정확한 값).
+        let probe = [0.25, 0.625];
+        let want = next.forward(self.forward(probe));
+        Self::all()
+            .into_iter()
+            .find(|o| o.forward(probe) == want)
+            .expect("정이면체 군은 합성에 닫혀 있다")
+    }
+
+    /// 거울상(좌우가 바뀌는 변환)인가. 교환·뒤집기 개수가 홀수면 거울상이다.
+    pub fn is_reflection(&self) -> bool {
+        (u8::from(self.swap_xy) + u8::from(self.flip_x) + u8::from(self.flip_y)) % 2 == 1
+    }
+
+    /// 시계 방향 90°.
+    pub const ROTATE_CW: Self = Self {
+        swap_xy: true,
+        flip_x: false,
+        flip_y: true,
+    };
+    /// 반시계 방향 90°.
+    pub const ROTATE_CCW: Self = Self {
+        swap_xy: true,
+        flip_x: true,
+        flip_y: false,
+    };
+    /// 좌우 뒤집기.
+    pub const FLIP_HORIZONTAL: Self = Self {
+        swap_xy: false,
+        flip_x: true,
+        flip_y: false,
+    };
+    /// 상하 뒤집기.
+    pub const FLIP_VERTICAL: Self = Self {
+        swap_xy: false,
+        flip_x: false,
+        flip_y: true,
+    };
+
     /// 변환이 필요한지 여부. 거짓이면 호출 측이 복사를 건너뛸 수 있다.
     pub fn is_identity(&self) -> bool {
         !self.swap_xy && !self.flip_x && !self.flip_y
@@ -254,5 +336,36 @@ mod tests {
             assert_eq!((w2, h2), (w, h), "flip {flip}");
             assert_eq!(twice, pixels, "flip {flip}은 자기 역변환이어야 한다");
         }
+    }
+
+    /// 정규 좌표 순방향은 픽셀 역방향(source_coords)과 맞고, 합성은 차례 적용과 같다.
+    #[test]
+    fn forward_matches_pixels_and_composition_is_closed() {
+        for o in Orientation::all() {
+            assert_eq!(Orientation::from_libraw_flip(o.to_libraw_flip()), o);
+            let (w, h) = (4u32, 2u32);
+            let (ow, oh) = o.output_size(w, h);
+            for y in 0..oh {
+                for x in 0..ow {
+                    let (sx, sy) = o.source_coords(x, y, w, h);
+                    let center = [(sx as f32 + 0.5) / w as f32, (sy as f32 + 0.5) / h as f32];
+                    let f = o.forward(center);
+                    assert!((f[0] - (x as f32 + 0.5) / ow as f32).abs() < 1e-6, "{o:?}");
+                    assert!((f[1] - (y as f32 + 0.5) / oh as f32).abs() < 1e-6, "{o:?}");
+                    assert_eq!(o.inverse(f), center);
+                }
+            }
+            for next in Orientation::all() {
+                let p = [0.25, 0.625];
+                assert_eq!(o.then(next).forward(p), next.forward(o.forward(p)));
+            }
+        }
+        let cw = Orientation::ROTATE_CW;
+        assert_eq!(cw.then(cw).then(cw).then(cw), Orientation::NORMAL);
+        assert_eq!(cw.then(Orientation::ROTATE_CCW), Orientation::NORMAL);
+        assert_eq!(cw.then(cw), Orientation::from_libraw_flip(3));
+        assert!(!cw.is_reflection() && Orientation::FLIP_HORIZONTAL.is_reflection());
+        // 시계 방향 90°: 원본의 왼쪽 아래가 출력의 왼쪽 위다.
+        assert_eq!(cw.forward([0.0, 1.0]), [0.0, 0.0]);
     }
 }

@@ -163,6 +163,41 @@ impl EditSpec {
         self.basic = value;
     }
 
+    /// 사용자가 준 방향(90° 회전·뒤집기, roadmap_131 B8). 파일 방향 뒤에 적용한다.
+    pub fn user_orientation(&self) -> crate::orientation::Orientation {
+        crate::orientation::Orientation::from_libraw_flip(self.basic.orientation_code())
+    }
+
+    /// 파일 방향과 사용자 방향을 합성한 표시·출력 방향.
+    pub fn oriented(
+        &self,
+        file: crate::orientation::Orientation,
+    ) -> crate::orientation::Orientation {
+        file.then(self.user_orientation())
+    }
+
+    /// 사용자 방향에 `step`(90° 회전·뒤집기)을 더한다. 자르기 사각형과 수평 각도도 같이 옮겨
+    /// 보이는 구도가 그대로 돌아가게 한다. 마스크는 센서 좌표라 바꿀 필요가 없다.
+    pub fn reorient(&mut self, step: crate::orientation::Orientation) {
+        let mut a = self.adjustments;
+        let p = step.forward([a[2], a[3]]);
+        let q = step.forward([a[4], a[5]]);
+        a[2] = p[0].min(q[0]);
+        a[3] = p[1].min(q[1]);
+        a[4] = p[0].max(q[0]);
+        a[5] = p[1].max(q[1]);
+        if step.is_reflection() {
+            a[6] = -a[6];
+        }
+        // 부동소수 오차로 0~1을 살짝 벗어나지 않게 자른다(검증 실패로 구도가 사라지지 않도록).
+        for v in &mut a[2..6] {
+            *v = v.clamp(0.0, 1.0);
+        }
+        self.set_adjustments(a);
+        let code = self.user_orientation().then(step).to_libraw_flip();
+        self.basic.set_orientation_code(code);
+    }
+
     /// 전체 마스크 명세를 반환한다.
     pub fn masks(&self) -> crate::masks::Masks {
         self.masks
@@ -713,5 +748,45 @@ mod tests {
         spec.set_exposure_ev(2.0);
         spec.set_exposure_ev(f32::NAN);
         assert_eq!(spec.exposure_ev(), 2.0);
+    }
+
+    /// 90° 회전은 사용자 방향과 자르기를 함께 돌리고, 네 번 돌리면 처음과 같다.
+    /// 좌우 뒤집기는 수평 각도의 부호를 바꾸며 두 번이면 처음과 같다.
+    #[test]
+    fn reorient_rotates_crop_and_round_trips() {
+        use crate::orientation::Orientation;
+        let mut spec = EditSpec::neutral();
+        assert!(spec.set_adjustments([0.0, 0.0, 0.1, 0.2, 0.6, 0.9, 5.0]));
+        let start = spec;
+        spec.reorient(Orientation::ROTATE_CW);
+        assert_eq!(spec.user_orientation(), Orientation::ROTATE_CW);
+        let [.., l, t, r, b, angle] = spec.adjustments();
+        // CW: (u, v) → (1 − v, u). [0.1,0.2,0.6,0.9] → [0.1, 0.1, 0.8, 0.6].
+        for (got, want) in [l, t, r, b].iter().zip([0.1, 0.1, 0.8, 0.6]) {
+            assert!((got - want).abs() < 1e-6, "{got} vs {want}");
+        }
+        assert_eq!(angle, 5.0);
+        assert_eq!(
+            spec.oriented(Orientation::from_libraw_flip(5)),
+            Orientation::NORMAL,
+            "파일 반시계 + 사용자 시계 = 원래"
+        );
+        for _ in 0..3 {
+            spec.reorient(Orientation::ROTATE_CW);
+        }
+        for (got, want) in spec.adjustments().iter().zip(start.adjustments()) {
+            assert!((got - want).abs() < 1e-6);
+        }
+        assert_eq!(spec.user_orientation(), Orientation::NORMAL);
+        spec.reorient(Orientation::FLIP_HORIZONTAL);
+        assert_eq!(spec.adjustments()[6], -5.0);
+        spec.reorient(Orientation::FLIP_HORIZONTAL);
+        assert_eq!(spec.adjustments()[6], 5.0);
+        // 방향 슬롯은 k/8만 허용한다.
+        let mut values = crate::basic::Basic::default().values();
+        values[crate::basic::ORIENTATION_SLOT] = 0.3;
+        assert!(crate::basic::Basic::from_values(&values).is_none());
+        values[crate::basic::ORIENTATION_SLOT] = 0.75;
+        assert!(crate::basic::Basic::from_values(&values).is_some());
     }
 }

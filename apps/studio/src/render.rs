@@ -337,7 +337,7 @@ pub(crate) fn visible_region(
     ppp: f32,
 ) -> photo_gpu::Tile {
     let a = frame.metadata.active_area;
-    let orientation = frame.metadata.orientation;
+    let orientation = spec.oriented(frame.metadata.orientation);
     let (w, h) = orientation.output_size(a.width, a.height);
     let geometry = photo_core::geometry::Geometry::new(w, h, spec);
     let area = egui::Rect::from_min_max(canvas.min * ppp, canvas.max * ppp);
@@ -549,7 +549,7 @@ fn render_export(
     }
     let area = frame.metadata.active_area;
     let (w, h) = (area.width, area.height);
-    let (ow, oh) = frame.metadata.orientation.output_size(w, h);
+    let (ow, oh) = spec.oriented(frame.metadata.orientation).output_size(w, h);
     let (gw, gh) = photo_core::geometry::Geometry::new(ow, oh, spec).output_size();
     let params = DevelopParams::from_edit(spec, 1);
     let tile_edge = (if spec.lens().is_identity() { 1024 } else { 512 })
@@ -613,7 +613,7 @@ fn render_export(
             height: h,
             rgba,
         },
-        frame.metadata.orientation,
+        spec.oriented(frame.metadata.orientation),
         spec,
         edge,
         cancel,
@@ -796,7 +796,9 @@ pub fn preview(
             rgba[dst..dst + len].copy_from_slice(&data[src..src + len]);
         }
     }
-    let (rgba, width, height) = frame.metadata.orientation.apply_rgba8(rgba, width, height);
+    let (rgba, width, height) = spec
+        .oriented(frame.metadata.orientation)
+        .apply_rgba8(rgba, width, height);
     let geometry = photo_core::geometry::Geometry::new(width, height, spec);
     let (rgba, width, height) = geometry
         .apply(rgba, width, height)
@@ -989,6 +991,58 @@ mod tests {
         spec.set_exposure_ev(1.0);
         let bright = thumbnail(&ctx, &pipeline, &frame, &spec).unwrap();
         assert!(bright.rgba[center + 1] > neutral.rgba[center + 1] + 20);
+    }
+
+    /// 사용자 90° 회전은 저장 결과의 가로·세로를 바꾸고 원본의 왼쪽 아래를 왼쪽 위로 보낸다(B8).
+    #[test]
+    fn user_rotation_reaches_saved_output() {
+        let Some(ctx) = GpuContext::for_tests() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("q.jpg");
+        let (w, h) = (64u16, 32u16);
+        // 왼쪽 아래 사분면만 빨강, 나머지는 회색.
+        let rgb: Vec<u8> = (0..h as usize)
+            .flat_map(|y| {
+                (0..w as usize).flat_map(move |x| {
+                    if x < 32 && y >= 16 {
+                        [220u8, 20, 20]
+                    } else {
+                        [90u8, 90, 90]
+                    }
+                })
+            })
+            .collect();
+        jpeg_encoder::Encoder::new_file(&path, 100)
+            .unwrap()
+            .encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        let pipeline = DevelopPipeline::new(&ctx);
+        let frame = crate::decode(&path).unwrap();
+        let mut spec = EditSpec::neutral();
+        spec.reorient(photo_core::orientation::Orientation::ROTATE_CW);
+        let out = thumbnail(&ctx, &pipeline, &frame, &spec).unwrap();
+        assert!(
+            out.height > out.width,
+            "세로가 된다: {}×{}",
+            out.width,
+            out.height
+        );
+        let at = |x: u32, y: u32| {
+            let i = ((y * out.width + x) * 4) as usize;
+            [out.rgba[i], out.rgba[i + 1], out.rgba[i + 2]]
+        };
+        let top_left = at(out.width / 4, out.height / 8);
+        assert!(
+            top_left[0] > 150 && top_left[1] < 80,
+            "왼쪽 위가 빨강: {top_left:?}"
+        );
+        let bottom_right = at(out.width * 3 / 4, out.height * 7 / 8);
+        assert!(
+            bottom_right[0] < 150,
+            "오른쪽 아래는 회색: {bottom_right:?}"
+        );
     }
 
     /// 편집 썸네일이 노출·색 보정을 전달하며 중립 썸네일을 재사용하지 않는다.

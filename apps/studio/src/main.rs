@@ -2633,11 +2633,11 @@ impl App {
                 if view::crop_active(ui_ctx) && let Some(p) = photo.as_ref() {
                     let m = &p.frame.metadata;
                     *view = view::ViewState::default();
-                    if view::crop_canvas(ui_ctx, spec, m.orientation.output_size(m.active_area.width, m.active_area.height),
+                    if view::crop_canvas(ui_ctx, spec, spec.oriented(m.orientation).output_size(m.active_area.width, m.active_area.height),
                         current.as_ref().map(|p| p.id.as_str()).unwrap_or(""), !dialog_open && !*busy) { action = Action::Changed; }
                 } else if !dialog_open && !*busy && mask_editor::active(ui_ctx) && let Some(p)=photo.as_ref() {
                     let m=&p.frame.metadata;
-                    if mask_editor::canvas(ui_ctx,view,spec,(m.active_area.width,m.active_area.height),m.orientation,current.as_ref().map(|p|p.id.as_str()).unwrap_or("")) {action=Action::Changed;}
+                    if mask_editor::canvas(ui_ctx,view,spec,(m.active_area.width,m.active_area.height),spec.oriented(m.orientation),current.as_ref().map(|p|p.id.as_str()).unwrap_or("")) {action=Action::Changed;}
                 } else {
                     view.ui(ui_ctx,!dialog_open && !*busy);
                     if !dialog_open && !*busy && let Some(p) = photo.as_ref() && let Some(uv) = wb_pick(ui_ctx, view, spec, p) {
@@ -3914,6 +3914,30 @@ impl App {
             Action::SetInfo(id, info) => {
                 self.request(library::Command::SetInfo(id, info));
             }
+            Action::Rotate(step) => {
+                let developing = !self.grid.shown && self.photo.is_some();
+                let cursor = self.grid.keyboard.id.clone();
+                let open = self.current.as_ref().map(|p| p.id.clone());
+                if developing || (cursor.is_some() && cursor == open && self.photo.is_some()) {
+                    self.spec.reorient(step);
+                    self.dirty = true;
+                } else if let Some(photo) =
+                    cursor.and_then(|id| self.grid.photos.iter().find(|p| p.id == id).cloned())
+                {
+                    let mut spec = photo.spec;
+                    spec.reorient(step);
+                    let selection = photo.selection.clone();
+                    self.handle(Action::Select(Box::new(library::Save {
+                        journal: None,
+                        operation: None,
+                        photo,
+                        spec,
+                        selection,
+                    })));
+                } else {
+                    self.info("돌릴 사진을 먼저 고르세요.".into());
+                }
+            }
             Action::ReferenceView => {
                 let fallback = self.previous_photo.clone().or_else(|| {
                     // 직전 사진이 없으면 목록에서 현재 사진 다음(없으면 앞) 사진을 쓴다.
@@ -4743,7 +4767,8 @@ impl App {
             .filter(|_| !grid.shown && canvas.is_positive())
             .and_then(|p| p.rendered_spec.as_ref().map(|spec| (p, spec)))
         {
-            let (ow, oh) = photo.orientation.output_size(
+            let orientation = spec.oriented(photo.orientation);
+            let (ow, oh) = orientation.output_size(
                 photo.frame.metadata.active_area.width,
                 photo.frame.metadata.active_area.height,
             );
@@ -4768,7 +4793,7 @@ impl App {
                 (live.config.width, live.config.height),
                 &photo.plan.placements(),
                 ((photo.plan.out_width(), photo.plan.out_height()), rect),
-                photo.orientation,
+                orientation,
                 spec,
                 (
                     (area.left() as u32).min(live.config.width - 1),
@@ -5118,6 +5143,8 @@ enum Action {
     VirtualCopy,
     /// 참조 보기 켜기/끄기(Shift+R).
     ReferenceView,
+    /// 90° 회전·뒤집기(Ctrl+[ / Ctrl+]). 현상 중이면 열린 사진, 라이브러리면 커서 사진.
+    Rotate(photo_core::orientation::Orientation),
     /// 사진 정보를 저장한다.
     SetInfo(photo_catalog::PhotoId, Box<photo_catalog::Info>),
     /// 이 사진을 참조로 보인다(필름스트립 오른쪽 클릭).
@@ -5233,6 +5260,24 @@ fn ui(
                             ("보정 붙여넣기 · Ctrl+Shift+V", Action::Paste),
                             ("이전 사진 보정 · Ctrl+Alt+V", Action::PastePrevious),
                             ("가상 사본 만들기 · Ctrl+'", Action::VirtualCopy),
+                            (
+                                "왼쪽으로 회전 · Ctrl+[",
+                                Action::Rotate(photo_core::orientation::Orientation::ROTATE_CCW),
+                            ),
+                            (
+                                "오른쪽으로 회전 · Ctrl+]",
+                                Action::Rotate(photo_core::orientation::Orientation::ROTATE_CW),
+                            ),
+                            (
+                                "좌우 뒤집기",
+                                Action::Rotate(
+                                    photo_core::orientation::Orientation::FLIP_HORIZONTAL,
+                                ),
+                            ),
+                            (
+                                "상하 뒤집기",
+                                Action::Rotate(photo_core::orientation::Orientation::FLIP_VERTICAL),
+                            ),
                             ("사전 설정…", Action::Presets),
                         ] {
                             if ui.button(label).clicked() {
@@ -5355,7 +5400,7 @@ fn ui(
                             changed |= view::crop_ui(
                                 ui,
                                 spec,
-                                m.orientation
+                                spec.oriented(m.orientation)
                                     .output_size(m.active_area.width, m.active_area.height),
                             );
                             ui.separator();
@@ -5900,7 +5945,7 @@ fn wb_pick(
     })?;
     let m = &photo.frame.metadata;
     let size = (m.active_area.width, m.active_area.height);
-    let oriented = m.orientation.output_size(size.0, size.1);
+    let oriented = spec.oriented(m.orientation).output_size(size.0, size.1);
     let dims = photo_core::geometry::Geometry::new(oriented.0, oriented.1, spec).output_size();
     let ppp = ctx.pixels_per_point();
     let r = view.rect(
@@ -5916,7 +5961,7 @@ fn wb_pick(
         (pos.x - rect.left()) / rect.width(),
         (pos.y - rect.top()) / rect.height(),
     ];
-    let picked = mask_editor::source_point(q, size, m.orientation, spec);
+    let picked = mask_editor::source_point(q, size, spec.oriented(m.orientation), spec);
     if picked.is_some() {
         set_wb_picker(ctx, false);
     }

@@ -589,6 +589,19 @@ pub fn canvas(
 mod tests {
     use super::*;
 
+    /// 사용자 90° 회전 뒤에도 화면 점은 같은 센서 점을 가리킨다(마스크·스포이트 좌표, B8).
+    #[test]
+    fn source_point_follows_user_rotation() {
+        let mut spec = EditSpec::neutral();
+        spec.reorient(Orientation::ROTATE_CW);
+        let orientation = spec.oriented(Orientation::NORMAL);
+        // 시계 방향으로 돌린 화면의 왼쪽 위는 원본의 왼쪽 아래다.
+        let p = source_point([0.0, 0.0], (64, 32), orientation, &spec).unwrap();
+        assert!((p[0] - 0.0).abs() < 1e-4 && (p[1] - 1.0).abs() < 1e-4, "{p:?}");
+        let p = source_point([1.0, 0.0], (64, 32), orientation, &spec).unwrap();
+        assert!((p[0] - 0.0).abs() < 1e-4 && p[1].abs() < 1e-4, "{p:?}");
+    }
+
     /// 실제 egui 포인터/키 이벤트를 동일한 표시 좌표에서 전달한다.
     fn frame(
         ctx: &egui::Context,

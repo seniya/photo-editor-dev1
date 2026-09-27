@@ -4,14 +4,18 @@
 //! Lightroom과 같다고 약속하지 않는다(ADR-0136). 모든 값이 0이면 **정확히 항등**이며,
 //! 편집 형식은 이전 태그를 그대로 쓴다(PED10은 값이 하나라도 있을 때만 붙는다).
 //!
-//! 슬롯 7~15는 예약이며 0이어야 한다. 이후 기능이 예약 슬롯을 쓰면 그것을 모르는 빌드는
+//! 슬롯 8은 사용자 방향(90° 회전·뒤집기, LibRaw flip 코드 k의 k/8, roadmap_131 B8)이다.
+//! 보정 값이 아니므로 [`Slot`]에 넣지 않는다(사전 설정·자동 톤·톤 복사가 건드리지 않는다).
+//! 슬롯 9~15는 예약이며 0이어야 한다. 이후 기능이 예약 슬롯을 쓰면 그것을 모르는 빌드는
 //! 이 형식을 거부한다 — 모르는 값을 조용히 버리지 않기 위해서다.
 
 /// 저장 슬롯 수.
 pub const VALUE_COUNT: usize = 16;
 
-/// 사용 중인 슬롯 수. 나머지는 예약(0)이다.
+/// 사용 중인 보정 슬롯 수. 슬롯 8은 방향, 나머지는 예약(0)이다.
 pub const USED: usize = 8;
+/// 사용자 방향 슬롯. 값은 LibRaw flip 코드(0~7)의 1/8이다.
+pub const ORIENTATION_SLOT: usize = 8;
 
 /// 슬롯 이름. 저장 순서와 같다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -78,6 +82,8 @@ impl Basic {
                     *v == 0.0 || *v == 1.0
                 } else if i < USED {
                     (-1.0..=1.0).contains(v)
+                } else if i == ORIENTATION_SLOT {
+                    (0..8).any(|k| *v == k as f32 / 8.0)
                 } else {
                     *v == 0.0
                 }
@@ -103,6 +109,18 @@ impl Basic {
             } else {
                 value.clamp(-1.0, 1.0)
             };
+        }
+    }
+
+    /// 사용자 방향(LibRaw flip 코드 0~7). 0은 회전 없음이다.
+    pub fn orientation_code(&self) -> u32 {
+        (self.values[ORIENTATION_SLOT] * 8.0).round() as u32
+    }
+
+    /// 사용자 방향을 정한다. 7보다 큰 값은 무시한다.
+    pub fn set_orientation_code(&mut self, code: u32) {
+        if code < 8 {
+            self.values[ORIENTATION_SLOT] = code as f32 / 8.0;
         }
     }
 

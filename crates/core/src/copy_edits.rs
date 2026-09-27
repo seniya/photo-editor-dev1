@@ -144,6 +144,10 @@ impl CopyGroups {
                 basic.set(slot, source.basic().get(slot));
             }
         }
+        // 사용자 방향(90° 회전·뒤집기)은 구도와 함께 옮긴다.
+        if self.crop {
+            basic.set_orientation_code(source.basic().orientation_code());
+        }
         result.set_basic(basic);
         if self.hsl {
             result.set_color_edit(source.color_edit());
@@ -176,6 +180,21 @@ mod tests {
             }
             .apply(&source, &target),
             source
+        );
+    }
+
+    /// 사용자 방향은 구도 그룹과 함께 옮기고 톤 복사는 건드리지 않는다.
+    #[test]
+    fn orientation_follows_crop_group() {
+        let mut source = EditSpec::neutral();
+        source.reorient(crate::orientation::Orientation::ROTATE_CW);
+        let target = EditSpec::neutral();
+        let tone_only = CopyGroups::default().apply(&source, &target);
+        assert_eq!(tone_only.user_orientation(), target.user_orientation());
+        let all = CopyGroups::previous().apply(&source, &target);
+        assert_eq!(
+            all.user_orientation(),
+            crate::orientation::Orientation::ROTATE_CW
         );
     }
 

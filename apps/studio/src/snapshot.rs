@@ -739,6 +739,20 @@ impl State {
     }
 }
 
+/// 사용자 방향의 한국어 이름.
+pub(crate) fn orientation_label(o: photo_core::orientation::Orientation) -> &'static str {
+    match o.to_libraw_flip() {
+        0 => "원래대로",
+        1 => "좌우 뒤집기",
+        2 => "상하 뒤집기",
+        3 => "180°",
+        4 => "대각 뒤집기",
+        5 => "왼쪽 90°",
+        6 => "오른쪽 90°",
+        _ => "반대 대각 뒤집기",
+    }
+}
+
 /// 허용 오차나 표시 반올림 없이 실제 저장 스칼라와 곡선 유무/값을 비교한다.
 pub(crate) fn differences(base: EditSpec, current: EditSpec) -> Vec<Difference> {
     let mut rows: Vec<_> = Field::all()
@@ -784,6 +798,14 @@ pub(crate) fn differences(base: EditSpec, current: EditSpec) -> Vec<Difference> 
                 after: after.to_string(),
             });
         }
+    }
+    if base.user_orientation() != current.user_orientation() {
+        rows.push(Difference {
+            group: Group::Composition,
+            label: "방향".into(),
+            before: orientation_label(base.user_orientation()).into(),
+            after: orientation_label(current.user_orientation()).into(),
+        });
     }
     if base.camera_look() != current.camera_look() {
         rows.push(Difference {
