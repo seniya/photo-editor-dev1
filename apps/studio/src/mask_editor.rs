@@ -597,7 +597,10 @@ mod tests {
         let orientation = spec.oriented(Orientation::NORMAL);
         // 시계 방향으로 돌린 화면의 왼쪽 위는 원본의 왼쪽 아래다.
         let p = source_point([0.0, 0.0], (64, 32), orientation, &spec).unwrap();
-        assert!((p[0] - 0.0).abs() < 1e-4 && (p[1] - 1.0).abs() < 1e-4, "{p:?}");
+        assert!(
+            (p[0] - 0.0).abs() < 1e-4 && (p[1] - 1.0).abs() < 1e-4,
+            "{p:?}"
+        );
         let p = source_point([1.0, 0.0], (64, 32), orientation, &spec).unwrap();
         assert!((p[0] - 0.0).abs() < 1e-4 && p[1].abs() < 1e-4, "{p:?}");
     }
