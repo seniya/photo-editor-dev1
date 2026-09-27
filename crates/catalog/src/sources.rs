@@ -355,6 +355,7 @@ impl Catalog {
             let id = photo.as_str();
             for table in [
                 "collection_photos",
+                "snapshots",
                 "history_quarantine",
                 "edit_operations",
                 "edit_history",

@@ -297,6 +297,8 @@ struct App {
     autosave: Option<(EditSpec, photo_catalog::Selection, std::time::Instant)>,
     /// 직전에 연 사진의 보정(Lightroom Previous, Ctrl+Alt+V).
     previous_spec: Option<EditSpec>,
+    /// 열린 사진의 스냅샷 목록(D3).
+    snapshots: develop_left::Snapshots,
     /// 이력 패널에서 마우스를 올린 단계(화면 미리 보기 전용).
     history_hover: Option<(photo_catalog::PhotoId, EditSpec)>,
     /// 가져오기 창의 선택(열려 있을 때만).
@@ -418,6 +420,7 @@ impl App {
             import_dialog: None,
             history_hover: None,
             previous_spec: None,
+            snapshots: Default::default(),
             import_job: None,
             ctx: None,
             pipeline: None,
@@ -736,6 +739,16 @@ impl App {
     /// 결과를 한 프레임에 두 개까지만 소비한다. GPU 업로드는 UI 스레드에 모은다.
     fn poll_worker(&mut self) {
         self.poll_import_job();
+        if self.photo.is_some()
+            && let Some(photo) = self
+                .snapshots
+                .needs_load(self.current.as_ref().map(|p| &p.id))
+        {
+            self.request(library::Command::Snapshot {
+                photo,
+                change: library::SnapshotChange::List,
+            });
+        }
         if let Some(worker) = &self.worker {
             self.diagnostics
                 .responsiveness(false, worker.command_report());
@@ -780,6 +793,21 @@ impl App {
                 }
                 if let Some(source) = self.grid.sources.receive(result, &self.grid.filter.source) {
                     self.select_source(source);
+                }
+            }
+            library::Event::Snapshots { photo, rows, error } => {
+                if self.current.as_ref().is_some_and(|p| p.id == photo) {
+                    match rows {
+                        Ok(rows) => {
+                            self.snapshots.rows = rows;
+                            self.snapshots.photo = Some(photo);
+                        }
+                        Err(e) => self.fail(format!("스냅샷을 읽지 못했습니다: {e}")),
+                    }
+                    self.snapshots.requested = None;
+                }
+                if let Some(error) = error {
+                    self.fail(format!("스냅샷 변경 실패: {error}"));
                 }
             }
             library::Event::PhotoRenamed(result) => {
@@ -2426,6 +2454,7 @@ impl App {
             catalog_bundle,
             copy_groups,
             snapshot,
+            snapshots,
             history_review,
             global_history,
             presets,
@@ -2479,8 +2508,8 @@ impl App {
                 current.as_ref().and_then(|p| p.metadata.capture.as_ref()),
             );
             if !grid.shown && photo.is_some() {
-                let (event, hover) = develop_left::show(ui_ctx, timeline.as_ref(), *busy || dialog_open);
-                if let Some(develop_left::Event::Jump(index)) = event { action = Action::HistoryJump(index); }
+                let (event, hover) = develop_left::show(ui_ctx, timeline.as_ref(), snapshots, *busy || dialog_open);
+                if let Some(event) = event { action = Action::DevelopLeft(event); }
                 left_hover = hover;
             }
             if !mask_editor::active(ui_ctx) && mask_editor::leave(ui_ctx, spec, current.as_ref().map(|p| p.id.as_str())) { action = Action::Changed; }
@@ -2694,6 +2723,31 @@ impl App {
             self.dirty = true;
         }
         Some((action, output))
+    }
+
+    /// 왼쪽 패널 요청: 이력 이동, 스냅샷 적용·추가·이름 바꾸기·지우기.
+    fn develop_left_event(&mut self, event: develop_left::Event) {
+        use develop_left::Event;
+        let Some(photo) = self.current.as_ref().map(|p| p.id.clone()) else {
+            return;
+        };
+        let change = match event {
+            Event::Jump(index) => return self.handle(Action::HistoryJump(index)),
+            Event::SnapshotApply(spec) => {
+                self.spec = *spec;
+                self.history_hover = None;
+                self.dirty = true;
+                self.info("스냅샷을 적용했습니다 · Ctrl+Z로 되돌립니다.".into());
+                return;
+            }
+            Event::SnapshotAdd(name) => library::SnapshotChange::Add {
+                name,
+                spec: Box::new(self.spec),
+            },
+            Event::SnapshotRename(id, name) => library::SnapshotChange::Rename { id, name },
+            Event::SnapshotDelete(id) => library::SnapshotChange::Delete { id },
+        };
+        self.request(library::Command::Snapshot { photo, change });
     }
 
     /// 사용자 요청을 처리한다.
@@ -3655,6 +3709,7 @@ impl App {
                 }
             }
             Action::ImportStart => self.start_import(),
+            Action::DevelopLeft(event) => self.develop_left_event(event),
             Action::PastePrevious => match self.previous_spec {
                 Some(previous) if self.current.is_some() => {
                     self.spec =
@@ -4732,6 +4787,8 @@ enum Action {
     HistoryJump(usize),
     /// 직전 사진의 보정을 적용(Previous, Ctrl+Alt+V).
     PastePrevious,
+    /// 왼쪽 패널(이력·스냅샷)의 요청.
+    DevelopLeft(develop_left::Event),
     /// 현재 보정의 바뀐 그룹을 선택한 다른 사진에 맞춘다(Sync, 검토 뒤 적용).
     SyncSettings,
     /// 파일 이름 바꾸기(F2).

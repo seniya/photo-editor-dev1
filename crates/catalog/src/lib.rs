@@ -15,6 +15,8 @@ mod recovery;
 pub mod review_budget;
 mod review_scope;
 pub use review_scope::XmpReviewPage;
+mod snapshots;
+pub use snapshots::{SNAPSHOT_LIMIT, SNAPSHOT_NAME_LIMIT, Snapshot};
 mod sources;
 pub use sources::{
     COLLECTION_CHANGE_LIMIT, COLLECTION_NAME_LIMIT, CollectionSummary, FolderSummary,
@@ -289,7 +291,7 @@ pub struct Catalog {
 }
 
 const APPLICATION_ID: i64 = 1346913329;
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 /// 한 SQLite 트랜잭션이 오래 writer 잠금을 잡지 않도록 제한한 등록 장수다.
 pub const REGISTER_CHUNK_LIMIT: usize = 32;
 const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
@@ -330,6 +332,7 @@ impl Catalog {
             tx.execute_batch(include_str!("migrations/0007_history.sql"))?;
             tx.execute_batch(include_str!("migrations/0008_mask_rasters.sql"))?;
             migrate_sources(&tx)?;
+            tx.execute_batch(include_str!("migrations/0010_snapshots.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -371,6 +374,7 @@ impl Catalog {
             tx.execute_batch(include_str!("migrations/0007_history.sql"))?;
             tx.execute_batch(include_str!("migrations/0008_mask_rasters.sql"))?;
             migrate_sources(&tx)?;
+            tx.execute_batch(include_str!("migrations/0010_snapshots.sql"))?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
             catalog.migration_backup = Some(backup);

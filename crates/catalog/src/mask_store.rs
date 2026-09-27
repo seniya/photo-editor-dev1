@@ -34,7 +34,7 @@ impl MaskRasterId {
 }
 
 /// 편집 payload를 담을 수 있는 모든 (표, 열). 새 표가 생기면 여기와 검사를 함께 갱신한다.
-const REFERENCE_SOURCES: [(&str, &str); 8] = [
+const REFERENCE_SOURCES: [(&str, &str); 9] = [
     ("edits", "payload"),
     ("edit_history", "payload"),
     ("history_quarantine", "payload"),
@@ -43,6 +43,7 @@ const REFERENCE_SOURCES: [(&str, &str); 8] = [
     ("recovery_edits", "payload"),
     ("recovery_edits", "external_xmp"),
     ("xmp_sync", "baseline"),
+    ("snapshots", "payload"),
 ];
 
 /// 한 주소가 payload에 나타날 수 있는 두 표기.

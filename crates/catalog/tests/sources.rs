@@ -322,7 +322,7 @@ fn v8_catalog_upgrades_into_legacy_import() {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .starts_with(".photo-catalog-before-v9-")
+            .starts_with(".photo-catalog-before-v10-")
     );
     let sources = catalog.sources().unwrap();
     assert_eq!(sources.imports.len(), 1);

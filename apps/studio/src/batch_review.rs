@@ -822,6 +822,35 @@ mod tests {
         );
     }
 
+    /// 스냅샷은 작업 스레드로 저장·이름 바꾸기·지우기되고, 적용은 일반 편집(되돌리기 가능)이다.
+    #[test]
+    fn snapshots_persist_and_apply_as_edit() {
+        use crate::develop_left::Event as Left;
+        let (_dir, catalog, mut app) = fixture();
+        let photo = app.current.clone().unwrap();
+        app.spec.set_exposure_ev(0.6);
+        let saved = app.spec;
+        app.handle(Action::DevelopLeft(Left::SnapshotAdd("밝게".into())));
+        until(&mut app, |app| app.snapshots.rows.len() == 1);
+        assert_eq!(app.snapshots.rows[0].spec, saved);
+        assert_eq!(catalog.snapshots(&photo.id).unwrap()[0].name, "밝게");
+        let id = app.snapshots.rows[0].id;
+        app.handle(Action::DevelopLeft(Left::SnapshotRename(
+            id,
+            "밝게 2".into(),
+        )));
+        until(&mut app, |app| app.snapshots.rows[0].name == "밝게 2");
+
+        app.spec = EditSpec::neutral();
+        app.handle(Action::DevelopLeft(Left::SnapshotApply(Box::new(saved))));
+        assert_eq!(app.spec, saved);
+        assert!(app.dirty);
+
+        app.handle(Action::DevelopLeft(Left::SnapshotDelete(id)));
+        until(&mut app, |app| app.snapshots.rows.is_empty());
+        assert!(catalog.snapshots(&photo.id).unwrap().is_empty());
+    }
+
     /// Sync는 바뀐 그룹만 골라 선택한 사진에 검토를 연다. Previous는 마스크만 빼고 직전 보정을 옮긴다.
     #[test]
     fn sync_selects_modified_groups_and_previous_skips_masks() {
