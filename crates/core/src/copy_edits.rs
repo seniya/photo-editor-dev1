@@ -39,6 +39,52 @@ impl Default for CopyGroups {
 }
 
 impl CopyGroups {
+    /// Lightroom Previous: 마스크를 뺀 모든 보정(구도·렌즈·디테일 포함).
+    pub fn previous() -> Self {
+        Self {
+            wb: true,
+            tone: true,
+            hsl: true,
+            crop: true,
+            lens: true,
+            denoise: true,
+            sharpen: true,
+            masks: false,
+        }
+    }
+
+    /// Lightroom Sync의 "변경 항목만": 중립에서 바뀐 그룹만 고른다. 마스크·구도는 사진마다 달라 뺀다.
+    pub fn modified(spec: &EditSpec) -> Self {
+        let neutral = EditSpec::neutral();
+        // 그룹 하나만 중립에 옮겼을 때 달라지면 그 그룹은 바뀐 것이다(적용 규칙과 같은 기준).
+        let changed = |group: Self| group.apply(spec, &neutral) != neutral;
+        let none = Self {
+            wb: false,
+            tone: false,
+            hsl: false,
+            crop: false,
+            lens: false,
+            denoise: false,
+            sharpen: false,
+            masks: false,
+        };
+        Self {
+            wb: changed(Self { wb: true, ..none }),
+            tone: changed(Self { tone: true, ..none }),
+            hsl: changed(Self { hsl: true, ..none }),
+            lens: changed(Self { lens: true, ..none }),
+            denoise: changed(Self {
+                denoise: true,
+                ..none
+            }),
+            sharpen: changed(Self {
+                sharpen: true,
+                ..none
+            }),
+            ..none
+        }
+    }
+
     /// 확장 그룹까지 포함해 명시한 보정이 하나라도 있는지 공통 판정한다.
     pub fn any(self) -> bool {
         self.wb
@@ -131,6 +177,19 @@ mod tests {
             .apply(&source, &target),
             source
         );
+    }
+
+    /// Previous는 마스크만 빼고 모두, Sync "변경 항목만"은 바뀐 그룹만 고른다.
+    #[test]
+    fn previous_and_modified_groups() {
+        let p = CopyGroups::previous();
+        assert!(p.crop && p.lens && !p.masks);
+        let mut spec = EditSpec::neutral();
+        assert!(!CopyGroups::modified(&spec).any());
+        spec.set_exposure_ev(0.5);
+        spec.set_wb(0.2, 0.0);
+        let m = CopyGroups::modified(&spec);
+        assert!(m.tone && m.wb && !m.hsl && !m.crop && !m.lens);
     }
 
     /// Basic 확장은 흰색·검정·외관이 톤, 생동감·채도가 색 그룹을 따른다.

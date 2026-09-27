@@ -822,6 +822,30 @@ mod tests {
         );
     }
 
+    /// Sync는 바뀐 그룹만 골라 선택한 사진에 검토를 연다. Previous는 마스크만 빼고 직전 보정을 옮긴다.
+    #[test]
+    fn sync_selects_modified_groups_and_previous_skips_masks() {
+        let (_dir, _catalog, mut app) = fixture();
+        app.spec.set_exposure_ev(0.75);
+        app.handle(Action::SyncSettings);
+        until(&mut app, |app| !app.busy);
+        assert!(app.copy_groups.tone && !app.copy_groups.wb && !app.copy_groups.crop);
+        let prepared = app.batch_review.review.as_ref().unwrap();
+        assert!(prepared.saves.iter().all(|s| s.spec.exposure_ev() == 0.75));
+        app.handle(Action::BatchClose);
+
+        let mut previous = EditSpec::neutral();
+        previous.set_wb(0.3, 0.1);
+        let mut masks = photo_core::masks::Masks::default();
+        masks.0[0] = photo_core::masks::Mask::new(2).unwrap();
+        previous.set_masks(masks);
+        app.previous_spec = Some(previous);
+        app.spec = EditSpec::neutral();
+        app.handle(Action::PastePrevious);
+        assert_eq!(app.spec.adjustments()[..2], previous.adjustments()[..2]);
+        assert_eq!(app.spec.masks(), EditSpec::neutral().masks());
+    }
+
     /// 보정 복사는 선택 그룹·구도와 미저장 기준을 검토하고 취소 전에는 DB를 바꾸지 않는다.
     #[test]
     fn clipboard_review_cancel_confirm_preserves_excluded_values() {

@@ -28,10 +28,19 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
                     _ => {}
                 }
             }
+            if developing
+                && modifiers.command
+                && modifiers.alt
+                && *key == egui::Key::V
+                && !modifiers.shift
+            {
+                return Action::PastePrevious;
+            }
             if !modifiers.command || modifiers.alt {
                 continue;
             }
             return match (key, modifiers.shift, developing) {
+                (egui::Key::S, true, true) => Action::SyncSettings,
                 (egui::Key::O, false, _) => Action::Browse,
                 (egui::Key::C, true, true) => Action::Copy,
                 (egui::Key::V, true, true) => Action::Paste,
@@ -296,6 +305,43 @@ mod copy_tests {
                     assert!(matches!(next, Action::Paste));
                 }
             }
+        }
+    }
+
+    /// Ctrl+Alt+V는 Previous, Ctrl+Shift+S는 Sync이며 현상 화면에서만 동작한다.
+    #[test]
+    fn previous_and_sync_keys() {
+        for (key, alt, shift, developing, expected) in [
+            (egui::Key::V, true, false, true, "previous"),
+            (egui::Key::S, false, true, true, "sync"),
+            (egui::Key::V, true, false, false, "none"),
+            (egui::Key::S, false, true, false, "none"),
+        ] {
+            let ctx = egui::Context::default();
+            let mut next = Action::None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers {
+                            alt,
+                            shift,
+                            ..egui::Modifiers::COMMAND
+                        },
+                    }],
+                    ..Default::default()
+                },
+                |ctx| next = action(ctx, false, false, developing),
+            );
+            let got = match next {
+                Action::PastePrevious => "previous",
+                Action::SyncSettings => "sync",
+                _ => "none",
+            };
+            assert_eq!(got, expected, "{key:?}");
         }
     }
 }

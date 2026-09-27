@@ -295,6 +295,8 @@ struct App {
     pending_input: Option<std::time::Instant>,
     /// 자동 저장 대기: 마지막으로 바뀐 편집·선별과 그 시각(ADR-0136, roadmap_131 A3).
     autosave: Option<(EditSpec, photo_catalog::Selection, std::time::Instant)>,
+    /// 직전에 연 사진의 보정(Lightroom Previous, Ctrl+Alt+V).
+    previous_spec: Option<EditSpec>,
     /// 이력 패널에서 마우스를 올린 단계(화면 미리 보기 전용).
     history_hover: Option<(photo_catalog::PhotoId, EditSpec)>,
     /// 가져오기 창의 선택(열려 있을 때만).
@@ -415,6 +417,7 @@ impl App {
             autosave: None,
             import_dialog: None,
             history_hover: None,
+            previous_spec: None,
             import_job: None,
             ctx: None,
             pipeline: None,
@@ -475,6 +478,10 @@ impl App {
         }
         if self.busy && !self.source_can_navigate() {
             return;
+        }
+        // Lightroom Previous: 다른 사진으로 넘어갈 때 지금 보정을 기억한다.
+        if self.photo.is_some() && self.current.as_ref().is_some_and(|p| p.path != path) {
+            self.previous_spec = Some(self.spec);
         }
         self.cancel_preset();
         self.close_precision();
@@ -3648,6 +3655,34 @@ impl App {
                 }
             }
             Action::ImportStart => self.start_import(),
+            Action::PastePrevious => match self.previous_spec {
+                Some(previous) if self.current.is_some() => {
+                    self.spec =
+                        photo_core::copy_edits::CopyGroups::previous().apply(&previous, &self.spec);
+                    self.dirty = true;
+                    self.info(
+                        "직전 사진의 보정을 적용했습니다(마스크 제외) · Ctrl+Z로 되돌립니다."
+                            .into(),
+                    );
+                }
+                _ => self.info("직전에 연 사진이 없습니다.".into()),
+            },
+            Action::SyncSettings => {
+                if self.grid.selected.len() < 2 {
+                    self.info(
+                        "동기화할 사진을 두 장 이상 선택하세요(필름스트립 Ctrl+클릭).".into(),
+                    );
+                } else {
+                    let groups = photo_core::copy_edits::CopyGroups::modified(&self.spec);
+                    if groups.any() {
+                        self.handle(Action::Copy);
+                        self.copy_groups = groups;
+                        self.handle(Action::PasteBatch);
+                    } else {
+                        self.info("바뀐 보정이 없습니다.".into());
+                    }
+                }
+            }
             Action::HistoryJump(index) => {
                 if let Some(photo) = &self.current
                     && let Some(spec) = self.history.jump(&photo.id, index)
@@ -4695,6 +4730,10 @@ enum Action {
     ImportDestination,
     /// 이력 패널의 단계로 이동.
     HistoryJump(usize),
+    /// 직전 사진의 보정을 적용(Previous, Ctrl+Alt+V).
+    PastePrevious,
+    /// 현재 보정의 바뀐 그룹을 선택한 다른 사진에 맞춘다(Sync, 검토 뒤 적용).
+    SyncSettings,
     /// 파일 이름 바꾸기(F2).
     RenamePhoto {
         id: photo_catalog::PhotoId,
@@ -5193,6 +5232,22 @@ fn ui(
             ui.separator();
             ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
                 ui.horizontal(|ui| {
+                    if ui
+                        .button("이전")
+                        .on_hover_text("직전에 연 사진의 보정 적용 · Ctrl+Alt+V")
+                        .clicked()
+                    {
+                        action = Action::PastePrevious;
+                    }
+                    if ui
+                        .button("동기화…")
+                        .on_hover_text(
+                            "바뀐 보정을 선택한 다른 사진에 맞춤(적용 전 검토) · Ctrl+Shift+S",
+                        )
+                        .clicked()
+                    {
+                        action = Action::SyncSettings;
+                    }
                     if ui
                         .button("초기화")
                         .on_hover_text("모든 보정을 기본값으로 되돌립니다 · Ctrl+Z로 취소")
