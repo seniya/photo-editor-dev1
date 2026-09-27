@@ -470,9 +470,9 @@ mod tests {
         app.spec.set_exposure_ev(0.5);
         app.selection.rating = 4;
         let first_spec = app.spec;
-        let next = app.grid.adjacent_selected_path(&photos[0].id, 1).unwrap();
-        assert_eq!(next, photos[2].path);
-        app.handle(Action::OpenPath(next));
+        let next = app.grid.adjacent_selected_id(&photos[0].id, 1).unwrap();
+        assert_eq!(next, photos[2].id);
+        app.handle(Action::OpenPhoto(next));
         until(&mut app, |a| !a.busy);
         assert!(!app.status_is_error, "{}", app.status);
         assert_eq!(app.current.as_ref().unwrap().id, photos[2].id);

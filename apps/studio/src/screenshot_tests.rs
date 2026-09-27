@@ -1142,7 +1142,7 @@ fn capture_workspaces() {
                         integrity_state.ui(ctx);
                         if workspace == "source-failure" {
                             let mut source = crate::source_navigation::State::default();
-                            source.begin(PathBuf::from("Sony_A4_owner_sample.ARW"), false);
+                            source.begin(PathBuf::from("Sony_A4_owner_sample.ARW"), None, false);
                             source.fail("원본 파일을 읽을 수 없습니다. 드라이브 연결을 확인한 뒤 다시 열어 주세요.".into());
                             source.ui(ctx, false);
                         }

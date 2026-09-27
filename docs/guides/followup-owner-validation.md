@@ -423,6 +423,44 @@ $env:WGPU_BACKEND = "dx12"
 
 JPEG·TIFF 등록과 IPTC 메타데이터는 아직 없다(C7a·C8).
 
+### 4.14 Lightroom 반복·비교 D: 이력·스냅샷·가상 사본·동기화·사전 설정·참조 (roadmap_131 D1~D7)
+
+**DB가 v11로 이행된다.** 앱이 기존 카탈로그를 처음 열 때 이행 전 사본 `.photo-catalog-before-v11-<임의값>.sqlite`를 카탈로그 옆에 자동으로 만든다.
+v11은 스냅샷 표(v10, [ADR-0139](../adr/ADR-0139-스냅샷-영구-저장과-DB-v10.md))와 가상 사본 열(v11, [ADR-0140](../adr/ADR-0140-가상-사본과-DB-v11.md))을 더한다. 편집 형식(PED)은 바뀌지 않는다.
+
+- **시작 전 백업(자동 백업과 별도로 권장):**
+
+  ```powershell
+  # 앱을 닫은 뒤 실행한다.
+  $backup = Join-Path $env:LOCALAPPDATA ('photo-before-db-v11-' + (Get-Date -Format 'yyyyMMdd-HHmm'))
+  New-Item -ItemType Directory $backup | Out-Null
+  Copy-Item "$env:LOCALAPPDATA\photo-editor-dev1\catalog.sqlite*" $backup
+  Get-ChildItem $backup
+  # 이행 뒤 자동 백업 확인
+  Get-ChildItem "$env:LOCALAPPDATA\photo-editor-dev1" -Filter '.photo-catalog-before-v11-*' -Force
+  ```
+
+- **구버전 복귀 제한:** v11 카탈로그는 이 커밋 이전의 `dev` 빌드에서 "지원하지 않는 DB"로 열리지 않는다. 돌아가려면 앱을 닫고 백업한 `catalog.sqlite*`를 원래 위치에 되돌린다. 백업 이후의 편집·스냅샷·가상 사본은 사라진다.
+- **가상 사본은 XMP를 쓰지 않는다.** 사본 보정은 카탈로그에만 있다(Lightroom과 같다). 마스터를 카탈로그에서 제거하면 사본도 함께 제거된다.
+
+```powershell
+git switch dev
+git pull --ff-only origin dev
+cargo build -p studio --features libraw --release
+$env:WGPU_BACKEND = "dx12"
+.\target\release\studio.exe
+```
+
+1. **전후 `\`:** 보정한 사진에서 `\`를 눌러 보정 전(스냅샷이 없으면 가져온 상태)과 번갈아 본다.
+2. **이력(왼쪽 패널, F7):** 몇 번 보정한 뒤 이력 단계에 마우스를 올리면 큰 사진만 그 단계로 바뀌고, 누르면 그 단계로 돌아가는지 본다. Ctrl+Z/Ctrl+Y와 섞어 본다.
+3. **스냅샷:** 왼쪽 패널 `스냅샷 ＋` → 이름 입력 → Enter. 다른 보정을 한 뒤 스냅샷을 눌러 돌아가는지, 앱을 다시 열어도 남아 있는지 본다. 오른쪽 클릭으로 이름 바꾸기·지우기.
+4. **사전 설정(왼쪽 패널):** 사전 설정 이름에 마우스를 올려 미리 보고, 누른 뒤 `양 %` 슬라이더로 세기를 바꾼다. 다른 보정을 바꾸면 양 슬라이더가 사라져야 한다.
+5. **이전·동기화:** 사진 A를 보정 → 사진 B로 이동 → `Ctrl+Alt+V`(또는 오른쪽 아래 `이전`)로 A의 보정이 들어오는지 본다. 필름스트립에서 Ctrl+클릭으로 여러 장을 고르고 `동기화…`(Ctrl+Shift+S) → 검토 창에서 바뀐 항목만 선택되어 있는지 보고 적용한다. 30장 한꺼번에도 해 본다.
+6. **가상 사본:** 현상에서 `Ctrl+'` → 목록에 `파일명 · 사본 1`이 마스터 바로 뒤에 생기고 사본이 열린다. 사본을 흑백(V)으로 바꾸고 마스터와 사본을 함께 내보내 `a_edited.jpg`, `a-사본1_edited.jpg`처럼 따로 나오는지, 마스터 `.xmp`가 사본 보정으로 바뀌지 않았는지 본다.
+7. **참조 보기 `Shift+R`:** 사진 두 장을 차례로 연 뒤 `Shift+R` → 왼쪽 절반에 직전 사진이 참조로 보인다. 필름스트립 사진을 오른쪽 클릭 → `참조 사진으로 보기`로 바꾼다. 다시 `Shift+R`로 끈다.
+
+Y 좌우 전후 보기와 Auto Sync는 아직 없다(D1b·D5b).
+
 ## 5. 결과 기록
 
 - [결과 양식](release-owner-results.md)의 항목(커밋·환경·단계·기대/실제)을 쓰고 제목에 절 번호(예: `4.4 래스터`)를 붙인다.
