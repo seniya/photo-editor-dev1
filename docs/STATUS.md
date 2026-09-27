@@ -1,7 +1,7 @@
 # 기술 현황 (STATUS)
 
 > 기준일: 2026-09-27 · 통합 개발·오너 확인 브랜치: `dev` (DB v9)
-> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_124](roadmaps/roadmap_124.md)(UI Windows 확인) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
+> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_125](roadmaps/roadmap_125.md)(UI 재정비 계획) · [roadmap_124](roadmaps/roadmap_124.md)(UI Windows 확인) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 이 문서는 **지금의 사실**이다. 사실이 바뀌면 그 자리에서 고친다. 시점 기록은 `docs/state/`에 남긴다.
@@ -65,7 +65,14 @@ Linux studio 기본 507개 및 후속 관련 검사, LibRaw/실제 RAW/Vulkan 53
 저장 형식은 그대로다. Windows 외관·입력 확인은 [roadmap_124](roadmaps/roadmap_124.md)에 남았다.
 근거: [개발·검증 기록](state/20260927_102848.md), [ADR-0129](adr/ADR-0129-사진-중심-반응형-목록과-직접-자르기.md).
 
-roadmap_122(라이브러리 소스 L1~L5)는 완료했다. 남은 일은 [roadmap_121](roadmaps/roadmap_121.md)(A 출시 판정·C 자료 대기)에 있다.
+roadmap_122(라이브러리 소스 L1~L5)는 완료했다. 남은 출시·자료 과제는 [roadmap_121](roadmaps/roadmap_121.md)(A 출시 판정·C 자료 대기)에 있다.
+
+**UI 전반 재검토·계획(2026-09-27):** 현재 코드·기존 Linux 캡처와 Lightroom Classic/darktable 공식 자료를 비교해
+[전체 점검표](design/studio-workspace.md#2026-09-27-ui-전반-재검토)와 [roadmap_125](roadmaps/roadmap_125.md)를 작성했다.
+공통 배치/용어→라이브러리 선별→현상 패널→사진 위 도구→비교/이력→내보내기 순서이며 두 사진 비교는 별도 비용 검증 단계다.
+‘다크룸’은 제품 확인 전 darktable 중심 가정이며 별도 Darkroom 앱도 보조 검토했다.
+**검토·문서만 완료, 제품 구현·새 실행 검증은 미착수**다. 기존 roadmap_124 Windows 미확인과 출시 No-Go는 유지한다.
+결정: [ADR-0130](adr/ADR-0130-작업-흐름-중심-UI-재정비.md).
 
 ---
 
