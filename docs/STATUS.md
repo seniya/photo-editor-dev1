@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-28 · 통합 개발·오너 확인 브랜치: `dev` (DB v12 · 편집 PED10)
+> 기준일: 2026-09-28 · 통합 개발·오너 확인 브랜치: `dev` (DB v12 · 편집 PED11)
 > 상위: [project.md](product/project.md) · 남은 계획: [roadmap_131](roadmaps/roadmap_131.md)(Lightroom 기본 작업 A~F) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
@@ -37,6 +37,10 @@ JPEG/TIFF 등록(C7a)과 IPTC(C8)는 미뤘다. 워크스페이스 기본 1,004�
 **미룬 B·C 항목 완료(2026-09-28, Linux 검증·Windows 미확인):** 메타데이터 패널(한 장 보기 E: 제목·설명·저작권·키워드, XMP `dc:`, 검색 포함, **DB v12**, [ADR-0141](adr/ADR-0141-사진-정보와-XMP-dc-소유-DB-v12.md)),
 JPEG·TIFF 가져오기와 현상(16비트 선형 sRGB, RAW+JPEG 쌍은 RAW만), 90° 회전·뒤집기(Ctrl+[ / Ctrl+], [ADR-0142](adr/ADR-0142-사용자-방향을-Basic-예약-슬롯에-저장.md)).
 HEIC·휴지통 삭제(C7b)와 JPEG 촬영 정보(EXIF ISO·렌즈)는 아직 없다. 워크스페이스 기본 1,041·LibRaw/Vulkan 1,116개, 두 구성 clippy·fmt·wasm 통과. [기록](state/20260928_060000.md), [Windows 4.15](guides/followup-owner-validation.md#415-미룬-bc-항목-메타데이터jpegtiff90-회전-roadmap_131-c8c7ab8).
+
+**E1~E4 도구 확장 진행(2026-09-28, Linux 검증·Windows 미확인):** 효과 패널(자르기 후 비네팅·그레인, [ADR-0143](adr/ADR-0143-자르기-후-효과의-저장과-좌표.md)),
+**편집 형식 PED11**(`PEDB` 확장 층, [ADR-0144](adr/ADR-0144-PED11-편집-확장-층.md))에 담은 8밴드 색상 믹서(주황·보라)와 파라메트릭 톤 곡선, 사진 위를 끄는 대상 조정 도구(◎)를 제공한다.
+새 조절을 쓴 사진만 PED10·PED11로 저장된다. E5(마스크 확장) 이후는 진행 중이다. 워크스페이스 기본 1,053·LibRaw/Vulkan 1,128개 통과. [기록](state/20260928_063000.md), [Windows 4.16](guides/followup-owner-validation.md#416-lightroom-도구-확장-e1e4-효과8밴드파라메트릭-곡선대상-조정-roadmap_131-e1e4).
 
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.
 
