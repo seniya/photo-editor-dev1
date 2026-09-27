@@ -161,6 +161,10 @@ impl Grid {
                 if !photo.online {
                     ui.colored_label(crate::theme::ERROR, "원본 연결 끊김");
                 }
+                ui.separator();
+                if let Some(next) = self.metadata.ui(ui, photo, busy) {
+                    action = next;
+                }
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(crate::theme::CANVAS))

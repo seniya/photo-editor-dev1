@@ -128,6 +128,8 @@ pub struct Grid {
     pub rename: Option<(PhotoId, std::path::PathBuf, String)>,
     /// 요청 자체가 실패한 조건. 같은 조건을 매 프레임 다시 요청하지 않는다.
     pub failed_query: Option<Filter>,
+    /// 한 장 보기 메타데이터 패널(C8).
+    pub metadata: crate::metadata_panel::State,
 }
 impl Default for Grid {
     /// 시작 화면은 DB 목록이며 사진은 선택했을 때만 센서 디코딩한다.
@@ -157,6 +159,7 @@ impl Default for Grid {
             survey: false,
             rename: None,
             failed_query: None,
+            metadata: Default::default(),
             filter: Filter::default(),
             sources: Default::default(),
             sources_open: None,

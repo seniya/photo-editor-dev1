@@ -822,6 +822,25 @@ mod tests {
         );
     }
 
+    /// 메타데이터 저장은 작업 스레드로 카탈로그에 쓰고 패널에 새 값을 돌려준다.
+    #[test]
+    fn metadata_save_round_trips_through_worker() {
+        let (_dir, catalog, mut app) = fixture();
+        let photo = app.grid.photos[0].clone();
+        let info = photo_catalog::Info {
+            title: "제목".into(),
+            keywords: vec!["키워드".into()],
+            ..Default::default()
+        };
+        app.handle(Action::SetInfo(photo.id.clone(), Box::new(info.clone())));
+        until(&mut app, |_| {
+            catalog.load(&photo.id).unwrap().info.as_ref() == Some(&info)
+        });
+        until(&mut app, |app| {
+            app.status.contains("메타데이터를 저장했습니다")
+        });
+    }
+
     /// 라이브러리에서 Ctrl+'는 커서 사진의 가상 사본을 만들고, 새 사본으로 커서를 옮긴다.
     #[test]
     fn virtual_copy_from_library_moves_cursor_to_copy() {

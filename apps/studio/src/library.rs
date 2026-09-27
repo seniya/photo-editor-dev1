@@ -93,6 +93,10 @@ pub enum Command {
     Collection(CollectionChange),
     /// 사진을 카탈로그에서만 제거한다(원본·XMP 유지).
     RemovePhotos(Vec<PhotoId>),
+    /// 사진 정보(제목·설명·저작권·키워드)를 읽는다.
+    LoadInfo(PhotoId),
+    /// 사진 정보를 저장하고 XMP 대기로 둔다.
+    SetInfo(PhotoId, Box<photo_catalog::Info>),
     /// 가상 사본을 만든다(Lightroom Ctrl+'). `spec`이 없으면 원본 사진의 저장된 편집으로 시작한다.
     VirtualCopy {
         photo: PhotoId,
@@ -273,6 +277,13 @@ pub enum Event {
     PhotosRemoved(Result<u64, String>),
     /// 이름 바꾸기 결과. 성공이면 새 위치의 사진이다.
     PhotoRenamed(Result<Photo, String>),
+    /// 읽은 사진 정보(행이 없으면 `None`).
+    Info {
+        id: PhotoId,
+        result: Result<Option<photo_catalog::Info>, String>,
+    },
+    /// 저장한 사진 정보. 성공이면 새 사진 상태다.
+    InfoSaved(Result<Photo, String>),
     /// 새 가상 사본. 목록 페이지도 다시 보낸다.
     VirtualCopyCreated(Result<Photo, String>),
     /// 스냅샷 변경 뒤의 목록. 변경이 실패해도 읽을 수 있으면 현재 목록을 함께 보낸다.
@@ -1002,6 +1013,16 @@ fn run(
             let result = match command {
                 Command::Sources => {
                     publish_sources(&catalog, output);
+                    Ok(())
+                }
+                Command::LoadInfo(id) => {
+                    let result = catalog.load(&id).map(|p| p.info).map_err(|e| e.to_string());
+                    output.send(Event::Info { id, result });
+                    Ok(())
+                }
+                Command::SetInfo(id, info) => {
+                    let result = catalog.set_info(&id, &info).map_err(|e| e.to_string());
+                    output.send(Event::InfoSaved(result));
                     Ok(())
                 }
                 Command::VirtualCopy { photo, spec } => {
@@ -2556,6 +2577,11 @@ fn register_source(catalog: &mut Catalog, request: Registration) -> Result<Photo
         return Ok(photo);
     }
     let seed = request.initial.ok_or("원본 초기 편집 입력이 없습니다.")?;
+    if let Some(info) = &seed.info {
+        catalog
+            .import_info(&photo.id, info)
+            .map_err(|e| e.to_string())?;
+    }
     catalog
         .initialize_state(
             &photo.id,
@@ -2816,6 +2842,7 @@ pub(crate) fn source_registration(
             selection: seed.selection,
             baseline: seed.bytes,
             warning: seed.warning,
+            info: seed.info,
         }),
     })
 }
@@ -2880,6 +2907,7 @@ struct Seed {
     selection: Selection,
     bytes: Option<Vec<u8>>,
     warning: Option<String>,
+    info: Option<photo_catalog::Info>,
 }
 
 /// 외부 XML의 구조·네임스페이스·선별 값을 검증하고 원문을 보존한다.
@@ -2889,6 +2917,7 @@ fn read_sidecar(path: &Path) -> Seed {
         selection: Selection::default(),
         bytes: None,
         warning: None,
+        info: None,
     };
     match photo_catalog::read_sidecar(&path.with_extension("xmp")) {
         Ok(bytes) => {
@@ -2897,6 +2926,7 @@ fn read_sidecar(path: &Path) -> Seed {
                     Ok(state) => {
                         seed.spec = state.spec;
                         seed.selection = state.selection;
+                        seed.info = state.info;
                     }
                     Err(error) => seed.warning = Some(error),
                 }

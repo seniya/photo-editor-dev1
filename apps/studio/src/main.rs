@@ -76,6 +76,7 @@ mod lr_keys;
 mod mask_editor;
 mod mask_grids;
 mod memory_snapshot;
+mod metadata_panel;
 mod metrics;
 mod photo_compare;
 mod precision;
@@ -783,6 +784,9 @@ impl App {
     /// 결과를 한 프레임에 두 개까지만 소비한다. GPU 업로드는 UI 스레드에 모은다.
     fn poll_worker(&mut self) {
         self.poll_import_job();
+        if let Some(id) = self.grid.metadata.take_load() {
+            self.request(library::Command::LoadInfo(id));
+        }
         if self.photo.is_some()
             && let Some(photo) = self
                 .snapshots
@@ -839,6 +843,17 @@ impl App {
                     self.select_source(source);
                 }
             }
+            library::Event::Info { id, result } => match result {
+                Ok(info) => self.grid.metadata.receive(&id, info),
+                Err(error) => self.fail(format!("사진 정보를 읽지 못했습니다: {error}")),
+            },
+            library::Event::InfoSaved(result) => match result {
+                Ok(photo) => {
+                    self.grid.metadata.receive(&photo.id, photo.info.clone());
+                    self.info("메타데이터를 저장했습니다.".into());
+                }
+                Err(error) => self.fail(format!("메타데이터를 저장하지 못했습니다: {error}")),
+            },
             library::Event::VirtualCopyCreated(result) => {
                 self.busy = false;
                 match result {
@@ -3889,6 +3904,9 @@ impl App {
                 self.open(path, width);
             }
             Action::OpenPhoto(id) => self.open_photo(id),
+            Action::SetInfo(id, info) => {
+                self.request(library::Command::SetInfo(id, info));
+            }
             Action::ReferenceView => {
                 let fallback = self.previous_photo.clone().or_else(|| {
                     // 직전 사진이 없으면 목록에서 현재 사진 다음(없으면 앞) 사진을 쓴다.
@@ -5092,6 +5110,8 @@ enum Action {
     VirtualCopy,
     /// 참조 보기 켜기/끄기(Shift+R).
     ReferenceView,
+    /// 사진 정보를 저장한다.
+    SetInfo(photo_catalog::PhotoId, Box<photo_catalog::Info>),
     /// 이 사진을 참조로 보인다(필름스트립 오른쪽 클릭).
     SetReference(photo_catalog::PhotoId),
     Export,
