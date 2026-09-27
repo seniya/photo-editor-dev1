@@ -72,3 +72,6 @@ git ls-tree -r --name-only dd864b4 docs/ | less        # 당시 전체 목록
 - 링크는 해당 파일 기준 상대 경로, 명령의 경로는 저장소 루트 기준. 문서를 옮기거나 지우면 링크·코드 주석·스크립트·
   `validation/release-results.json`의 근거 경로·AGENTS.md를 함께 고친다(`scripts/release-readiness.py`가 근거 파일 존재를 검사한다).
 - 분류 결정의 배경은 [ADR-0013](adr/ADR-0013-문서-분류와-경로-규칙.md).
+
+2026-09-27 구도·분석·비교 개선의 완료 로드맵127은 `git show c7b7786:docs/roadmaps/roadmap_127.md`에
+보존했다. 구현·Linux 검증은 [기록](state/20260927_123530.md), 남은 판정은 [128](roadmaps/roadmap_128.md)에 있다.
