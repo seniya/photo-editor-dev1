@@ -907,9 +907,9 @@ impl Grid {
                                                                 navigating,
                                                                 egui::Button::new(
                                                                     if other.is_some() {
-                                                                        "프리뷰 실패 · 열기"
+                                                                        "프리뷰 실패 · 두 번 클릭해 현상"
                                                                     } else {
-                                                                        "준비 중 · 열기"
+                                                                        "준비 중 · 두 번 클릭해 현상"
                                                                     },
                                                                 )
                                                                 .min_size(egui::vec2(
@@ -917,13 +917,19 @@ impl Grid {
                                                                     layout.image_height,
                                                                 )),
                                                             ),
-                                                        };
+                                                        }.on_hover_text("한 번 클릭: 탐색 위치 선택 · 두 번 클릭/Enter: 현상 열기");
                                                         if response.has_focus() {
                                                             self.keyboard.id =
                                                                 Some(photo.id.clone());
                                                             response.scroll_to_me(None);
                                                         }
                                                         if response.clicked() {
+                                                            self.keyboard.point_to(photo.id.clone());
+                                                            if let Some(target) = crate::workspace_keyboard::target(ctx, "library-list") {
+                                                                ctx.memory_mut(|m| m.request_focus(target));
+                                                            }
+                                                        }
+                                                        if response.double_clicked() {
                                                             action = Action::OpenPath(
                                                                 photo.path.clone(),
                                                             );
@@ -2418,6 +2424,147 @@ mod card_layout_tests {
 #[cfg(test)]
 mod workflow_tests {
     use super::*;
+
+    /// 실제 카드 입력을 같은 컨텍스트와 시계에서 실행해 클릭 횟수·키보드 포커스를 검증한다.
+    fn pointer_frame(
+        grid: &mut Grid,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+        busy: bool,
+    ) -> (egui::FullOutput, Action) {
+        let mut action = Action::None;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 600.),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ctx| action = grid.ui(ctx, None, busy),
+        );
+        (output, action)
+    }
+
+    /// 준비·실패·완료 카드 모두 단일 클릭은 탐색만 하고 더블클릭/Enter만 현상을 연다.
+    #[test]
+    fn library_pointer_selects_before_explicit_develop() {
+        for ppp in [1., 1.5, 2.] {
+            for (preview, clicks) in [(0, 1), (0, 2), (1, 1), (1, 2), (2, 1), (2, 2)] {
+                for busy in [false, true] {
+                    let (_dir, mut grid) = fixture();
+                    grid.page(0, grid.total, grid.photos.clone());
+                    let checked = grid.selected.clone();
+                    let photo = grid.photos[1].clone();
+                    grid.keyboard.id = Some(grid.photos[0].id.clone());
+                    let ctx = egui::Context::default();
+                    crate::theme::install(&ctx);
+                    ctx.set_pixels_per_point(ppp);
+                    if preview != 0 {
+                        grid.thumbnail(
+                            &ctx,
+                            photo.id.clone(),
+                            photo.revision,
+                            if preview == 1 {
+                                Err("fixture".into())
+                            } else {
+                                Ok((
+                                    Pixels {
+                                        width: 2,
+                                        height: 1,
+                                        rgba: vec![255; 8],
+                                    },
+                                    true,
+                                ))
+                            },
+                        );
+                    }
+                    let mut pos = None;
+                    for step in 0..3 {
+                        let (out, _) =
+                            pointer_frame(&mut grid, &ctx, step as f64 * 0.01, vec![], busy);
+                        pos = if preview == 2 {
+                            let texture = grid.textures[&photo.id].pixels.as_ref().unwrap().0.id();
+                            out.shapes.iter().find_map(|s| match &s.shape {
+                                egui::Shape::Rect(rect) if rect.fill_texture_id() == texture => {
+                                    Some(rect.rect.center())
+                                }
+                                _ => None,
+                            })
+                        } else {
+                            let label = if preview == 0 {
+                                "준비 중 · 두 번 클릭해 현상"
+                            } else {
+                                "프리뷰 실패 · 두 번 클릭해 현상"
+                            };
+                            out.shapes
+                                .iter()
+                                .filter_map(|s| match &s.shape {
+                                    egui::Shape::Text(t) if t.galley.text() == label => {
+                                        Some(t.pos + t.galley.size() * 0.5)
+                                    }
+                                    _ => None,
+                                })
+                                .nth(if preview == 0 { 1 } else { 0 })
+                        };
+                    }
+                    let pos = pos.unwrap_or_else(|| panic!("두 번째 카드의 실제 클릭 위치: ppp={ppp}, preview={preview}, busy={busy}"));
+                    for step in 0..clicks * 2 {
+                        let (_, action) = pointer_frame(
+                            &mut grid,
+                            &ctx,
+                            0.1 + step as f64 * 0.05,
+                            vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Primary,
+                                    pressed: step % 2 == 0,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                            busy,
+                        );
+                        if step == 3 && !busy {
+                            assert!(matches!(action, Action::OpenPath(path) if path == photo.path));
+                        } else {
+                            assert!(
+                                matches!(action, Action::None),
+                                "단일 클릭/잠금에서 사진을 열면 안 됨"
+                            );
+                        }
+                        if step == 1 && !busy {
+                            assert_eq!(grid.keyboard.id, Some(photo.id.clone()));
+                        }
+                        assert_eq!(grid.selected, checked);
+                        assert!(grid.shown);
+                    }
+                    let (_, action) = pointer_frame(
+                        &mut grid,
+                        &ctx,
+                        0.4,
+                        vec![egui::Event::Key {
+                            key: egui::Key::Enter,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                        busy,
+                    );
+                    if busy {
+                        assert!(matches!(action, Action::None));
+                        assert_eq!(grid.keyboard.id, Some(grid.photos[0].id.clone()));
+                    } else {
+                        assert!(matches!(action, Action::OpenPath(path) if path == photo.path));
+                    }
+                }
+            }
+        }
+    }
 
     /// 서로 다른 네 사진과 비연속 체크를 만들어 실제 페이지 순서를 검증한다.
     fn fixture() -> (tempfile::TempDir, Grid) {

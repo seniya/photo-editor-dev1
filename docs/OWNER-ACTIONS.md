@@ -225,6 +225,7 @@ B는 ADR-0003의 정적 링크 결론이 그대로 적용되지 않으므로 라
 - [ ] 앱 아이콘 — 새 `studio.exe`의 탐색기 아이콘·작업 표시줄·설치 바로가기에서 그림 확인. 앱 내부 상단은 통합 작업 도구 줄로 변경됨
 - [ ] 라이브러리·현상 UI 개선 — 반응형 카드·스크롤·Windows 폴더명·자르기 격자/드래그/수평·저장 후 복귀를 [안내서 4.8.1](guides/followup-owner-validation.md#481-라이브러리현상-ui-개선-roadmap_123)에서 확인(Linux 통과, Windows 미확인)
 - [ ] UI 재정비 Windows 확인 — [안내 4.8.2](guides/followup-owner-validation.md#482-사진-작업-흐름-ui-재정비-roadmap_125)의 현재/체크/채택·검색/Solo·직접 도구·두 사진 비교·출력·IME/DPI·작업 완주 측정을 진행한다. 작업 공간 v11 백업/복귀를 먼저 확인한다. [roadmap_126](roadmaps/roadmap_126.md)에 남은 판정을 모으며 기존 W4/G의 같은 실행본 결과는 재사용한다. Windows 미확인
+- [ ] 라이브러리 클릭 분리 — 한 번 클릭 후 라이브러리 유지·더블클릭/Enter 현상 진입·체크 유지·현상 하단 단일 클릭 전환을 Windows에서 확인([기록](state/20260927_141855.md)). Linux 회귀 검사와 별도 판정
 - [ ] 보고서 P0 개선 — [안내 4.8.4](guides/followup-owner-validation.md#484-보고서-p0-기본-보정대상비교출력-roadmap_129)의 노출/WB 첫 화면·현재/체크/채택·비교 창·출력 크기/경로를 Windows에서 확인. 신규 사용자3명 대상 이해·1366×768/1920×1080·100/150/200%는 미판정
 - [ ] 구도·히스토그램·사전 설정·비교 개선 — [안내 4.8.3](guides/followup-owner-validation.md#483-구도히스토그램사전-설정전후-비교-roadmap_127)의 실사진 자동 수평·결과/출력·전후 보기·Windows 입력/DPI 확인. Windows 미확인
   - 발견성·사용성 기록 시 [Lightroom 비교 HTML](research/lightroom-ui-review.html#owner)의 첫 시작·선별·보정·직접 도구·출력 5개 과제를 함께 참고한다. 기존126/128과 같은 실행 결과는 재사용한다. 보고서만 읽을 때는 PowerShell에서 `Start-Process .\docs\research\lightroom-ui-review.html`로 열며 앱 빌드는 필요 없다.

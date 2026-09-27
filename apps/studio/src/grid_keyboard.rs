@@ -13,6 +13,15 @@ pub struct Cursor {
     range_result: std::collections::HashSet<PhotoId>,
 }
 
+impl Cursor {
+    /// 마우스로 가리킨 사진을 새 키보드 탐색·범위 체크의 기준점으로 삼는다.
+    pub(crate) fn point_to(&mut self, id: PhotoId) {
+        self.anchor = Some(id.clone());
+        self.range_base = None;
+        self.id = Some(id);
+    }
+}
+
 impl Grid {
     /// 새 페이지에서는 요청한 경계를, 같은 페이지 갱신에서는 살아 있는 ID를 보존한다.
     pub(crate) fn reconcile_cursor(&mut self) {
