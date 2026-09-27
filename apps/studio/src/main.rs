@@ -3505,6 +3505,7 @@ impl App {
             }
             Action::DevelopFocused => self.develop_focused(),
             Action::AutoTone => self.auto_tone(),
+            Action::ClipOverlayChanged => self.dirty = true,
             Action::ToggleMonochrome => {
                 if self.photo.is_some() {
                     let mut basic = self.spec.basic();
@@ -3790,6 +3791,13 @@ impl App {
                 }
             }
         }
+    }
+
+    /// 화면 전용 클리핑 표시(J)가 켜져 있는가.
+    fn clip_overlay(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|l| clip_overlay_on(&l.egui_ctx))
     }
 
     /// 편집·선별이 멈춘 뒤 이 시간이 지나면 저장한다. Ctrl+S 없이 카탈로그에 남는다.
@@ -4198,6 +4206,7 @@ impl App {
                     queued: std::time::Instant::now(),
                     input: self.pending_input,
                     mask_draft,
+                    clip_overlay: self.clip_overlay(),
                 });
                 self.preview_pending = true;
                 self.dirty = false;
@@ -4210,6 +4219,10 @@ impl App {
         if let Some(photo) = self.photo.as_mut()
             && let Err(e) = {
                 photo.mask_draft = mask_draft;
+                photo.clip_overlay = self
+                    .live
+                    .as_ref()
+                    .is_some_and(|l| clip_overlay_on(&l.egui_ctx));
                 photo.render(ctx, pipeline, &visible)
             }
         {
@@ -4508,6 +4521,8 @@ enum Action {
     AutoTone,
     /// 컬러/흑백 처리 전환(V).
     ToggleMonochrome,
+    /// 화면 전용 클리핑 표시(J)가 바뀌었다. 저장 없이 화면만 다시 그린다.
+    ClipOverlayChanged,
     /// 스포이트로 고른 원본 정규 좌표가 회색이 되게 WB를 맞춘다.
     PickWhiteBalance([f32; 2]),
     /// 라이브러리 소스 패널·선택 막대의 컬렉션 변경.
@@ -4835,7 +4850,14 @@ fn ui(
                 .and_then(|p| p.histogram.as_ref())
                 .filter(|(s, _)| s == spec)
                 .map(|(_, histogram)| histogram);
-            histogram_ui(ui, histogram);
+            let (plot_response, plot) = histogram_ui(ui, histogram);
+            let (edited, overlay) = histogram_interact(ui, &plot_response, plot, histogram, spec);
+            if edited {
+                action = Action::Changed;
+            }
+            if overlay {
+                action = Action::ClipOverlayChanged;
+            }
             let error = ui
                 .ctx()
                 .data(|data| data.get_temp::<Option<String>>(egui::Id::new("histogram-error")))
@@ -5258,6 +5280,14 @@ fn white_balance_panel(
     changed
 }
 
+/// 클리핑 표시(J)가 켜져 있는가. 화면 전용이다.
+fn clip_overlay_on(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<bool>(egui::Id::new("clip-overlay"))
+            .unwrap_or(false)
+    })
+}
+
 /// WB 스포이트가 켜져 있는가.
 fn wb_picker_active(ctx: &egui::Context) -> bool {
     ctx.data(|d| {
@@ -5460,7 +5490,10 @@ fn histogram_status_ui(ui: &mut egui::Ui, error: Option<&str>) -> bool {
 }
 
 /// 비동기 갱신 중에도 제목·그래프 높이를 유지해 아래 보정 컨트롤이 움직이지 않게 한다.
-fn histogram_ui(ui: &mut egui::Ui, histogram: Option<&photo_core::histogram::Histogram>) {
+fn histogram_ui(
+    ui: &mut egui::Ui,
+    histogram: Option<&photo_core::histogram::Histogram>,
+) -> (egui::Response, egui::Rect) {
     let id = egui::Id::new("histogram-channel");
     let mut channel = ui.ctx().data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
     ui.horizontal(|ui| {
@@ -5470,8 +5503,10 @@ fn histogram_ui(ui: &mut egui::Ui, histogram: Option<&photo_core::histogram::His
         }
     });
     ui.ctx().data_mut(|d| d.insert_temp(id, channel));
-    let (plot, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), egui::Sense::hover());
+    let (plot, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 64.0),
+        egui::Sense::click_and_drag(),
+    );
     ui.painter().rect_filled(plot, 2.0, theme::CANVAS);
     let rect = plot.shrink2(egui::vec2(6.0, 4.0));
     for fraction in [0.25, 0.5, 0.75] {
@@ -5515,11 +5550,11 @@ fn histogram_ui(ui: &mut egui::Ui, histogram: Option<&photo_core::histogram::His
                 egui::Stroke::new(1.0_f32, colors[c]),
             ));
         }
-        if let Some(pos) = response.hover_pos() {
+        if let Some(pos) = response.hover_pos().filter(|_| !response.dragged()) {
             let bin = (((pos.x - rect.left()) / rect.width()) * 255.0)
                 .round()
                 .clamp(0.0, 255.0) as usize;
-            response.on_hover_text(format!(
+            response.clone().on_hover_text(format!(
                 "값 {bin}/255 · R {} · G {} · B {} · 휘도 {} 픽셀",
                 h.bins[0][bin], h.bins[1][bin], h.bins[2][bin], h.bins[3][bin]
             ));
@@ -5542,6 +5577,145 @@ fn histogram_ui(ui: &mut egui::Ui, histogram: Option<&photo_core::histogram::His
     .on_hover_text(
         "화면 표본(sRGB)에서 선택 채널의 평균과 값 0·255 비율입니다. RGB 보기는 휘도 기준이며 RAW 센서 클리핑 판정이 아닙니다.",
     );
+    (response, plot)
+}
+
+/// 히스토그램 구간(Lightroom): 검정 계열 · 어두운 영역 · 노출 · 밝은 영역 · 흰색 계열.
+const HISTOGRAM_ZONES: [(f32, &str); 5] = [
+    (0.10, "검정 계열"),
+    (0.35, "어두운 영역"),
+    (0.65, "노출"),
+    (0.90, "밝은 영역"),
+    (1.00, "흰색 계열"),
+];
+
+/// 가로 위치(0~1)의 히스토그램 구간 번호.
+fn histogram_zone(x: f32) -> usize {
+    HISTOGRAM_ZONES
+        .iter()
+        .position(|(end, _)| x < *end)
+        .unwrap_or(HISTOGRAM_ZONES.len() - 1)
+}
+
+/// 히스토그램을 좌우로 끌어 그 구간의 톤을 조절하고, 모서리 삼각형으로 클리핑 표시(J)를 켠다.
+///
+/// 구간은 드래그를 시작한 곳에서 정해진다. 폭 전체를 끌면 노출 ±4 EV, 다른 값 ±200(저장 ±2)이다.
+/// 반환: (편집이 바뀜, 클리핑 표시가 바뀜).
+fn histogram_interact(
+    ui: &mut egui::Ui,
+    response: &egui::Response,
+    plot: egui::Rect,
+    histogram: Option<&photo_core::histogram::Histogram>,
+    spec: &mut EditSpec,
+) -> (bool, bool) {
+    use photo_core::basic::Slot;
+    let zone_id = egui::Id::new("histogram-drag-zone");
+    let before = *spec;
+    // 클리핑 삼각형: 어느 채널이든 0 또는 255에 표본이 있으면 켜진 색으로 그린다.
+    let clipped = histogram.map_or([false; 2], |h| {
+        let n = h.samples.max(1) as f64;
+        let any = |bin: usize| (0..3).any(|c| f64::from(h.bins[c][bin]) / n > 0.0001);
+        [any(0), any(255)]
+    });
+    let overlay = clip_overlay_on(ui.ctx());
+    let mut toggled = false;
+    for (index, corner) in [plot.left_top(), plot.right_top()].into_iter().enumerate() {
+        let size = 9.0;
+        let dir = if index == 0 { 1.0 } else { -1.0 };
+        let points = vec![
+            corner + egui::vec2(2.0 * dir, 2.0),
+            corner + egui::vec2((2.0 + size) * dir, 2.0),
+            corner + egui::vec2(2.0 * dir, 2.0 + size),
+        ];
+        let color = if clipped[index] {
+            if index == 0 {
+                egui::Color32::from_rgb(90, 140, 255)
+            } else {
+                egui::Color32::from_rgb(255, 90, 90)
+            }
+        } else {
+            theme::MUTED
+        };
+        let area = egui::Rect::from_two_pos(corner, corner + egui::vec2(16.0 * dir, 16.0));
+        let hit = ui.interact(
+            area,
+            egui::Id::new(("histogram-clip", index)),
+            egui::Sense::click(),
+        );
+        let fill = if overlay {
+            color
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        ui.painter().add(egui::Shape::convex_polygon(
+            points,
+            fill,
+            egui::Stroke::new(1.5_f32, color),
+        ));
+        if hit
+            .on_hover_text(if index == 0 {
+                "어두운 쪽 클리핑 표시(파랑) · J"
+            } else {
+                "밝은 쪽 클리핑 표시(빨강) · J"
+            })
+            .clicked()
+        {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::new("clip-overlay"), !overlay));
+            toggled = true;
+        }
+    }
+    if let Some(pos) = response.hover_pos().or(response.interact_pointer_pos()) {
+        let zone = if response.dragged() {
+            ui.ctx().data(|d| d.get_temp::<usize>(zone_id)).unwrap_or(2)
+        } else {
+            histogram_zone((pos.x - plot.left()) / plot.width())
+        };
+        let start = if zone == 0 {
+            0.0
+        } else {
+            HISTOGRAM_ZONES[zone - 1].0
+        };
+        let band = egui::Rect::from_x_y_ranges(
+            plot.left() + plot.width() * start
+                ..=plot.left() + plot.width() * HISTOGRAM_ZONES[zone].0,
+            plot.y_range(),
+        );
+        ui.painter()
+            .rect_filled(band, 0.0, egui::Color32::from_white_alpha(18));
+        ui.painter().text(
+            plot.center_bottom() - egui::vec2(0.0, 4.0),
+            egui::Align2::CENTER_BOTTOM,
+            HISTOGRAM_ZONES[zone].1,
+            egui::FontId::proportional(11.0),
+            theme::TEXT,
+        );
+    }
+    // 드래그는 조금 움직인 뒤에 시작으로 판정되므로 구간은 누른 위치로 정한다.
+    if response.drag_started()
+        && let Some(pos) = ui
+            .input(|i| i.pointer.press_origin())
+            .or(response.interact_pointer_pos())
+    {
+        let zone = histogram_zone((pos.x - plot.left()) / plot.width());
+        ui.ctx().data_mut(|d| d.insert_temp(zone_id, zone));
+    }
+    if response.dragged() {
+        let zone = ui.ctx().data(|d| d.get_temp::<usize>(zone_id)).unwrap_or(2);
+        let delta = response.drag_delta().x / plot.width().max(1.0);
+        if delta != 0.0 {
+            let mut basic = spec.basic();
+            match zone {
+                0 => basic.set(Slot::Blacks, basic.get(Slot::Blacks) + delta * 2.0),
+                1 => spec.set_shadows(spec.shadows() + delta * 2.0),
+                2 => spec.set_exposure_ev(spec.exposure_ev() + delta * 4.0),
+                3 => spec.set_highlights(spec.highlights() + delta * 2.0),
+                _ => basic.set(Slot::Whites, basic.get(Slot::Whites) + delta * 2.0),
+            }
+            spec.set_basic(basic);
+        }
+    }
+    (before != *spec, toggled)
 }
 
 /// 선택 채널의 표시값 평균과 양끝 비율을 빈 표본에서도 유한한 수치로 반환한다.

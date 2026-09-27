@@ -62,6 +62,8 @@ const HALO: u32 = 8;
 pub struct DevelopParams {
     /// Lightroom Basic 확장(흰색·검정 계열, 외관). 모두 0이면 셰이더가 건너뛴다.
     pub basic: photo_core::basic::Basic,
+    /// 화면 전용 클리핑 표시(J): 밝은 쪽 잘림은 빨강, 어두운 쪽 잘림은 파랑. 편집·저장·출력에는 없다.
+    pub clip_overlay: bool,
     /// 원본 좌표의 국소 보정.
     pub masks: photo_core::masks::Masks,
     /// 렌더 v2 색 편집.
@@ -141,6 +143,7 @@ impl Default for DevelopParams {
     fn default() -> Self {
         Self {
             basic: Default::default(),
+            clip_overlay: false,
             masks: Default::default(),
             color_edit: Default::default(),
             lens: Default::default(),
@@ -166,6 +169,7 @@ impl DevelopParams {
     pub fn from_edit(spec: &photo_core::edit::EditSpec, scale: u32) -> Self {
         Self {
             basic: spec.basic(),
+            clip_overlay: false,
             masks: spec.masks(),
             color_edit: spec.color_edit(),
             lens: spec.lens(),
@@ -353,6 +357,8 @@ struct ShaderParams {
     basic: [[f32; 4]; 2],
     /// 안내 영상 대기광(카메라 RGB)과 준비 표시(w: 1 준비, 0 없음).
     guide: [f32; 4],
+    /// 화면 전용 표시. x: 클리핑 표시(J).
+    display: [u32; 4],
     _pad2: [u32; 0],
 }
 
@@ -908,6 +914,7 @@ fn build_shader_params(
             let [r, g, b] = slot.guide.atmosphere;
             [r, g, b, if slot.guide.key != 0 { 1.0 } else { 0.0 }]
         },
+        display: [u32::from(params.clip_overlay), 0, 0, 0],
         _pad2: [],
     }
 }
@@ -2230,7 +2237,7 @@ mod tests {
         // 렌즈 32바이트·활성 영역 16바이트·노이즈/선명화 각 16바이트를 더한다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 3616,
+            size, 3632,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

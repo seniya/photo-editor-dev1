@@ -193,6 +193,7 @@ fn run() -> Result<(), String> {
                 &ctx,
                 &f,
                 DevelopParams {
+                    clip_overlay: false,
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),

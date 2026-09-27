@@ -376,3 +376,42 @@ fn hsl_bands_target_their_named_colors() {
     assert!(render(blue, 4) < 10 && render(red, 4) > 60, "파랑 밴드");
     assert!(render(green, 2) < 10 && render(red, 2) > 60, "초록 밴드");
 }
+
+/// 클리핑 표시는 흰색에 닿은 화소를 빨강, 검정을 파랑으로 칠하고, 꺼져 있으면 그대로다.
+#[test]
+fn clip_overlay_paints_clipped_pixels_only_when_enabled() {
+    let Some(ctx) = context() else { return };
+    let (w, h) = (8u32, 8u32);
+    let data: Vec<u16> = (0..w * h)
+        .flat_map(|i| if i % 2 == 0 { [60000u16; 3] } else { [0u16; 3] })
+        .collect();
+    let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    let f = RawFrame::new_interleaved(meta, data, w * 3, 3).unwrap();
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let render = |clip_overlay| {
+        pipeline(ctx)
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    clip_overlay,
+                    ..Default::default()
+                },
+                tile,
+            )
+            .unwrap()
+    };
+    let on = render(true);
+    assert_eq!(&on[0..3], &[255, 0, 0], "흰색 → 빨강");
+    assert_eq!(on[6], 255, "검정 → 파랑");
+    let off = render(false);
+    assert_eq!(&off[0..3], &[255, 255, 255]);
+    assert_eq!(&off[4..7], &[0, 0, 0]);
+}

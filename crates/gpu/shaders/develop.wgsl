@@ -130,6 +130,8 @@ struct Params {
     basic: array<vec4<f32>, 2>,
     // 안내 영상 대기광(카메라 RGB, xyz)과 준비 표시(w).
     guide: vec4<f32>,
+    // 화면 전용 표시. x: 클리핑 표시(J). 출력 경로는 항상 0이다.
+    display: vec4<u32>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -1728,6 +1730,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // 하며, 그러지 않으면 혼합해도 범위 안으로 들어오지 않는다.
     let target_luminance = clamp(dot(srgb_linear, LUMA_709), 0.0, 1.0);
     srgb_linear = fit_to_gamut(srgb_linear, target_luminance);
+
+    // 클리핑 표시(J, 화면 전용): 채널이 흰색에 닿으면 빨강, 모든 채널이 검정이면 파랑.
+    if params.display.x != 0u {
+        let top = max(srgb_linear.r, max(srgb_linear.g, srgb_linear.b));
+        if top >= 0.999 {
+            srgb_linear = vec3<f32>(1.0, 0.0, 0.0);
+        } else if top <= 0.0005 {
+            srgb_linear = vec3<f32>(0.0, 0.3, 1.0);
+        }
+    }
 
     let out_color = vec4<f32>(
         linear_to_srgb(srgb_linear.r),

@@ -257,6 +257,7 @@ fn run() -> Result<(), String> {
     println!("고정 조건  : 항등 색 변환 / 중성 WB / 대비 1.0 — 데모자이킹만 분리한다");
 
     let params = DevelopParams {
+        clip_overlay: false,
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),

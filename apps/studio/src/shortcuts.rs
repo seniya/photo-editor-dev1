@@ -73,6 +73,15 @@ fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
                 return Some(next);
             }
         }
+        if pressed(ctx, Key::J, Modifiers::NONE) {
+            // J: 클리핑 표시(화면 전용).
+            let on = ctx.data(|d| {
+                d.get_temp::<bool>(egui::Id::new("clip-overlay"))
+                    .unwrap_or(false)
+            });
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("clip-overlay"), !on));
+            return Some(Action::ClipOverlayChanged);
+        }
         if pressed(ctx, Key::W, Modifiers::NONE) {
             // W: WB 스포이트 켜기/끄기(Lightroom). 동작은 사진 클릭에서 일어난다.
             let on = ctx.data(|d| {

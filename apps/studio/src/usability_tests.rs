@@ -319,3 +319,96 @@ fn white_balance_panel_shows_kelvin_and_applies_it() {
             .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "사용자 지정"))
     );
 }
+
+/// 히스토그램 오른쪽 끝을 끌면 흰색 계열, 가운데를 끌면 노출이 바뀐다. 삼각형은 클리핑 표시를 켠다.
+#[test]
+fn histogram_drag_adjusts_zone_and_triangle_toggles_overlay() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let mut spec = EditSpec::neutral();
+    let mut plot = egui::Rect::NOTHING;
+    let run = |ctx: &egui::Context,
+               spec: &mut EditSpec,
+               plot: &mut egui::Rect,
+               events: Vec<egui::Event>| {
+        let mut result = (false, false);
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(300.0);
+                    let (response, rect) = histogram_ui(ui, None);
+                    *plot = rect;
+                    result = histogram_interact(ui, &response, rect, None, spec);
+                });
+            },
+        );
+        result
+    };
+    run(&ctx, &mut spec, &mut plot, vec![]);
+    let drag = |from: egui::Pos2, to: egui::Pos2| {
+        vec![
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+            vec![egui::Event::PointerMoved(from + (to - from) * 0.5)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        ]
+    };
+    let y = plot.center().y + 10.0;
+    let start = egui::pos2(plot.left() + plot.width() * 0.5, y);
+    for events in drag(start, start + egui::vec2(plot.width() * 0.25, 0.0)) {
+        run(&ctx, &mut spec, &mut plot, events);
+    }
+    assert!(
+        spec.exposure_ev() > 0.3,
+        "가운데 드래그는 노출: {}",
+        spec.exposure_ev()
+    );
+    let start = egui::pos2(plot.left() + plot.width() * 0.95, y);
+    for events in drag(start, start - egui::vec2(plot.width() * 0.2, 0.0)) {
+        run(&ctx, &mut spec, &mut plot, events);
+    }
+    assert!(
+        spec.basic().get(photo_core::basic::Slot::Whites) < -0.2,
+        "오른쪽 끝 드래그는 흰색 계열"
+    );
+    let corner = plot.right_top() + egui::vec2(-5.0, 5.0);
+    let mut toggled = false;
+    for pressed in [true, false] {
+        toggled |= run(
+            &ctx,
+            &mut spec,
+            &mut plot,
+            vec![
+                egui::Event::PointerMoved(corner),
+                egui::Event::PointerButton {
+                    pos: corner,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+        )
+        .1;
+    }
+    assert!(
+        toggled && clip_overlay_on(&ctx),
+        "삼각형 클릭은 클리핑 표시를 켠다"
+    );
+}

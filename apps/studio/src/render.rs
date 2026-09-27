@@ -18,6 +18,8 @@ use photo_gpu::{DevelopParams, DevelopPipeline, DevelopTargets, GpuContext, Tile
 
 /// 열려 있는 사진 하나.
 pub struct OpenPhoto {
+    /// 화면 전용 클리핑 표시(J). 저장·출력·썸네일에는 쓰지 않는다.
+    pub clip_overlay: bool,
     /// 텍스처·부분 대비·안개 제거용 안내 영상. 처음 필요할 때 한 번 만들고 사진을 닫을 때까지 쓴다.
     guide: Option<Arc<photo_core::guide::Guide>>,
     /// 센서 영역을 준비할 때 사용한 렌즈. 기하/활성 상태가 바뀌면 재업로드한다.
@@ -112,6 +114,7 @@ impl OpenPhoto {
             .map_err(|e| format!("렌더 대상: {e}"))?;
 
         Ok(Self {
+            clip_overlay: false,
             guide: None,
             prepared_lens: Default::default(),
             prepared_denoise_active: false,
@@ -148,6 +151,7 @@ impl OpenPhoto {
             self.targets.output_byte_size() + self.targets.tile_count() as u64 * 4096 + 2,
         )?;
         Ok(Self {
+            clip_overlay: self.clip_overlay,
             guide: self.guide.clone(),
             prepared_lens: self.prepared_lens,
             prepared_denoise_active: self.prepared_denoise_active,
@@ -174,7 +178,10 @@ impl OpenPhoto {
 
     /// 편집 명세를 파이프라인 파라미터로 옮긴다.
     pub fn params(&self, spec: &EditSpec) -> DevelopParams {
-        DevelopParams::from_edit(spec, self.plan.scale())
+        DevelopParams {
+            clip_overlay: self.clip_overlay,
+            ..DevelopParams::from_edit(spec, self.plan.scale())
+        }
     }
 
     /// 현상한다. 결과는 GPU에 남고 읽어오지 않는다.
