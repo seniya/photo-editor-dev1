@@ -9,6 +9,9 @@ pub struct Preferences {
     pub filmstrip: bool,
     pub category: usize,
     pub batch_tools: bool,
+    pub grid_density: u8,
+    pub grid_details: bool,
+    pub solo: bool,
 }
 impl Default for Preferences {
     /// 첫 실행은 사진 목록·기본 분류·320폭, 접힌 일괄 도구로 시작한다.
@@ -18,6 +21,9 @@ impl Default for Preferences {
             filmstrip: true,
             category: 0,
             batch_tools: false,
+            grid_density: 1,
+            grid_details: false,
+            solo: false,
         }
     }
 }
@@ -26,7 +32,8 @@ impl Preferences {
     pub fn valid(&self) -> bool {
         self.panel_width.is_finite()
             && (280.0..=420.0).contains(&self.panel_width)
-            && self.category < 5
+            && self.category < 6
+            && self.grid_density < 3
     }
 
     /// 실제 조작한 egui 배치를 복사하며 닫힌 패널도 마지막 폭을 유지한다.
@@ -44,6 +51,10 @@ impl Preferences {
                 d.get_temp::<bool>(Id::new("batch-tools-expanded"))
                     .unwrap_or(false)
             }),
+            grid_density: ctx.data(|d| d.get_temp::<u8>(Id::new("grid-density")).unwrap_or(1)),
+            grid_details: ctx
+                .data(|d| d.get_temp::<bool>(Id::new("grid-details")).unwrap_or(false)),
+            solo: ctx.data(|d| d.get_temp::<bool>(Id::new("develop-solo")).unwrap_or(false)),
         }
     }
 
@@ -51,6 +62,9 @@ impl Preferences {
     pub fn apply(&self, ctx: &Context) {
         ctx.data_mut(|d| {
             d.insert_temp(Id::new("filmstrip-visible"), self.filmstrip);
+            d.insert_temp(Id::new("grid-density"), self.grid_density);
+            d.insert_temp(Id::new("grid-details"), self.grid_details);
+            d.insert_temp(Id::new("develop-solo"), self.solo);
             d.insert_temp(Id::new("adjustment-category"), self.category);
             d.insert_temp(Id::new("batch-tools-expanded"), self.batch_tools);
             d.insert_persisted(
@@ -101,15 +115,21 @@ pub fn categories(ui: &mut egui::Ui) -> usize {
     let mut category = ui
         .ctx()
         .data(|d| d.get_temp::<usize>(id).unwrap_or(0))
-        .min(4);
+        .min(5);
     ui.horizontal_wrapped(|ui| {
-        for (index, label) in ["기본", "색상", "디테일", "구도", "전체"]
+        for (index, label) in ["기본", "색상", "디테일", "구도", "전체", "마스크"]
             .iter()
             .enumerate()
         {
             let response = crate::theme::tab(ui, label, category == index, true);
             if response.clicked() {
                 category = index;
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(Id::new("develop-search"), String::new());
+                    d.insert_temp(Id::new("develop-changed-only"), false);
+                    d.remove::<String>(Id::new("develop-solo-group"));
+                    d.insert_temp(Id::new("mask-draw"), false);
+                });
             }
             if index == 0 {
                 crate::workspace_keyboard::apply(&response, "develop-controls");
@@ -238,6 +258,7 @@ mod tests {
             filmstrip: false,
             category: 2,
             batch_tools: true,
+            ..Default::default()
         };
         for width in [640.0, 800.0, 1440.0] {
             let ctx = Context::default();

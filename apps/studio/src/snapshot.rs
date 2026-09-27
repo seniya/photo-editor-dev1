@@ -140,6 +140,13 @@ impl State {
         rendered: Option<EditSpec>,
         blocked: bool,
     ) -> Action {
+        if !blocked
+            && ctx
+                .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("snapshot-tools-open-request")))
+                .unwrap_or(false)
+        {
+            self.tools_open = true;
+        }
         let before = self.visible(id, current);
         let mut action = Action::None;
         let baseline = self.baseline(id);

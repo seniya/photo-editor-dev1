@@ -47,6 +47,7 @@ mod denoise_editor;
 mod denoise_tests;
 #[cfg(test)]
 mod detail_tests;
+mod develop_tools;
 mod diagnostics;
 mod export;
 mod export_queue;
@@ -65,6 +66,7 @@ mod lens_editor;
 #[cfg(test)]
 mod lens_tests;
 mod library;
+mod library_filters;
 mod library_sources;
 mod mask_editor;
 mod mask_grids;
@@ -2402,6 +2404,7 @@ impl App {
                 selection,
                 current.as_ref().and_then(|p| p.metadata.capture.as_ref()),
             );
+            if !mask_editor::active(ui_ctx) && mask_editor::leave(ui_ctx, spec, current.as_ref().map(|p| p.id.as_str())) { action = Action::Changed; }
             if !grid.shown && photo.is_some() {
                 let next = snapshot.bar(ui_ctx, current.as_ref().map(|p| &p.id), *spec,
                     photo.as_ref().and_then(|p| p.rendered_spec), *busy || dialog_open || presets.draft.is_some());
@@ -4459,6 +4462,7 @@ fn ui(
 ) -> Action {
     theme::install(ctx);
     view::clear_crop_frame(ctx);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-controls-visible"), false));
     if ctx
         .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("layout-reset-request")))
         .unwrap_or(false)
@@ -4474,6 +4478,7 @@ fn ui(
     }
     workspace_ui::status_bar(ctx, status, status_is_error);
     if !developing {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-draw"), false));
         return action;
     }
     egui::TopBottomPanel::top("develop-toolbar")
@@ -4484,13 +4489,9 @@ fn ui(
                     for (label, help, next) in [
                         ("↶", "되돌리기 · Ctrl+Z", Action::Undo),
                         ("↷", "다시 실행 · Ctrl+Y", Action::Redo),
-                        ("복사", "보정 복사", Action::Copy),
-                        ("붙여넣기", "보정 붙여넣기", Action::Paste),
                         ("저장", "편집 저장 · Ctrl+S", Action::Save),
                         ("맞춤", "화면 맞춤", Action::Fit),
                         ("100%", "원본 픽셀 보기", Action::Native),
-                        ("사전 설정", "기본 제공 색감 비교", Action::Presets),
-                        ("정밀 값", "실제 보정 숫자와 재현 기록", Action::Precision),
                     ] {
                         if matches!(label, "저장" | "맞춤" | "사전 설정") {
                             ui.separator();
@@ -4518,8 +4519,42 @@ fn ui(
                     }
                 });
                 ui.separator();
-                ui.toggle_value(&mut panel_open, "보정 패널");
-                workspace_ui::filmstrip_toggle(ui);
+                ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
+                    for (label, category) in [("자르기", 3), ("마스크", 5)] {
+                        if ui.button(label).clicked() {
+                            develop_tools::open(ctx, category);
+                            panel_open = true;
+                        }
+                    }
+                    if ui.button("보정 전후").clicked() {
+                        ctx.data_mut(|d| {
+                            d.insert_temp(egui::Id::new("snapshot-tools-open-request"), true)
+                        });
+                    }
+                    ui.menu_button("보정", |ui| {
+                        for (label, next) in [
+                            ("보정 복사", Action::Copy),
+                            ("보정 붙여넣기", Action::Paste),
+                            ("사전 설정", Action::Presets),
+                            ("정밀 값", Action::Precision),
+                        ] {
+                            if ui.button(label).clicked() {
+                                action = next;
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.menu_button("선별", |ui| {
+                        if selection_ui(ui, selection) {
+                            action = Action::Changed;
+                        }
+                        ui.weak("현재 사진의 별점·채택·거부 · 체크 집합은 유지");
+                    });
+                });
+                ui.menu_button("보기", |ui| {
+                    ui.toggle_value(&mut panel_open, "보정 패널");
+                    workspace_ui::filmstrip_toggle(ui);
+                });
                 if let Some(photo) = photo {
                     ui.add(
                         egui::Label::new(
@@ -4538,6 +4573,7 @@ fn ui(
                 .unwrap_or(false)
         })
     {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-draw"), false));
         return action;
     }
     egui::SidePanel::right("develop-panel")
@@ -4550,7 +4586,10 @@ fn ui(
                 .inner_margin(egui::Margin::same(12)),
         )
         .show(ctx, |ui| {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("develop-controls-scope"), true));
             let category = workspace_ui::categories(ui);
+            let tools = develop_tools::search(ui, category);
+            use develop_tools::Group;
             egui::ScrollArea::vertical()
                 .id_salt(("develop-controls", category))
                 .show(ui, |ui| {
@@ -4573,63 +4612,57 @@ fn ui(
                     ui.separator();
                     ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
                         let mut changed = false;
-                        if category == 0 || category == 4 {
-                            egui::CollapsingHeader::new(egui::RichText::new("기본 보정").strong())
-                                .default_open(true)
-                                .show_unindented(ui, |ui| {
-                                    let mut exposure = spec.exposure_ev();
-                                    if theme::adjustment(
-                                        ui,
-                                        "노출 · EV",
-                                        &mut exposure,
-                                        -EXPOSURE_EV_MAX..=EXPOSURE_EV_MAX,
-                                        0.0,
-                                    ) {
-                                        spec.set_exposure_ev(exposure);
-                                        changed = true;
-                                    }
-                                    let mut contrast = spec.contrast();
-                                    if theme::adjustment(
-                                        ui,
-                                        "대비",
-                                        &mut contrast,
-                                        CONTRAST_MIN..=CONTRAST_MAX,
-                                        1.0,
-                                    ) {
-                                        spec.set_contrast(contrast);
-                                        changed = true;
-                                    }
-                                    let mut shadows = spec.shadows();
-                                    if theme::adjustment(
-                                        ui,
-                                        "섀도",
-                                        &mut shadows,
-                                        -REGION_ADJUST_LIMIT..=REGION_ADJUST_LIMIT,
-                                        0.0,
-                                    ) {
-                                        spec.set_shadows(shadows);
-                                        changed = true;
-                                    }
-                                    let mut highlights = spec.highlights();
-                                    if theme::adjustment(
-                                        ui,
-                                        "하이라이트",
-                                        &mut highlights,
-                                        -REGION_ADJUST_LIMIT..=REGION_ADJUST_LIMIT,
-                                        0.0,
-                                    ) {
-                                        spec.set_highlights(highlights);
-                                        changed = true;
-                                    }
-                                });
+                        if tools.shows(Group::Basic, spec) {
+                            develop_tools::section(ui, "기본 보정", true, |ui| {
+                                let mut exposure = spec.exposure_ev();
+                                if theme::adjustment(
+                                    ui,
+                                    "노출 · EV",
+                                    &mut exposure,
+                                    -EXPOSURE_EV_MAX..=EXPOSURE_EV_MAX,
+                                    0.0,
+                                ) {
+                                    spec.set_exposure_ev(exposure);
+                                    changed = true;
+                                }
+                                let mut contrast = spec.contrast();
+                                if theme::adjustment(
+                                    ui,
+                                    "대비",
+                                    &mut contrast,
+                                    CONTRAST_MIN..=CONTRAST_MAX,
+                                    1.0,
+                                ) {
+                                    spec.set_contrast(contrast);
+                                    changed = true;
+                                }
+                                let mut shadows = spec.shadows();
+                                if theme::adjustment(
+                                    ui,
+                                    "섀도",
+                                    &mut shadows,
+                                    -REGION_ADJUST_LIMIT..=REGION_ADJUST_LIMIT,
+                                    0.0,
+                                ) {
+                                    spec.set_shadows(shadows);
+                                    changed = true;
+                                }
+                                let mut highlights = spec.highlights();
+                                if theme::adjustment(
+                                    ui,
+                                    "하이라이트",
+                                    &mut highlights,
+                                    -REGION_ADJUST_LIMIT..=REGION_ADJUST_LIMIT,
+                                    0.0,
+                                ) {
+                                    spec.set_highlights(highlights);
+                                    changed = true;
+                                }
+                            });
                             ui.separator();
                         }
-                        if category == 0 || category == 1 || category == 4 {
-                            egui::CollapsingHeader::new(
-                                egui::RichText::new("화이트밸런스").strong(),
-                            )
-                            .default_open(true)
-                            .show_unindented(ui, |ui| {
+                        if tools.shows(Group::Wb, spec) {
+                            develop_tools::section(ui, "화이트밸런스", true, |ui| {
                                 ui.weak("촬영값을 기준으로 조절합니다.");
                                 let [mut warmth, mut tint, ..] = spec.adjustments();
                                 let wb = theme::adjustment(
@@ -4652,31 +4685,38 @@ fn ui(
                             });
                             ui.separator();
                         }
-                        if category == 2 || category == 4 {
-                            egui::CollapsingHeader::new(
-                                egui::RichText::new("수동 노이즈 감소").strong(),
-                            )
-                            .default_open(category == 2 || !spec.denoise().is_identity())
-                            .show_unindented(ui, |ui| {
-                                changed |= denoise_editor::ui(ui, spec);
-                            });
-                            egui::CollapsingHeader::new(egui::RichText::new("선명화").strong())
-                                .default_open(category == 2 || !spec.sharpen().is_identity())
-                                .show_unindented(ui, |ui| {
+                        if tools.shows(Group::Denoise, spec) {
+                            develop_tools::section(
+                                ui,
+                                "수동 노이즈 감소",
+                                category == 2 || !spec.denoise().is_identity(),
+                                |ui| {
+                                    changed |= denoise_editor::ui(ui, spec);
+                                },
+                            );
+                        }
+                        if tools.shows(Group::Sharpen, spec) {
+                            develop_tools::section(
+                                ui,
+                                "선명화",
+                                category == 2 || !spec.sharpen().is_identity(),
+                                |ui| {
                                     changed |= sharpen_editor::ui(ui, spec);
-                                });
+                                },
+                            );
                         }
-                        if category == 3 || category == 4 {
-                            egui::CollapsingHeader::new(
-                                egui::RichText::new("수동 렌즈 보정").strong(),
-                            )
-                            .default_open(spec.lens() != Default::default())
-                            .show_unindented(ui, |ui| {
-                                changed |= lens_editor::ui(ui, spec);
-                            });
+                        if tools.shows(Group::Lens, spec) {
+                            develop_tools::section(
+                                ui,
+                                "수동 렌즈 보정",
+                                spec.lens() != Default::default(),
+                                |ui| {
+                                    changed |= lens_editor::ui(ui, spec);
+                                },
+                            );
                         }
-                        if category == 0 || category == 4 {
-                            ui.collapsing("톤 범위", |ui| {
+                        if tools.shows(Group::Range, spec) {
+                            develop_tools::section(ui, "톤 범위", false, |ui| {
                                 let mut headroom = spec.highlight_headroom();
                                 if theme::adjustment(
                                     ui,
@@ -4713,10 +4753,14 @@ fn ui(
                                 }
                             });
                         }
-                        if category == 1 || category == 4 {
+                        if tools.shows(Group::Color, spec) {
                             changed |= color_editor::ui(ui, spec);
+                        }
+                        if tools.shows(Group::Masks, spec) {
                             changed |= mask_editor::controls(ui, spec, true);
-                            ui.collapsing("색상 믹서", |ui| {
+                        }
+                        if tools.shows(Group::Hsl, spec) {
+                            develop_tools::section(ui, "색상 믹서", false, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     for (i, name) in HSL_BAND_NAMES.iter().enumerate() {
                                         let label = if spec.hsl()[i].iter().any(|v| *v != 0.0) {
@@ -4754,7 +4798,7 @@ fn ui(
                                 }
                             });
                         }
-                        if (category == 3 || category == 4)
+                        if tools.shows(Group::Crop, spec)
                             && let Some(photo) = photo
                         {
                             let m = &photo.frame.metadata;
@@ -4765,8 +4809,8 @@ fn ui(
                                     .output_size(m.active_area.width, m.active_area.height),
                             );
                         }
-                        if category == 1 || category == 4 {
-                            ui.collapsing("카메라 색감", |ui| {
+                        if tools.shows(Group::Camera, spec) {
+                            develop_tools::section(ui, "카메라 색감", false, |ui| {
                                 ui.weak("카메라 프리뷰를 참고한 선택적 근사입니다.");
                                 if ui
                                     .add_enabled(
@@ -4828,6 +4872,13 @@ fn ui(
                     });
                 });
         });
+    if !ctx.data(|d| {
+        d.get_temp::<bool>(egui::Id::new("mask-controls-visible"))
+            .unwrap_or(false)
+    }) {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-draw"), false));
+    }
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("develop-controls-scope"), false));
     action
 }
 

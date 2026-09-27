@@ -735,6 +735,7 @@ fn capture_workspaces() {
                     filmstrip: false,
                     category: 2,
                     batch_tools: false,
+                    ..Default::default()
                 }
                 .apply(&egui_ctx);
                 egui_ctx.data_mut(|d| {

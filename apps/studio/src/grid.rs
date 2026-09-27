@@ -295,6 +295,13 @@ impl Grid {
         let mut action = Action::None;
         let mut visible = Vec::new();
         let mut preview_photo = None;
+        let mut density = ctx
+            .data(|d| d.get_temp::<u8>(egui::Id::new("grid-density")).unwrap_or(1))
+            .min(2);
+        let mut details = ctx.data(|d| {
+            d.get_temp::<bool>(egui::Id::new("grid-details"))
+                .unwrap_or(false)
+        });
         let selected: Vec<PhotoId> = self
             .photos
             .iter()
@@ -376,7 +383,7 @@ impl Grid {
                         Some(name) => format!("스마트 컬렉션 · {name}"),
                         None => self.sources.title(&self.filter.source),
                     };
-                    let room = (ui.available_width() - 260.0).max(80.0);
+                    let room = (ui.available_width() - 390.0).max(80.0);
                     ui.scope(|ui| {
                         ui.set_max_width(room);
                         ui.add(
@@ -391,6 +398,23 @@ impl Grid {
                         ui.weak("목록 조회 중 · 입력 가능");
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button("보기", |ui| {
+                            ui.label("사진 크기");
+                            for (value, label) in [(0, "작게"), (1, "보통"), (2, "크게")] {
+                                ui.selectable_value(&mut density, value, label);
+                            }
+                            ui.checkbox(&mut details, "사진 정보 자세히");
+                        });
+                        if ui
+                            .add_enabled(
+                                navigating && (has_search(&self.filter) || has_search(&self.query)),
+                                egui::Button::new("검색 조건 지우기"),
+                            )
+                            .clicked()
+                        {
+                            self.query = cleared_search(&self.filter);
+                            action = Action::Search(self.query.clone());
+                        }
                         ui.menu_button("관리 · 복구", |ui| {
                             let idle = !busy && !self.importing && !self.preparing;
                             for (label, next) in [
@@ -465,19 +489,16 @@ impl Grid {
                         action = Action::Search(self.query.clone());
                     }
                 });
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(
-                            navigating && (has_search(&self.filter) || has_search(&self.query)),
-                            egui::Button::new("검색 조건 지우기"),
-                        )
-                        .clicked()
-                    {
-                        self.query = cleared_search(&self.filter);
-                        action = Action::Search(self.query.clone());
-                    }
-                    ui.weak("사진 클릭: 보정 · 체크: 이 페이지의 일괄 대상");
-                });
+                if self.query != self.filter {
+                    ui.colored_label(
+                        crate::theme::ACCENT,
+                        "입력한 조건 미적용 · 검색 적용으로 목록을 갱신하세요",
+                    );
+                }
+                if let Some(filter) = crate::library_filters::active(ui, &self.filter, navigating) {
+                    self.query = filter.clone();
+                    action = Action::Search(filter);
+                }
                 ui.collapsing("촬영 조건 · 정렬", |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("촬영일");
@@ -671,9 +692,11 @@ impl Grid {
                     });
                 }
                 ui.add_space(8.0);
-                let layout = GridLayout::new(
+                let layout = GridLayout::with_preferences(
                     ui.available_width() - ui.spacing().scroll.allocated_width(),
                     ui.spacing().item_spacing.x,
+                    density,
+                    details,
                 );
                 let columns = layout.columns;
                 crate::workspace_keyboard::region(
@@ -961,7 +984,7 @@ impl Grid {
                                                             .on_hover_text(
                                                                 crate::theme::xmp_save_help(photo),
                                                             );
-                                                        } else {
+                                                        } else if details {
                                                             let camera = self
                                                                 .textures
                                                                 .get(&photo.id)
@@ -981,6 +1004,19 @@ impl Grid {
                                                                 }
                                                                 None => "프리뷰 준비/실패 확인",
                                                             });
+                                                        } else {
+                                                            let origin = self
+                                                                .textures
+                                                                .get(&photo.id)
+                                                                .and_then(|t| {
+                                                                    t.pixels.as_ref().ok()
+                                                                })
+                                                                .map(|(_, camera)| *camera);
+                                                            ui.small(match origin {
+                                                                Some(true) => "카메라 프리뷰",
+                                                                Some(false) => "저장된 현상",
+                                                                None => "준비 중",
+                                                            });
                                                         }
                                                     });
                                             },
@@ -992,6 +1028,10 @@ impl Grid {
                     },
                 );
             });
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("grid-density"), density);
+            d.insert_temp(egui::Id::new("grid-details"), details);
+        });
         self.set_visible(visible, worker);
         self.request_visible(worker);
         if let (Some(photo), Some(worker)) = (preview_photo, worker) {
@@ -1433,15 +1473,22 @@ struct GridLayout {
 
 impl GridLayout {
     /// 최소 카드 폭을 기준으로 열 수를 정한 다음 남는 폭을 사진 영역에 배분한다.
+    #[cfg(test)]
     fn new(width: f32, gap: f32) -> Self {
-        let columns = ((width + gap) / (216.0 + gap)).floor().max(1.0) as usize;
+        Self::with_preferences(width, gap, 1, true)
+    }
+
+    /// 사진 크기와 정보량에 맞는 열/가상 행을 한 번에 계산한다.
+    fn with_preferences(width: f32, gap: f32, density: u8, details: bool) -> Self {
+        let minimum = [180.0, 216.0, 300.0][density.min(2) as usize];
+        let columns = ((width + gap) / (minimum + gap)).floor().max(1.0) as usize;
         let inner_width = ((width - gap * (columns - 1) as f32) / columns as f32 - 18.0).max(1.0);
         let image_height = inner_width * 146.0 / 198.0;
         Self {
             columns,
             inner_width,
             image_height,
-            row_height: image_height + 118.0,
+            row_height: image_height + if details { 118.0 } else { 98.0 },
         }
     }
 }
@@ -2613,5 +2660,49 @@ mod workflow_tests {
         grid.filter = Filter::default();
         grid.total = 101;
         assert_eq!(grid.empty_guidance().0, "이 페이지에 사진이 없습니다");
+    }
+    /// 실제 필터 칩은 적용된 조건 하나만 해제하고 체크 사진과 폼의 미적용 조건을 섞지 않는다.
+    #[test]
+    fn active_chip_clears_applied_condition_without_changing_checks() {
+        for ppp in [1.0, 1.5, 2.0] {
+            let (_dir, mut grid) = fixture();
+            grid.restore_filter(Filter {
+                rating_min: 4,
+                flag: Some(1),
+                ..Default::default()
+            });
+            grid.query.text = "아직 적용하지 않은 이름".into();
+            let checked = grid.selected.clone();
+            let action = click(&mut grid, "★ 4 이상 ×", false, false, ppp);
+            let Action::Search(filter) = action else {
+                panic!("검색 요청 필요")
+            };
+            assert_eq!(filter.rating_min, 0);
+            assert_eq!(filter.flag, Some(1));
+            assert!(filter.text.is_empty());
+            assert_eq!(grid.selected, checked);
+            assert_eq!(grid.filter.rating_min, 4, "결과가 오기 전 적용 조건은 유지");
+        }
+    }
+
+    /// 크기·정보량을 바꿔도 카드 폭의 합과 가상 행 높이가 함께 바뀐다.
+    #[test]
+    fn density_keeps_rows_and_scroll_geometry_consistent() {
+        for density in 0..3 {
+            for details in [false, true] {
+                let layout = GridLayout::with_preferences(1100.0, 8.0, density, details);
+                let used = (layout.inner_width + 18.0) * layout.columns as f32
+                    + 8.0 * (layout.columns - 1) as f32;
+                assert!((used - 1100.0).abs() < 0.001);
+                assert_eq!(
+                    layout.row_height,
+                    layout.image_height + if details { 118.0 } else { 98.0 }
+                );
+            }
+        }
+        assert!(
+            GridLayout::with_preferences(1100.0, 8.0, 0, false).columns
+                > GridLayout::with_preferences(1100.0, 8.0, 2, false).columns
+        );
     }
 }

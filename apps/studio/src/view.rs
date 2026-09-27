@@ -73,62 +73,61 @@ impl ViewState {
 /// 수평과 정규화 사각형을 유효한 원자 단위로 바꾸며 전체/고정 비율을 제공한다.
 pub fn crop_ui(ui: &mut egui::Ui, spec: &mut EditSpec, size: (u32, u32)) -> bool {
     let before = *spec;
-    egui::CollapsingHeader::new(egui::RichText::new("자르기·수평").strong())
-        .default_open(true)
-        .show_unindented(ui, |ui| {
-            let id = egui::Id::new("crop-overlay-enabled");
-            let mut enabled = ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(true));
-            if ui
-                .button(if enabled {
-                    "자르기 완료 · 결과 보기"
-                } else {
-                    "사진 위에서 자르기 조절"
-                })
-                .clicked()
-            {
-                enabled = !enabled;
-            }
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(id, enabled);
-                d.insert_temp(egui::Id::new("crop-active"), enabled);
-            });
-            ui.weak("모서리·변을 끌어 자르고, 안쪽을 끌어 이동합니다. Esc: 현재 드래그 취소");
-            let mut a = spec.adjustments();
-            let aspect_id = egui::Id::new("crop-aspect");
-            let mut aspect = ui
-                .data_mut(|d| d.get_persisted::<f32>(aspect_id))
-                .unwrap_or(0.0);
-            crate::theme::adjustment(ui, "수평 · 도", &mut a[6], -45.0..=45.0, 0.0);
-            ui.label(egui::RichText::new("자르기 비율").strong());
-            ui.horizontal_wrapped(|ui| {
-                for (label, ratio) in [
-                    ("자유", 0.0),
-                    ("1:1", 1.0),
-                    ("3:2", 1.5),
-                    ("4:3", 4.0 / 3.0),
-                    ("16:9", 16.0 / 9.0),
-                ] {
-                    if ui
-                        .add(egui::Button::selectable(aspect == ratio, label).frame(true))
-                        .clicked()
-                    {
-                        aspect = ratio;
-                        a[2..6].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]);
-                        if ratio > 0.0 {
-                            let source = size.0 as f32 / size.1.max(1) as f32;
-                            if source > ratio {
-                                let margin = (1.0 - ratio / source) * 0.5;
-                                a[2] = margin;
-                                a[4] = 1.0 - margin;
-                            } else {
-                                let margin = (1.0 - source / ratio) * 0.5;
-                                a[3] = margin;
-                                a[5] = 1.0 - margin;
-                            }
+    crate::develop_tools::section(ui, "자르기·수평", true, |ui| {
+        let id = egui::Id::new("crop-overlay-enabled");
+        let mut enabled = ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(true));
+        if ui
+            .button(if enabled {
+                "자르기 완료 · 결과 보기"
+            } else {
+                "사진 위에서 자르기 조절"
+            })
+            .clicked()
+        {
+            enabled = !enabled;
+        }
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(id, enabled);
+            d.insert_temp(egui::Id::new("crop-active"), enabled);
+        });
+        ui.weak("모서리·변을 끌어 자르고, 안쪽을 끌어 이동합니다. Esc: 현재 드래그 취소");
+        let mut a = spec.adjustments();
+        let aspect_id = egui::Id::new("crop-aspect");
+        let mut aspect = ui
+            .data_mut(|d| d.get_persisted::<f32>(aspect_id))
+            .unwrap_or(0.0);
+        crate::theme::adjustment(ui, "수평 · 도", &mut a[6], -45.0..=45.0, 0.0);
+        ui.label(egui::RichText::new("자르기 비율").strong());
+        ui.horizontal_wrapped(|ui| {
+            for (label, ratio) in [
+                ("자유", 0.0),
+                ("1:1", 1.0),
+                ("3:2", 1.5),
+                ("4:3", 4.0 / 3.0),
+                ("16:9", 16.0 / 9.0),
+            ] {
+                if ui
+                    .add(egui::Button::selectable(aspect == ratio, label).frame(true))
+                    .clicked()
+                {
+                    aspect = ratio;
+                    a[2..6].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]);
+                    if ratio > 0.0 {
+                        let source = size.0 as f32 / size.1.max(1) as f32;
+                        if source > ratio {
+                            let margin = (1.0 - ratio / source) * 0.5;
+                            a[2] = margin;
+                            a[4] = 1.0 - margin;
+                        } else {
+                            let margin = (1.0 - source / ratio) * 0.5;
+                            a[3] = margin;
+                            a[5] = 1.0 - margin;
                         }
                     }
                 }
-            });
+            }
+        });
+        ui.collapsing("정밀 경계", |ui| {
             for (index, label) in [(2, "왼쪽"), (3, "위"), (4, "오른쪽"), (5, "아래")] {
                 if crate::theme::adjustment(
                     ui,
@@ -141,20 +140,21 @@ pub fn crop_ui(ui: &mut egui::Ui, spec: &mut EditSpec, size: (u32, u32)) -> bool
                     constrain_aspect(&mut a, aspect, size, index);
                 }
             }
-            if aspect > 0.0 && ui.button("비율 잠금 해제").clicked() {
-                aspect = 0.0;
-            }
-            if ui.button("구도 초기화").clicked() {
-                aspect = 0.0;
-                a[2..].copy_from_slice(&[0.0, 0.0, 1.0, 1.0, 0.0]);
-            }
-            ui.data_mut(|d| d.insert_persisted(aspect_id, aspect));
-            if !spec.set_adjustments(a) {
-                ui.label("자르기 폭과 높이는 각각 1% 이상이어야 합니다.");
-            }
-            let (w, h) = Geometry::new(size.0, size.1, spec).output_size();
-            ui.label(format!("출력 영역 {w} × {h}"));
         });
+        if aspect > 0.0 && ui.button("비율 잠금 해제").clicked() {
+            aspect = 0.0;
+        }
+        if ui.button("구도 초기화").clicked() {
+            aspect = 0.0;
+            a[2..].copy_from_slice(&[0.0, 0.0, 1.0, 1.0, 0.0]);
+        }
+        ui.data_mut(|d| d.insert_persisted(aspect_id, aspect));
+        if !spec.set_adjustments(a) {
+            ui.label("자르기 폭과 높이는 각각 1% 이상이어야 합니다.");
+        }
+        let (w, h) = Geometry::new(size.0, size.1, spec).output_size();
+        ui.label(format!("출력 영역 {w} × {h}"));
+    });
     before != *spec
 }
 

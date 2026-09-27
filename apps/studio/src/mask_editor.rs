@@ -119,167 +119,204 @@ pub fn active(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+/// 도구를 떠날 때 미완료 획을 취소한다. 다른 사진의 명세에는 이전 획을 복원하지 않는다.
+pub fn leave(ctx: &egui::Context, spec: &mut EditSpec, photo_id: Option<&str>) -> bool {
+    let before = *spec;
+    let same_photo = ctx
+        .data(|d| d.get_temp::<String>(egui::Id::new("mask-photo")))
+        .as_deref()
+        == photo_id;
+    if let Some((base, _)) = ctx.data_mut(|d| {
+        d.remove_temp::<(photo_core::masks::Masks, [f32; 2])>(egui::Id::new("mask-stroke"))
+    }) {
+        if same_photo {
+            spec.set_masks(base);
+        }
+    }
+    if draft_lock().take().is_some() {
+        mark_draft_changed(ctx);
+    }
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-draw"), false));
+    before != *spec
+}
+
 /// 최대4슬롯의 설정/해제·좌표·강도·보정값을 편집한다.
 pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> bool {
     let before = spec.masks();
     let mut masks = before;
-    ui.collapsing("국소 마스크", |ui| {
-        ui.weak("원본 센서 좌표 · 4개 마스크 · 브러시당 16선분");
-        let mut selected = ui
-            .ctx()
-            .data(|d| d.get_temp::<usize>(egui::Id::new("mask-selected")))
-            .unwrap_or(0)
-            .min(3);
-        ui.horizontal(|ui| {
-            for i in 0..4 {
-                ui.selectable_value(&mut selected, i, format!("{}", i + 1));
+    crate::develop_tools::section(
+        ui,
+        "국소 마스크",
+        allow_draw
+            && ui
+                .ctx()
+                .data(|d| d.get_temp::<usize>(egui::Id::new("adjustment-category")))
+                == Some(5),
+        |ui| {
+            if allow_draw {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(egui::Id::new("mask-controls-visible"), true));
             }
-        });
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("mask-selected"), selected));
-        let size = sensor_size(ui.ctx()).filter(|_| allow_draw);
-        let mut error = None;
-        ui.horizontal_wrapped(|ui| {
-            for (kind, name) in [(1, "선형"), (2, "방사형"), (3, "브러시")] {
-                if ui.button(name).clicked() {
-                    masks.0[selected] = Mask::new(kind).unwrap();
+            ui.weak("최대 4개 마스크 · 사진 위에서 위치와 범위를 지정");
+            let mut selected = ui
+                .ctx()
+                .data(|d| d.get_temp::<usize>(egui::Id::new("mask-selected")))
+                .unwrap_or(0)
+                .min(3);
+            ui.horizontal_wrapped(|ui| {
+                for i in 0..4 {
+                    let values = masks.0[i].values();
+                    let name = match values[0] as u32 {
+                        1 => "선형",
+                        2 => "방사형",
+                        3 => "선분",
+                        4 => "칠하기",
+                        _ => "빈 슬롯",
+                    };
+                    let state = if values[0] != 0. && values[1] == 0. {
+                        " · 꺼짐"
+                    } else {
+                        ""
+                    };
+                    ui.selectable_value(&mut selected, i, format!("{} {name}{state}", i + 1));
                 }
-            }
-            if let Some(size) = size
-                && ui
-                    .button("래스터")
-                    .on_hover_text("선분 상한 없이 칠하는 격자 마스크")
-                    .clicked()
-            {
-                let (w, h) = crate::mask_grids::grid_size(size);
-                let grid = RasterMask::empty(w, h).expect("격자 크기 상한 안");
-                if let Err(e) = store_slot(&mut masks, selected, Mask::new(3).unwrap(), grid) {
-                    error = Some(e);
-                }
-            }
-            if ui.button("삭제").clicked() {
-                masks.0[selected] = Mask::default();
-            }
-        });
-        let mut v = masks.0[selected].values();
-        let raster = v[0] == photo_core::masks::RASTER_KIND as f32;
-        if v[0] != 0. {
-            let mut enabled = v[1] != 0.;
-            let mut invert = v[2] != 0.;
-            ui.checkbox(&mut enabled, "활성");
-            ui.checkbox(&mut invert, "반전");
-            v[1] = u32::from(enabled) as f32;
-            v[2] = u32::from(invert) as f32;
-            let fields: &[(usize, &str)] = if raster {
-                &[(3, "강도")]
-            } else {
-                &[
-                    (3, "강도"),
-                    (4, "시작 X"),
-                    (5, "시작 Y"),
-                    (6, "끝 X"),
-                    (7, "끝 Y"),
-                    (8, "페더"),
-                ]
-            };
-            for &(i, label) in fields {
-                crate::theme::adjustment(
-                    ui,
-                    label,
-                    &mut v[i],
-                    0.0..=1.0,
-                    if i == 3 { 1. } else { 0.5 },
-                );
-            }
-            for (i, label) in [(9, "노출 EV"), (10, "빨강 EV"), (11, "파랑 EV")] {
-                let bound = if i == 9 { 5. } else { 2. };
-                crate::theme::adjustment(ui, label, &mut v[i], -bound..=bound, 0.);
-            }
-            if let Some(mask) = Mask::from_values(&v) {
-                masks.0[selected] = mask;
-            } else {
-                ui.colored_label(crate::theme::ERROR, "시작과 끝을 다르게 지정하세요.");
-            }
-            if raster {
-                // 화면 갱신마다 카탈로그를 열지 않도록 등록부만 본다. 화면 현상이 격자를 찾으면
-                // 등록부에 올라온다.
-                let grid = masks.0[selected]
-                    .raster_id()
-                    .and_then(|id| crate::mask_grids::cached(&id));
-                match grid {
-                    Some(grid) => {
-                        ui.weak(format!("격자 {}×{}", grid.width(), grid.height()));
-                        if ui.button("격자 비우기").clicked() {
-                            let empty = RasterMask::empty(grid.width(), grid.height())
-                                .expect("기존 격자 크기");
-                            let mask = masks.0[selected];
-                            if let Err(e) = store_slot(&mut masks, selected, mask, empty) {
-                                error = Some(e);
-                            }
-                        }
+            });
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::new("mask-selected"), selected));
+            let size = sensor_size(ui.ctx()).filter(|_| allow_draw);
+            let mut error = None;
+            ui.horizontal_wrapped(|ui| {
+                for (kind, name) in [(1, "선형"), (2, "방사형"), (3, "선분 브러시")] {
+                    if ui.button(name).clicked() {
+                        masks.0[selected] = Mask::new(kind).unwrap();
                     }
-                    None => {
-                        ui.colored_label(
-                            crate::theme::ERROR,
-                            "격자를 찾을 수 없습니다. 화면에는 적용되지 않고 출력은 거부됩니다.",
-                        );
-                    }
-                }
-            }
-            if v[0] == 3. {
-                ui.label(format!("사용 선분 {}/16", v[12]));
-                if ui.button("브러시 지우기").clicked() {
-                    v[12] = 0.;
-                    v[16..].fill(0.);
-                    masks.0[selected] = Mask::from_values(&v).unwrap();
                 }
                 if let Some(size) = size
                     && ui
-                        .button("래스터로 변환")
-                        .on_hover_text("현재 브러시를 격자로 옮겨 선분 상한 없이 이어 칠합니다")
+                        .button("칠하기")
+                        .on_hover_text("선분 상한 없이 칠하는 격자 마스크")
                         .clicked()
                 {
                     let (w, h) = crate::mask_grids::grid_size(size);
-                    let mask = masks.0[selected];
-                    if let Some(grid) = mask.coverage_grid(w, h)
-                        && let Err(e) = store_slot(&mut masks, selected, mask, grid)
-                    {
+                    let grid = RasterMask::empty(w, h).expect("격자 크기 상한 안");
+                    if let Err(e) = store_slot(&mut masks, selected, Mask::new(3).unwrap(), grid) {
                         error = Some(e);
                     }
                 }
-            }
-            if v[0] == 3. || raster {
-                let mut settings = ui
+                if ui.button("삭제").clicked() {
+                    masks.0[selected] = Mask::default();
+                }
+            });
+            let mut v = masks.0[selected].values();
+            let raster = v[0] == photo_core::masks::RASTER_KIND as f32;
+            if v[0] != 0. {
+                let mut enabled = v[1] != 0.;
+                let mut invert = v[2] != 0.;
+                ui.checkbox(&mut enabled, "활성");
+                ui.checkbox(&mut invert, "반전");
+                v[1] = u32::from(enabled) as f32;
+                v[2] = u32::from(invert) as f32;
+                crate::theme::adjustment(ui, "강도", &mut v[3], 0.0..=1.0, 1.);
+                if !raster {
+                    crate::theme::adjustment(ui, "페더", &mut v[8], 0.0..=1.0, 0.5);
+                    ui.collapsing("정밀 좌표", |ui| {
+                        ui.weak("원본 센서 정규화 좌표 (0~1)");
+                        for (i, label) in [(4, "시작 X"), (5, "시작 Y"), (6, "끝 X"), (7, "끝 Y")]
+                        {
+                            crate::theme::adjustment(ui, label, &mut v[i], 0.0..=1.0, 0.5);
+                        }
+                    });
+                }
+                for (i, label) in [(9, "노출 EV"), (10, "빨강 EV"), (11, "파랑 EV")] {
+                    let bound = if i == 9 { 5. } else { 2. };
+                    crate::theme::adjustment(ui, label, &mut v[i], -bound..=bound, 0.);
+                }
+                if let Some(mask) = Mask::from_values(&v) {
+                    masks.0[selected] = mask;
+                } else {
+                    ui.colored_label(crate::theme::ERROR, "시작과 끝을 다르게 지정하세요.");
+                }
+                if raster {
+                    // 화면 갱신마다 카탈로그를 열지 않도록 등록부만 본다. 화면 현상이 격자를 찾으면
+                    // 등록부에 올라온다.
+                    let grid = masks.0[selected]
+                        .raster_id()
+                        .and_then(|id| crate::mask_grids::cached(&id));
+                    match grid {
+                        Some(grid) => {
+                            ui.weak(format!("격자 {}×{}", grid.width(), grid.height()));
+                            if ui.button("격자 비우기").clicked() {
+                                let empty = RasterMask::empty(grid.width(), grid.height())
+                                    .expect("기존 격자 크기");
+                                let mask = masks.0[selected];
+                                if let Err(e) = store_slot(&mut masks, selected, mask, empty) {
+                                    error = Some(e);
+                                }
+                            }
+                        }
+                        None => {
+                            ui.colored_label(
+                            crate::theme::ERROR,
+                            "격자를 찾을 수 없습니다. 화면에는 적용되지 않고 출력은 거부됩니다.",
+                        );
+                        }
+                    }
+                }
+                if v[0] == 3. {
+                    ui.label(format!("사용 선분 {}/16", v[12]));
+                    if ui.button("브러시 지우기").clicked() {
+                        v[12] = 0.;
+                        v[16..].fill(0.);
+                        masks.0[selected] = Mask::from_values(&v).unwrap();
+                    }
+                    if let Some(size) = size
+                        && ui
+                            .button("칠하기로 변환")
+                            .on_hover_text("현재 브러시를 격자로 옮겨 선분 상한 없이 이어 칠합니다")
+                            .clicked()
+                    {
+                        let (w, h) = crate::mask_grids::grid_size(size);
+                        let mask = masks.0[selected];
+                        if let Some(grid) = mask.coverage_grid(w, h)
+                            && let Err(e) = store_slot(&mut masks, selected, mask, grid)
+                        {
+                            error = Some(e);
+                        }
+                    }
+                }
+                if v[0] == 3. || raster {
+                    let mut settings = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<[f32; 3]>(egui::Id::new("mask-brush")))
+                        .unwrap_or([0.05, 0.5, 1.]);
+                    crate::theme::adjustment(ui, "크기", &mut settings[0], 0.001..=0.5, 0.05);
+                    crate::theme::adjustment(ui, "경도", &mut settings[1], 0.0..=1.0, 0.5);
+                    crate::theme::adjustment(ui, "불투명도", &mut settings[2], 0.0..=1.0, 1.);
+                    let mut erase = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<bool>(egui::Id::new("mask-erase")))
+                        .unwrap_or(false);
+                    ui.checkbox(&mut erase, "지우개");
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(egui::Id::new("mask-brush"), settings);
+                        d.insert_temp(egui::Id::new("mask-erase"), erase);
+                    });
+                }
+                let canvas_error = ui
                     .ctx()
-                    .data(|d| d.get_temp::<[f32; 3]>(egui::Id::new("mask-brush")))
-                    .unwrap_or([0.05, 0.5, 1.]);
-                crate::theme::adjustment(ui, "크기", &mut settings[0], 0.001..=0.5, 0.05);
-                crate::theme::adjustment(ui, "경도", &mut settings[1], 0.0..=1.0, 0.5);
-                crate::theme::adjustment(ui, "불투명도", &mut settings[2], 0.0..=1.0, 1.);
-                let mut erase = ui
-                    .ctx()
-                    .data(|d| d.get_temp::<bool>(egui::Id::new("mask-erase")))
-                    .unwrap_or(false);
-                ui.checkbox(&mut erase, "지우개");
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("mask-brush"), settings);
-                    d.insert_temp(egui::Id::new("mask-erase"), erase);
-                });
+                    .data_mut(|d| d.remove_temp::<String>(egui::Id::new("mask-canvas-error")));
+                if let Some(e) = error.as_ref().or(canvas_error.as_ref()) {
+                    ui.colored_label(crate::theme::ERROR, e);
+                }
+                if allow_draw {
+                    let mut drawing = active(ui.ctx());
+                    ui.checkbox(&mut drawing, "사진 위에서 그리기 · Esc 취소");
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(egui::Id::new("mask-draw"), drawing));
+                }
             }
-            let canvas_error = ui
-                .ctx()
-                .data_mut(|d| d.remove_temp::<String>(egui::Id::new("mask-canvas-error")));
-            if let Some(e) = error.as_ref().or(canvas_error.as_ref()) {
-                ui.colored_label(crate::theme::ERROR, e);
-            }
-            if allow_draw {
-                let mut drawing = active(ui.ctx());
-                ui.checkbox(&mut drawing, "사진 위에서 그리기 · Esc 취소");
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("mask-draw"), drawing));
-            }
-        }
-    });
+        },
+    );
     spec.set_masks(masks);
     before != masks
 }
@@ -809,5 +846,42 @@ mod tests {
         );
         assert_eq!(next, base);
         assert!(!active(&ctx));
+    }
+}
+
+#[cfg(test)]
+mod leave_tests {
+    use super::*;
+
+    /// 도구 종료는 현재 사진의 미완료 획만 취소하고 사진 전환 후 정본을 오염시키지 않는다.
+    #[test]
+    fn leaving_tool_discards_only_matching_photo_stroke() {
+        for same in [true, false] {
+            let ctx = egui::Context::default();
+            let base = EditSpec::neutral();
+            let mut edited = base;
+            let mut masks = base.masks();
+            masks.0[0] = Mask::new(1).unwrap();
+            edited.set_masks(masks);
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new("mask-photo"), "one".to_owned());
+                d.insert_temp(egui::Id::new("mask-stroke"), (base.masks(), [0.2_f32, 0.3]));
+                d.insert_temp(egui::Id::new("mask-draw"), true);
+            });
+            assert_eq!(
+                leave(&ctx, &mut edited, Some(if same { "one" } else { "two" })),
+                same
+            );
+            assert_eq!(edited.masks(), if same { base.masks() } else { masks });
+            assert!(!active(&ctx));
+            assert!(
+                ctx.data(
+                    |d| d.get_temp::<(photo_core::masks::Masks, [f32; 2])>(egui::Id::new(
+                        "mask-stroke"
+                    ))
+                )
+                .is_none()
+            );
+        }
     }
 }

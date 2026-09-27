@@ -10,7 +10,7 @@ use std::{
 
 const MAX_BYTES: u64 = 64 * 1024;
 /// 현재 작업 공간 형식. v10은 라이브러리 소스(가져오기·폴더·컬렉션) 범위를 더했다.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(remote = "Source")]
@@ -158,6 +158,11 @@ impl State {
     /// JSON이 유효해도 예상 밖 범위·미래 버전은 적용하지 않는다.
     fn validate(&self) -> Result<(), String> {
         if !(1..=VERSION).contains(&self.version)
+            || (self.version < 11
+                && (self.layout.grid_density != 1
+                    || self.layout.grid_details
+                    || self.layout.solo
+                    || self.layout.category > 4))
             || (self.version < 10 && self.filter.source != Source::All)
             || !self.layout.valid()
             || (self.version < 8 && self.layout != Default::default())
@@ -347,6 +352,7 @@ mod tests {
                 filmstrip: false,
                 category: 4,
                 batch_tools: true,
+                ..Default::default()
             };
             store.save(&loaded).unwrap();
             assert_eq!(Store::open(&db).1.unwrap().unwrap().layout, loaded.layout);
@@ -378,13 +384,13 @@ mod tests {
             assert_eq!(fs::read(&store.path).unwrap(), before);
         }
         let mut invalid = state.clone();
-        invalid.layout.category = 5;
+        invalid.layout.category = 6;
         assert!(store.save(&invalid).is_err());
         invalid = state.clone();
         invalid.version = 7;
         assert!(store.save(&invalid).is_err());
         let mut corrupt: serde_json::Value = serde_json::from_slice(&before).unwrap();
-        corrupt["layout"]["category"] = 5.into();
+        corrupt["layout"]["category"] = 6.into();
         let bytes = serde_json::to_vec(&corrupt).unwrap();
         fs::write(&store.path, &bytes).unwrap();
         let (mut blocked, loaded) = Store::open(&db);
@@ -647,5 +653,55 @@ mod smart_filter_tests {
         let partial = decode_smart_filter(r#"{"version":1,"filter":{"rating_min":3}}"#).unwrap();
         assert_eq!(partial.rating_min, 3);
         assert_eq!(partial.source, Source::All);
+    }
+}
+
+#[cfg(test)]
+mod workflow_preferences_tests {
+    use super::*;
+
+    /// v10의 누락 필드는 기본 보기로 읽고 새 설정은 v11로만 저장·이동·재시작한다.
+    #[test]
+    fn old_layout_migrates_and_new_view_preferences_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db");
+        let (store, _) = Store::open(&db);
+        let mut old = serde_json::to_value(State {
+            version: 10,
+            catalog: db.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        for field in ["grid_density", "grid_details", "solo"] {
+            old["layout"].as_object_mut().unwrap().remove(field);
+        }
+        fs::write(&store.path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let (mut store, loaded) = Store::open(&db);
+        let mut state = loaded.unwrap().unwrap();
+        assert_eq!(state.layout.grid_density, 1);
+        assert!(!state.layout.grid_details && !state.layout.solo);
+        state.version = VERSION;
+        state.layout.grid_density = 2;
+        state.layout.grid_details = true;
+        state.layout.solo = true;
+        state.layout.category = 5;
+        store.save(&state).unwrap();
+        let saved = fs::read(&store.path).unwrap();
+        assert_eq!(Store::open(&db).1.unwrap().unwrap().layout, state.layout);
+        let moved = dir.path().join("moved");
+        let bytes = restore_portable(&portable_bytes(&state, &db).unwrap(), &moved).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<State>(&bytes).unwrap().layout,
+            state.layout
+        );
+        for bad in [3, u8::MAX] {
+            state.layout.grid_density = bad;
+            assert!(store.save(&state).is_err());
+            assert_eq!(fs::read(&store.path).unwrap(), saved);
+        }
+        state.layout.grid_density = 2;
+        state.version = 10;
+        assert!(store.save(&state).is_err());
+        assert_eq!(fs::read(&store.path).unwrap(), saved);
     }
 }

@@ -182,6 +182,7 @@ mod tests {
             filmstrip: false,
             category: 3,
             batch_tools: true,
+            ..Default::default()
         };
         first.copy_groups.crop = true;
         first.copy_groups.lens = true;
