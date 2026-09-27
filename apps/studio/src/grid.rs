@@ -445,7 +445,7 @@ impl Grid {
                         .width(110.0)
                         .selected_text(match self.query.flag {
                             Some(-1) => "거부",
-                            Some(1) => "선택",
+                            Some(1) => "채택",
                             Some(_) => "미지정",
                             None => "모든 플래그",
                         })
@@ -453,7 +453,7 @@ impl Grid {
                             for (value, name) in [
                                 (None, "모든 플래그"),
                                 (Some(0), "미지정"),
-                                (Some(1), "선택"),
+                                (Some(1), "채택"),
                                 (Some(-1), "거부"),
                             ] {
                                 ui.selectable_value(&mut self.query.flag, value, name);
@@ -540,7 +540,7 @@ impl Grid {
                     let mut all = !self.photos.is_empty()
                         && self.photos.iter().all(|p| self.selected.contains(&p.id));
                     if ui
-                        .add_enabled(!busy, egui::Checkbox::new(&mut all, "페이지 선택"))
+                        .add_enabled(!busy, egui::Checkbox::new(&mut all, "페이지 체크"))
                         .changed()
                     {
                         if all {
@@ -549,12 +549,12 @@ impl Grid {
                             self.selected.clear();
                         }
                     }
-                    ui.label(format!("{}장 선택", self.selected.len()));
+                    ui.label(format!("체크 {}장", self.selected.len()));
                     let first = self.photos.iter().find(|p| self.selected.contains(&p.id));
                     if ui
                         .add_enabled(
                             !busy && first.is_some(),
-                            egui::Button::new("선택 보정 시작"),
+                            egui::Button::new("체크 보정 시작"),
                         )
                         .on_hover_text(
                             "현재 페이지 순서의 첫 체크 사진을 엽니다. 보정 값은 바꾸지 않습니다.",
@@ -607,7 +607,7 @@ impl Grid {
                     }
                     if crate::theme::primary(
                         ui,
-                        "선택 사진 내보내기…",
+                        "체크 사진 내보내기…",
                         !busy && !self.selected.is_empty(),
                     )
                     .clicked()
@@ -870,7 +870,7 @@ impl Grid {
                                                                         .flag
                                                                     {
                                                                         -1 => "거부",
-                                                                        1 => "선택",
+                                                                        1 => "채택",
                                                                         _ => "미지정",
                                                                     }),
                                                                 )
@@ -1149,7 +1149,7 @@ impl Grid {
                         control.request_focus();
                     }
 
-                    for (delta, label) in [(-1, "이전 선택"), (1, "다음 선택")] {
+                    for (delta, label) in [(-1, "이전 체크"), (1, "다음 체크")] {
                         let path = current.and_then(|id| self.adjacent_selected_path(id, delta));
                         if ui
                             .add_enabled(navigating && path.is_some(), egui::Button::new(label))
@@ -1195,7 +1195,7 @@ impl Grid {
                                                         "★ {} · {}",
                                                         photo.selection.rating,
                                                         match photo.selection.flag {
-                                                            1 => "선택",
+                                                            1 => "채택",
                                                             -1 => "거부",
                                                             _ => "미지정",
                                                         }
@@ -2508,12 +2508,12 @@ mod workflow_tests {
         assert!(grid.adjacent_selected_path(&p[0].id, 1).is_none());
     }
 
-    /// 선택 보정 시작/다음 선택은 원래 OpenPath 동작만 내며 잠금 중에는 열지 않는다.
+    /// 체크 보정 시작/다음 체크은 원래 OpenPath 동작만 내며 잠금 중에는 열지 않는다.
     #[test]
     fn workflow_selection_buttons_use_real_pointer_and_modal_guard() {
         for ppp in [1.0, 1.5, 2.0] {
             let (_dir, mut grid) = fixture();
-            for (label, strip, index) in [("선택 보정 시작", false, 0), ("다음 선택", true, 2)]
+            for (label, strip, index) in [("체크 보정 시작", false, 0), ("다음 체크", true, 2)]
             {
                 assert!(matches!(
                     click(&mut grid, label, strip, true, ppp),
@@ -2527,11 +2527,11 @@ mod workflow_tests {
             }
             grid.selected.clear();
             assert!(matches!(
-                click(&mut grid, "선택 보정 시작", false, false, ppp),
+                click(&mut grid, "체크 보정 시작", false, false, ppp),
                 Action::None
             ));
             assert!(matches!(
-                click(&mut grid, "다음 선택", true, false, ppp),
+                click(&mut grid, "다음 체크", true, false, ppp),
                 Action::None
             ));
         }

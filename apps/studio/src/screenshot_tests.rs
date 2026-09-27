@@ -162,7 +162,14 @@ fn capture_workspaces() {
     ));
     let dir = tempfile::tempdir().unwrap();
     let mut catalog = photo_catalog::Catalog::open(&dir.path().join("fixture.sqlite")).unwrap();
-    let photos: Vec<_> = (0..12)
+    let count = if std::env::var("PHOTO_UI_CAPTURE_WORKSPACE")
+        .is_ok_and(|names| names.contains("library-page"))
+    {
+        101
+    } else {
+        12
+    };
+    let photos: Vec<_> = (0..count)
         .map(|i| {
             let path = dir.path().join(format!("IMG_{i:03}.DNG"));
             std::fs::write(&path, b"fixture").unwrap();
@@ -194,6 +201,8 @@ fn capture_workspaces() {
             "library-search",
             "library-importing",
             "library-scale",
+            "library-page",
+            "mask",
             "library-resume",
             "library-sources",
             "develop",
@@ -913,7 +922,16 @@ fn capture_workspaces() {
                 });
                 grid.progress = "가져오기 중단 · 1차 시도 · 확인 18432장 · 남음 31568장".into();
             }
+            if workspace == "library-page" {
+                grid.page(0, 101, photos.iter().take(100).cloned().collect());
+            }
             let mut spec = spec;
+            if workspace == "mask" {
+                let mut masks = spec.masks();
+                masks.0[0] = photo_core::masks::Mask::new(1).unwrap();
+                spec.set_masks(masks);
+                egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("adjustment-category"), 1usize));
+            }
             if workspace == "crop" {
                 spec.set_adjustments([0.0, 0.0, 0.1, 0.1, 0.9, 0.9, 12.0]);
             }
@@ -1119,6 +1137,12 @@ fn capture_workspaces() {
                         }
                     },
                 );
+                if pass == 5 {
+                    println!(
+                        "capture {workspace} {width}x{height}@{ppp}: available={:?}",
+                        egui_ctx.available_rect()
+                    );
+                }
                 let path = directory.join(format!("{workspace}-{width}x{height}-{ppp}.png"));
                 let temp = dir
                     .path()

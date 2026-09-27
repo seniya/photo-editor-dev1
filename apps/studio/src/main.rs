@@ -106,6 +106,7 @@ mod window_chrome;
 mod work_budget;
 mod workflow;
 mod workspace;
+mod workspace_header;
 mod workspace_keyboard;
 mod workspace_ui;
 mod xmp_rebuild;
@@ -4467,105 +4468,10 @@ fn ui(
     let mut action = Action::None;
     let panel_id = egui::Id::new("develop-panel-visible");
     let mut panel_open = ctx.data(|d| d.get_temp::<bool>(panel_id).unwrap_or(true));
-    egui::TopBottomPanel::top("workspace-header")
-        .exact_height(52.0)
-        .frame(
-            egui::Frame::new()
-                .fill(theme::CANVAS)
-                .inner_margin(egui::Margin::symmetric(16, 8)),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                window_chrome::title(ui);
-                ui.add_space(8.0);
-                workspace_keyboard::region(ui, "workspace-tools", ui.max_rect());
-                let library_button = theme::tab(
-                    ui,
-                    "라이브러리",
-                    !developing,
-                    !busy || source_navigation::enabled(ctx),
-                );
-                workspace_keyboard::apply(&library_button, "workspace-tools");
-                if library_button.clicked() {
-                    action = Action::Library;
-                }
-                if theme::tab(
-                    ui,
-                    "현상",
-                    developing,
-                    (!busy || source_navigation::enabled(ctx)) && photo.is_some(),
-                )
-                .clicked()
-                {
-                    action = Action::Develop;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let maximized = ctx.data(|data| {
-                        data.get_temp::<bool>(egui::Id::new("window-maximized"))
-                            .unwrap_or(false)
-                    });
-                    window_chrome::controls(ui, maximized);
-                    if ui
-                        .add_enabled(keyboard_tools_enabled(ctx), egui::Button::new("명령"))
-                        .on_hover_text("작업 명령 검색 · Ctrl+K")
-                        .clicked()
-                    {
-                        command_palette::open(ctx);
-                    }
-                    if ui
-                        .add_enabled(keyboard_tools_enabled(ctx), egui::Button::new("키보드"))
-                        .on_hover_text("작업별 키보드 안내 · F1")
-                        .clicked()
-                    {
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::new("keyboard-help"), true));
-                    }
-                    if ui
-                        .button("정보")
-                        .on_hover_text("앱 정보 · 진단 기록")
-                        .clicked()
-                    {
-                        action = Action::Support;
-                    }
-                    if developing
-                        && theme::primary(ui, "현재 사진 내보내기…", !busy && photo.is_some())
-                            .clicked()
-                    {
-                        action = Action::Export;
-                    }
-                    ui.add_enabled_ui(!busy, |ui| {
-                        ui.menu_button("파일", |ui| {
-                            if ui.button("RAW 열기…").clicked() {
-                                action = Action::Browse;
-                                ui.close();
-                            }
-                            ui.label("RAW 경로");
-                            let edit = ui.add(
-                                egui::TextEdit::singleline(path_input)
-                                    .desired_width(300.0)
-                                    .hint_text("파일 경로"),
-                            );
-                            if ui.button("경로 열기").clicked()
-                                || (edit.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                            {
-                                action = Action::Open;
-                                ui.close();
-                            }
-                        });
-                        if ui
-                            .button("＋ 가져오기")
-                            .on_hover_text("RAW 사진 폴더 가져오기")
-                            .clicked()
-                        {
-                            action = Action::Import;
-                        }
-                    });
-                    window_chrome::drag_area(ui);
-                });
-            });
-        });
+    let header_action = workspace_header::show(ctx, path_input, photo.is_some(), busy, developing);
+    if !matches!(header_action, Action::None) {
+        action = header_action;
+    }
     workspace_ui::status_bar(ctx, status, status_is_error);
     if !developing {
         return action;
@@ -4932,7 +4838,7 @@ fn selection_ui(ui: &mut egui::Ui, selection: &mut photo_catalog::Selection) -> 
         .add(egui::Slider::new(&mut selection.rating, 0..=5).text("별점"))
         .changed();
     ui.horizontal(|ui| {
-        for (flag, label) in [(0, "미지정"), (1, "선택"), (-1, "거부")] {
+        for (flag, label) in [(0, "미지정"), (1, "채택"), (-1, "거부")] {
             changed |= ui
                 .selectable_value(&mut selection.flag, flag, label)
                 .changed();
