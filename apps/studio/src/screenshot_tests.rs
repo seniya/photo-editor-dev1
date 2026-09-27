@@ -197,6 +197,7 @@ fn capture_workspaces() {
             "library-resume",
             "library-sources",
             "develop",
+            "crop",
             "lens",
             "lens-precision",
             "denoise",
@@ -913,12 +914,15 @@ fn capture_workspaces() {
                 grid.progress = "가져오기 중단 · 1차 시도 · 확인 18432장 · 남음 31568장".into();
             }
             let mut spec = spec;
+            if workspace == "crop" {
+                spec.set_adjustments([0.0, 0.0, 0.1, 0.1, 0.9, 0.9, 12.0]);
+            }
             let mut selection = photo_catalog::Selection::default();
             let mut path = String::new();
             let mut band = 0;
             if ["sharpen", "denoise"].contains(&workspace) {
                 egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("adjustment-category"), 2usize));
-            } else if workspace == "lens" {
+            } else if workspace == "lens" || workspace == "crop" {
                 egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("adjustment-category"), 3usize));
             }
             let lens_scroll = std::env::var("PHOTO_UI_CAPTURE_SCROLL")
@@ -1019,6 +1023,13 @@ fn capture_workspaces() {
                             if crate::workspace_ui::filmstrip_visible(ctx) {
                                 grid.filmstrip(ctx, None, workspace == "source-preparing", Some(&photos[0].id));
                             }
+                            if workspace == "crop" {
+                                let painter = ctx.layer_painter(egui::LayerId::background());
+                                let image = painter.add(egui::Shape::Noop);
+                                view::crop_canvas(ctx, &mut spec, (pixels.width, pixels.height), "capture", true);
+                                painter.set(image, egui::Shape::image(texture.id(), view::crop_image_rect(ctx).unwrap(),
+                                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE));
+                            } else {
                             egui::CentralPanel::default().frame(egui::Frame::NONE).show(
                                 ctx,
                                 |ui| {
@@ -1039,6 +1050,7 @@ fn capture_workspaces() {
                                     );
                                 },
                             );
+                        }
                         }
                         if workspace == "keyboard-help" {
                             ctx.data_mut(|d| d.insert_temp(egui::Id::new("keyboard-help"), true));

@@ -2152,11 +2152,7 @@ mod card_layout_tests {
                         })
                         .collect();
                     let top = cards[0].top();
-                    let last = cards
-                        .iter()
-                        .filter(|r| (r.top() - top).abs() < 1.0)
-                        .last()
-                        .unwrap();
+                    let last = cards.iter().rfind(|r| (r.top() - top).abs() < 1.0).unwrap();
                     let edge = width - 16.0 - ctx.style().spacing.scroll.allocated_width();
                     assert!(
                         (last.right() - edge).abs() < 1.5,

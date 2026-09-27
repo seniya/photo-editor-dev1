@@ -2387,6 +2387,7 @@ impl App {
                 d.insert_temp(egui::Id::new("preview-recovery-enabled"), !*busy && !*preview_pending && (photo.is_some() || current.is_some()));
                 d.insert_temp(egui::Id::new("preview-progress"), preview_worker.as_ref().and_then(|w| w.progress()).map(|(phase, elapsed)| format!("{phase} · {:.1}초{}", elapsed.as_secs_f64(), if elapsed.as_secs() >= 10 { " · 오래 걸리고 있습니다" } else { "" })));
             });
+            view::prepare_crop_photo(ui_ctx, current.as_ref().map(|p| p.id.as_str()).unwrap_or(""));
             action = ui(
                 ui_ctx,
                 spec,
@@ -2425,7 +2426,12 @@ impl App {
                     if !matches!(next,Action::None) {action=next;}
                 }
                 if let Some(p)=photo.as_ref() {let a=&p.frame.metadata.active_area;mask_editor::set_sensor_size(ui_ctx,(a.width,a.height));}
-                if !dialog_open && !*busy && mask_editor::active(ui_ctx) && let Some(p)=photo.as_ref() {
+                if view::crop_active(ui_ctx) && let Some(p) = photo.as_ref() {
+                    let m = &p.frame.metadata;
+                    *view = view::ViewState::default();
+                    if view::crop_canvas(ui_ctx, spec, m.orientation.output_size(m.active_area.width, m.active_area.height),
+                        current.as_ref().map(|p| p.id.as_str()).unwrap_or(""), !dialog_open && !*busy) { action = Action::Changed; }
+                } else if !dialog_open && !*busy && mask_editor::active(ui_ctx) && let Some(p)=photo.as_ref() {
                     let m=&p.frame.metadata;
                     if mask_editor::canvas(ui_ctx,view,spec,(m.active_area.width,m.active_area.height),m.orientation,current.as_ref().map(|p|p.id.as_str()).unwrap_or("")) {action=Action::Changed;}
                 } else {view.ui(ui_ctx,!dialog_open && !*busy);}
@@ -4091,6 +4097,9 @@ impl App {
                 photo.frame.metadata.active_area.width,
                 photo.frame.metadata.active_area.height,
             );
+            let crop_rect = view::crop_image_rect(&live.egui_ctx);
+            let display_spec = crop_rect.map(|_| view::crop_display_spec(spec));
+            let spec = display_spec.as_ref().unwrap_or(spec);
             let dimensions = photo_core::geometry::Geometry::new(ow, oh, spec).output_size();
             let area = egui::Rect::from_min_max(canvas.min * ppp, canvas.max * ppp);
             let shown_view = if *preview_pending {
@@ -4098,7 +4107,9 @@ impl App {
             } else {
                 image_view
             };
-            let r = shown_view.rect(area, dimensions, ppp);
+            let r = crop_rect
+                .map(|r| egui::Rect::from_min_max(r.min * ppp, r.max * ppp))
+                .unwrap_or_else(|| shown_view.rect(area, dimensions, ppp));
             let rect = (r.left(), r.top(), r.width(), r.height());
             let result = live.blit.draw_edited(
                 ctx,
@@ -4446,6 +4457,7 @@ fn ui(
     capture: Option<&photo_core::capture::CaptureMetadata>,
 ) -> Action {
     theme::install(ctx);
+    view::clear_crop_frame(ctx);
     if ctx
         .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("layout-reset-request")))
         .unwrap_or(false)

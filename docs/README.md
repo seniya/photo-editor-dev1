@@ -3,7 +3,7 @@
 > 갱신: 2026-09-27 · 개발 Linux / 오너 테스트 Windows
 
 세션은 [STATUS](STATUS.md)와 [OWNER-ACTIONS](OWNER-ACTIONS.md)의 미완료 항목에서 시작하고,
-남은 일은 [roadmap_121](roadmaps/roadmap_121.md)의 A(출시 판정)·C(자료 대기)에서 확인한다.
+UI Windows 확인은 [roadmap_124](roadmaps/roadmap_124.md), 출시·자료 대기는 [roadmap_121](roadmaps/roadmap_121.md)의 A(출시 판정)·C(자료 대기)에서 확인한다.
 라이브러리 소스 로드맵122는 개발·Linux 검증을 마쳤고 Windows 확인은 OWNER-ACTIONS G에 남아 있다.
 
 ## 브랜치와 문서 범위
