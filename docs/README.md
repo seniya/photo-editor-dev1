@@ -76,3 +76,6 @@ git ls-tree -r --name-only dd864b4 docs/ | less        # 당시 전체 목록
 
 2026-09-27 구도·분석·비교 개선의 완료 로드맵127은 `git show c7b7786:docs/roadmaps/roadmap_127.md`에
 보존했다. 구현·Linux 검증은 [기록](state/20260927_123530.md), 남은 판정은 [128](roadmaps/roadmap_128.md)에 있다.
+
+2026-09-27 보고서 P0의 완료 로드맵129는 `git show 4e6aa75:docs/roadmaps/roadmap_129.md`로
+보존했다. [개발 기록](state/20260927_134830.md)과 [다음 계획130](roadmaps/roadmap_130.md)을 따른다.

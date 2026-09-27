@@ -1,7 +1,7 @@
 # 로드맵130 — 보고서 P0 Windows 판정과 P1 후속 설계
 
 2026-09-27. 보고서 기반 P0 개발 이후의 남은 계획.
-P0의 Linux 결과는 STATUS·작업 기록, 결정은 ADR-0134, 실행 절차는
+P0의 Linux 결과는 [작업 기록](../state/20260927_134830.md)과 STATUS, 결정은 ADR-0134, 실행 절차는
 [Windows 안내 4.8.4](../guides/followup-owner-validation.md#484-보고서-p0-기본-보정대상비교출력-roadmap_129)에 있다.
 
 | 순서 | 남은 작업 | 완료 근거/진입 조건 |
