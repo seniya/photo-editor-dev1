@@ -2403,12 +2403,12 @@ impl App {
         let mut action = Action::None;
         let output = live.egui_ctx.clone().run(raw_input, |ui_ctx| {
             ui_ctx.data_mut(|data| { data.insert_temp(egui::Id::new("undo-availability"), undo_available); data.insert_temp(egui::Id::new("redo-availability"), redo_available); });
-            let blocking_tools = grid.comparing() || global_history.shown || history_review.shown || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
+            let blocking_tools = global_history.shown || history_review.shown || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some() || presets.draft.is_some();
             begin_keyboard_tools(ui_ctx, blocking_tools);
             workspace_keyboard::surface(ui_ctx, "presets", presets.draft.is_some());
             source_navigation.ui(ui_ctx, *busy);
             let external_dialog = global_history.shown || history_review.shown || command_palette::is_open(ui_ctx) || workspace_keyboard::help_open(ui_ctx) || batch_review.modal() || batch_relink.modal() || integrity.modal() || batch_history.shown || catalog_bundle.modal() || *support_open || xmp_review.is_some() || export_selection.is_some() || presets.precision.is_some();
-            let dialog_open = external_dialog || grid.comparing();
+            let dialog_open = external_dialog;
             if dialog_open { ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("source-navigation"), false)); }
             ui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("preset-panel-open"), presets.draft.is_some() || presets.precision.as_ref().is_some_and(|e| e.replay.is_some())));
             let progress = workspace_ui::activity(*exporting, grid.importing, grid.preparing || (photo.is_none() && (*dirty || *preview_pending)), *busy,

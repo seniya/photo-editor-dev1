@@ -6,7 +6,9 @@ use super::{
 use photo_catalog::{Filter, Photo, PhotoId, SortKey};
 use std::collections::HashMap;
 
+mod compare;
 mod loupe;
+mod survey;
 
 /// 페이지 안의 썸네일만 유지한다. 최악의 RGBA8 텍스처 합계는 25 MiB다.
 struct CachedThumb {
@@ -120,6 +122,8 @@ pub struct Grid {
     comparison: Option<crate::photo_compare::Compare>,
     /// 한 장 보기(E) 중인가. 격자와 같은 커서를 쓴다.
     loupe: bool,
+    /// 선택 보기(N) 중인가.
+    survey: bool,
     /// 요청 자체가 실패한 조건. 같은 조건을 매 프레임 다시 요청하지 않는다.
     pub failed_query: Option<Filter>,
 }
@@ -148,6 +152,7 @@ impl Default for Grid {
             preview: None,
             comparison: None,
             loupe: false,
+            survey: false,
             failed_query: None,
             filter: Filter::default(),
             sources: Default::default(),
@@ -323,12 +328,11 @@ impl Grid {
     /// 검색/선별과 사진 카드를 분리하고 보이는 카드에만 썸네일을 요청한다.
     pub fn ui(&mut self, ctx: &egui::Context, worker: Option<&Worker>, busy: bool) -> Action {
         let current = ctx.data(|d| d.get_temp::<PhotoId>(egui::Id::new("library-current-photo")));
-        let external_busy = busy;
-        let busy = busy || self.comparing();
-        let navigating = !self.comparing() && (!busy || crate::source_navigation::enabled(ctx));
+        let navigating = !busy || crate::source_navigation::enabled(ctx);
         let mut action = Action::None;
         let mut visible = Vec::new();
         let mut preview_photo = None;
+        let mut open_compare = false;
         let mut density = ctx
             .data(|d| d.get_temp::<u8>(egui::Id::new("grid-density")).unwrap_or(1))
             .min(2);
@@ -392,6 +396,22 @@ impl Grid {
                         }
                     });
             });
+        if self.survey {
+            let next = self.survey_ui(ctx, worker, busy);
+            if self.survey || !matches!(next, Action::None) {
+                if !matches!(next, Action::None) {
+                    action = next;
+                }
+                return action;
+            }
+        }
+        if self.comparison.is_some() {
+            let next = self.compare_ui(ctx, worker, busy);
+            if !matches!(next, Action::None) {
+                action = next;
+            }
+            return action;
+        }
         if self.loupe {
             let next = self.loupe_ui(ctx, worker, busy);
             if !matches!(next, Action::None) {
@@ -620,28 +640,15 @@ impl Grid {
                     }
                     if ui
                         .add_enabled(
-                            !busy && selected.len() == 2 && worker.is_some(),
-                            egui::Button::new("두 사진 비교"),
+                            !busy && worker.is_some() && self.photos.len() >= 2,
+                            egui::Button::new("비교 C"),
                         )
                         .on_hover_text(
-                            "정확히 두 장을 선택하세요. 첫 사진이 기준입니다.",
+                            "선택한 두 장, 또는 현재 사진과 다음 사진을 나란히 비교합니다 · C",
                         )
                         .clicked()
                     {
-                        let checked: Vec<_> = self
-                            .photos
-                            .iter()
-                            .filter(|p| self.selected.contains(&p.id))
-                            .cloned()
-                            .collect();
-                        self.preview = None;
-                        if let Some(worker) = worker {
-                            worker.cancel_preview();
-                        }
-                        self.comparison = Some(crate::photo_compare::Compare::new(
-                            checked[0].clone(),
-                            checked[1].clone(),
-                        ));
+                        open_compare = true;
                     }
                     ui.menu_button("선택 작업", |ui| {
                     let collections = self.sources.collections();
@@ -1076,20 +1083,22 @@ impl Grid {
             self.open_preview(photo, worker);
         }
         self.preview_ui(ctx, worker);
-        if let Some(compare) = self.comparison.as_mut() {
-            if let Some(worker) = worker {
-                compare.pump(worker);
-            }
-            let (close, next) = compare.ui(ctx, &self.photos, worker, external_busy);
-            if !matches!(next, Action::None) {
-                action = next;
-            }
-            if close {
-                self.comparison = None;
-                if let Some(worker) = worker {
-                    worker.cancel_preview();
-                }
-            }
+        // C: Lightroom 비교 보기.
+        if !busy
+            && !ctx.wants_keyboard_input()
+            && crate::workspace_keyboard::pressed(ctx, egui::Key::C, egui::Modifiers::NONE)
+        {
+            open_compare = true;
+        }
+        if open_compare {
+            self.open_compare(worker);
+        }
+        // N: Lightroom 선택 보기(두 장 이상 선택했을 때).
+        if !busy
+            && !ctx.wants_keyboard_input()
+            && crate::workspace_keyboard::pressed(ctx, egui::Key::N, egui::Modifiers::NONE)
+        {
+            self.open_survey();
         }
         if let Some(next) = self.remove_confirm_ui(ctx, busy) {
             action = next;

@@ -196,58 +196,86 @@ impl Compare {
             .sum()
     }
 
-    /// 모달 안에서만 입력을 받는다. 확대/팬은 두 사진의 정규화된 화면 위치를 공유한다.
+    /// 기준 사진(Select)과 후보(Candidate). 호출자의 키 처리와 테스트가 읽는다.
+    pub fn ids(&self) -> [photo_catalog::PhotoId; 2] {
+        [
+            self.slots[0].photo.id.clone(),
+            self.slots[1].photo.id.clone(),
+        ]
+    }
+
+    /// 후보를 목록에서 `delta`만큼 옮긴다(기준 사진은 건너뛴다). Lightroom Compare의 ←/→다.
+    pub fn step_candidate(&mut self, photos: &[Photo], delta: i32, worker: &Worker) {
+        let base = self.slots[0].photo.id.clone();
+        let others: Vec<_> = photos.iter().filter(|p| p.id != base).collect();
+        let Some(index) = others.iter().position(|p| p.id == self.slots[1].photo.id) else {
+            return;
+        };
+        let next = index as i64 + i64::from(delta);
+        if (0..others.len() as i64).contains(&next) {
+            self.candidate(others[next as usize].clone(), worker);
+        }
+    }
+
+    /// 후보를 새 기준으로 올리고 그다음 사진을 후보로 둔다. Lightroom Compare의 ↑다.
+    pub fn promote(&mut self, photos: &[Photo], worker: &Worker) {
+        worker.cancel_preview();
+        let placeholder = Slot::new(self.slots[1].photo.clone());
+        let promoted = std::mem::replace(&mut self.slots[1], placeholder);
+        let old_base = self.slots[0].photo.id.clone();
+        self.slots[0] = promoted;
+        if self.slots[0].image.is_none() {
+            self.slots[0].generation = None;
+        }
+        let base = self.slots[0].photo.id.clone();
+        let position = photos.iter().position(|p| p.id == base).unwrap_or(0);
+        let next = photos
+            .iter()
+            .skip(position + 1)
+            .chain(photos.iter().take(position))
+            .find(|p| p.id != base && p.id != old_base)
+            .or_else(|| photos.iter().find(|p| p.id == old_base))
+            .cloned();
+        if let Some(next) = next {
+            self.slots[1] = Slot::new(next);
+        }
+    }
+
+    /// 라이브러리 가운데 영역에 두 사진을 그린다(모달 아님). 확대/팬은 두 사진이 공유한다.
+    ///
+    /// 반환: (닫기, 동작). 선택 키(P/X/U 등)는 후보에 적용한다.
     pub fn ui(
         &mut self,
-        ctx: &egui::Context,
+        ui: &mut egui::Ui,
         photos: &[Photo],
         worker: Option<&Worker>,
         busy: bool,
     ) -> (bool, Action) {
         let mut close = false;
         let mut action = Action::None;
-        let response = egui::Modal::new(egui::Id::new("photo-compare-modal")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 64.).clamp(320., 1100.));
-            ui.strong("두 사진 비교 · 저장된 프리뷰");
-            ui.weak(
-                "같은 사진의 보정 전후는 현상에서 확인 · 비교만으로 보정/선택은 바뀌지 않습니다.",
-            );
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("맞춤").clicked() {
-                    self.zoom = 1.;
-                    self.pan = egui::Vec2::ZERO;
-                }
-                ui.add(egui::Slider::new(&mut self.zoom, 1.0..=4.0).text("맞춤 대비 확대"));
-                ui.weak("양쪽 확대·드래그 연동 · 원본 100% 검사 아님");
-            });
-            ui.add_enabled_ui(!busy, |ui| {
-                egui::ComboBox::from_id_salt("compare-candidate")
-                    .selected_text("후보 바꾸기 · 현재 페이지")
-                    .show_ui(ui, |ui| {
-                        let base_id = self.slots[0].photo.id.clone();
-                        for photo in photos.iter().filter(|p| p.id != base_id) {
-                            if ui
-                                .selectable_label(
-                                    photo.id == self.slots[1].photo.id,
-                                    photo.path.file_name().unwrap_or_default().to_string_lossy(),
-                                )
-                                .clicked()
-                                && let Some(worker) = worker
-                            {
-                                self.candidate(photo.clone(), worker);
-                            }
-                        }
-                    });
-            });
-            let height = (ctx.content_rect().height() - 350.).clamp(160., 650.);
-            ui.columns(2, |columns| {
-                for (index, ui) in columns.iter_mut().enumerate() {
-                    let slot = &self.slots[index];
-                    ui.label(if index == 0 {
-                        "기준 사진"
-                    } else {
-                        "후보 사진"
-                    });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("격자")
+                .on_hover_text("격자로 돌아가기 · G · Esc")
+                .clicked()
+            {
+                close = true;
+            }
+            ui.strong("비교");
+            ui.weak("← → 후보 바꾸기 · ↑ 후보를 기준으로 · P/X/U 후보 판정");
+            if ui.button("맞춤").clicked() {
+                self.zoom = 1.;
+                self.pan = egui::Vec2::ZERO;
+            }
+            ui.add(egui::Slider::new(&mut self.zoom, 1.0..=4.0).text("확대"));
+            ui.weak("양쪽 확대·드래그 연동 · 저장된 프리뷰");
+        });
+        let height = (ui.available_height() - 60.).max(120.);
+        ui.columns(2, |columns| {
+            for (index, ui) in columns.iter_mut().enumerate() {
+                let slot = &self.slots[index];
+                ui.horizontal(|ui| {
+                    ui.label(if index == 0 { "기준" } else { "후보" });
                     ui.add(
                         egui::Label::new(
                             slot.photo
@@ -259,77 +287,99 @@ impl Compare {
                         .truncate(),
                     )
                     .on_hover_text(slot.photo.path.display().to_string());
-                    let before = &slot.photo.selection;
-                    ui.add_enabled_ui(!busy, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            for (flag, label) in [(1, "채택"), (-1, "거부"), (0, "미지정")] {
-                                if ui.selectable_label(before.flag == flag, label).clicked() {
-                                    let mut selection = before.clone();
-                                    selection.flag = flag;
-                                    action = Action::Select(Box::new(crate::grid::library_save(
-                                        &slot.photo,
-                                        selection,
-                                    )));
-                                }
-                            }
-                        });
-                    });
-                    let (area, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), height),
-                        egui::Sense::drag(),
-                    );
-                    if response.dragged() {
-                        self.pan += response.drag_delta() / area.size();
-                        self.pan = self.pan.clamp(egui::vec2(-1., -1.), egui::vec2(1., 1.));
+                });
+                let before = &slot.photo.selection;
+                ui.add_enabled_ui(!busy, |ui| {
+                    if let Some(click) = crate::badges::row(ui, before, true, !busy) {
+                        let mut selection = before.clone();
+                        if crate::badges::apply(&mut selection, click) {
+                            action = Action::Select(Box::new(crate::grid::library_save(
+                                &slot.photo,
+                                selection,
+                            )));
+                        }
                     }
-                    let mut clipped = ui.new_child(egui::UiBuilder::new().max_rect(area));
-                    clipped.set_clip_rect(area);
-                    match &slot.image {
-                        None => {
-                            clipped.label("프리뷰 준비 중…");
-                        }
-                        Some(Err(error)) => {
-                            clipped.colored_label(crate::theme::ERROR, error);
-                        }
-                        Some(Ok((texture, camera))) => {
-                            let size = texture.size_vec2();
-                            let fit = (area.width() / size.x).min(area.height() / size.y);
-                            let rect = egui::Rect::from_center_size(
-                                area.center() + self.pan * area.size(),
-                                size * fit * self.zoom,
-                            );
-                            egui::Image::from_texture(texture).paint_at(&clipped, rect);
-                            let text = format!(
-                                "{} · {}×{}",
-                                if *camera {
-                                    "카메라 프리뷰"
-                                } else {
-                                    "저장된 보정"
-                                },
-                                size.x as u32,
-                                size.y as u32
-                            );
-                            clipped.painter().rect_filled(
-                                egui::Rect::from_min_size(area.min, egui::vec2(area.width(), 22.)),
-                                0.,
-                                crate::theme::PANEL,
-                            );
-                            clipped.painter().text(
-                                area.min + egui::vec2(4., 4.),
-                                egui::Align2::LEFT_TOP,
-                                text,
-                                egui::FontId::proportional(12.),
-                                crate::theme::TEXT,
-                            );
-                        }
+                });
+                let (area, response) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), height),
+                    egui::Sense::drag(),
+                );
+                if response.dragged() {
+                    self.pan += response.drag_delta() / area.size();
+                    self.pan = self.pan.clamp(egui::vec2(-1., -1.), egui::vec2(1., 1.));
+                }
+                let mut clipped = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                clipped.set_clip_rect(area);
+                match &slot.image {
+                    None => {
+                        clipped.label("프리뷰 준비 중…");
+                    }
+                    Some(Err(error)) => {
+                        clipped.colored_label(crate::theme::ERROR, error);
+                    }
+                    Some(Ok((texture, camera))) => {
+                        let size = texture.size_vec2();
+                        let fit = (area.width() / size.x).min(area.height() / size.y);
+                        let rect = egui::Rect::from_center_size(
+                            area.center() + self.pan * area.size(),
+                            size * fit * self.zoom,
+                        );
+                        egui::Image::from_texture(texture).paint_at(&clipped, rect);
+                        crate::badges::dim_rejected(&clipped, area, &slot.photo.selection);
+                        let text = format!(
+                            "{} · {}×{}",
+                            if *camera {
+                                "카메라 프리뷰"
+                            } else {
+                                "저장된 보정"
+                            },
+                            size.x as u32,
+                            size.y as u32
+                        );
+                        clipped.painter().text(
+                            area.min + egui::vec2(4., 4.),
+                            egui::Align2::LEFT_TOP,
+                            text,
+                            egui::FontId::proportional(12.),
+                            crate::theme::TEXT,
+                        );
                     }
                 }
-            });
-            if ui.button("비교 닫기").clicked() {
-                close = true;
             }
         });
-        (close || response.should_close(), action)
+        // 키: ←/→ 후보, ↑ 승격, Esc/G 닫기, 선택 키는 후보에 적용한다.
+        let keys = |key| crate::workspace_keyboard::pressed(ui.ctx(), key, egui::Modifiers::NONE);
+        if !ui.ctx().wants_keyboard_input() && !busy {
+            if keys(egui::Key::Escape) {
+                close = true;
+            }
+            if let Some(worker) = worker {
+                if keys(egui::Key::ArrowRight) {
+                    self.step_candidate(photos, 1, worker);
+                } else if keys(egui::Key::ArrowLeft) {
+                    self.step_candidate(photos, -1, worker);
+                } else if keys(egui::Key::ArrowUp) {
+                    self.promote(photos, worker);
+                }
+            }
+            if matches!(action, Action::None)
+                && let Some(cull) = crate::lr_keys::cull(ui.ctx())
+            {
+                let mut selection = self.slots[1].photo.selection.clone();
+                if crate::lr_keys::apply_cull(&mut selection, cull) {
+                    action = Action::Select(Box::new(crate::grid::library_save(
+                        &self.slots[1].photo,
+                        selection,
+                    )));
+                }
+                if cull.advance
+                    && let Some(worker) = worker
+                {
+                    self.step_candidate(photos, 1, worker);
+                }
+            }
+        }
+        (close, action)
     }
 }
 
@@ -368,6 +418,23 @@ mod tests {
             photos.push(photo);
         }
         (dir, db, photos)
+    }
+
+    /// ←/→는 기준을 건너뛰며 후보를 옮기고, ↑는 후보를 기준으로 올린 뒤 다음 사진을 후보로 둔다.
+    #[test]
+    fn candidate_steps_and_promotion_follow_lightroom_compare() {
+        let (_dir, db, photos) = fixture();
+        let worker = Worker::start(db.clone(), Arc::new(|| {}));
+        let mut compare = Compare::new(photos[0].clone(), photos[1].clone());
+        compare.step_candidate(&photos, 1, &worker);
+        assert_eq!(compare.ids(), [photos[0].id.clone(), photos[2].id.clone()]);
+        compare.step_candidate(&photos, 1, &worker);
+        assert_eq!(compare.ids()[1], photos[2].id, "끝에서는 머문다");
+        compare.step_candidate(&photos, -1, &worker);
+        assert_eq!(compare.ids()[1], photos[1].id);
+        compare.promote(&photos, &worker);
+        assert_eq!(compare.ids()[0], photos[1].id, "후보가 기준이 된다");
+        assert_eq!(compare.ids()[1], photos[2].id, "그다음 사진이 후보가 된다");
     }
 
     /// 실제 작업자는 직렬로 두 캐시를 전달하고 후보 변경/닫기가 기존 요청을 격리한다.
@@ -490,7 +557,7 @@ mod tests {
 
     /// 최소 창과 세 배율에서 닫기/선별/팬이 보이며 Esc는 비교만 닫는다.
     #[test]
-    fn minimum_window_modal_and_escape() {
+    fn minimum_window_view_and_escape() {
         let (_dir, _db, photos) = fixture();
         for ppp in [1., 1.5, 2.] {
             let ctx = egui::Context::default();
@@ -519,13 +586,15 @@ mod tests {
                     },
                     |ctx| {
                         crate::theme::install(ctx);
-                        closed = compare.ui(ctx, &photos, None, false).0;
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            closed = compare.ui(ui, &photos, None, false).0;
+                        });
                     },
                 );
                 if frame == 4 {
                     assert!(out.shapes.iter().any(|s| text_visible(
                         &s.shape,
-                        "비교 닫기",
+                        "격자",
                         ctx.content_rect()
                     )));
                 }

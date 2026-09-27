@@ -1132,7 +1132,7 @@ fn capture_workspaces() {
                             command_palette::open(ctx);
                             command_palette::ui(ctx, command_palette::Availability { photo: true, developing: true, selected: true, ..Default::default() });
                         }
-                        if let Some(compare)=comparison.as_mut() {compare.ui(ctx,&photos,None,false);}
+                        if let Some(compare)=comparison.as_mut() {egui::CentralPanel::default().show(ctx,|ui| {compare.ui(ui,&photos,None,false);});}
                         batch_state.ui(ctx, false, 1);
                         history_state.ui(ctx, false);
                         bundle_state.ui(ctx);
