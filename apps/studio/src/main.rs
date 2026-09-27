@@ -85,6 +85,7 @@ mod preset_gpu_tests;
 mod preset_transfer;
 mod presets;
 mod preview_worker;
+mod reference_view;
 mod render;
 mod replay;
 mod resident_budget;
@@ -297,6 +298,10 @@ struct App {
     autosave: Option<(EditSpec, photo_catalog::Selection, std::time::Instant)>,
     /// 직전에 연 사진의 보정(Lightroom Previous, Ctrl+Alt+V).
     previous_spec: Option<EditSpec>,
+    /// 직전에 연 사진(참조 보기의 기본 참조).
+    previous_photo: Option<photo_catalog::Photo>,
+    /// 참조 보기(Shift+R, D7).
+    reference: reference_view::State,
     /// 열린 사진의 스냅샷 목록(D3).
     snapshots: develop_left::Snapshots,
     /// 왼쪽 패널 사전 설정의 양 조절 상태(D6).
@@ -422,6 +427,8 @@ impl App {
             import_dialog: None,
             history_hover: None,
             previous_spec: None,
+            previous_photo: None,
+            reference: Default::default(),
             snapshots: Default::default(),
             left_presets: Default::default(),
             import_job: None,
@@ -519,6 +526,7 @@ impl App {
                 .is_some_and(|p| p.path != path || photo.as_ref().is_some_and(|id| *id != p.id))
         {
             self.previous_spec = Some(self.spec);
+            self.previous_photo = self.current.clone();
         }
         self.cancel_preset();
         self.close_precision();
@@ -1818,7 +1826,9 @@ impl App {
                 }
             }
             library::Event::Preview { request, result } => {
-                if let Some(live) = &self.live {
+                if let Some(live) = &self.live
+                    && let Some(result) = self.reference.result(&live.egui_ctx, &request, result)
+                {
                     self.grid.preview_result(&live.egui_ctx, request, result);
                 }
             }
@@ -2512,6 +2522,7 @@ impl App {
             snapshot,
             snapshots,
             left_presets,
+            reference,
             history_review,
             global_history,
             presets,
@@ -2567,6 +2578,7 @@ impl App {
             if !grid.shown && photo.is_some() {
                 let (event, hover) = develop_left::show(ui_ctx, timeline.as_ref(), snapshots, (left_presets, &presets.users.definitions, *spec), *busy || dialog_open);
                 if let Some(event) = event { action = Action::DevelopLeft(event); }
+                if reference.ui(ui_ctx) { action = Action::ReferenceView; }
                 left_hover = hover;
             }
             if !mask_editor::active(ui_ctx) && mask_editor::leave(ui_ctx, spec, current.as_ref().map(|p| p.id.as_str())) { action = Action::Changed; }
@@ -3877,6 +3889,29 @@ impl App {
                 self.open(path, width);
             }
             Action::OpenPhoto(id) => self.open_photo(id),
+            Action::ReferenceView => {
+                let fallback = self.previous_photo.clone().or_else(|| {
+                    // 직전 사진이 없으면 목록에서 현재 사진 다음(없으면 앞) 사진을 쓴다.
+                    let current = self.current.as_ref()?;
+                    self.grid
+                        .adjacent_id(&current.id, 1)
+                        .or_else(|| self.grid.adjacent_id(&current.id, -1))
+                        .and_then(|id| self.grid.photos.iter().find(|p| p.id == id).cloned())
+                });
+                let on = self.reference.toggle(fallback, self.worker.as_ref());
+                if !on && !self.reference.active && self.reference.photo.is_none() {
+                    self.info(
+                        "참조로 쓸 사진이 없습니다. 필름스트립 사진을 오른쪽 클릭해 고르세요."
+                            .into(),
+                    );
+                }
+            }
+            Action::SetReference(id) => {
+                if let Some(photo) = self.grid.photos.iter().find(|p| p.id == id).cloned() {
+                    self.reference.set(photo, self.worker.as_ref());
+                    self.reference.active = true;
+                }
+            }
             Action::VirtualCopy => {
                 let developing = !self.grid.shown && self.photo.is_some();
                 let target = if developing {
@@ -5055,6 +5090,10 @@ enum Action {
     OpenPhoto(photo_catalog::PhotoId),
     /// 현상 중인 사진(또는 라이브러리 커서 사진)의 가상 사본을 만든다(Ctrl+').
     VirtualCopy,
+    /// 참조 보기 켜기/끄기(Shift+R).
+    ReferenceView,
+    /// 이 사진을 참조로 보인다(필름스트립 오른쪽 클릭).
+    SetReference(photo_catalog::PhotoId),
     Export,
 }
 

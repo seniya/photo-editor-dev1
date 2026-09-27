@@ -600,11 +600,20 @@ mod tests {
             })
             .to_vec();
         let (_, (event, _)) = run(click, &mut state, current);
-        assert_eq!(event, Some(Event::Preset(Box::new(full), preset.name.into())));
+        assert_eq!(
+            event,
+            Some(Event::Preset(Box::new(full), preset.name.into()))
+        );
         current = full;
         assert_eq!(state.amount.as_ref().map(|a| a.amount), Some(100));
         // 양 50%는 적용 전 기준에서 다시 계산한다.
-        let half = state.amount.as_ref().unwrap().source.apply(&base, 50).unwrap();
+        let half = state
+            .amount
+            .as_ref()
+            .unwrap()
+            .source
+            .apply(&base, 50)
+            .unwrap();
         assert_ne!(half, full);
         // 다른 보정을 바꾸면 양 조절이 사라진다.
         current.set_exposure_ev(0.5);

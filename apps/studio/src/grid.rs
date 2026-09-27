@@ -19,7 +19,7 @@ struct CachedThumb {
 }
 
 /// egui에 올릴 RGBA8 텍스처를 상주 예산의 UI 종류로 예약한다. 거절되면 올리지 않는다.
-fn texture_lease(
+pub(crate) fn texture_lease(
     width: u32,
     height: u32,
 ) -> Result<crate::resident_budget::Lease<'static>, String> {
@@ -1452,6 +1452,12 @@ impl Grid {
                         if response.has_focus() {
                             response.scroll_to_me(None);
                         }
+                        response.context_menu(|ui| {
+                            if ui.button("참조 사진으로 보기 · Shift+R").clicked() {
+                                action = Action::SetReference(photo.id.clone());
+                                ui.close();
+                            }
+                        });
                         if response.clicked() {
                             // 클릭은 그 사진을 연다(선택도 그 한 장). Ctrl/Shift+클릭은 열지 않고 선택만 바꾼다.
                             let modifiers = ui.input(|i| i.modifiers);

@@ -59,7 +59,7 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
 
 /// Lightroom Classic의 한 글자 단축키(ADR-0136). 수정키 없는 새 누름만 쓴다.
 ///
-/// 현상: G 격자, E 한 장 보기, \\ 전후, B 빠른 컬렉션, R 자르기, P/X/U·0~5 선별(Shift는 다음 사진).
+/// 현상: G 격자, E 한 장 보기, \\ 전후, B 빠른 컬렉션, R 자르기, Shift+R 참조 보기, P/X/U·0~5 선별(Shift는 다음 사진).
 /// 라이브러리: G 격자, E 한 장 보기, D 현상, R 자르기. 라이브러리의 선별·B는 사진 목록이 처리한다. F6~F8은 두 화면 공통이다.
 fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
     use crate::{lr_keys, workspace_keyboard::pressed};
@@ -82,6 +82,9 @@ fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
             if pressed(ctx, key, Modifiers::NONE) {
                 return Some(next);
             }
+        }
+        if pressed(ctx, Key::R, Modifiers::SHIFT) {
+            return Some(Action::ReferenceView);
         }
         if pressed(ctx, Key::J, Modifiers::NONE) {
             // J: 클리핑 표시(화면 전용).
@@ -306,6 +309,38 @@ mod copy_tests {
                     assert!(matches!(next, Action::Paste));
                 }
             }
+        }
+    }
+
+    /// Shift+R은 현상에서 참조 보기, R은 자르기다.
+    #[test]
+    fn shift_r_toggles_reference_view_in_develop() {
+        for (shift, expected) in [(true, "reference"), (false, "crop")] {
+            let ctx = egui::Context::default();
+            let mut next = Action::None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::R,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: if shift {
+                            egui::Modifiers::SHIFT
+                        } else {
+                            egui::Modifiers::NONE
+                        },
+                    }],
+                    ..Default::default()
+                },
+                |ctx| next = action(ctx, false, false, true),
+            );
+            let got = match next {
+                Action::ReferenceView => "reference",
+                Action::CropTool => "crop",
+                _ => "none",
+            };
+            assert_eq!(got, expected);
         }
     }
 
