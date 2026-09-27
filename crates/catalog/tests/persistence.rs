@@ -229,7 +229,7 @@ fn disk_database_uses_wal_and_versioned_schema() {
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        10
+        11
     );
 }
 
@@ -498,7 +498,7 @@ fn failed_migration_rolls_back_and_keeps_backup() {
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .starts_with(".photo-catalog-before-v10-")
+            .starts_with(".photo-catalog-before-v11-")
     }));
 }
 

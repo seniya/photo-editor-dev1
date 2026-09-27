@@ -405,7 +405,7 @@ impl Catalog {
                 return Err(CatalogError::Conflict);
             }
             tx.execute(
-                "UPDATE photos SET file_name=?2 WHERE id=?1",
+                "UPDATE photos SET file_name=?2 WHERE location_id=?1",
                 params![
                     proof.source.id.as_str(),
                     proof.candidate.file_name().and_then(|value| value.to_str())
@@ -429,6 +429,8 @@ impl Catalog {
         id: &PhotoId,
         cancelled: impl Fn() -> bool,
     ) -> Result<SourceStatus> {
+        // 가상 사본은 마스터 위치를 쓴다.
+        let id = &self.location_owner(id)?;
         let (path, expected, known) = self.identity(id)?;
         let observed = match stamp(&path) {
             Ok(value) => value,
@@ -495,6 +497,8 @@ impl Catalog {
         candidate: &Path,
         cancelled: impl Fn() -> bool,
     ) -> Result<Photo> {
+        // 가상 사본은 마스터 위치를 쓴다.
+        let id = &self.location_owner(id)?;
         let (old, expected, known) = self.identity(id)?;
         if old != expected_path {
             return Err(CatalogError::Conflict);
@@ -519,7 +523,7 @@ impl Catalog {
             return Err(CatalogError::Conflict);
         }
         tx.execute(
-            "UPDATE photos SET file_name=?2 WHERE id=?1",
+            "UPDATE photos SET file_name=?2 WHERE location_id=?1",
             params![id.as_str(), candidate.file_name().and_then(|v| v.to_str())],
         )?;
         tx.execute("UPDATE xmp_sync SET state='conflict',last_error='원본 위치가 바뀌었습니다. 새 위치의 XMP를 검토하세요.' WHERE photo_id=?1", [id.as_str()])?;
@@ -537,6 +541,8 @@ impl Catalog {
         expected_path: &Path,
         new_name: &str,
     ) -> Result<Photo> {
+        // 가상 사본은 마스터 위치를 쓴다.
+        let id = &self.location_owner(id)?;
         let (old, _, _) = self.identity(id)?;
         if old != expected_path {
             return Err(CatalogError::Conflict);
@@ -587,7 +593,7 @@ impl Catalog {
                 return Err(CatalogError::Conflict);
             }
             tx.execute(
-                "UPDATE photos SET file_name=?2 WHERE id=?1",
+                "UPDATE photos SET file_name=?2 WHERE location_id=?1",
                 params![id.as_str(), name],
             )?;
             tx.commit()?;

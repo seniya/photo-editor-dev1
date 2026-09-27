@@ -16,7 +16,9 @@ pub mod review_budget;
 mod review_scope;
 pub use review_scope::XmpReviewPage;
 mod snapshots;
+mod virtual_copies;
 pub use snapshots::{SNAPSHOT_LIMIT, SNAPSHOT_NAME_LIMIT, Snapshot};
+pub use virtual_copies::VIRTUAL_COPY_LIMIT;
 mod sources;
 pub use sources::{
     COLLECTION_CHANGE_LIMIT, COLLECTION_NAME_LIMIT, CollectionSummary, FolderSummary,
@@ -223,7 +225,10 @@ impl SortKey {
         };
         let direction = if descending { "DESC" } else { "ASC" };
         match self {
-            Self::Path => format!("{column} {direction},p.id ASC"),
+            // 같은 경로(마스터와 가상 사본)는 마스터 다음에 사본 번호 순으로 둔다.
+            Self::Path => format!(
+                "{column} {direction},p.master_id IS NOT NULL ASC,length(p.copy_name) ASC,p.copy_name ASC,p.id ASC"
+            ),
             Self::Rating => format!("{column} {direction},s.photo_id ASC"),
             _ => format!("{column} IS NULL ASC,{column} {direction},p.id ASC"),
         }
@@ -282,6 +287,10 @@ pub struct Photo {
     pub history: Option<EditJournal>,
     /// 손상/외부 revision 불일치 이력은 정본 편집과 분리한다.
     pub history_warning: Option<String>,
+    /// 가상 사본이면 원본(마스터) 사진 ID. 원본 파일·위치는 마스터와 같다(roadmap_131 D4).
+    pub master: Option<PhotoId>,
+    /// 가상 사본 이름(예: "사본 1"). 마스터는 빈 문자열이다.
+    pub copy_name: String,
 }
 
 /// 카탈로그 연결. 스레드 간 공유하지 않고 작업 스레드가 소유한다.
@@ -291,13 +300,40 @@ pub struct Catalog {
 }
 
 const APPLICATION_ID: i64 = 1346913329;
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
+/// 검색에 맞춘 사진 조회문. 경로 정렬은 위치 표를 바깥 반복으로 고정해 경로 인덱스 순서대로 읽는다.
+///
+/// 가상 사본 때문에 위치는 `p.location_id`로 잇는다. 통계가 없으면 SQLite는 사진 표를 모두 읽고
+/// 정렬하는 계획을 골라 5만 장 끝 페이지가 세 배 느려졌다. `CROSS JOIN`은 SQLite에서 조인 순서를 고정한다.
+/// 별점·깃발·라벨·날짜·ISO·가져오기·컬렉션처럼 인덱스로 좁히는 조건이 있으면 고정하지 않는다
+/// (고정하면 5만 행을 모두 훑어 별점+깃발 검색이 수 초가 된다).
+fn photo_query(filter: &Filter) -> String {
+    let narrowing = filter.rating_min > 0
+        || filter.flag.is_some()
+        || filter.label.is_some()
+        || !filter.date_from.is_empty()
+        || !filter.date_to.is_empty()
+        || filter.iso_min > 0
+        || filter.iso_max > 0
+        || !matches!(filter.source, Source::All | Source::Folder { .. });
+    if filter.sort == SortKey::Path && !narrowing {
+        PHOTO_QUERY.replacen(
+            "FROM photos p\n    JOIN locations l ON l.photo_id=p.location_id",
+            "FROM locations l CROSS JOIN photos p ON p.location_id=l.photo_id",
+            1,
+        )
+    } else {
+        PHOTO_QUERY.to_owned()
+    }
+}
+
 /// 한 SQLite 트랜잭션이 오래 writer 잠금을 잡지 않도록 제한한 등록 장수다.
 pub const REGISTER_CHUNK_LIMIT: usize = 32;
 const PHOTO_QUERY: &str = "SELECT p.id,l.path,p.make,p.model,p.width,p.height,e.revision,e.payload,
     s.rating,s.flag,s.label,l.online,x.state,x.last_error,
-    p.capture_read,p.iso,p.exposure_seconds,p.aperture,p.focal_length_mm,p.lens,p.shot_original,p.offset_original,p.capture_flags,p.capture_errors FROM photos p
-    JOIN locations l ON l.photo_id=p.id JOIN edits e ON e.photo_id=p.id
+    p.capture_read,p.iso,p.exposure_seconds,p.aperture,p.focal_length_mm,p.lens,p.shot_original,p.offset_original,p.capture_flags,p.capture_errors,
+    p.master_id,p.copy_name FROM photos p
+    JOIN locations l ON l.photo_id=p.location_id JOIN edits e ON e.photo_id=p.id
     JOIN selections s ON s.photo_id=p.id JOIN xmp_sync x ON x.photo_id=p.id";
 impl Catalog {
     /// DB를 열거나 최신 스키마로 초기화한다. 이전 버전은 백업 후 이행한다.
@@ -333,6 +369,7 @@ impl Catalog {
             tx.execute_batch(include_str!("migrations/0008_mask_rasters.sql"))?;
             migrate_sources(&tx)?;
             tx.execute_batch(include_str!("migrations/0010_snapshots.sql"))?;
+            virtual_copies::migrate(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -375,6 +412,7 @@ impl Catalog {
             tx.execute_batch(include_str!("migrations/0008_mask_rasters.sql"))?;
             migrate_sources(&tx)?;
             tx.execute_batch(include_str!("migrations/0010_snapshots.sql"))?;
+            virtual_copies::migrate(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
             catalog.migration_backup = Some(backup);
@@ -666,7 +704,11 @@ impl Catalog {
         let (clause, mut values) = filter_clause(filter);
         let tx = self.connection.unchecked_transaction()?;
         let count: i64 = tx.query_row(
-            &format!("SELECT count(*) FROM photos p JOIN locations l ON l.photo_id=p.id JOIN selections s ON s.photo_id=p.id{clause}"),
+            // 모든 사진은 (사본이면 마스터의) 위치를 가지므로 위치 조건이 없으면 조인하지 않고 센다.
+            &format!(
+                "SELECT count(*) FROM photos p{} JOIN selections s ON s.photo_id=p.id{clause}",
+                if clause.contains("l.") { " JOIN locations l ON l.photo_id=p.location_id" } else { "" }
+            ),
             rusqlite::params_from_iter(values.iter()),
             |row| row.get(0),
         )?;
@@ -676,7 +718,8 @@ impl Catalog {
             values.push(Value::Integer(i64::from(offset)));
             let offset_parameter = values.len();
             let mut statement = tx.prepare(&format!(
-                "{PHOTO_QUERY}{clause} ORDER BY {} LIMIT ?{limit_parameter} OFFSET ?{offset_parameter}",
+                "{}{clause} ORDER BY {} LIMIT ?{limit_parameter} OFFSET ?{offset_parameter}",
+                photo_query(filter),
                 filter.sort.order(filter.descending)
             ))?;
             let rows =
@@ -695,7 +738,7 @@ impl Catalog {
         validate_filter(filter)?;
         let (clause, values) = filter_clause(filter);
         let sql = format!(
-            "EXPLAIN QUERY PLAN SELECT p.id FROM photos p JOIN locations l ON l.photo_id=p.id JOIN selections s ON s.photo_id=p.id{clause} ORDER BY {} LIMIT 100 OFFSET 0",
+            "EXPLAIN QUERY PLAN SELECT p.id FROM photos p JOIN locations l ON l.photo_id=p.location_id JOIN selections s ON s.photo_id=p.id{clause} ORDER BY {} LIMIT 100 OFFSET 0",
             filter.sort.order(filter.descending)
         );
         let mut statement = self.connection.prepare(&sql)?;
@@ -706,6 +749,7 @@ impl Catalog {
 
     /// 원본 부재 상태만 변경한다. 사진 행·편집·선별은 삭제하지 않는다.
     pub fn set_online(&mut self, id: &PhotoId, online: bool) -> Result<()> {
+        let id = &self.location_owner(id)?;
         if self.connection.execute(
             "UPDATE locations SET online=?2 WHERE photo_id=?1",
             params![id.0, online],
@@ -1241,6 +1285,8 @@ fn read_photo(row: &rusqlite::Row<'_>) -> rusqlite::Result<Photo> {
         sync_error: row.get(13)?,
         history: None,
         history_warning: None,
+        master: row.get::<_, Option<String>>(24)?.map(PhotoId),
+        copy_name: row.get(25)?,
     })
 }
 

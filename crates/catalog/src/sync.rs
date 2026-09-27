@@ -486,6 +486,11 @@ impl Catalog {
     /// 파일 접근 없이 한 사진의 최신 정본과 baseline을 고정한다.
     pub fn xmp_sync_input(&self, id: &PhotoId, revision: i64) -> Result<XmpSyncInput> {
         let photo = self.load(id)?;
+        if photo.master.is_some() {
+            return Err(CatalogError::InvalidData(
+                "가상 사본은 XMP를 쓰지 않습니다(마스터 사진의 XMP만 씁니다).".into(),
+            ));
+        }
         if photo.revision != revision {
             return Err(CatalogError::Conflict);
         }

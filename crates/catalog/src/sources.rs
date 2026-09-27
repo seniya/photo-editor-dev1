@@ -351,7 +351,17 @@ impl Catalog {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut removed = 0;
+        // 마스터를 지우면 가상 사본도 함께 지운다(사본은 마스터 위치 없이 남을 수 없다). 사본을 먼저 지운다.
+        let mut expanded = Vec::new();
         for photo in photos {
+            let mut statement = tx.prepare("SELECT id FROM photos WHERE master_id=?1")?;
+            for copy in statement.query_map([photo.as_str()], |r| r.get::<_, String>(0))? {
+                expanded.push(PhotoId(copy?));
+            }
+        }
+        expanded.extend(photos.iter().cloned());
+        expanded.dedup();
+        for photo in &expanded {
             let id = photo.as_str();
             for table in [
                 "collection_photos",

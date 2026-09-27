@@ -311,7 +311,9 @@ fn write_edit(
         return Err(CatalogError::Conflict);
     }
     tx.execute(
-        "UPDATE xmp_sync SET state='pending',last_error=NULL WHERE photo_id=?1",
+        // 가상 사본은 마스터의 XMP를 덮어쓰지 않도록 XMP를 쓰지 않는다(Lightroom과 같다).
+        "UPDATE xmp_sync SET state=CASE WHEN (SELECT master_id FROM photos WHERE id=?1) IS NULL
+         THEN 'pending' ELSE 'synced' END,last_error=NULL WHERE photo_id=?1",
         [&id.0],
     )?;
     Ok(())

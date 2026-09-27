@@ -72,7 +72,7 @@ impl Catalog {
         let xmp_count = count(&self.connection, "xmp_sync")?;
         let missing_required_rows = nonnegative(self.connection.query_row(
             "SELECT count(*) FROM photos p \
-             LEFT JOIN locations l ON l.photo_id=p.id \
+             LEFT JOIN locations l ON l.photo_id=p.location_id \
              LEFT JOIN edits e ON e.photo_id=p.id \
              LEFT JOIN selections s ON s.photo_id=p.id \
              LEFT JOIN xmp_sync x ON x.photo_id=p.id \
@@ -153,7 +153,7 @@ fn scope_token(catalog: &Catalog) -> Result<String> {
         "SELECT p.id,e.revision,l.byte_size,l.modified_stamp,l.online,x.state,\
          coalesce(x.synced_revision,-1),length(e.payload),coalesce(length(x.baseline),-1),\
          s.rating,s.flag,length(s.label) FROM photos p \
-         JOIN locations l ON l.photo_id=p.id JOIN edits e ON e.photo_id=p.id \
+         JOIN locations l ON l.photo_id=p.location_id JOIN edits e ON e.photo_id=p.id \
          JOIN selections s ON s.photo_id=p.id JOIN xmp_sync x ON x.photo_id=p.id ORDER BY p.id",
     )?;
     let mut rows = statement.query([])?;
