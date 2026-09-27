@@ -936,3 +936,37 @@ fn shutdown_during_export_joins_and_preserves_saved_edit() {
         spec
     );
 }
+
+/// 대상 조정(TAT): 주황 사진을 누르고 끌면 그 색 밴드의 채도만 움직이고, 떼면 끝난다(E4).
+/// 끄는 동안 값은 누른 순간의 편집에 더해지므로 같은 거리는 같은 결과다.
+#[test]
+fn targeted_adjustment_moves_bands_under_the_pointer() {
+    use crate::{Action, TatInput};
+    use photo_core::tat::Target;
+    let ctx = photo_gpu::GpuContext::for_tests().expect("실제 GPU가 필요합니다.");
+    let pipeline = photo_gpu::DevelopPipeline::new(&ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orange.jpg");
+    let rgb: Vec<u8> = (0..32 * 32).flat_map(|_| [230u8, 130, 30]).collect();
+    jpeg_encoder::Encoder::new_file(&path, 100)
+        .unwrap()
+        .encode(&rgb, 32, 32, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    let frame = Arc::new(crate::decode(&path).unwrap());
+    let mut app = crate::App::new(None);
+    app.photo = Some(crate::render::OpenPhoto::build(&ctx, &pipeline, path, frame, 256).unwrap());
+    app.handle(Action::Tat(TatInput::Start(Target::Saturation, [0.5, 0.5])));
+    assert!(app.tat.is_some());
+    app.handle(Action::Tat(TatInput::Drag(-0.5)));
+    let once = app.spec;
+    let moved: f32 = once.hsl().iter().map(|b| b[1]).sum::<f32>()
+        + once
+            .extension()
+            .get(photo_core::extension::Slot::OrangeSaturation);
+    assert!(moved < -0.2, "주황 계열 채도가 내려간다: {:?}", once.hsl());
+    assert_eq!(once.hsl()[4], [0.0; 3], "파랑 밴드는 그대로");
+    app.handle(Action::Tat(TatInput::Drag(-0.5)));
+    assert_eq!(app.spec, once, "같은 거리는 같은 값");
+    app.handle(Action::Tat(TatInput::End));
+    assert!(app.tat.is_none());
+}

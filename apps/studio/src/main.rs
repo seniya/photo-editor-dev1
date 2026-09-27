@@ -304,6 +304,8 @@ struct App {
     previous_photo: Option<photo_catalog::Photo>,
     /// 참조 보기(Shift+R, D7).
     reference: reference_view::State,
+    /// 진행 중인 대상 조정 끌기(E4).
+    tat: Option<photo_core::tat::Drag>,
     /// 열린 사진의 스냅샷 목록(D3).
     snapshots: develop_left::Snapshots,
     /// 왼쪽 패널 사전 설정의 양 조절 상태(D6).
@@ -431,6 +433,7 @@ impl App {
             previous_spec: None,
             previous_photo: None,
             reference: Default::default(),
+            tat: None,
             snapshots: Default::default(),
             left_presets: Default::default(),
             import_job: None,
@@ -2688,6 +2691,9 @@ impl App {
                 } else if !dialog_open && !*busy && mask_editor::active(ui_ctx) && let Some(p)=photo.as_ref() {
                     let m=&p.frame.metadata;
                     if mask_editor::canvas(ui_ctx,view,spec,(m.active_area.width,m.active_area.height),spec.oriented(m.orientation),current.as_ref().map(|p|p.id.as_str()).unwrap_or("")) {action=Action::Changed;}
+                } else if !dialog_open && !*busy && tat_target(ui_ctx).is_some() && let Some(p) = photo.as_ref() {
+                    // TAT가 켜진 동안 끌기는 이동이 아니라 조절이다(바퀴 확대는 그대로).
+                    if let Some(input) = tat_input(ui_ctx, view, spec, p) { action = Action::Tat(input); }
                 } else {
                     view.ui(ui_ctx,!dialog_open && !*busy);
                     if !dialog_open && !*busy && let Some(p) = photo.as_ref() && let Some(uv) = wb_pick(ui_ctx, view, spec, p) {
@@ -3988,6 +3994,45 @@ impl App {
                     self.info("돌릴 사진을 먼저 고르세요.".into());
                 }
             }
+            Action::Tat(input) => match input {
+                TatInput::Start(target, uv) => {
+                    if let Some(photo) = self.photo.as_mut() {
+                        let guide = photo.guide();
+                        let camera = guide.fine.sample(uv);
+                        let rgb = photo_core::tat::camera_to_linear(
+                            &photo.frame.metadata.color,
+                            self.spec.wb_gains(),
+                            camera,
+                        );
+                        let weights = if target == photo_core::tat::Target::Curve {
+                            let lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2])
+                                * self.spec.exposure_ev().exp2();
+                            photo_core::tat::curve_weights(lum, self.spec.extension().splits())
+                        } else {
+                            photo_core::tat::band_weights(rgb)
+                        };
+                        if weights.iter().all(|w| *w == 0.0) {
+                            self.info("무채색이라 색상 믹서로 조절할 색이 없습니다.".into());
+                        } else {
+                            self.tat = Some(photo_core::tat::Drag {
+                                target,
+                                weights,
+                                start: self.spec,
+                            });
+                        }
+                    }
+                }
+                TatInput::Drag(amount) => {
+                    if let Some(drag) = self.tat {
+                        let next = drag.apply(amount);
+                        if next != self.spec {
+                            self.spec = next;
+                            self.dirty = true;
+                        }
+                    }
+                }
+                TatInput::End => self.tat = None,
+            },
             Action::ReferenceView => {
                 let fallback = self.previous_photo.clone().or_else(|| {
                     // 직전 사진이 없으면 목록에서 현재 사진 다음(없으면 앞) 사진을 쓴다.
@@ -5193,6 +5238,8 @@ enum Action {
     VirtualCopy,
     /// 참조 보기 켜기/끄기(Shift+R).
     ReferenceView,
+    /// 대상 조정 도구(TAT) 입력.
+    Tat(TatInput),
     /// 90° 회전·뒤집기(Ctrl+[ / Ctrl+]). 현상 중이면 열린 사진, 라이브러리면 커서 사진.
     Rotate(photo_core::orientation::Orientation),
     /// 사진 정보를 저장한다.
@@ -5979,6 +6026,97 @@ fn wb_picker_active(ctx: &egui::Context) -> bool {
     })
 }
 
+/// 켜진 대상 조정 도구(TAT). 색상 믹서·톤 곡선 패널의 ◎ 단추로 켜고 Esc로 끈다.
+fn tat_target(ctx: &egui::Context) -> Option<photo_core::tat::Target> {
+    ctx.data(|d| d.get_temp::<Option<photo_core::tat::Target>>(egui::Id::new("tat-target")))
+        .flatten()
+}
+
+/// 대상 조정 도구를 켜거나 끈다.
+fn set_tat_target(ctx: &egui::Context, target: Option<photo_core::tat::Target>) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("tat-target"), target));
+}
+
+/// TAT 켜고 끄기 단추. 같은 대상을 다시 누르면 끈다.
+fn tat_button(ui: &mut egui::Ui, target: photo_core::tat::Target, label: &str) {
+    let on = tat_target(ui.ctx()) == Some(target);
+    if ui
+        .selectable_label(on, label)
+        .on_hover_text("사진 위를 누른 채 위·아래로 끌어 그 색(또는 밝기)을 조절 · Esc 끄기")
+        .clicked()
+    {
+        set_tat_target(ui.ctx(), (!on).then_some(target));
+    }
+}
+
+/// TAT 사진 입력: 누르면 시작점(원본 정규 좌표), 끄는 동안 위로 끈 거리(−1~1), 떼면 끝.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TatInput {
+    Start(photo_core::tat::Target, [f32; 2]),
+    Drag(f32),
+    End,
+}
+
+/// TAT가 켜진 동안 사진 위 끌기를 읽는다. 200px 끌면 슬라이더 끝까지 간다.
+fn tat_input(
+    ctx: &egui::Context,
+    view: &view::ViewState,
+    spec: &EditSpec,
+    photo: &OpenPhoto,
+) -> Option<TatInput> {
+    let target = tat_target(ctx)?;
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        set_tat_target(ctx, None);
+        return Some(TatInput::End);
+    }
+    let area = view::canvas(ctx)?;
+    ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    let (pressed, down, released, pos, origin) = ctx.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.primary_released(),
+            i.pointer.interact_pos(),
+            i.pointer.press_origin(),
+        )
+    });
+    if released {
+        return Some(TatInput::End);
+    }
+    if down && !pressed {
+        let (Some(pos), Some(origin)) = (pos, origin) else {
+            return None;
+        };
+        return Some(TatInput::Drag(
+            ((origin.y - pos.y) / 200.0).clamp(-1.0, 1.0),
+        ));
+    }
+    if !pressed {
+        return None;
+    }
+    let pos = pos?;
+    let m = &photo.frame.metadata;
+    let size = (m.active_area.width, m.active_area.height);
+    let oriented = spec.oriented(m.orientation).output_size(size.0, size.1);
+    let dims = photo_core::geometry::Geometry::new(oriented.0, oriented.1, spec).output_size();
+    let ppp = ctx.pixels_per_point();
+    let r = view.rect(
+        egui::Rect::from_min_max(area.min * ppp, area.max * ppp),
+        dims,
+        ppp,
+    );
+    let rect = egui::Rect::from_min_max(r.min / ppp, r.max / ppp);
+    if !rect.contains(pos) {
+        return None;
+    }
+    let q = [
+        (pos.x - rect.left()) / rect.width(),
+        (pos.y - rect.top()) / rect.height(),
+    ];
+    mask_editor::source_point(q, size, spec.oriented(m.orientation), spec)
+        .map(|p| TatInput::Start(target, p))
+}
+
 /// WB 스포이트를 켜거나 끈다.
 fn set_wb_picker(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("wb-picker"), on));
@@ -6043,6 +6181,17 @@ fn hsl_panel(ui: &mut egui::Ui, spec: &mut EditSpec, hsl_band: &mut usize) -> bo
             ui.selectable_value(hsl_band, i, label);
         }
     });
+    ui.horizontal(|ui| {
+        ui.weak("◎ 대상 조정");
+        use photo_core::tat::Target;
+        for (target, label) in [
+            (Target::Hue, "색조"),
+            (Target::Saturation, "채도"),
+            (Target::Luminance, "광도"),
+        ] {
+            tat_button(ui, target, label);
+        }
+    });
     let band = (*hsl_band).min(7);
     let [mut hue, mut sat, mut lum] = hsl_values(spec, band);
     let edited = theme::adjustment(ui, "색조", &mut hue, -HSL_HUE_LIMIT..=HSL_HUE_LIMIT, 0.0)
@@ -6082,6 +6231,7 @@ fn parametric_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
             )
         })
         .collect();
+    tat_button(ui, photo_core::tat::Target::Curve, "◎ 대상 조정");
     painter.add(egui::Shape::line(
         points,
         egui::Stroke::new(1.5_f32, theme::TEXT),
