@@ -2321,6 +2321,10 @@ impl App {
                     egui::Id::new("camera-analysis-pending"),
                     self.camera_analysis.pending,
                 );
+                data.remove::<photo_catalog::PhotoId>(egui::Id::new("library-current-photo"));
+                if let Some(current) = &self.current {
+                    data.insert_temp(egui::Id::new("library-current-photo"), current.id.clone());
+                }
                 data.insert_temp(egui::Id::new("source-preparing"), navigation);
                 data.insert_temp(egui::Id::new("source-navigation"), navigation);
             });
@@ -4614,17 +4618,29 @@ fn ui(
         )
         .show(ctx, |ui| {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("develop-controls-scope"), true));
-            ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
-                if ui
-                    .button("사전 설정…")
-                    .on_hover_text("기본·사용자 사전 설정을 미리 보고 적용합니다.")
-                    .clicked()
-                {
-                    action = Action::Presets;
-                }
-            });
             let category = workspace_ui::categories(ui);
-            let tools = develop_tools::search(ui, category);
+            let mut tools = develop_tools::Filter::current(ctx, category);
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
+                    if ui
+                        .button("사전 설정…")
+                        .on_hover_text("기본·사용자 사전 설정을 미리 보고 적용합니다.")
+                        .clicked()
+                    {
+                        action = Action::Presets;
+                    }
+                });
+                ui.menu_button(
+                    if tools.active() {
+                        "도구 찾기 · 적용 중"
+                    } else {
+                        "도구 찾기"
+                    },
+                    |ui| {
+                        tools = develop_tools::search(ui, category);
+                    },
+                );
+            });
             use develop_tools::Group;
             egui::ScrollArea::vertical()
                 .id_salt(("develop-controls", category))
@@ -4647,24 +4663,8 @@ fn ui(
                         });
                         ui.separator();
                     }
-                    let histogram = photo
-                        .filter(|p| p.rendered_spec == Some(*spec))
-                        .and_then(|p| p.histogram.as_ref())
-                        .filter(|(s, _)| s == spec)
-                        .map(|(_, histogram)| histogram);
-                    histogram_ui(ui, histogram);
-                    let error = ui
-                        .ctx()
-                        .data(|data| {
-                            data.get_temp::<Option<String>>(egui::Id::new("histogram-error"))
-                        })
-                        .flatten();
-                    if histogram_status_ui(ui, error.as_deref()) {
-                        action = Action::RetryHistogram;
-                    }
-                    ui.separator();
                     ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
-                        let mut changed = histogram_controls(ui, spec);
+                        let mut changed = false;
                         if tools.shows(Group::Basic, spec) {
                             develop_tools::section(ui, "기본 보정", true, |ui| {
                                 let mut exposure = spec.exposure_ev();
@@ -4678,6 +4678,35 @@ fn ui(
                                     spec.set_exposure_ev(exposure);
                                     changed = true;
                                 }
+                            });
+                            ui.separator();
+                        }
+                        if tools.shows(Group::Wb, spec) {
+                            develop_tools::section(ui, "화이트밸런스", true, |ui| {
+                                ui.weak("촬영값을 기준으로 조절합니다.");
+                                let [mut warmth, mut tint, ..] = spec.adjustments();
+                                let wb = theme::adjustment(
+                                    ui,
+                                    "색온도 · 차갑게 / 따뜻하게",
+                                    &mut warmth,
+                                    -1.0..=1.0,
+                                    0.0,
+                                ) | theme::adjustment(
+                                    ui,
+                                    "색조 · 녹색 / 자홍",
+                                    &mut tint,
+                                    -1.0..=1.0,
+                                    0.0,
+                                );
+                                if wb {
+                                    spec.set_wb(warmth, tint);
+                                    changed = true;
+                                }
+                            });
+                            ui.separator();
+                        }
+                        if tools.shows(Group::Basic, spec) {
+                            develop_tools::section(ui, "톤 조절", true, |ui| {
                                 let mut contrast = spec.contrast();
                                 if theme::adjustment(
                                     ui,
@@ -4709,30 +4738,6 @@ fn ui(
                                     0.0,
                                 ) {
                                     spec.set_highlights(highlights);
-                                    changed = true;
-                                }
-                            });
-                            ui.separator();
-                        }
-                        if tools.shows(Group::Wb, spec) {
-                            develop_tools::section(ui, "화이트밸런스", true, |ui| {
-                                ui.weak("촬영값을 기준으로 조절합니다.");
-                                let [mut warmth, mut tint, ..] = spec.adjustments();
-                                let wb = theme::adjustment(
-                                    ui,
-                                    "색온도 · 차갑게 / 따뜻하게",
-                                    &mut warmth,
-                                    -1.0..=1.0,
-                                    0.0,
-                                ) | theme::adjustment(
-                                    ui,
-                                    "색조 · 녹색 / 자홍",
-                                    &mut tint,
-                                    -1.0..=1.0,
-                                    0.0,
-                                );
-                                if wb {
-                                    spec.set_wb(warmth, tint);
                                     changed = true;
                                 }
                             });
@@ -4921,6 +4926,28 @@ fn ui(
                             }
                             if ui.button("XMP 동기화 재시도").clicked() {
                                 action = Action::Sync;
+                            }
+                        });
+                    });
+                    ui.collapsing("히스토그램 · 분석", |ui| {
+                        let histogram = photo
+                            .filter(|p| p.rendered_spec == Some(*spec))
+                            .and_then(|p| p.histogram.as_ref())
+                            .filter(|(s, _)| s == spec)
+                            .map(|(_, histogram)| histogram);
+                        histogram_ui(ui, histogram);
+                        let error = ui
+                            .ctx()
+                            .data(|data| {
+                                data.get_temp::<Option<String>>(egui::Id::new("histogram-error"))
+                            })
+                            .flatten();
+                        if histogram_status_ui(ui, error.as_deref()) {
+                            action = Action::RetryHistogram;
+                        }
+                        ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
+                            if histogram_controls(ui, spec) {
+                                action = Action::Changed;
                             }
                         });
                     });

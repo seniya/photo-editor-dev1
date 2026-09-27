@@ -1,7 +1,7 @@
 # 기술 현황 (STATUS)
 
 > 기준일: 2026-09-27 · 통합 개발·오너 확인 브랜치: `dev` (DB v9)
-> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_128](roadmaps/roadmap_128.md)(구도·히스토그램·비교 Windows) · [roadmap_126](roadmaps/roadmap_126.md)(UI Windows·사용성 판정) · [roadmap_124](roadmaps/roadmap_124.md)(UI Windows 확인) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
+> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_130](roadmaps/roadmap_130.md)(보고서 P0 Windows·P1 후속) · [roadmap_128](roadmaps/roadmap_128.md)(구도·히스토그램·비교 Windows) · [roadmap_126](roadmaps/roadmap_126.md)(UI Windows·사용성 판정) · [roadmap_124](roadmaps/roadmap_124.md)(UI Windows 확인) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 이 문서는 **지금의 사실**이다. 사실이 바뀌면 그 자리에서 고친다. 시점 기록은 `docs/state/`에 남긴다.
@@ -101,6 +101,14 @@ Linux 전체 기본947개·LibRaw/실제 RAW/Vulkan1,020개, 최종 배치의 st
 개선 우선순위·Windows 사용성 과제·원문/코드 근거를 담았다. 기본 보정의 발견성, 현재/체크/채택 구분,
 전후 비교의 사진 공간을 우선 개선 후보로 제안한다. 제품 UI 변경·Windows 검증·Lightroom 실기 비교 결과는 아니며,
 기존 로드맵126/128과 출시 No-Go는 유지한다. HTML은 이미지 내장으로 단독 오프라인 열람이 가능하다.
+
+**보고서 P0 구현(2026-09-27):** 노출→WB→톤 순서와 도구 검색 메뉴·접힌 히스토그램,
+현재 배지/테두리와 체크 대상 수, 별도 읽기 전용 차이 창, `저장한 기준`/`현재 보정`,
+출력 크기 모드·고품질 TIFF 안내·완료 경로 복사를 구현했다. DB v9·PED9·작업 공간v11은 유지한다.
+[ADR-0134](adr/ADR-0134-보고서-P0-보정-우선-배치와-대상-표현.md),
+[Windows 확인](guides/followup-owner-validation.md#484-보고서-p0-기본-보정대상비교출력-roadmap_129).
+Linux 워크스페이스 기본952개·LibRaw/실제 RAW/Vulkan1,025개, 두 구성 clippy·fmt·core wasm 검사를 통과했다. 이후 비교 창 위치 수정의 관련25개·두 구성 clippy도 통과했다. Vulkan 캡처44개(최종 비교12개 포함)와 최소창/배율을 확인했다.
+[개발 기록](state/20260927_134830.md)에 근거를 보존한다. Windows 신규 사용자/DPI 판정과 출시 No-Go는 그대로 남는다.
 
 아래는 **통합 `dev`** 기준이다. 기존 [v1 범위](product/v1-scope.md)를 넘는 기능도 포함한다.
 DB v9를 사용하는 현재 `dev`에서 기존 후속 DB를 열 수 있다. v6~v8 DB는 백업 후 자동 이행한다.

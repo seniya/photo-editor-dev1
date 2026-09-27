@@ -318,7 +318,7 @@ pub fn export_dialog(
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 ui.label("빠른 설정");
-                for (label,format,edge,quality) in [("웹 공유",export::Format::Jpeg,1600,90),("원본 크기 JPEG",export::Format::Jpeg,0,95),("16-bit 보관",export::Format::Tiff16,0,95)] {
+                for (label,format,edge,quality) in [("웹 공유",export::Format::Jpeg,1600,90),("원본 크기 JPEG",export::Format::Jpeg,0,95),("고품질 TIFF",export::Format::Tiff16,0,95)] {
                     if ui.add_enabled(!exporting && !context.pending,egui::Button::new(label)).clicked() {options.format=format;options.long_edge=edge;options.quality=quality;}
                 }
             });
@@ -328,15 +328,9 @@ pub fn export_dialog(
                 ui.selectable_value(&mut options.format,export::Format::Png,"PNG · 무손실");
                 ui.selectable_value(&mut options.format,export::Format::Tiff16,"TIFF · 16-bit");
             });
-            if options.format==export::Format::Tiff16 { ui.label("RGB 16-bit · sRGB ICC · 무압축 약 6바이트/픽셀"); ui.weak("60MP 약 360MB · 작업 예산 1GiB · HDR/광색역 아님"); }
+            if options.format==export::Format::Tiff16 { ui.label("보정 결과를 16-bit TIFF로 저장합니다.").on_hover_text("RAW 원본·카탈로그·보정 이력 백업은 포함하지 않습니다. RGB 16-bit · sRGB ICC · 무압축 약 6바이트/픽셀"); }
             if options.format==export::Format::Jpeg { ui.add(egui::Slider::new(&mut options.quality,1..=100).text("품질")); }
-            ui.horizontal(|ui| {
-                ui.label("크기");
-                for (edge,label) in [(0,"원본"),(1600,"1600px"),(320,"320px")] {
-                    ui.selectable_value(&mut options.long_edge,edge,label);
-                }
-            });
-            ui.horizontal(|ui| {ui.label("긴 변");ui.add(egui::DragValue::new(&mut options.long_edge).range(0..=65535).suffix(" px"));ui.weak("0 = 원본 · 확대 안 함");});
+            export_size_ui(ui, &mut options.long_edge);
             ui.horizontal(|ui| { ui.label("접미사");ui.add(egui::TextEdit::singleline(&mut options.suffix).desired_width(240.0)); });
             if let Some(photo)=photos.first() {
                 let stem=photo.path.file_stem().unwrap_or_default().to_string_lossy();
@@ -378,6 +372,98 @@ pub fn export_dialog(
             });
         });
     action
+}
+
+/// 내부의 0 값은 원본 크기 선택으로 표현하고 제한 모드에서만 양수 크기를 편집한다.
+fn export_size_ui(ui: &mut egui::Ui, long_edge: &mut u32) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("크기");
+        if ui
+            .selectable_label(*long_edge == 0, "원본 크기 유지")
+            .clicked()
+        {
+            *long_edge = 0;
+        }
+        if ui.selectable_label(*long_edge > 0, "긴 변 제한").clicked() && *long_edge == 0 {
+            *long_edge = 1600;
+        }
+        for (edge, label) in [(1600, "1600px"), (320, "320px")] {
+            ui.selectable_value(long_edge, edge, label);
+        }
+    });
+    // 모드를 바꿔도 아래 폴더 버튼이 움직이지 않도록 같은 한 줄 높이를 사용한다.
+    ui.horizontal(|ui| {
+        if *long_edge > 0 {
+            ui.label("긴 변");
+            ui.add(
+                egui::DragValue::new(long_edge)
+                    .range(1..=65535)
+                    .suffix(" px"),
+            );
+            ui.weak("작은 사진은 확대하지 않음");
+        } else {
+            ui.weak("자르기·회전이 반영된 최대 크기로 저장");
+        }
+    });
+}
+
+#[cfg(test)]
+mod size_mode_tests {
+    /// 모드 전환은 양수 제한과 내부 원본 값으로 정확히 이어지며 다른 출력 설정은 보존한다.
+    #[test]
+    fn size_mode_pointer_roundtrip_preserves_output_settings() {
+        for scale in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            super::install(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let mut options = crate::export::Options::default();
+            let original = options.clone();
+            for (label, expected) in [("긴 변 제한", 1600), ("320px", 320), ("원본 크기 유지", 0)]
+            {
+                let mut pos = None;
+                for step in 0..5 {
+                    let events = if step < 3 {
+                        vec![]
+                    } else {
+                        let pos = pos.unwrap();
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: step == 3,
+                                modifiers: Default::default(),
+                            },
+                        ]
+                    };
+                    let output = ctx.run(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default()
+                                .show(ctx, |ui| super::export_size_ui(ui, &mut options.long_edge));
+                        },
+                    );
+                    if step == 2 {
+                        pos = output.shapes.iter().find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text() == label => {
+                                Some(t.pos + t.galley.size() * 0.5)
+                            }
+                            _ => None,
+                        });
+                    }
+                }
+                assert_eq!(options.long_edge, expected);
+                assert!(crate::export::valid_options(&options));
+                assert_eq!(options.format, original.format);
+                assert_eq!(options.quality, original.quality);
+                assert_eq!(options.suffix, original.suffix);
+            }
+            assert_eq!(options, original);
+        }
+    }
 }
 
 /// 글꼴에 없는 되돌리기 기호 대신 선으로 아이콘을 그리고 접근성 라벨을 제공한다.
@@ -847,7 +933,7 @@ mod export_workflow_tests {
             for (label, format, edge, quality) in [
                 ("웹 공유", export::Format::Jpeg, 1600, 90),
                 ("원본 크기 JPEG", export::Format::Jpeg, 0, 95),
-                ("16-bit 보관", export::Format::Tiff16, 0, 95),
+                ("고품질 TIFF", export::Format::Tiff16, 0, 95),
             ] {
                 let mut output = None;
                 for _ in 0..3 {

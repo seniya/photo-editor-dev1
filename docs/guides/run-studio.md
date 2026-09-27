@@ -10,7 +10,7 @@ DXC 준비 도구는 Python 3.11+를 사용한다. 아래 명령은 저장소 �
 
 | 확인할 빌드 | 브랜치·절차 | 데이터 경계 |
 |---|---|---|
-| 모든 개발된 기능·공통 UI | `dev`, [W1~W6](v1-owner-validation.md) 및 [추가 기능 확인](followup-owner-validation.md) | DB v9·작업 공간 v10·래스터 편집 PED9 |
+| 모든 개발된 기능·공통 UI | `dev`, [W1~W6](v1-owner-validation.md) 및 [추가 기능 확인](followup-owner-validation.md) | DB v9·작업 공간 v11·래스터 편집 PED9 |
 | 병합 전 v1 기준선(과거 재현용) | 고정 커밋 `7d404e8` | DB v6, 현재 DB를 열 수 없음 |
 
 기존 후속 기능도 모두 `dev`에 포함된다. 첫 통합본 확인에는 **새 카탈로그나 복사한 DB**를 사용하고,

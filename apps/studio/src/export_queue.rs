@@ -174,6 +174,15 @@ pub fn results_ui(ui: &mut egui::Ui, rows: &[Row]) {
                     "{format} · {size} · 요청 보정 버전 {}",
                     row.item.photo.revision
                 ));
+                ui.add(
+                    egui::Label::new(format!("저장 위치: {}", row.item.destination.display()))
+                        .wrap(),
+                );
+                if row.status == Status::Succeeded && ui.small_button("저장 경로 복사").clicked()
+                {
+                    ui.ctx()
+                        .copy_text(row.item.destination.display().to_string());
+                }
                 if let Status::Failed(error) = &row.status {
                     ui.label(error);
                 }
@@ -235,6 +244,63 @@ mod tests {
             options: Default::default(),
         };
         (dir, catalog, item)
+    }
+
+    /// 완료한 파일의 실제 경로를 복사하며 실패한 대상에는 완료 조작을 노출하지 않는다.
+    #[test]
+    fn completed_output_copies_actual_destination_only() {
+        let (_dir, _catalog, item) = fixture();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut rows = vec![Row {
+            item: item.clone(),
+            status: Status::Succeeded,
+        }];
+        let mut pos = None;
+        for step in 0..5 {
+            let events = if step < 3 {
+                vec![]
+            } else {
+                let pos = pos.unwrap();
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: step == 3,
+                        modifiers: Default::default(),
+                    },
+                ]
+            };
+            let out = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| results_ui(ui, &rows));
+                },
+            );
+            if step == 2 {
+                pos = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| text_center(&s.shape, "저장 경로 복사"));
+            }
+            if step == 4 {
+                assert!(out.platform_output.commands.iter().any(|c| matches!(c,
+                    egui::OutputCommand::CopyText(text) if text == &item.destination.display().to_string())));
+            }
+        }
+        rows[0].status = Status::Failed("쓰기 실패".into());
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| results_ui(ui, &rows));
+        });
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| text_center(&s.shape, "저장 경로 복사").is_some())
+        );
     }
 
     /// 파일명/오류 원문은 혼합 진단에 포함하지 않고 완료 시 예약 슬롯을0으로 표시한다.

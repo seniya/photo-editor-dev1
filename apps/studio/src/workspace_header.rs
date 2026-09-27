@@ -102,7 +102,7 @@ pub fn show(
                         && theme::primary(
                             ui,
                             if ctx.content_rect().width() < 1000.0 {
-                                "내보내기…"
+                                "현재 1장 출력…"
                             } else {
                                 "현재 사진 내보내기…"
                             },
@@ -182,7 +182,7 @@ mod tests {
                 }
                 let (output, _) = frame(&ctx, width, false, vec![]);
                 let label = if width < 1000.0 {
-                    "내보내기…"
+                    "현재 1장 출력…"
                 } else {
                     "현재 사진 내보내기…"
                 };

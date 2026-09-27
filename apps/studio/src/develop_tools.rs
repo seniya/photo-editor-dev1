@@ -81,6 +81,24 @@ pub struct Filter {
     changed_only: bool,
 }
 impl Filter {
+    /// 접힌 검색 메뉴에서도 현재 필터를 유지하고 적용 여부를 표시할 수 있게 읽는다.
+    pub fn current(ctx: &Context, category: usize) -> Self {
+        ctx.data(|d| Self {
+            category,
+            query: d
+                .get_temp::<String>(Id::new("develop-search"))
+                .unwrap_or_default(),
+            changed_only: d
+                .get_temp::<bool>(Id::new("develop-changed-only"))
+                .unwrap_or(false),
+        })
+    }
+
+    /// 숨은 검색 조건이 기본 보정을 가릴 때 메뉴 이름으로 알린다.
+    pub fn active(&self) -> bool {
+        !self.query.trim().is_empty() || self.changed_only
+    }
+
     /// 검색/변경 보정은 전체 그룹에서 찾고 일반 보기만 현재 탭에 한정한다.
     pub fn shows(&self, group: Group, spec: &EditSpec) -> bool {
         let searching = !self.query.trim().is_empty();

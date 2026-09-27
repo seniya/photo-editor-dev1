@@ -162,10 +162,10 @@ impl State {
                     }
                 } else {
                     match (showing, ready) {
-                        (true, true) => "보정 전 표시",
-                        (true, false) => "보정 전 준비 중…",
-                        (false, true) => "보정 후 표시",
-                        (false, false) => "보정 후 준비 중…",
+                        (true, true) => "저장한 기준 표시",
+                        (true, false) => "저장한 기준 준비 중…",
+                        (false, true) => "현재 보정 표시",
+                        (false, false) => "현재 보정 준비 중…",
                     }
                 });
                 // 한 줄의 직접 자식으로 배치해 좁은 창에서도 중첩 줄바꿈의 빈 높이가 생기지 않게 한다.
@@ -180,8 +180,8 @@ impl State {
                         action = Action::SnapshotCapture;
                     }
                     for (label, selected, enabled) in [
-                        ("보정 전", showing, baseline.is_some()),
-                        ("보정 후", !showing, true),
+                        ("저장한 기준", showing, baseline.is_some()),
+                        ("현재 보정", !showing, true),
                     ] {
                         if ui.add_enabled(enabled, egui::Button::new(label).selected(selected))
                             .on_hover_text("같은 사진의 저장한 기준과 현재 편집을 전환합니다. 단축키 B")
@@ -210,10 +210,10 @@ impl State {
                 }
             });
             ui.add(egui::Label::new(egui::RichText::new(if baseline.is_some() {
-                "전: 저장한 기준 · 후: 현재 편집 · B: 전환 · 저장·출력은 후"
+                "B: 기준/현재 전환 · 저장·출력은 현재 보정"
             } else {
-                "1. 비교 기준 저장 → 2. 보정 → 3. 전/후 선택"
-            }).small()).truncate()).on_hover_text("기준은 이 사진을 연 동안만 유지됩니다. 보정 전은 저장한 기준, 보정 후는 현재 편집입니다. 저장과 출력에는 현재 편집이 사용됩니다.");
+                "비교 기준 저장 → 보정 → 기준/현재 전환"
+            }).small()).truncate()).on_hover_text("기준은 이 사진을 연 동안만 유지됩니다. 저장한 기준은 사용자가 기억한 보정이며 초기 현상이 아닙니다. 저장과 출력에는 현재 편집이 사용됩니다.");
             if self.tools_open {
                 egui::ScrollArea::vertical()
                     .id_salt("snapshot-tools-body")
@@ -232,7 +232,7 @@ impl State {
                                 ] {
                                     if ui
                                         .add_enabled(baseline.is_some(), egui::Button::new(label))
-                                        .on_hover_text("복원은 실제 보정값을 바꿉니다. 전후 보기만 하려면 위의 보정 전/후를 선택하세요.")
+                                        .on_hover_text("복원은 실제 보정값을 바꿉니다. 전후 보기만 하려면 위의 기준/현재를 선택하세요.")
                                         .clicked()
                                     {
                                         action = next;
@@ -275,13 +275,31 @@ impl State {
                     action = next;
                 }
             }
-            if self.restore.is_none()
-                && self.review_open
-                && let Some(base) = baseline
-            {
-                ui.add_enabled_ui(!blocked, |ui| self.review(ui, base, current));
-            }
         });
+        // 차이 보고서는 독립된 창에서 확인해 사진 캔버스 높이를 줄이지 않는다.
+        if self.restore.is_none()
+            && self.review_open
+            && let Some(base) = baseline
+        {
+            let mut open = self.review_open;
+            egui::Window::new("보정 차이 · 읽기 전용")
+                .id(egui::Id::new("snapshot-difference-window"))
+                .open(&mut open)
+                .default_pos(egui::pos2(
+                    (ctx.content_rect().right() - 340.).max(16.),
+                    190.,
+                ))
+                .default_width(300.)
+                .default_height(240.)
+                .min_height(120.)
+                .max_width((ctx.content_rect().width() - 48.).max(240.))
+                .max_height((ctx.content_rect().height() - 240.).max(150.))
+                .vscroll(true)
+                .show(ctx, |ui| {
+                    ui.add_enabled_ui(!blocked, |ui| self.review(ui, base, current));
+                });
+            self.review_open = open;
+        }
         if matches!(action, Action::None) && before != self.visible(id, current) {
             action = Action::SnapshotRefresh;
         }
@@ -1010,7 +1028,7 @@ mod tests {
                     output
                         .shapes
                         .iter()
-                        .any(|s| center(&s.shape, "보정 전 준비 중…").is_some())
+                        .any(|s| center(&s.shape, "저장한 기준 준비 중…").is_some())
                 );
                 point = output
                     .shapes
@@ -1083,7 +1101,7 @@ mod tests {
                     output
                         .shapes
                         .iter()
-                        .any(|s| center(&s.shape, "보정 후 표시").is_some())
+                        .any(|s| center(&s.shape, "현재 보정 표시").is_some())
                 );
                 point = output
                     .shapes
@@ -1710,6 +1728,12 @@ mod tests {
             state.restore = None;
             state.review_open = true;
             state.query = "일치하지않음".into();
+            // 새 창은 egui의 첫 배치 프레임을 거쳐 실제 크기를 확정한다.
+            for _ in 0..3 {
+                let _ = ctx.run(Default::default(), |ctx| {
+                    state.bar(ctx, Some(&id), current, Some(current), false);
+                });
+            }
             let output = ctx.run(Default::default(), |ctx| {
                 state.bar(ctx, Some(&id), current, Some(current), false);
             });
@@ -2049,6 +2073,40 @@ mod tests {
         }
     }
 
+    /// 차이 검토는 사진 높이를 바꾸지 않으며 기준과 현재 보정도 그대로 유지한다.
+    #[test]
+    fn review_window_preserves_canvas_and_comparison_state() {
+        for scale in [1., 1.5, 2.] {
+            let mut ui = CompactUi::new(scale);
+            for _ in 0..4 {
+                ui.frame(vec![]);
+            }
+            let compact = ui.canvas;
+            let baseline = ui.state.baseline(Some(&ui.id));
+            ui.state.review_open = true;
+            for _ in 0..4 {
+                ui.frame(vec![]);
+            }
+            assert_eq!(ui.canvas, compact);
+            let window = ui
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::new("snapshot-difference-window")))
+                .unwrap();
+            assert!(
+                window.left() >= 400.,
+                "차이 창이 사진의 왼쪽을 덮음: {window:?}"
+            );
+            assert!(window.height() < 420., "초기 차이 창이 너무 큼: {window:?}");
+            assert_eq!(ui.state.baseline(Some(&ui.id)), baseline);
+            assert_eq!(ui.state.visible(Some(&ui.id), ui.current), ui.current);
+            ui.state.review_open = false;
+            for _ in 0..3 {
+                ui.frame(vec![]);
+            }
+            assert_eq!(ui.canvas, compact);
+        }
+    }
+
     /// 접기/재개는 선택과 후보를 유지하고 오래된 검토의 적용은 접힌 상태에서도 막는다.
     #[test]
     fn snapshot_compact_review_retains_candidate_and_stale_guard() {
@@ -2318,20 +2376,20 @@ mod guided_tests {
         let mut changed = current;
         changed.set_exposure_ev(1.0);
         assert!(matches!(
-            click(&ctx, &mut state, &id, changed, "보정 후"),
+            click(&ctx, &mut state, &id, changed, "현재 보정"),
             Action::None
         ));
         assert!(matches!(
-            click(&ctx, &mut state, &id, changed, "보정 전"),
+            click(&ctx, &mut state, &id, changed, "저장한 기준"),
             Action::SnapshotToggle
         ));
         state.viewing_from = Some(changed);
         assert!(matches!(
-            click(&ctx, &mut state, &id, changed, "보정 전"),
+            click(&ctx, &mut state, &id, changed, "저장한 기준"),
             Action::None
         ));
         assert!(matches!(
-            click(&ctx, &mut state, &id, changed, "보정 후"),
+            click(&ctx, &mut state, &id, changed, "현재 보정"),
             Action::SnapshotToggle
         ));
         assert_eq!(state.baseline(Some(&id)), Some(current));

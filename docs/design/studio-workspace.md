@@ -193,3 +193,11 @@ U0에서 실제 동작 상태별 사진 영역·클릭/키 입력 수·패널 �
 
 Linux 최소창 캡처: [목록 전](../images/ui-workflow-library-before.png) / [후](../images/ui-workflow-library-after.png),
 [두 사진 비교](../images/ui-workflow-compare.png), [마스크](../images/ui-workflow-mask.png), [출력](../images/ui-workflow-export.png).
+
+## 2026-09-27 보고서 P0 반영
+
+노출→화이트밸런스→톤 순서, 도구 찾기 메뉴와 접힌 분석, 현재 배지·체크N장 출력,
+체크 작업 메뉴, 세션 `저장한 기준`/`현재 보정`과 독립 차이 창, 출력 크기 모드와 완료 경로를 적용했다.
+저장 형식·출력 엔진은 유지한다. 상세 계약·대안은 [ADR-0134](../adr/ADR-0134-보고서-P0-보정-우선-배치와-대상-표현.md),
+검증/한계는 [개발 기록](../state/20260927_134830.md), 다음 순서는 [roadmap130](../roadmaps/roadmap_130.md)이다.
+기존 HTML 보고서는 검토 시점의 기록이며 현재 UI는 이 절과 STATUS를 따른다. Windows 사용성은 미판정이다.

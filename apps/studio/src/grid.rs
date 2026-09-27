@@ -314,6 +314,7 @@ impl Grid {
 
     /// 검색/선별과 사진 카드를 분리하고 보이는 카드에만 썸네일을 요청한다.
     pub fn ui(&mut self, ctx: &egui::Context, worker: Option<&Worker>, busy: bool) -> Action {
+        let current = ctx.data(|d| d.get_temp::<PhotoId>(egui::Id::new("library-current-photo")));
         let external_busy = busy;
         let busy = busy || self.comparing();
         let navigating = !self.comparing() && (!busy || crate::source_navigation::enabled(ctx));
@@ -583,6 +584,7 @@ impl Grid {
                 });
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
+                    ui.set_min_height(30.0);
                     let mut all = !self.photos.is_empty()
                         && self.photos.iter().all(|p| self.selected.contains(&p.id));
                     if ui
@@ -595,7 +597,12 @@ impl Grid {
                             self.selected.clear();
                         }
                     }
-                    ui.label(format!("체크 {}장", self.selected.len()));
+                    ui.label(format!("체크 {}장", self.selected.len()))
+                        .on_hover_text("체크는 일괄 작업 대상입니다. 채택/거부 평가와 별개이며 페이지를 떠난 사진은 체크에서 빠집니다.");
+                    if self.selected.is_empty() {
+                        ui.weak("체크: 작업 대상 · 채택: 사진 평가");
+                    }
+                    if !self.selected.is_empty() {
                     let first = self.photos.iter().find(|p| self.selected.contains(&p.id));
                     if ui
                         .add_enabled(
@@ -634,6 +641,7 @@ impl Grid {
                             checked[1].clone(),
                         ));
                     }
+                    ui.menu_button("체크 작업", |ui| {
                     let collections = self.sources.collections();
                     ui.add_enabled_ui(!busy && !selected.is_empty(), |ui| {
                         ui.menu_button("컬렉션에 추가", |ui| {
@@ -676,14 +684,16 @@ impl Grid {
                     {
                         self.remove_pending = Some(selected.clone());
                     }
+                    });
                     if crate::theme::primary(
                         ui,
-                        "체크 사진 내보내기…",
+                        &format!("체크 {}장 내보내기…", self.selected.len()),
                         !busy && !self.selected.is_empty(),
                     )
                     .clicked()
                     {
                         action = Action::ExportBatch;
+                    }
                     }
                 });
                 if self.importing || self.preparing {
@@ -825,7 +835,7 @@ impl Grid {
                                                     })
                                                     .stroke(egui::Stroke::new(
                                                         1.0_f32,
-                                                        if selected
+                                                        if current.as_ref() == Some(&photo.id)
                                                             || self.keyboard.id.as_ref()
                                                                 == Some(&photo.id)
                                                         {
@@ -840,6 +850,9 @@ impl Grid {
                                                         ui.set_width(layout.inner_width);
                                                         ui.set_min_height(layout.row_height - 18.0);
                                                         ui.horizontal(|ui| {
+                                                            if current.as_ref() == Some(&photo.id) {
+                                                                ui.colored_label(crate::theme::ACCENT, "현재");
+                                                            }
                                                             let mut checked = selected;
                                                             if ui
                                                                 .add_enabled(
@@ -849,7 +862,7 @@ impl Grid {
                                                                     ),
                                                                 )
                                                                 .on_hover_text(
-                                                                    "일괄 출력/보정 대상 선택",
+                                                                    "체크: 일괄 출력/보정 대상 · 채택/거부와 별개",
                                                                 )
                                                                 .changed()
                                                             {
@@ -2429,6 +2442,46 @@ mod workflow_tests {
         crate::fonts::install_korean(&ctx).unwrap();
         ctx.set_pixels_per_point(ppp);
         let current = grid.photos.first().map(|p| p.id.clone());
+        if matches!(label, "컬렉션에서 빼기" | "카탈로그에서 제거…") {
+            let mut point = None;
+            for step in 0..5 {
+                let events = if step < 3 {
+                    vec![]
+                } else {
+                    let pos = point.unwrap();
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: step == 3,
+                            modifiers: Default::default(),
+                        },
+                    ]
+                };
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800., 600.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        grid.ui(ctx, None, busy);
+                    },
+                );
+                if step == 2 {
+                    point = output.shapes.iter().find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == "체크 작업" => {
+                            Some(t.pos + t.galley.size() * 0.5)
+                        }
+                        _ => None,
+                    });
+                }
+            }
+        }
         let mut pos = None;
         let mut action = Action::None;
         for step in 0..5 {
@@ -2655,10 +2708,12 @@ mod workflow_tests {
                 assert_eq!(grid.selected.len(), 2);
             }
             grid.selected.clear();
-            assert!(matches!(
-                click(&mut grid, "체크 보정 시작", false, false, ppp),
-                Action::None
-            ));
+            let ctx = egui::Context::default();
+            let output = ctx.run(Default::default(), |ctx| {
+                grid.ui(ctx, None, false);
+            });
+            assert!(!output.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text() == "체크 보정 시작")));
             assert!(matches!(
                 click(&mut grid, "다음 체크", true, false, ppp),
                 Action::None
@@ -2786,5 +2841,43 @@ mod workflow_tests {
             GridLayout::with_preferences(1100.0, 8.0, 0, false).columns
                 > GridLayout::with_preferences(1100.0, 8.0, 2, false).columns
         );
+    }
+
+    /// 현재 사진·체크 대상·채택 평가는 독립적으로 보이고 출력은 체크 집합만 요청한다.
+    #[test]
+    fn review_current_badge_and_counted_export_preserve_selection() {
+        let (_dir, mut grid) = fixture();
+        grid.photos[1].selection.flag = 1;
+        let checked = grid.selected.clone();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("library-current-photo"),
+                grid.photos[1].id.clone(),
+            )
+        });
+        for _ in 0..3 {
+            let out = ctx.run(Default::default(), |ctx| {
+                grid.ui(ctx, None, false);
+            });
+            assert!(
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "현재"))
+            );
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "체크 2장 내보내기…")));
+        }
+        assert!(matches!(
+            click(&mut grid, "체크 2장 내보내기…", false, false, 1.),
+            Action::ExportBatch
+        ));
+        assert_eq!(grid.selected, checked);
+        assert_eq!(grid.photos[1].selection.flag, 1);
+        assert!(!grid.selected.contains(&grid.photos[1].id));
+        assert!(matches!(
+            click(&mut grid, "체크 2장 내보내기…", false, true, 1.),
+            Action::None
+        ));
     }
 }

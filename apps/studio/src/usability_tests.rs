@@ -1,6 +1,63 @@
 //! 사용성 피드백의 실제 입력과 공개 데이터 경계를 검증한다.
 use crate::*;
 
+/// 최소창에서도 노출과 WB가 처음부터 보이고 분석 표본을 기다려도 위치가 유지된다.
+#[test]
+fn review_basic_controls_are_visible_before_analysis_at_all_sizes() {
+    for (width, height) in [(800., 600.), (1366., 768.), (1920., 1080.)] {
+        for scale in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            fonts::install_korean(&ctx).unwrap();
+            ctx.set_pixels_per_point(scale);
+            let mut spec = EditSpec::neutral();
+            for _ in 0..3 {
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, height),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        ui(
+                            ctx,
+                            &mut spec,
+                            &mut String::new(),
+                            None,
+                            "",
+                            false,
+                            &mut 0,
+                            false,
+                            true,
+                            &mut Default::default(),
+                            None,
+                        );
+                    },
+                );
+                for label in [
+                    "노출 · EV",
+                    "색온도 · 차갑게 / 따뜻하게",
+                    "색조 · 녹색 / 자홍",
+                ] {
+                    let shape = out.shapes.iter().find(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+                        .unwrap_or_else(|| panic!("missing {label} at {width}x{height}/{scale}"));
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        unreachable!()
+                    };
+                    let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    assert!(
+                        shape.clip_rect.contains_rect(rect),
+                        "{label}: {rect:?} clipped at {width}x{height}/{scale}"
+                    );
+                }
+                assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("sRGB 표본"))));
+            }
+            assert_eq!(spec, EditSpec::neutral());
+        }
+    }
+}
+
 /// 채널 요약은 표본에 대한 값 0/255의 비율이며 센서 클리핑과 구분한다.
 #[test]
 fn histogram_channel_statistics_handle_empty_and_colored_samples() {
