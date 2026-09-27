@@ -18,6 +18,8 @@ use photo_gpu::{DevelopParams, DevelopPipeline, DevelopTargets, GpuContext, Tile
 
 /// 열려 있는 사진 하나.
 pub struct OpenPhoto {
+    /// 텍스처·부분 대비·안개 제거용 안내 영상. 처음 필요할 때 한 번 만들고 사진을 닫을 때까지 쓴다.
+    guide: Option<Arc<photo_core::guide::Guide>>,
     /// 센서 영역을 준비할 때 사용한 렌즈. 기하/활성 상태가 바뀌면 재업로드한다.
     prepared_lens: photo_core::lens::Lens,
     prepared_denoise_active: bool,
@@ -110,6 +112,7 @@ impl OpenPhoto {
             .map_err(|e| format!("렌더 대상: {e}"))?;
 
         Ok(Self {
+            guide: None,
             prepared_lens: Default::default(),
             prepared_denoise_active: false,
             missing_mask_rasters: 0,
@@ -137,6 +140,7 @@ impl OpenPhoto {
             self.targets.output_byte_size() + self.targets.tile_count() as u64 * 4096 + 2,
         )?;
         Ok(Self {
+            guide: self.guide.clone(),
             prepared_lens: self.prepared_lens,
             prepared_denoise_active: self.prepared_denoise_active,
             missing_mask_rasters: self.missing_mask_rasters,
@@ -287,6 +291,16 @@ impl OpenPhoto {
                 + cache
                 + self.targets.tile_count() as u64 * 4096,
         )?;
+        if spec.basic().needs_guide() {
+            let frame = &self.frame;
+            let guide = self
+                .guide
+                .get_or_insert_with(|| Arc::new(photo_core::guide::Guide::from_frame(frame)))
+                .clone();
+            pipeline
+                .set_guide(ctx, &self.targets, &guide)
+                .map_err(|e| format!("안내 영상: {e}"))?;
+        }
         pipeline
             .render_frame_cancellable(
                 ctx,
@@ -749,6 +763,12 @@ pub fn preview(
         .map_err(|e| e.to_string())?;
     // 썸네일·축소 출력도 저장 결과이므로 누락 격자를 허용하지 않는다.
     super::mask_grids::prepare(ctx, pipeline, &targets, spec, true, None)?;
+    if spec.basic().needs_guide() {
+        let guide = Arc::new(photo_core::guide::Guide::from_frame(frame));
+        pipeline
+            .set_guide(ctx, &targets, &guide)
+            .map_err(|e| e.to_string())?;
+    }
     pipeline
         .render_frame(ctx, &frame.metadata, params, &targets)
         .map_err(|e| e.to_string())?;

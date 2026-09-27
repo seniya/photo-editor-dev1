@@ -105,6 +105,8 @@ struct Args {
     display_target: Option<u32>,
     /// 지정하면 현상을 이 횟수만큼 반복해 지연 분포를 측정한다.
     bench_iterations: Option<u32>,
+    /// `--basic 이름=값`으로 준 Lightroom Basic 확장(texture, clarity, dehaze 등, −1 ~ 1).
+    basic: photo_core::basic::Basic,
     /// RAW 파일 대신 이 크기의 합성 베이어 프레임을 쓴다 (가로, 세로).
     ///
     /// 성능 측정 전용이다. 색이나 화질을 볼 수는 없다 — 만들어 넣는 값이 실제
@@ -150,6 +152,7 @@ fn parse_args() -> Result<Args, String> {
     let mut preview = false;
     let mut save_xmp = false;
     let mut load_xmp = None;
+    let mut basic = photo_core::basic::Basic::default();
 
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -234,6 +237,31 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| "픽셀 수를 숫자로 해석할 수 없습니다".to_string())?,
                 );
             }
+            "--basic" => {
+                let raw = it
+                    .next()
+                    .ok_or("--basic 다음에 이름=값이 필요합니다 (예: clarity=0.5)")?;
+                let (name, value) = raw
+                    .split_once('=')
+                    .ok_or("--basic 값은 이름=값 형식입니다")?;
+                use photo_core::basic::Slot;
+                let slot = match name {
+                    "whites" => Slot::Whites,
+                    "blacks" => Slot::Blacks,
+                    "texture" => Slot::Texture,
+                    "clarity" => Slot::Clarity,
+                    "dehaze" => Slot::Dehaze,
+                    "vibrance" => Slot::Vibrance,
+                    "saturation" => Slot::Saturation,
+                    _ => return Err(format!("알 수 없는 --basic 이름: {name}")),
+                };
+                basic.set(
+                    slot,
+                    value
+                        .parse()
+                        .map_err(|_| format!("--basic 값을 숫자로 해석할 수 없습니다: {value}"))?,
+                );
+            }
             "--fast-preview" => fast_preview = true,
             "--preview" => preview = true,
             "--save-xmp" => save_xmp = true,
@@ -309,6 +337,7 @@ fn parse_args() -> Result<Args, String> {
         preview,
         save_xmp,
         load_xmp,
+        basic,
     })
 }
 
@@ -988,6 +1017,9 @@ fn main() -> ExitCode {
         }
     }
 
+    if !args.basic.is_identity() {
+        spec.set_basic(args.basic);
+    }
     let params = DevelopParams::from_edit(&spec, scale);
 
     println!(
@@ -1013,6 +1045,20 @@ fn main() -> ExitCode {
         }
     };
 
+    if params.basic.needs_guide() {
+        // 안내 영상은 사진마다 한 번 만든다. 슬라이더 반복 비용과 따로 보고한다.
+        let start = Instant::now();
+        let guide = std::sync::Arc::new(photo_core::guide::Guide::from_frame(&frame));
+        let built = start.elapsed().as_secs_f64() * 1000.0;
+        if let Err(e) = pipeline.set_guide(&ctx, &targets, &guide) {
+            eprintln!("안내 영상 준비 실패: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!(
+            "  안내 영상  : CPU {built:.1}ms · 촘촘 {}×{} · 성김 {}×{}",
+            guide.fine.width, guide.fine.height, guide.coarse.width, guide.coarse.height
+        );
+    }
     let develop_start = Instant::now();
     if let Err(msg) = render_frame(&ctx, &pipeline, &frame, params, &targets) {
         eprintln!("현상 실패: {msg}");

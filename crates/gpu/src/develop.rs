@@ -351,6 +351,8 @@ struct ShaderParams {
     color_data: [[f32; 4]; 20],
     /// Lightroom Basic 확장. 셰이더 `Params.basic`과 같은 두 vec4다.
     basic: [[f32; 4]; 2],
+    /// 안내 영상 대기광(카메라 RGB)과 준비 표시(w: 1 준비, 0 없음).
+    guide: [f32; 4],
     _pad2: [u32; 0],
 }
 
@@ -503,7 +505,17 @@ impl DevelopTargets {
         self.mask_rasters
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .bytes
+            .byte_size()
+    }
+
+    /// 국소 조절 안내 영상이 올라가 있는가.
+    pub fn guide_ready(&self) -> bool {
+        self.mask_rasters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .guide
+            .key
+            != 0
     }
 
     /// 명세의 래스터 참조가 모두 실제 격자로 준비되어 있는지 반환한다. 누락 격자로
@@ -888,6 +900,14 @@ fn build_shader_params(
             let v = params.basic.values();
             [[v[0], v[1], v[2], v[3]], [v[4], v[5], v[6], 0.0]]
         },
+        guide: {
+            let slot = targets
+                .mask_rasters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let [r, g, b] = slot.guide.atmosphere;
+            [r, g, b, if slot.guide.key != 0 { 1.0 } else { 0.0 }]
+        },
         _pad2: [],
     }
 }
@@ -951,12 +971,38 @@ impl DevelopPipeline {
         rasters: &[Option<&photo_core::raster_mask::RasterMask>; photo_core::masks::MASK_COUNT],
         tag: u64,
     ) -> Result<(), GpuError> {
-        let mut bindings = mask_raster::Bindings::new(ctx, &self.mask_layout, masks, rasters)?;
-        bindings.tag = tag;
-        *targets
+        let mut slot = targets
             .mask_rasters
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = bindings;
+            .unwrap_or_else(|e| e.into_inner());
+        // 격자만 바꾸고 이미 올린 안내 영상은 그대로 옮긴다.
+        let mut bindings =
+            mask_raster::Bindings::new(ctx, &self.mask_layout, masks, rasters, slot.guide.clone())?;
+        bindings.tag = tag;
+        *slot = bindings;
+        Ok(())
+    }
+
+    /// 텍스처·부분 대비·안개 제거의 안내 영상을 올린다. 같은 `Arc`를 다시 주면 아무 일도 하지 않는다.
+    ///
+    /// 안내 영상은 편집과 무관한 카메라 RGB 평균이므로 사진마다 한 번 만들어 모든 타깃이 공유한다.
+    /// 국소 조절이 켜진 명세는 이것이 준비되지 않으면 렌더를 거부한다.
+    pub fn set_guide(
+        &self,
+        ctx: &GpuContext,
+        targets: &DevelopTargets,
+        guide: &std::sync::Arc<photo_core::guide::Guide>,
+    ) -> Result<(), GpuError> {
+        let key = std::sync::Arc::as_ptr(guide) as usize;
+        let mut slot = targets
+            .mask_rasters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.guide.key == key {
+            return Ok(());
+        }
+        let textures = mask_raster::GuideTextures::new(ctx, guide, key)?;
+        slot.replace_guide(ctx, &self.mask_layout, textures);
         Ok(())
     }
 
@@ -1504,6 +1550,7 @@ impl DevelopPipeline {
                 &self.mask_layout,
                 Default::default(),
                 &[None; photo_core::masks::MASK_COUNT],
+                mask_raster::GuideTextures::neutral(ctx),
             )?),
             metadata: meta.clone(),
             display_only: false,
@@ -1549,6 +1596,11 @@ impl DevelopPipeline {
         }
         if cancelled() {
             return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
+        }
+        if params.basic.needs_guide() && !targets.guide_ready() {
+            return Err(GpuError::DeviceUnavailable(
+                "텍스처·부분 대비·안개 제거에 필요한 안내 영상이 준비되지 않았습니다.".into(),
+            ));
         }
         let masks = targets.mask_group(params.masks)?;
         if !params.denoise.is_identity() || !params.sharpen.is_identity() {
@@ -1773,6 +1825,10 @@ impl DevelopPipeline {
         params: DevelopParams,
         tile: Tile,
     ) -> Result<Vec<u8>, GpuError> {
+        if params.basic.needs_guide() {
+            // 한 번만 그리는 편의 경로는 프레임이 있으므로 안내 영상도 여기서 만든다.
+            return self.render_tile_cancellable(ctx, frame, params, tile, &|| false);
+        }
         let upload = self.upload_for_params(ctx, frame, tile, params)?;
         self.render(ctx, &upload, &frame.metadata, params, tile)
     }
@@ -1814,6 +1870,10 @@ impl DevelopPipeline {
         let targets = self.create_targets(ctx, &frame.metadata, &[tile], &[upload])?;
         if params.masks.has_raster() {
             self.set_mask_rasters(ctx, &targets, params.masks, rasters)?;
+        }
+        if params.basic.needs_guide() {
+            let guide = std::sync::Arc::new(photo_core::guide::Guide::from_frame(frame));
+            self.set_guide(ctx, &targets, &guide)?;
         }
         self.render_frame_cancellable(ctx, &frame.metadata, params, &targets, cancelled)?;
         if cancelled() {
@@ -2170,7 +2230,7 @@ mod tests {
         // 렌즈 32바이트·활성 영역 16바이트·노이즈/선명화 각 16바이트를 더한다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 3600,
+            size, 3616,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

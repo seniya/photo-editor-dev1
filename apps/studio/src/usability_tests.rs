@@ -47,6 +47,9 @@ fn review_basic_controls_are_visible_before_analysis_at_all_sizes() {
                         "어두운 영역",
                         "흰색 계열",
                         "검정 계열",
+                        "텍스처",
+                        "부분 대비",
+                        "안개 제거",
                         "생동감",
                         "채도",
                     ]

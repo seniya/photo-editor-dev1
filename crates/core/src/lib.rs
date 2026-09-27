@@ -59,6 +59,8 @@ pub mod color_edit;
 
 // Lightroom Basic 패널의 확장 값(흰색·검정 계열, 외관). PED10(ADR-0137).
 pub mod basic;
+// 텍스처·부분 대비·안개 제거용 저해상도 안내 영상.
+pub mod guide;
 
 pub mod masks;
 // 자유 브러시/모델 경계를 담는 원본 좌표 래스터 마스크의 저장 형식.

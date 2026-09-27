@@ -128,6 +128,8 @@ struct Params {
     // Lightroom Basic 확장(PED10). [0] = 흰색·검정·텍스처·부분 대비, [1] = 안개 제거·생동감·채도·여백.
     // 끝에 붙여 이전 레이아웃을 읽는 동결 셰이더도 같은 버퍼를 그대로 쓴다.
     basic: array<vec4<f32>, 2>,
+    // 안내 영상 대기광(카메라 RGB, xyz)과 준비 표시(w).
+    guide: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -1450,6 +1452,62 @@ fn mask_source_uv(gid:vec2<u32>)->vec2<f32> {
 @group(2) @binding(2) var mask_raster2: texture_2d<f32>;
 @group(2) @binding(3) var mask_raster3: texture_2d<f32>;
 @group(2) @binding(4) var mask_raster_sampler: sampler;
+// 텍스처·부분 대비·안개 제거의 안내 영상(카메라 RGB 평균). 5는 촘촘, 6은 성긴 층이다.
+@group(2) @binding(5) var guide_fine: texture_2d<f32>;
+@group(2) @binding(6) var guide_coarse: texture_2d<f32>;
+
+/// 카메라 RGB 평균에 WB·색 행렬을 적용해 선형 sRGB로 만든다(비네팅 제외).
+fn guide_to_linear(camera: vec3<f32>) -> vec3<f32> {
+    let src = vec4<f32>(camera.r * params.wb.r, camera.g * params.wb.g, camera.b * params.wb.b, 0.0);
+    return vec3<f32>(dot(params.matrix_r, src), dot(params.matrix_g, src), dot(params.matrix_b, src));
+}
+
+/// 원본 정규화 좌표의 안내 영상 표본(선형 sRGB).
+fn guide_sample(coarse: bool, p: vec2<f32>) -> vec3<f32> {
+    let q = clamp(p, vec2<f32>(0.0), vec2<f32>(1.0));
+    if coarse {
+        return guide_to_linear(textureSampleLevel(guide_coarse, mask_raster_sampler, q, 0.0).rgb);
+    }
+    return guide_to_linear(textureSampleLevel(guide_fine, mask_raster_sampler, q, 0.0).rgb);
+}
+
+/// 안개 제거(Lightroom Dehaze). 성긴 층의 dark channel로 투과율을 추정한다.
+///
+/// 양수는 `J = (I − A)/t + A`로 안개를 걷어 내고(t 하한 0.3), 음수는 대기광 쪽으로 섞어
+/// 안개를 더한다. 대기광은 휘도만 쓴다 — 채널별 대기광은 푸른 하늘·물에서 색이 크게 틀어졌다.
+/// 값이 0이면 그대로 돌려준다.
+fn apply_dehaze(rgb: vec3<f32>, coarse: vec3<f32>) -> vec3<f32> {
+    let amount = params.basic[1].x;
+    if amount == 0.0 {
+        return rgb;
+    }
+    let a = vec3<f32>(max(dot(guide_to_linear(params.guide.xyz), LUMA_709), 1e-4));
+    if amount < 0.0 {
+        return mix(rgb, a, -amount * 0.5);
+    }
+    let dark = max(min(coarse.r, min(coarse.g, coarse.b)) / a.x, 0.0);
+    let t = clamp(1.0 - 0.7 * amount * dark, 0.3, 1.0);
+    return max((rgb - a) / t + a, vec3<f32>(0.0));
+}
+
+/// 텍스처·부분 대비(Lightroom Texture/Clarity). 톤 곡선 뒤 출력 휘도의 중간 톤에만 건다.
+///
+/// `texture_band`는 log2(화소/촘촘한 층), `clarity_band`는 log2(촘촘/성긴 층)이다. 대역마다
+/// 비율을 늘이거나(양수) 줄여(음수) 세부 대비를 바꾼다. 검정·흰색 끝은 가중치 0이다.
+fn apply_local_contrast(rgb: vec3<f32>, texture_band: f32, clarity_band: f32) -> vec3<f32> {
+    let texture = params.basic[0].z;
+    let clarity = params.basic[0].w;
+    if texture == 0.0 && clarity == 0.0 {
+        return rgb;
+    }
+    let lum = dot(rgb, LUMA_709);
+    if lum <= 1e-6 {
+        return rgb;
+    }
+    let p = pow(min(lum, 1.0), 1.0 / 2.2);
+    let weight = 4.0 * p * (1.0 - p);
+    return rgb * exp2(weight * (texture * 0.6 * texture_band + clarity * 0.6 * clarity_band));
+}
 
 // CPU RasterMask::sample과 같은 칸 중심·가장자리 유지 쌍선형 표본(하드웨어 선형 필터).
 fn mask_raster_sample(slot:u32,p:vec2<f32>)->f32 {
@@ -1591,6 +1649,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // 선택한 외관 곡선은 사용자 보정 앞에 적용한다. 끔이면 기존 산술을 그대로 유지한다.
+    // (디테일 단계는 위 표식에서 main을 자르므로 이 블록은 직접 경로와 톤 단계에만 들어간다.)
+    // 국소 대비·안개 제거는 사진 전체의 저해상도 안내 영상과 비교한다. 노출 앞의 선형 값을 쓰므로
+    // 대역 비율은 노출과 무관하다. 조절이 모두 0이거나 안내 영상이 없으면 건너뛴다.
+    var texture_band = 0.0;
+    var clarity_band = 0.0;
+    if params.guide.w != 0.0 && (params.basic[0].z != 0.0 || params.basic[0].w != 0.0 || params.basic[1].x != 0.0) {
+        let uv = mask_source_uv(gid.xy);
+        let fine = guide_sample(false, uv);
+        let coarse = guide_sample(true, uv);
+        let lp = max(dot(srgb_linear, LUMA_709), 1e-5);
+        let lf = max(dot(fine, LUMA_709), 1e-5);
+        let lc = max(dot(coarse, LUMA_709), 1e-5);
+        texture_band = clamp(log2(lp / lf), -2.0, 2.0);
+        clarity_band = clamp(log2(lf / lc), -2.0, 2.0);
+        srgb_linear = apply_dehaze(srgb_linear, coarse);
+    }
+
     if params.look_active != 0u {
         srgb_linear = vec3<f32>(
             camera_look_channel(srgb_linear.r, 0u),
@@ -1608,6 +1683,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     srgb_linear = apply_levels(srgb_linear, params.black_point, params.white_point);
 
     srgb_linear = apply_tone(srgb_linear, params.contrast);
+    srgb_linear = apply_local_contrast(srgb_linear, texture_band, clarity_band);
 
     // 색상·채도·휘도 조절. 톤 곡선 **뒤**다 — 밝기가 정해진 뒤에 색을 다루어야
     // 밴드 가중치가 의도한 색에 걸린다. 채도를 올리면 색역 밖으로 나갈 수 있고

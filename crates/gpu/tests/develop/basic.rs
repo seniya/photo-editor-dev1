@@ -101,3 +101,153 @@ fn vibrance_saturation_match_cpu_reference_and_neutral_is_identical() {
     let mono = render_rgb(color, with(Slot::Saturation, -1.0));
     assert!(mono[0].abs_diff(mono[2]) <= 1, "채도 −100은 흑백");
 }
+
+/// 3채널 선형 영상(행 우선 [R,G,B] 0~1)을 현상해 RGBA8을 돌려준다. 국소 조절이면 안내 영상을 자동으로 만든다.
+fn render_image(w: u32, h: u32, pixel: impl Fn(u32, u32) -> [f32; 3], basic: Basic) -> Vec<u8> {
+    let ctx = context().expect("GPU");
+    let data = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .flat_map(|(x, y)| pixel(x, y).map(|c| (c.clamp(0.0, 1.0) * 60000.0).round() as u16))
+        .collect();
+    let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    let f = RawFrame::new_interleaved(meta, data, w * 3, 3).expect("3채널 프레임");
+    pipeline(ctx)
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                basic,
+                ..Default::default()
+            },
+            Tile {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+        )
+        .expect("현상")
+}
+
+/// (x, y) 화소의 녹색 바이트.
+fn green(out: &[u8], w: u32, x: u32, y: u32) -> i32 {
+    i32::from(out[((y * w + x) * 4 + 1) as usize])
+}
+
+/// 부분 대비 +는 밝기 경계 양쪽의 차이를 키우고 −는 줄인다. 경계에서 먼 평탄 영역은 거의 그대로다.
+#[test]
+fn clarity_increases_edge_contrast_and_keeps_flat_areas() {
+    if context().is_none() {
+        return;
+    }
+    // 실제 사진처럼 촘촘한 층(원본 폭)과 성긴 층(128칸)의 해상도가 달라야 부분 대비 대역이 생긴다.
+    let (w, h) = (512u32, 64u32);
+    let step = |x: u32, _y: u32| if x < w / 2 { [0.08; 3] } else { [0.35; 3] };
+    let neutral = render_image(w, h, step, Basic::default());
+    let plus = render_image(w, h, step, with(Slot::Clarity, 1.0));
+    let minus = render_image(w, h, step, with(Slot::Clarity, -1.0));
+    let (dark, bright) = (w / 2 - 4, w / 2 + 4);
+    let gap = |out: &[u8]| green(out, w, bright, 32) - green(out, w, dark, 32);
+    assert!(
+        gap(&plus) > gap(&neutral) + 2,
+        "경계 대비 증가: {} vs {}",
+        gap(&plus),
+        gap(&neutral)
+    );
+    assert!(gap(&minus) < gap(&neutral), "경계 대비 감소");
+    for x in [2, w - 3] {
+        assert!(
+            (green(&plus, w, x, 16) - green(&neutral, w, x, 16)).abs() <= 3,
+            "평탄 영역 {x}"
+        );
+    }
+}
+
+/// 텍스처 +는 촘촘한 무늬의 진폭을 키우고 −는 줄인다.
+#[test]
+fn texture_changes_fine_pattern_amplitude() {
+    if context().is_none() {
+        return;
+    }
+    let (w, h) = (64u32, 64u32);
+    let checker = |x: u32, y: u32| {
+        if (x / 2 + y / 2).is_multiple_of(2) {
+            [0.12; 3]
+        } else {
+            [0.24; 3]
+        }
+    };
+    let amplitude = |out: &[u8]| {
+        (0..8)
+            .map(|i| (green(out, w, 20 + i, 30) - green(out, w, 20 + i + 2, 30)).abs())
+            .sum::<i32>()
+    };
+    let neutral = amplitude(&render_image(w, h, checker, Basic::default()));
+    let plus = amplitude(&render_image(w, h, checker, with(Slot::Texture, 1.0)));
+    let minus = amplitude(&render_image(w, h, checker, with(Slot::Texture, -1.0)));
+    assert!(
+        plus > neutral && neutral > minus,
+        "{minus} < {neutral} < {plus}"
+    );
+}
+
+/// 안개 제거 +는 밝은 대기광보다 어두운 영역을 더 어둡게(대비를 키워) 만들고, −는 대기광 쪽으로 띄운다.
+#[test]
+fn dehaze_moves_away_from_or_toward_atmosphere() {
+    if context().is_none() {
+        return;
+    }
+    let (w, h) = (96u32, 48u32);
+    let scene = |x: u32, _y: u32| {
+        if x < w / 2 {
+            [0.2, 0.22, 0.25]
+        } else {
+            [0.7, 0.72, 0.75]
+        }
+    };
+    let neutral = render_image(w, h, scene, Basic::default());
+    let plus = render_image(w, h, scene, with(Slot::Dehaze, 1.0));
+    let minus = render_image(w, h, scene, with(Slot::Dehaze, -1.0));
+    let dark = |out: &[u8]| green(out, w, 8, 24);
+    assert!(
+        dark(&plus) < dark(&neutral) - 3,
+        "{} vs {}",
+        dark(&plus),
+        dark(&neutral)
+    );
+    assert!(dark(&minus) > dark(&neutral) + 3);
+}
+
+/// 국소 조절을 켠 명세는 안내 영상 없이 렌더하지 않는다(조용히 빼고 그리지 않는다).
+#[test]
+fn local_adjustments_require_guide() {
+    let Some(ctx) = context() else { return };
+    let (w, h) = (16u32, 16u32);
+    let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    let f = RawFrame::new_interleaved(meta, vec![30000; (w * h * 3) as usize], w * 3, 3).unwrap();
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let params = DevelopParams {
+        basic: with(Slot::Clarity, 0.5),
+        ..Default::default()
+    };
+    let p = pipeline(ctx);
+    let upload = p.upload_for_params(ctx, &f, tile, params).unwrap();
+    let targets = p
+        .create_targets(ctx, &f.metadata, &[tile], &[upload])
+        .unwrap();
+    assert!(!targets.guide_ready());
+    assert!(p.render_frame(ctx, &f.metadata, params, &targets).is_err());
+    let guide = std::sync::Arc::new(photo_core::guide::Guide::from_frame(&f));
+    p.set_guide(ctx, &targets, &guide).unwrap();
+    assert!(targets.guide_ready());
+    p.render_frame(ctx, &f.metadata, params, &targets).unwrap();
+}

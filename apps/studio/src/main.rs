@@ -5015,7 +5015,13 @@ fn basic_panel(ui: &mut egui::Ui, spec: &mut EditSpec, action: &mut Action) -> b
         }
     }
     ui.label(egui::RichText::new("외관").weak());
-    for slot in [Slot::Vibrance, Slot::Saturation] {
+    for slot in [
+        Slot::Texture,
+        Slot::Clarity,
+        Slot::Dehaze,
+        Slot::Vibrance,
+        Slot::Saturation,
+    ] {
         let mut value = basic.get(slot);
         if theme::scaled(
             ui,

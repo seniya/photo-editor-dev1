@@ -96,6 +96,13 @@ impl Basic {
         }
     }
 
+    /// 텍스처·부분 대비·안개 제거처럼 넓은 이웃(안내 영상)이 필요한 값이 있는가.
+    pub fn needs_guide(&self) -> bool {
+        [Slot::Texture, Slot::Clarity, Slot::Dehaze]
+            .iter()
+            .any(|slot| self.get(*slot) != 0.0)
+    }
+
     /// 모든 값이 0인가. 참이면 렌더와 저장 형식이 이전과 같다.
     pub fn is_identity(&self) -> bool {
         self.values.iter().all(|v| *v == 0.0)
