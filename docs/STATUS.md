@@ -24,6 +24,11 @@ Lightroom 화면 문법·단축키를 기본값으로 쓰고, PED·DB 이행을 
 **색상 믹서 밴드 정렬 결함**("빨강"이 파랑을 움직임)을 고쳤다. 기존 HSL 편집은 모습이 바뀐다.
 워크스페이스 기본 989·LibRaw/Vulkan 1,062개, 두 구성 clippy·fmt·wasm 통과. [기록](state/20260928_003000.md), [Windows 4.12](guides/followup-owner-validation.md#412-lightroom-기본-보정-b-basic-패널-전체자동wb흑백xmp-roadmap_131-b1b7).
 
+**C 선별·라이브러리 완료(2026-09-28, Linux 검증·Windows 미확인):** 체크를 Lightroom 선택으로 통합했다(클릭/Ctrl/Shift, 화살표 한 장).
+값이 있을 때만 보이는 배지, 거부 흐림, 색 라벨(6~9, `xmp:Label`), 즉시 필터 바(`\`), 1,000장 목록 창과 가상화 필름스트립을 제공한다.
+비교(C)·선택 보기(N) 보기 모드, 가져오기 창(추가/복사/이동·촬영일 폴더·템플릿·중복 건너뛰기), F2 이름 바꾸기, Delete도 있다.
+JPEG/TIFF 등록(C7a)과 IPTC(C8)는 미뤘다. 워크스페이스 기본 1,004·LibRaw/Vulkan 1,077개 통과. [기록](state/20260928_043000.md), [Windows 4.13](guides/followup-owner-validation.md#413-lightroom-선별-c-선택비교선택-보기가져오기-roadmap_131-c1c7).
+
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.
 
 오너 사용 카메라는 **Sony α7 IV(ILCE-7M4)**다(2026-09-12 오너 확인).
