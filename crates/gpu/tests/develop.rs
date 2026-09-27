@@ -249,6 +249,7 @@ fn exposure_doubles_linear_value() {
             &f,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -277,6 +278,7 @@ fn exposure_doubles_linear_value() {
             &f,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -533,6 +535,7 @@ fn scale_produces_decimated_output() {
             &f,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -603,6 +606,7 @@ fn reused_targets_reflect_parameter_changes() {
 
     let params = DevelopParams {
         clip_overlay: false,
+        geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
@@ -691,6 +695,7 @@ fn batched_tiles_match_individual_rendering() {
     ];
     let params = DevelopParams {
         clip_overlay: false,
+        geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
@@ -768,6 +773,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
             &f,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -798,6 +804,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
                 &f,
                 DevelopParams {
                     clip_overlay: false,
+                    geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
@@ -863,6 +870,7 @@ fn contrast_preserves_neutrality() {
                     &f,
                     DevelopParams {
                         clip_overlay: false,
+                        geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                         basic: Default::default(),
                         lens: Default::default(),
                         denoise: Default::default(),
@@ -932,6 +940,7 @@ fn contrast_preserves_tonal_order() {
                     &f,
                     DevelopParams {
                         clip_overlay: false,
+                        geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                         basic: Default::default(),
                         lens: Default::default(),
                         denoise: Default::default(),
@@ -999,6 +1008,7 @@ fn white_stays_white_across_contrast() {
                 &f,
                 DevelopParams {
                     clip_overlay: false,
+                    geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
@@ -1070,6 +1080,7 @@ fn highlight_desaturates_instead_of_shifting_hue() {
                 &f,
                 DevelopParams {
                     clip_overlay: false,
+                    geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
@@ -1148,6 +1159,7 @@ fn directional_demosaic_reconstructs_one_dimensional_pattern() {
             &f,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -1238,6 +1250,7 @@ fn chroma_does_not_bleed_across_color_edge() {
             &f,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -1328,6 +1341,7 @@ fn separated_channels_pass_through_without_demosaic() {
             &f,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -1407,6 +1421,7 @@ fn region_adjustments_never_invert_tonal_order() {
                         &f,
                         DevelopParams {
                             clip_overlay: false,
+                            geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                             basic: Default::default(),
                             lens: Default::default(),
                             denoise: Default::default(),
@@ -1476,6 +1491,7 @@ fn region_adjustments_preserve_black_and_white() {
                         &f,
                         DevelopParams {
                             clip_overlay: false,
+                            geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                             basic: Default::default(),
                             lens: Default::default(),
                             denoise: Default::default(),
@@ -1543,6 +1559,7 @@ fn region_adjustments_preserve_neutrality() {
                     &f,
                     DevelopParams {
                         clip_overlay: false,
+                        geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                         basic: Default::default(),
                         lens: Default::default(),
                         denoise: Default::default(),
@@ -1609,6 +1626,7 @@ fn shadow_lift_affects_dark_tones_more() {
                 &f,
                 DevelopParams {
                     clip_overlay: false,
+                    geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
@@ -1710,6 +1728,7 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
             &f,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -1818,6 +1837,7 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
             &frame,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -2019,6 +2039,7 @@ fn xtrans_reconstructs_one_dimensional_pattern() {
             &frame,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -2087,6 +2108,7 @@ fn xtrans_uniform_sensor_stays_neutral() {
             &frame,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -2160,6 +2182,7 @@ fn xtrans_nyquist_pattern_collapses_toward_neutral() {
             &frame,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -2250,6 +2273,7 @@ fn neutral_headroom_changes_nothing() {
     };
     let base = DevelopParams {
         clip_overlay: false,
+        geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
@@ -2322,6 +2346,7 @@ fn headroom_preserves_channel_ratios() {
     };
     let params = |headroom: f32| DevelopParams {
         clip_overlay: false,
+        geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
@@ -2412,6 +2437,7 @@ fn headroom_never_inverts_tonal_order() {
                 &frame,
                 DevelopParams {
                     clip_overlay: false,
+                    geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
@@ -2516,6 +2542,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
             &frame,
             DevelopParams {
                 clip_overlay: false,
+                geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -2556,6 +2583,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                 &frame,
                 DevelopParams {
                     clip_overlay: false,
+                    geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),

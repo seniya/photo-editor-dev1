@@ -144,6 +144,12 @@ impl CopyGroups {
                 basic.set(slot, source.basic().get(slot));
             }
         }
+        // 자르기 후 효과(비네팅·그레인)는 톤 그룹과 함께 옮긴다.
+        if self.tone {
+            for effect in crate::basic::Effect::ALL {
+                basic.set_effect(effect, source.basic().effect(effect));
+            }
+        }
         // 사용자 방향(90° 회전·뒤집기)은 구도와 함께 옮긴다.
         if self.crop {
             basic.set_orientation_code(source.basic().orientation_code());

@@ -242,6 +242,29 @@ pub fn to_xmp(spec: &EditSpec) -> String {
     )
 }
 
+/// Lightroom 효과 태그와 우리 효과(표시 값 × 100).
+const CRS_EFFECTS: [(&str, crate::basic::Effect); 7] = [
+    (
+        "PostCropVignetteAmount",
+        crate::basic::Effect::VignetteAmount,
+    ),
+    (
+        "PostCropVignetteMidpoint",
+        crate::basic::Effect::VignetteMidpoint,
+    ),
+    (
+        "PostCropVignetteRoundness",
+        crate::basic::Effect::VignetteRoundness,
+    ),
+    (
+        "PostCropVignetteFeather",
+        crate::basic::Effect::VignetteFeather,
+    ),
+    ("GrainAmount", crate::basic::Effect::GrainAmount),
+    ("GrainSize", crate::basic::Effect::GrainSize),
+    ("GrainFrequency", crate::basic::Effect::GrainRoughness),
+];
+
 /// Lightroom HSL 태그 이름(우리 6밴드 순서). 주황·보라는 쓰지 않는다.
 const CRS_HSL: [&str; 6] = ["Red", "Yellow", "Green", "Aqua", "Blue", "Magenta"];
 
@@ -273,6 +296,21 @@ fn crs_elements(spec: &EditSpec) -> String {
             if basic.monochrome() { "True" } else { "False" }.into(),
         ),
     ];
+    for (name, effect) in CRS_EFFECTS {
+        let value = (basic.effect(effect) * 100.0).round() as i32;
+        let signed = matches!(
+            effect,
+            crate::basic::Effect::VignetteAmount | crate::basic::Effect::VignetteRoundness
+        );
+        rows.push((
+            name,
+            if signed {
+                format!("{value:+}")
+            } else {
+                value.to_string()
+            },
+        ));
+    }
     let names: Vec<[String; 3]> = CRS_HSL
         .iter()
         .map(|n| {
@@ -330,6 +368,13 @@ pub fn crs_names() -> Vec<String> {
         "Vibrance",
         "Saturation",
         "ConvertToGrayscale",
+        "PostCropVignetteAmount",
+        "PostCropVignetteMidpoint",
+        "PostCropVignetteRoundness",
+        "PostCropVignetteFeather",
+        "GrainAmount",
+        "GrainSize",
+        "GrainFrequency",
         "HasCrop",
         "CropLeft",
         "CropTop",
@@ -671,6 +716,12 @@ fn read_lightroom(text: &str, spec: &mut EditSpec) -> Result<bool, XmpError> {
                 found = true;
             }
         }
+        for (name, effect) in CRS_EFFECTS {
+            if let Some(v) = crs(name)? {
+                basic.set_effect(effect, v / 100.0);
+                found = true;
+            }
+        }
         if let Some(raw) = find_property(text, "crs:ConvertToGrayscale") {
             let mono = match raw.as_str() {
                 "True" | "true" => true,
@@ -887,6 +938,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// 비네팅·그레인은 Lightroom 효과 태그로 쓰고, pdev 값이 없으면 그 태그에서 읽는다.
+    #[test]
+    fn effects_use_lightroom_tags() {
+        use crate::basic::Effect;
+        let mut spec = EditSpec::neutral();
+        let mut basic = spec.basic();
+        basic.set_effect(Effect::VignetteAmount, -0.3);
+        basic.set_effect(Effect::GrainAmount, 0.25);
+        spec.set_basic(basic);
+        let xmp = to_xmp(&spec);
+        assert!(xmp.contains("<crs:PostCropVignetteAmount>-30<"), "{xmp}");
+        assert!(xmp.contains("<crs:GrainAmount>25<"), "{xmp}");
+        assert!(xmp.contains("<crs:PostCropVignetteMidpoint>50<"), "{xmp}");
+        assert_eq!(from_xmp(&xmp).unwrap().basic(), spec.basic());
+        let lightroom = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PostCropVignetteAmount="-45" crs:GrainSize="40"/></rdf:RDF></x:xmpmeta>"#;
+        let read = from_xmp(lightroom).unwrap().basic();
+        assert!((read.effect(Effect::VignetteAmount) + 0.45).abs() < 1e-6);
+        assert!((read.effect(Effect::GrainSize) - 0.4).abs() < 1e-6);
     }
 
     /// 노출은 Adobe 태그에도 기록되어야 한다 — 상호 운용의 유일한 통로다.

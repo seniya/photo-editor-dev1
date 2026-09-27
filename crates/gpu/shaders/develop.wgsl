@@ -132,6 +132,9 @@ struct Params {
     guide: vec4<f32>,
     // 화면 전용 표시. x: 클리핑 표시(J). 출력 경로는 항상 0이다.
     display: vec4<u32>,
+    // 자르기 후 효과(E1). [0] 비네팅 양·중간점·원형도·페더, [1] 그레인 양·크기·거칠기·켜짐,
+    // [2]·[3] 활성 영역 정규 좌표 → 자르기 정규 좌표 아핀 행(xyz), w는 자르기 출력 폭·높이(px).
+    effects: array<vec4<f32>, 4>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -1617,6 +1620,77 @@ fn apply_color_edit(input: vec3<f32>) -> vec3<f32> {
     return rgb;
 }
 
+/// 이 출력 픽셀의 활성 영역 정규 좌표(렌즈 왜곡 보정 뒤 화면 위치).
+fn output_uv(gid: vec2<u32>) -> vec2<f32> {
+    let output_size = max(params.active_area.zw / params.scale, vec2<u32>(1u));
+    let index = (params.tile_origin - params.active_area.xy) / params.scale + gid;
+    return (vec2<f32>(index) + vec2<f32>(0.5)) / vec2<f32>(output_size);
+}
+
+/// 정수 격자점의 0~1 해시(타일·배율과 무관하게 같은 점은 같은 값).
+fn grain_hash(p: vec2<i32>) -> f32 {
+    var h = u32(p.x) * 0x8da6b343u ^ u32(p.y) * 0xd8163841u;
+    h = (h ^ (h >> 13u)) * 0x85ebca6bu;
+    h = h ^ (h >> 16u);
+    return f32(h & 0xffffu) / 65535.0;
+}
+
+/// 값 잡음: 격자 해시를 부드럽게(거칠기 0) 또는 각지게(거칠기 1) 잇는다.
+fn grain_noise(p: vec2<f32>, roughness: f32) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let s = mix(f * f * (3.0 - 2.0 * f), step(vec2<f32>(0.5), f), roughness * 0.6);
+    let a = grain_hash(i);
+    let b = grain_hash(i + vec2<i32>(1, 0));
+    let c = grain_hash(i + vec2<i32>(0, 1));
+    let d = grain_hash(i + vec2<i32>(1, 1));
+    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
+/// 자르기 후 비네팅과 그레인(Lightroom Effects). 좌표는 최종 자르기 사진 기준이다.
+fn apply_effects(input: vec3<f32>, gid: vec2<u32>) -> vec3<f32> {
+    let uv = output_uv(gid);
+    let crop = vec2<f32>(
+        dot(params.effects[2].xyz, vec3<f32>(uv, 1.0)),
+        dot(params.effects[3].xyz, vec3<f32>(uv, 1.0)),
+    );
+    let size = vec2<f32>(params.effects[2].w, params.effects[3].w);
+    var rgb = input;
+    let amount = params.effects[0].x;
+    if amount != 0.0 {
+        // 원형도 0은 사진 모양 타원, 1은 원, −1은 더 각진 모양이다.
+        let aspect = size / max(size.x, size.y);
+        var d = (crop - vec2<f32>(0.5)) * 2.0;
+        let round = params.effects[0].z;
+        let circle = d * aspect / max(aspect.x, aspect.y);
+        d = mix(d, circle, max(round, 0.0));
+        let power = mix(2.0, 6.0, max(-round, 0.0));
+        let r = pow(pow(abs(d.x), power) + pow(abs(d.y), power), 1.0 / power);
+        let start = mix(0.35, 1.2, params.effects[0].y);
+        let width = mix(0.05, 1.0, params.effects[0].w);
+        let t = smoothstep(start - width * 0.5, start + width * 0.5, r);
+        if amount < 0.0 {
+            rgb = rgb * (1.0 + amount * t);
+        } else {
+            rgb = mix(rgb, vec3<f32>(1.0), amount * t);
+        }
+    }
+    let grain = params.effects[1].x;
+    if grain != 0.0 {
+        // 크기 0~1은 출력 기준 1~5px 알갱이다. 두 옥타브를 섞어 필름처럼 불규칙하게 한다.
+        let cell = mix(1.0, 5.0, params.effects[1].y);
+        let p = crop * size / cell;
+        let roughness = params.effects[1].z;
+        let n = grain_noise(p, roughness) * 0.65 + grain_noise(p * 2.3 + vec2<f32>(17.0), roughness) * 0.35;
+        let lum = max(dot(rgb, LUMA_709), 0.0);
+        // 중간 밝기에서 가장 잘 보이고 검정·흰색 끝에서는 줄인다(지각 공간 기준).
+        let v = pow(clamp(lum, 0.0, 1.0), 1.0 / 2.2);
+        let weight = 4.0 * v * (1.0 - v);
+        rgb = rgb * max(1.0 + grain * 0.6 * weight * (n - 0.5) * 2.0, 0.0);
+    }
+    return rgb;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= params.tile_size.x || gid.y >= params.tile_size.y {
@@ -1730,6 +1804,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // 하며, 그러지 않으면 혼합해도 범위 안으로 들어오지 않는다.
     let target_luminance = clamp(dot(srgb_linear, LUMA_709), 0.0, 1.0);
     srgb_linear = fit_to_gamut(srgb_linear, target_luminance);
+
+    // 자르기 후 효과는 표현 범위로 정리된 값에 건다. 먼저 걸면 센서에서 잘린 흰색(채널이 1을
+    // 넘는 WB 비율)이 어두워지며 자홍으로 드러난다(DJI 흰 벽에서 확인).
+    if params.effects[1].w != 0.0 {
+        srgb_linear = clamp(apply_effects(srgb_linear, gid.xy), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
 
     // 클리핑 표시(J, 화면 전용): 채널이 흰색에 닿으면 빨강, 모든 채널이 검정이면 파랑.
     if params.display.x != 0u {

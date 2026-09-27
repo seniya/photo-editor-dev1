@@ -12,6 +12,7 @@ pub enum Group {
     Range,
     Color,
     Hsl,
+    Effects,
 }
 impl Group {
     /// 기존 탭과 검색어를 같은 보정 그룹에 연결한다.
@@ -27,6 +28,7 @@ impl Group {
             Self::Range => "톤 범위 고급 블랙 화이트 포인트 하이라이트 여유 levels",
             Self::Color => "톤 곡선 tone curve 자유 곡선 RGB 색 보정 color grading",
             Self::Hsl => "색상 믹서 color mixer HSL 색조 채도 광도",
+            Self::Effects => "효과 effects 비네팅 vignette 그레인 grain 자르기 후",
         }
     }
 
@@ -53,6 +55,9 @@ impl Group {
             }
             Self::Color => spec.color_edit() != neutral.color_edit(),
             Self::Hsl => spec.hsl() != neutral.hsl(),
+            Self::Effects => photo_core::basic::Effect::ALL
+                .iter()
+                .any(|e| spec.basic().effect(*e) != e.range().0),
         }
     }
 }

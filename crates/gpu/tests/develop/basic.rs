@@ -415,3 +415,116 @@ fn clip_overlay_paints_clipped_pixels_only_when_enabled() {
     assert_eq!(&off[0..3], &[255, 255, 255]);
     assert_eq!(&off[4..7], &[0, 0, 0]);
 }
+
+/// 균일한 회색 3채널 프레임 전체를 효과 값으로 현상한다.
+fn render_effects(w: u32, h: u32, set: impl Fn(&mut Basic), geometry: [f32; 5]) -> Vec<u8> {
+    let ctx = context().expect("GPU");
+    let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    let f = RawFrame::new_interleaved(meta, vec![12000; (w * h * 3) as usize], w * 3, 3).unwrap();
+    let mut basic = Basic::default();
+    set(&mut basic);
+    pipeline(ctx)
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                basic,
+                geometry,
+                ..Default::default()
+            },
+            Tile {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+        )
+        .unwrap()
+}
+
+/// 자르기 후 비네팅: 음수는 모서리를 어둡게, 양 0은 효과 없음과 바이트가 같다.
+/// 자르기를 왼쪽 절반으로 좁히면 밝은 중심도 그 절반의 가운데로 옮겨 간다.
+#[test]
+fn post_crop_vignette_follows_crop() {
+    use photo_core::basic::Effect;
+    let (w, h) = (64u32, 32u32);
+    let full = [0.0, 0.0, 1.0, 1.0, 0.0];
+    let none = render_effects(w, h, |_| {}, full);
+    let zero = render_effects(w, h, |b| b.set_effect(Effect::VignetteMidpoint, 0.2), full);
+    assert_eq!(none, zero, "양이 0이면 항등");
+    let dark = render_effects(w, h, |b| b.set_effect(Effect::VignetteAmount, -1.0), full);
+    let px = |img: &[u8], x: u32, y: u32| img[((y * w + x) * 4) as usize];
+    assert!(
+        px(&dark, 0, 0) + 30 < px(&dark, w / 2, h / 2),
+        "모서리가 어둡다"
+    );
+    assert!(
+        px(&dark, w / 2, h / 2).abs_diff(px(&none, w / 2, h / 2)) <= 1,
+        "가운데는 그대로"
+    );
+    let left = render_effects(
+        w,
+        h,
+        |b| b.set_effect(Effect::VignetteAmount, -1.0),
+        [0.0, 0.0, 0.5, 1.0, 0.0],
+    );
+    assert!(
+        px(&left, w / 4, h / 2) > px(&left, w / 2, h / 2) + 20,
+        "자른 사진의 가운데가 밝다"
+    );
+}
+
+/// 그레인: 균일한 입력에 결정적인 알갱이를 더한다(같은 값은 두 번 현상해도 같다).
+#[test]
+fn grain_is_deterministic_noise() {
+    use photo_core::basic::Effect;
+    let (w, h) = (48u32, 32u32);
+    let full = [0.0, 0.0, 1.0, 1.0, 0.0];
+    let a = render_effects(w, h, |b| b.set_effect(Effect::GrainAmount, 0.8), full);
+    let b = render_effects(w, h, |b| b.set_effect(Effect::GrainAmount, 0.8), full);
+    assert_eq!(a, b);
+    let values: std::collections::BTreeSet<u8> = a.chunks(4).map(|p| p[1]).collect();
+    assert!(values.len() > 8, "알갱이가 보인다: {values:?}");
+    let plain = render_effects(w, h, |_| {}, full);
+    let plain_values: std::collections::BTreeSet<u8> = plain.chunks(4).map(|p| p[1]).collect();
+    assert_eq!(plain_values.len(), 1);
+}
+
+/// 센서에서 잘린 흰색(채널이 1을 넘는 비율)은 비네팅으로 어두워져도 회색으로 남는다.
+/// 효과를 색역 맞춤 앞에 걸면 자홍으로 드러났다(DJI 흰 벽).
+#[test]
+fn vignette_keeps_clipped_white_neutral() {
+    use photo_core::basic::Effect;
+    let ctx = context().expect("GPU");
+    let (w, h) = (32u32, 16u32);
+    let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    let data = (0..w * h).flat_map(|_| [40000u16, 30000, 38000]).collect();
+    let f = RawFrame::new_interleaved(meta, data, w * 3, 3).unwrap();
+    let mut basic = Basic::default();
+    basic.set_effect(Effect::VignetteAmount, -1.0);
+    let out = pipeline(ctx)
+        .render_tile(
+            ctx,
+            &f,
+            DevelopParams {
+                basic,
+                exposure_ev: 1.0,
+                ..Default::default()
+            },
+            Tile {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+        )
+        .unwrap();
+    let corner = &out[0..3];
+    assert!(corner[0] < 200, "모서리가 어두워진다: {corner:?}");
+    let spread = corner.iter().max().unwrap() - corner.iter().min().unwrap();
+    assert!(spread <= 3, "잘린 흰색은 회색으로 어두워진다: {corner:?}");
+}

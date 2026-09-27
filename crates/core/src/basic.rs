@@ -6,7 +6,8 @@
 //!
 //! 슬롯 8은 사용자 방향(90° 회전·뒤집기, LibRaw flip 코드 k의 k/8, roadmap_131 B8)이다.
 //! 보정 값이 아니므로 [`Slot`]에 넣지 않는다(사전 설정·자동 톤·톤 복사가 건드리지 않는다).
-//! 슬롯 9~15는 예약이며 0이어야 한다. 이후 기능이 예약 슬롯을 쓰면 그것을 모르는 빌드는
+//! 슬롯 9~15는 자르기 후 효과(비네팅 4개·그레인 3개, roadmap_131 E1)다. 기본값을 뺀 차이로
+//! 저장해 모든 값이 0이면 효과가 없다. 이것도 [`Slot`]에 넣지 않는다([`Effect`] 참고). 이후 기능이 예약 슬롯을 쓰면 그것을 모르는 빌드는
 //! 이 형식을 거부한다 — 모르는 값을 조용히 버리지 않기 위해서다.
 
 /// 저장 슬롯 수.
@@ -16,6 +17,67 @@ pub const VALUE_COUNT: usize = 16;
 pub const USED: usize = 8;
 /// 사용자 방향 슬롯. 값은 LibRaw flip 코드(0~7)의 1/8이다.
 pub const ORIENTATION_SLOT: usize = 8;
+/// 첫 효과 슬롯.
+pub const EFFECT_SLOT: usize = 9;
+
+/// 자르기 후 효과(Lightroom Effects: Post-Crop Vignetting·Grain).
+///
+/// 표시 값은 Lightroom 척도(양 −100~100, 나머지 0~100)를 따르고, 저장 값은 기본값을 뺀 차이다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Effect {
+    /// 비네팅 양(−1 어둡게 ~ 1 밝게). 기본 0.
+    VignetteAmount = 0,
+    /// 비네팅 중간점(0~1). 기본 0.5.
+    VignetteMidpoint = 1,
+    /// 비네팅 원형도(−1 사진 모양 ~ 1 원). 기본 0.
+    VignetteRoundness = 2,
+    /// 비네팅 페더(0~1). 기본 0.5.
+    VignetteFeather = 3,
+    /// 그레인 양(0~1). 기본 0.
+    GrainAmount = 4,
+    /// 그레인 크기(0~1). 기본 0.25.
+    GrainSize = 5,
+    /// 그레인 거칠기(0~1). 기본 0.5.
+    GrainRoughness = 6,
+}
+
+impl Effect {
+    /// 저장 순서의 모든 효과.
+    pub const ALL: [Effect; 7] = [
+        Effect::VignetteAmount,
+        Effect::VignetteMidpoint,
+        Effect::VignetteRoundness,
+        Effect::VignetteFeather,
+        Effect::GrainAmount,
+        Effect::GrainSize,
+        Effect::GrainRoughness,
+    ];
+
+    /// 기본값과 허용 범위(표시 값).
+    pub fn range(self) -> (f32, f32, f32) {
+        match self {
+            Effect::VignetteAmount | Effect::VignetteRoundness => (0.0, -1.0, 1.0),
+            Effect::VignetteMidpoint | Effect::VignetteFeather | Effect::GrainRoughness => {
+                (0.5, 0.0, 1.0)
+            }
+            Effect::GrainAmount => (0.0, 0.0, 1.0),
+            Effect::GrainSize => (0.25, 0.0, 1.0),
+        }
+    }
+
+    /// 한국어 이름.
+    pub fn label(self) -> &'static str {
+        match self {
+            Effect::VignetteAmount => "비네팅 양",
+            Effect::VignetteMidpoint => "중간점",
+            Effect::VignetteRoundness => "원형도",
+            Effect::VignetteFeather => "페더",
+            Effect::GrainAmount => "그레인 양",
+            Effect::GrainSize => "크기",
+            Effect::GrainRoughness => "거칠기",
+        }
+    }
+}
 
 /// 슬롯 이름. 저장 순서와 같다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -85,7 +147,8 @@ impl Basic {
                 } else if i == ORIENTATION_SLOT {
                     (0..8).any(|k| *v == k as f32 / 8.0)
                 } else {
-                    *v == 0.0
+                    let (default, low, high) = Effect::ALL[i - EFFECT_SLOT].range();
+                    (low - default..=high - default).contains(v)
                 }
         });
         valid.then_some(Self { values })
@@ -122,6 +185,24 @@ impl Basic {
         if code < 8 {
             self.values[ORIENTATION_SLOT] = code as f32 / 8.0;
         }
+    }
+
+    /// 효과 하나의 표시 값(기본값 포함).
+    pub fn effect(&self, effect: Effect) -> f32 {
+        effect.range().0 + self.values[EFFECT_SLOT + effect as usize]
+    }
+
+    /// 효과 하나를 표시 값으로 정한다(범위로 자른다). 비유한 값은 무시한다.
+    pub fn set_effect(&mut self, effect: Effect, value: f32) {
+        if value.is_finite() {
+            let (default, low, high) = effect.range();
+            self.values[EFFECT_SLOT + effect as usize] = value.clamp(low, high) - default;
+        }
+    }
+
+    /// 비네팅·그레인이 켜져 있는가(양이 0이 아님).
+    pub fn has_effects(&self) -> bool {
+        self.effect(Effect::VignetteAmount) != 0.0 || self.effect(Effect::GrainAmount) != 0.0
     }
 
     /// 흑백 처리인가.
@@ -287,5 +368,27 @@ mod tests {
         let skin = [0.8, 0.5, 0.3];
         let sky = [0.3, 0.5, 0.8];
         assert!(gain(skin) < gain(sky), "피부 계열은 덜 올린다");
+    }
+
+    /// 효과는 기본값을 뺀 차이로 저장해 기본 상태가 항등이고, 표시 범위로 자른다.
+    #[test]
+    fn effects_store_offsets_and_clamp() {
+        let mut basic = Basic::default();
+        assert_eq!(basic.effect(Effect::VignetteMidpoint), 0.5);
+        assert_eq!(basic.effect(Effect::GrainSize), 0.25);
+        assert!(basic.is_identity() && !basic.has_effects());
+        basic.set_effect(Effect::GrainSize, 2.0);
+        assert_eq!(basic.effect(Effect::GrainSize), 1.0);
+        assert!(
+            !basic.is_identity() && !basic.has_effects(),
+            "양이 0이면 효과 없음"
+        );
+        basic.set_effect(Effect::VignetteAmount, -0.4);
+        assert!(basic.has_effects());
+        let parsed = Basic::from_values(&basic.values()).unwrap();
+        assert_eq!(parsed, basic);
+        let mut values = basic.values();
+        values[EFFECT_SLOT + Effect::GrainSize as usize] = 0.9;
+        assert!(Basic::from_values(&values).is_none(), "크기 차이 상한 0.75");
     }
 }

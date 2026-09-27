@@ -569,8 +569,9 @@ mod basic_tests {
         assert!(decode(&truncated).is_err());
         let mut reserved = bytes.clone();
         let at = bytes.len() - 4;
-        reserved[at..].copy_from_slice(&0.5f32.to_le_bytes());
-        assert!(decode(&reserved).is_err(), "예약 슬롯 사용 거부");
+        // 마지막 슬롯(그레인 거칠기 차이)은 −0.5~0.5만 허용한다.
+        reserved[at..].copy_from_slice(&0.9f32.to_le_bytes());
+        assert!(decode(&reserved).is_err(), "범위 밖 슬롯 값 거부");
         // 값이 모두 0인 PED10은 정규형이 아니다(정규형은 이전 태그).
         let mut zero = bytes.clone();
         let tail = zero.len() - photo_core::basic::VALUE_COUNT * 4;

@@ -799,6 +799,17 @@ pub(crate) fn differences(base: EditSpec, current: EditSpec) -> Vec<Difference> 
             });
         }
     }
+    for effect in photo_core::basic::Effect::ALL {
+        let (before, after) = (base.basic().effect(effect), current.basic().effect(effect));
+        if before != after {
+            rows.push(Difference {
+                group: Group::Detail,
+                label: format!("효과 {}", effect.label()),
+                before: format!("{:.0}", before * 100.0),
+                after: format!("{:.0}", after * 100.0),
+            });
+        }
+    }
     if base.user_orientation() != current.user_orientation() {
         rows.push(Difference {
             group: Group::Composition,

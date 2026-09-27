@@ -258,6 +258,7 @@ fn run() -> Result<(), String> {
 
     let params = DevelopParams {
         clip_overlay: false,
+        geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),

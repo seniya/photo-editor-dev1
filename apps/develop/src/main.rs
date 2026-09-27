@@ -105,7 +105,8 @@ struct Args {
     display_target: Option<u32>,
     /// 지정하면 현상을 이 횟수만큼 반복해 지연 분포를 측정한다.
     bench_iterations: Option<u32>,
-    /// `--basic 이름=값`으로 준 Lightroom Basic 확장(texture, clarity, dehaze 등, −1 ~ 1).
+    /// `--basic 이름=값`으로 준 Lightroom Basic 확장(texture, clarity, dehaze 등, −1 ~ 1)과
+    /// 효과(vignette, grain, grain-size 등 표시 값).
     basic: photo_core::basic::Basic,
     /// 자동 톤(Ctrl+U와 같은 계산)을 적용한다.
     auto_tone: bool,
@@ -247,7 +248,26 @@ fn parse_args() -> Result<Args, String> {
                 let (name, value) = raw
                     .split_once('=')
                     .ok_or("--basic 값은 이름=값 형식입니다")?;
-                use photo_core::basic::Slot;
+                use photo_core::basic::{Effect, Slot};
+                let effect = match name {
+                    "vignette" => Some(Effect::VignetteAmount),
+                    "vignette-midpoint" => Some(Effect::VignetteMidpoint),
+                    "vignette-roundness" => Some(Effect::VignetteRoundness),
+                    "vignette-feather" => Some(Effect::VignetteFeather),
+                    "grain" => Some(Effect::GrainAmount),
+                    "grain-size" => Some(Effect::GrainSize),
+                    "grain-roughness" => Some(Effect::GrainRoughness),
+                    _ => None,
+                };
+                if let Some(effect) = effect {
+                    basic.set_effect(
+                        effect,
+                        value.parse().map_err(|_| {
+                            format!("--basic 값을 숫자로 해석할 수 없습니다: {value}")
+                        })?,
+                    );
+                    continue;
+                }
                 let slot = match name {
                     "whites" => Slot::Whites,
                     "blacks" => Slot::Blacks,

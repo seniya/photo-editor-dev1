@@ -64,6 +64,8 @@ pub struct DevelopParams {
     pub basic: photo_core::basic::Basic,
     /// 화면 전용 클리핑 표시(J): 밝은 쪽 잘림은 빨강, 어두운 쪽 잘림은 파랑. 편집·저장·출력에는 없다.
     pub clip_overlay: bool,
+    /// 자르기 `[왼, 위, 오른, 아래, 수평 각도]`. 자르기 후 효과(비네팅·그레인)의 좌표 기준이다.
+    pub geometry: [f32; 5],
     /// 원본 좌표의 국소 보정.
     pub masks: photo_core::masks::Masks,
     /// 렌더 v2 색 편집.
@@ -144,6 +146,7 @@ impl Default for DevelopParams {
         Self {
             basic: Default::default(),
             clip_overlay: false,
+            geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
             masks: Default::default(),
             color_edit: Default::default(),
             lens: Default::default(),
@@ -170,6 +173,10 @@ impl DevelopParams {
         Self {
             basic: spec.basic(),
             clip_overlay: false,
+            geometry: {
+                let [_, _, l, t, r, b, angle] = spec.adjustments();
+                [l, t, r, b, angle]
+            },
             masks: spec.masks(),
             color_edit: spec.color_edit(),
             lens: spec.lens(),
@@ -359,6 +366,9 @@ struct ShaderParams {
     guide: [f32; 4],
     /// 화면 전용 표시. x: 클리핑 표시(J).
     display: [u32; 4],
+    /// 자르기 후 효과. [0] 비네팅(양·중간점·원형도·페더), [1] 그레인(양·크기·거칠기·켜짐),
+    /// [2]·[3] 활성 영역 정규 좌표 → 자르기 정규 좌표 아핀 행(x·y 계수와 이동, w는 출력 폭·높이 px).
+    effects: [[f32; 4]; 4],
     _pad2: [u32; 0],
 }
 
@@ -915,8 +925,52 @@ fn build_shader_params(
             [r, g, b, if slot.guide.key != 0 { 1.0 } else { 0.0 }]
         },
         display: [u32::from(params.clip_overlay), 0, 0, 0],
+        effects: effects_uniform(meta, &params),
         _pad2: [],
     }
+}
+
+/// 자르기 후 효과 유니폼. 효과가 없으면 모두 0이라 셰이더가 건너뛴다.
+///
+/// 효과는 최종 자르기 사진 기준이다. 센서 활성 영역의 정규 좌표를 파일 방향 → 사용자 방향 →
+/// 수평·자르기로 보내는 변환은 모두 아핀이므로, 세 점의 상으로 한 번에 구해 넘긴다.
+fn effects_uniform(meta: &RawMetadata, params: &DevelopParams) -> [[f32; 4]; 4] {
+    use photo_core::basic::Effect;
+    let basic = params.basic;
+    if !basic.has_effects() {
+        return [[0.0; 4]; 4];
+    }
+    let mut spec = photo_core::edit::EditSpec::neutral();
+    let [l, t, r, b, angle] = params.geometry;
+    let _ = spec.set_adjustments([0.0, 0.0, l, t, r, b, angle]);
+    let orientation =
+        meta.orientation
+            .then(photo_core::orientation::Orientation::from_libraw_flip(
+                basic.orientation_code(),
+            ));
+    let (ow, oh) = orientation.output_size(meta.active_area.width, meta.active_area.height);
+    let geometry = photo_core::geometry::Geometry::new(ow, oh, &spec);
+    let map = |p: [f32; 2]| geometry.forward(orientation.forward(p));
+    let origin = map([0.0, 0.0]);
+    let x = map([1.0, 0.0]);
+    let y = map([0.0, 1.0]);
+    let (width, height) = geometry.output_size();
+    [
+        [
+            basic.effect(Effect::VignetteAmount),
+            basic.effect(Effect::VignetteMidpoint),
+            basic.effect(Effect::VignetteRoundness),
+            basic.effect(Effect::VignetteFeather),
+        ],
+        [
+            basic.effect(Effect::GrainAmount),
+            basic.effect(Effect::GrainSize),
+            basic.effect(Effect::GrainRoughness),
+            1.0,
+        ],
+        [x[0] - origin[0], y[0] - origin[0], origin[0], width as f32],
+        [x[1] - origin[1], y[1] - origin[1], origin[1], height as f32],
+    ]
 }
 
 /// 현상 파이프라인.
@@ -2237,7 +2291,7 @@ mod tests {
         // 렌즈 32바이트·활성 영역 16바이트·노이즈/선명화 각 16바이트를 더한다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 3632,
+            size, 3696,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

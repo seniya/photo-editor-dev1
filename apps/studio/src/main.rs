@@ -5452,6 +5452,11 @@ fn ui(
                                 },
                             );
                         }
+                        if tools.shows(Group::Effects, spec) {
+                            develop_tools::section(ui, "효과", spec.basic().has_effects(), |ui| {
+                                changed |= effects_panel(ui, spec);
+                            });
+                        }
                         if tools.shows(Group::Range, spec) {
                             develop_tools::section(ui, "톤 범위 · 고급", false, |ui| {
                                 changed |= range_panel(ui, spec);
@@ -5989,6 +5994,53 @@ fn hsl_panel(ui: &mut egui::Ui, spec: &mut EditSpec, hsl_band: &mut usize) -> bo
         spec.set_hsl_band(band, hue, sat, lum);
     }
     edited
+}
+
+/// 자르기 후 비네팅·그레인(Lightroom Effects). 양이 0이면 나머지 값은 결과에 영향이 없다.
+fn effects_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
+    use photo_core::basic::Effect;
+    let mut basic = spec.basic();
+    let mut changed = false;
+    for (title, effects) in [
+        (
+            "자르기 후 비네팅",
+            &[
+                Effect::VignetteAmount,
+                Effect::VignetteMidpoint,
+                Effect::VignetteRoundness,
+                Effect::VignetteFeather,
+            ][..],
+        ),
+        (
+            "그레인",
+            &[
+                Effect::GrainAmount,
+                Effect::GrainSize,
+                Effect::GrainRoughness,
+            ][..],
+        ),
+    ] {
+        ui.label(egui::RichText::new(title).weak());
+        for effect in effects {
+            let (default, low, high) = effect.range();
+            let mut value = basic.effect(*effect);
+            if theme::scaled(
+                ui,
+                effect.label(),
+                &mut value,
+                low..=high,
+                default,
+                theme::Scale::Percent,
+            ) {
+                basic.set_effect(*effect, value);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        spec.set_basic(basic);
+    }
+    changed
 }
 
 /// 레벨 방식 블랙/화이트 포인트와 하이라이트 여유. Lightroom에는 없는 고급 조절이다.
