@@ -55,10 +55,12 @@ LibRaw는 RAW 파일에서 다음을 추출하는 용도로만 사용한다.
 | OpenMP | 비활성 | 후처리 미사용으로 불필요 |
 | LCMS | 비활성 | 색 관리는 자체 파이프라인이 담당 |
 
-선택 기능은 빌드 경로마다 다르다. 현재 Linux autotools 산출물은
-`capabilities=0x50`(zlib + X3F), 소스 직접 컴파일 구성(Windows 기본 경로)은
-`0x10`(X3F)이며 둘 다 libjpeg가 없다. Linux에서는 설치된 개발 패키지에 따라
-configure 결과가 달라질 수 있다. 실제 배포 산출물에서 다시 확인한다.
+선택 기능은 빌드 경로마다 다르다. 소스 직접 컴파일 구성(Windows 기본 경로)은
+`capabilities=0x10`(X3F)이고, vendor libjpeg 설치본(`scripts/build-libjpeg.sh`·`.ps1`)이
+있으면 libjpeg 비트(`0x80`)가 더해진다. Linux 개발 머신의 autotools 산출물은 vendor
+libjpeg로 빌드한 `0xd0`(zlib + X3F + libjpeg)이다(ADR-0109). **v1 오너 시험 패키지
+(`package-studio.ps1`)는 libjpeg를 명시적으로 끄고 빌드하므로 `0x10`이다.** 실제 배포
+산출물에서 다시 확인한다.
 Rust의 `jpeg-decoder`로 임베디드 JPEG을 읽는 것과 LibRaw의 libjpeg 기능은 별개다.
 
 ---
@@ -102,7 +104,10 @@ zlib License. 활성화한 빌드에서 압축 DNG의 deflate 해제에 사용.
 
 ### 3.2 libjpeg / libjpeg-turbo
 
-IJG License (libjpeg-turbo는 추가로 BSD-3-Clause). 활성화한 빌드에서 손실 압축 DNG 디코딩에 사용. 현재 확인한 두 빌드 구성에서는 비활성이다.
+IJG License (libjpeg-turbo는 추가로 BSD-3-Clause). 활성화한 빌드에서 손실 압축 DNG 디코딩에 사용.
+개발 빌드는 vendor 설치본(libjpeg-turbo 3.1.2 정적)이 있을 때만 켜지며, v1 오너 시험 패키지는
+끈 채로 빌드하므로 이 고지가 적용되지 않는다. 배포 빌드에 켜려면 `LICENSE.md`·`README.ijg` 원문과
+IJG 요구 문구("based in part on the work of the Independent JPEG Group")를 고지에 추가한다.
 `(배포 시 실제 사용 버전과 저작권 문구를 원문에서 확인해 기재)`
 
 ---

@@ -1,6 +1,6 @@
 # ADR-0051 — 카탈로그 정본 XMP 재구축과 출력 후 검증
 
-> 2026-09-08 · Accepted · [로드맵 24](../roadmaps/roadmap_24.md)
+> 2026-09-08 · Accepted · 로드맵 24
 
 ## 배경
 

@@ -35,4 +35,4 @@
 5만 행21회 따뜻한 캐시 중앙: 재구축/충돌 COUNT 두 개0.708/2.818ms,
 표식0.002910/0.003290ms. 스키마·인덱스 변경 근거는 부족하다.
 이는 Linux 함수 측정이며 Windows 입력 지연이나 정확한 변경 목록 보장이 아니다.
-[검증](../validation/xmp-review-rescan.md), [오너 안내](../guides/xmp-review-rescan.md).
+검증, 오너 안내.

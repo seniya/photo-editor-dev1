@@ -113,7 +113,7 @@ LibRaw clippy와 라이브러리 재캡처로 확인했고 출력/GPU 처리 코
 접기·캔버스 범위·좌우 키의 모달/수정키/반복 보호를 테스트했다.
 
 실제 Windows 전체 작업 완주/가독성/네이티브 입력·신규 사용자 10분 목표는 미판정이다.
-[Windows PowerShell 절차](../guides/workspace-large-export.md)와 OWNER-ACTIONS #15로 이관한다.
+Windows PowerShell 절차와 OWNER-ACTIONS #15로 이관한다.
 새 P0/P1 오너 보고는 이번 작업 중 도착하지 않았다. O4/O5/O6/C1 등 기존 대기는 유지한다.
 
 ## 통합 검사 — 구현 `47f965a`

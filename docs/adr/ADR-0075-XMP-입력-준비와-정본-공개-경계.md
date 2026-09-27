@@ -2,7 +2,7 @@
 
 - 날짜: 2026-09-13
 - 상태: 채택·개발 및 Linux 검증 완료
-- 대상: [47](../roadmaps/roadmap_47.md)~[50](../roadmaps/roadmap_50.md)
+- 대상: 47~50
 
 ## 배경
 

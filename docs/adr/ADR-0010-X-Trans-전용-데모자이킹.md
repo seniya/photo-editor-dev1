@@ -2,10 +2,10 @@
 
 - **상태**: 채택 (Accepted)
 - **일자**: 2026-09-04
-- **관련 문서**: [roadmap_02 §3.2](../roadmaps/roadmap_02.md) (C3) · [demosaic-quality.md](../validation/demosaic-quality.md) · [phase0-benchmark §5](../validation/phase0-benchmark.md) · [ADR-0009](ADR-0009-베이어-방향성-데모자이킹.md)
+- **관련 문서**: roadmap_02 §3.2 (C3) · [demosaic-quality.md](../validation/demosaic-quality.md) · [phase0-benchmark §5](../validation/phase0-benchmark.md) · [ADR-0009](ADR-0009-베이어-방향성-데모자이킹.md)
 
 > **2026-09-05 적용 범위 정리**: 전용 경로는 유지한다. E3는 2026-09-05 Fujifilm X-T50 두 크롭에 대한 오너 판정으로 통과했다. 다른 카메라·장면·고감도까지 검증한 것은 아니며 위색·화질 후속은 연구 과제에서 추적한다.
-> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: [roadmap_03](../roadmaps/roadmap_03.md).
+> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: roadmap_03.
 
 ---
 
@@ -28,7 +28,7 @@ X-Trans는 거리 가중 평균에 남겨졌다. 해상력 지표(MTF)가 그 �
 
 1. **해상력 지표** — 목표가 숫자로 정해졌다
 2. **비용 상한** — 프리뷰 배율별로 화소당 읽기 상한이 38~138회로 계산되었다
-   ([roadmap_02 §4.3](../roadmaps/roadmap_02.md))
+   (roadmap_02 §4.3)
 
 ---
 

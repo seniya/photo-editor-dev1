@@ -1,6 +1,6 @@
 # 색 정확도 측정 — 방법과 기준선
 
-> 최종 갱신: 2026-09-05 · 관련: [roadmap_02 §2.1](../roadmaps/roadmap_02.md) (E2 규정) · [ADR-0007](../adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md) · [OWNER-ACTIONS #9](../OWNER-ACTIONS.md)
+> 최종 갱신: 2026-09-05 · 관련: roadmap_02 §2.1 (E2 규정) · [ADR-0007](../adr/ADR-0007-톤-매핑과-색역-맞춤-색상-보존-방식.md) · [OWNER-ACTIONS #9](../OWNER-ACTIONS.md)
 > 도구: `apps/colorcheck` · 색 계산: `photo-core::color` · 차트 스펙: `assets/charts/`
 
 > 현재 판정: E2a·E2b 통과 기록과 측정 도구는 있다. **E2c는 공식 기준값 미확보로 미판정**이다.
@@ -274,7 +274,7 @@ Sony와 DJI가 10% 이상 남은 것은 **실제로 마젠타에 가까운 밝�
 
 진짜 하이라이트 복원(클리핑된 채널의 정보를 주변에서 추정)은 별도 과제로 남는다.
 이후 `highlightcheck`의 순위 상관 하네스와 하이라이트 여유를 구현했다
-([highlight-detail.md](highlight-detail.md)). 이는 합성 중성 입력의 밝기 순서를 검증하며,
+(highlight-detail.md). 이는 합성 중성 입력의 밝기 순서를 검증하며,
 실사 포화 채널의 색 추정을 완결한 것은 아니다.
 
 ### 7.4 여전히 남은 것

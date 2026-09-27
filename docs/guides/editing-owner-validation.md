@@ -1,18 +1,21 @@
 # 기본 편집·일괄 출력 — Windows 오너 검증
 
-> 로드맵 04 개발과 별도 관리. 실기 결과는 [OWNER-ACTIONS #12](../OWNER-ACTIONS.md#12-로드맵-04-windows-오너-검증)에 기록한다.
+> v1 편집 상세 시나리오(기존 O4). 결과는 W1~W3에 통합하며 [OWNER-ACTIONS A](../OWNER-ACTIONS.md#a-v1-windows-통합-검사-w1w6)에 기록한다.
 
 프로젝트 폴더의 PowerShell에서 최신 코드를 받아 별도 시험 카탈로그로 실행한다.
-사진 복사본을 사용한다. Windows 신규 기능의 실기 결과는 아직 기록되지 않았다.
+사진 복사본을 사용한다. [기본 실행 안내](run-studio.md)로 LibRaw·DXC를 준비한다. Windows 통합 판정은 아직 미완료다.
 
 ```powershell
+git switch dev
 git pull --ff-only
+$env:WGPU_DX12_COMPILER = 'dxc'
 $env:WGPU_BACKEND = 'dx12'
 cargo run --release -p studio --features libraw -- --catalog '.\target\owner-editing.sqlite'
 ```
 
-기존 카탈로그를 지정하면 v4로 이행하며 같은 폴더에 `.photo-catalog-before-v4-*.sqlite`
-백업을 남긴다. v4는 구버전 앱으로 열지 않는다. 이전 데이터의 기본 보정값은 유지한다.
+현재 v1(`dev`)은 DB v6이며 낮은 버전 이행 전 같은 폴더에 백업을 남긴다.
+후속 브랜치는 DB v9·영속 이력이므로 [후속 안내](followup-owner-validation.md)를 따른다.
+이 문서의 세션 이력 한도는 v1 기준이다. 낮은 버전 앱에 새 DB를 열지 않는다.
 
 ## O4-1. WB와 히스토그램
 
@@ -45,7 +48,7 @@ WB는 촬영값에 대한 상대 조절이다. Sony의 잔여 회색 느낌 해�
    사라진다. 이력은 현재 세션에서 사진당 100단계·100사진까지이며 재실행은 최종 저장값을 복원한다.
 3. 편집 화면에서 보정을 복사하고 라이브러리에서 대상 카드 왼쪽 위 체크박스를 선택한다.
    현재 페이지에서 최대 100사진을 선택한다. 페이지 전환 시 페이지 밖 선택은 해제된다.
-4. 현재 공통 보정 그룹에서 WB/톤/HSL/구도를 고르고 ‘선택에 적용’을 누른다 (08의 [현재 절차](workspace-resume.md)).
+4. 현재 공통 보정 그룹에서 WB/톤/HSL/구도를 고르고 ‘선택에 적용’을 누른다 (08의 현재 절차).
    구도는 기본 제외다. 별점·플래그·라벨·원본 위치·카메라 색감 곡선은 유지된다.
 5. ‘관리 · 복구 → 마지막 일괄 적용 되돌리기’와 재실행 후 저장값을 확인한다. 적용 후 별도로 편집한
    사진은 버전 충돌로 남고 다른 사진의 성공 결과는 유지되어야 한다. XMP 상태는 DB 저장과 별도다.

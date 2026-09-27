@@ -20,9 +20,10 @@ $env:WGPU_BACKEND = 'dx12'
 cargo run --release -p studio --features libraw
 ```
 
-기존 v1/v2/v3 카탈로그는 같은 폴더에 `.photo-catalog-before-v4-*.sqlite` 백업을 남기고
-v4로 이행한다. 편집/선별/ID는 유지한다. 가져온 시간이 없던 과거 사진은 미기록으로 남는다.
-새 v4 카탈로그는 구버전 앱으로 열 수 없다. 이행 전 백업과 기존 XMP는 지우지 않는다.
+v1(`dev`) 실행본은 DB v6이며, 낮은 스키마의 카탈로그는 같은 폴더에 이행 전 백업을 남긴다.
+편집/선별/ID는 유지한다. 가져온 시간이 없던 과거 사진은 미기록으로 남는다.
+후속 개발선은 DB v9다([후속 안내](followup-owner-validation.md)). 높은 버전 DB를 구형 앱으로 열지 않는다.
+이행 전 백업과 기존 XMP는 지우지 않는다.
 
 복구 시험에는 사진 복사본과 별도 카탈로그를 사용한다. 다음 명령은 원래 카탈로그를 바꾸지 않는다.
 
@@ -126,4 +127,4 @@ cargo run --release -p studio --features libraw -- --catalog 'D:\시험\catalog-
 재현 단계로 원인을 좁힐 수 있다. 현재 개발 측은 도구·Linux 검증까지 완료했고 실제
 Windows PC의 이 종합 시나리오를 직접 실행하지는 않았다. 이후 2026-09-06 오너가
 대부분 정상 동작을 보고했으며, 구체적인 실행 항목/예외/수치는 미기록이다.
-[현재 보고 범위](../validation/library-completion.md#Windows-오너-후속-보고)를 따른다.
+[현재 보고 범위](../validation/library-completion.md#windows-오너-후속-보고)를 따른다.

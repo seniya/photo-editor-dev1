@@ -3,7 +3,7 @@
 2026-09-06 · Linux x86_64 / NVIDIA GTX 1070 / 드라이버 535.309.01 / Vulkan.
 빌드·코퍼스 캐시는 기존 상태를 사용했다. 개발 산출물은 완료하며 Windows 실제
 패키지/실기·외부 정책 판정은 별도다. [오너 절차](../guides/release-candidate.md),
-[판정표](release-results.json), [작업 시간](../state/20260906_140812.md).
+[판정표](release-results.json), 작업 시간.
 
 ## 산출물과 범위
 

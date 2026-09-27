@@ -2,17 +2,17 @@
 
 - **상태**: 채택 (Accepted)
 - **일자**: 2026-09-03
-- **관련 문서**: [roadmap_01.md](../roadmaps/roadmap_01.md) W6 · [phase0-benchmark.md](../validation/phase0-benchmark.md) · [camera-matrix.md](../validation/camera-matrix.md) · [ADR-0001](ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) ~ [ADR-0005](ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)
+- **관련 문서**: roadmap_01.md W6 · [phase0-benchmark.md](../validation/phase0-benchmark.md) · [camera-matrix.md](../validation/camera-matrix.md) · [ADR-0001](ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) ~ [ADR-0005](ADR-0005-소프트웨어-렌더링-기반-GPU-파이프라인-개발.md)
 
 > **2026-09-05 적용 범위 정리**: 당시 조건부 Go 판정과 측정값을 보존한다. C1은 Windows 통과 보고 후 수치 미기록이다. 현재 CI는 GPU 존재만 강제하여 Dx12 강제/확인이 추가로 필요하다. Tauri 선행 과제는 ADR-0011로 해소됐고 Phase 2 진행은 ADR-0012를 따른다. 엔진 구간과 전체 UI, 50~51MP 코퍼스와 60MP 목표를 구분한다.
-> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: [roadmap_03](../roadmaps/roadmap_03.md).
+> 현재 사실: [STATUS](../STATUS.md) · 후속 계획: roadmap_03.
 
 ---
 
 ## 1. 배경 (Context)
 
 Phase 0은 제품을 만드는 단계가 아니라 **본 개발 착수 여부를 판단할 근거를 만드는**
-단계였다([roadmap_01 §0](../roadmaps/roadmap_01.md)). 답해야 할 질문은 두 개였다.
+단계였다(roadmap_01 §0). 답해야 할 질문은 두 개였다.
 
 1. **성능** — Rust + wgpu + Tauri로 60MP RAW를 실시간(<16ms) 편집할 수 있는가?
 2. **법적·호환성** — LibRaw를 CDDL로 상용 배포할 수 있고, 주력 카메라 RAW를 실제로

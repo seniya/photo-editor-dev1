@@ -679,7 +679,7 @@ fn xtrans_green_cheap(row: i32, col: i32) -> f32 {
 ///
 /// 읽기 횟수는 중심 녹색 8회 + 13자리 × (원값 1회 + 녹색 8회) = **125회**다.
 /// 프리뷰 배율 4에서 화소당 상한이 138회이므로 예산 안이다
-/// ([roadmap_02 §4.3](../../../docs/roadmaps/roadmap_02.md)).
+/// (roadmap_02 §4.3, `git show dd864b4:docs/roadmaps/roadmap_02.md`).
 ///
 /// ## 가중
 ///

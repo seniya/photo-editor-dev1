@@ -9,7 +9,11 @@
 PowerShell, Python3.11+, Rust/MSVC 준비 후 저장소 루트에서 실행한다.
 
 ```powershell
+git fetch origin
+git switch dev
 git pull --ff-only
+powershell -ExecutionPolicy Bypass -File scripts\fetch-libraw.ps1
+if ($LASTEXITCODE -ne 0) { throw 'LibRaw 준비 실패' }
 cargo build --locked --release -p studio --features libraw
 if ($LASTEXITCODE -ne 0) { throw '빌드 실패' }
 python scripts\fetch-dxc.py

@@ -2,7 +2,7 @@
 
 - 날짜: 2026-09-12
 - 상태: 채택
-- 관련: [41](../roadmaps/roadmap_41.md), [42](../roadmaps/roadmap_42.md), [43](../roadmaps/roadmap_43.md)
+- 관련: 41, 42, 43
 
 ## 배경
 

@@ -1,7 +1,7 @@
 # 카메라 호환성 매트릭스
 
 > 최종 갱신: 2026-09-05 · 디코더: **LibRaw 0.22.2** (CDDL-1.0, `capabilities=0x50` — zlib + X3F)
-> 관련: [roadmap_01.md](../roadmaps/roadmap_01.md) W3 · [ADR-0003](../adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) · [ADR-0004](../adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md)
+> 관련: roadmap_01.md W3 · [ADR-0003](../adr/ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md) · [ADR-0004](../adr/ADR-0004-RawDecoder-추상화와-LibRaw-심-설계.md)
 
 이 문서는 **실제 코퍼스에서 확인한 범위**를 기록한다. 한 파일의 성공을 같은 브랜드·
 카메라의 모든 압축 방식이나 제품 전체의 화질 보증으로 확대하지 않는다. 아래 실측은
@@ -77,7 +77,7 @@ linear DNG는 색은 맞는데 방향이 적용되지 않았다(§3.5, 해결).
 
 > ⚠️ **Panasonic S5M2는 센서 최대값(16383)이 보고된 화이트 레벨(16319)을 초과한다.**
 > 이 사례를 포함한 화이트 초과 값은 현재 하이라이트 여유로 다룬다. 기본값은 1.0(끔)이다.
-> [하이라이트 실험](highlight-detail.md)은 센서 포화 채널의 실제 색 복원을 보증하지 않는다.
+> 하이라이트 실험은 센서 포화 채널의 실제 색 복원을 보증하지 않는다.
 
 ---
 
@@ -95,7 +95,7 @@ linear DNG는 색은 맞는데 방향이 적용되지 않았다(§3.5, 해결).
 
 > **2026-09-04 CLI 확인**: 향후 그리드에 사용할 수 있는 프리뷰 경로를 확인했다. 임베디드
 > JPEG 프리뷰가 온전해(1620x1080) `develop --preview`로 정상 출력된다
-> ([open-time.md §5.3](open-time.md)). 회귀 테스트로 고정했다 — 센서를 못 읽는 파일도
+> (open-time.md §5.3). 회귀 테스트로 고정했다 — 센서를 못 읽는 파일도
 > 프리뷰는 나와야 한다.
 
 **당시 조사 배경(재조사 필요)**: HE/HE*는 intoPIX의 TicoRAW 기반으로 알려져 있으며, 오픈소스 디코더 전반이
@@ -112,7 +112,7 @@ linear DNG는 색은 맞는데 방향이 적용되지 않았다(§3.5, 해결).
 
 **현재 상태**: 당시 개발에서는 D + B 관찰로 임시 유예했다. 제품의 최종 HE 지원 정책은
 아직 오너 미결정이며, Phase 1이 진행됐다고 B안 평가가 완료된 것은 아니다.
-[OWNER-ACTIONS #7](../OWNER-ACTIONS.md#7-nikon-he-대응-방침-결정)에 유지한다.
+[OWNER-ACTIONS #7](../OWNER-ACTIONS.md#f-nikon-he-대응-방침-결정-기존-7)에 유지한다.
 
 ### 3.2 🟡 임베디드 프리뷰를 그리드에 쓸 수 없는 경우가 있다
 
@@ -230,14 +230,18 @@ LibRaw의 `cblack`은 이 파일에서 `[0, 0, 0, 0]`이라 층별 값을 주지
 그래서 진단용 출력을 늘리는 것이 실제로 값을 했다 — `raw_dump`에 채널별 통계와
 기준 WB를 추가한 뒤에야 답이 나왔다.
 
-### 3.4 🟡 libjpeg 미포함 — 손실 압축 DNG 미검증
+### 3.4 🟢 손실 압축 DNG — Linux 개발 빌드 검증 (2026-09-23)
 
-현재 Linux autotools 산출물은 `LIBRAW_CAPS_JPEG=off`다. 당시 `libjpeg-dev` 부재로
-configure에서 비활성화됐다. Windows 기본 소스 직접 컴파일 구성도 libjpeg를 연결하지
-않으며, Linux 패키지 설치가 Windows 구성을 바꾸지는 않는다. 손실 압축 DNG는 미검증이다.
+이전 Linux autotools 산출물은 libjpeg 부재로 `LIBRAW_CAPS_JPEG=off`였다. 2026-09-23 sudo 없이
+`scripts/build-libjpeg.sh`로 libjpeg-turbo 3.1.2를 vendor에 정적 빌드하고 LibRaw를 다시 빌드해
+capabilities `0xd0`(zlib+jpeg+x3f)을 확인했다. 실제 Adobe DNG Converter 출력
+`Adobe_5D3_lossy.DNG`(Canon 5D Mark III, raw.pixls.us CC0)는 5760×3840 색 분리 데이터로 해독되고
+(402.6ms, SIMD 없음) 같은 원본의 무손실판 `Adobe_5D3_lossless.DNG`와 같은 장면으로 현상된다.
+회귀 검사 `lossy_dng_decodes_when_libjpeg_is_linked`가 이를 고정한다.
 
-라이선스 문제는 없다(IJG/BSD, ADR-0003 D5). 조치는
-[OWNER-ACTIONS #2](../OWNER-ACTIONS.md#2-libjpeg-개발-패키지-설치)에 있다.
+**Windows 기본 소스 직접 컴파일 구성은 아직 libjpeg를 링크하지 않는다.** 그 빌드에서 같은 검사는
+손실 DNG가 조용히 빈 영상을 내지 않고 오류로 거부되는지만 확인한다. v1 지원 표는 바꾸지 않는다.
+[ADR-0109](../adr/ADR-0109-sudo-없는-libjpeg-빌드와-손실-DNG-검증.md).
 
 ### 3.5 ✅ 이미지 방향(orientation) — 해소 (2026-09-03)
 
@@ -312,7 +316,7 @@ UI인 `studio`는 이미 별도의 방향 적용 경로를 갖는다.
 | Nikon HE/HE* | ⚠️ **디코딩 불가 확인** — 제품 판단 필요 |
 | Sony 최신 압축 ARW | ✅ |
 | Fujifilm X-Trans | ✅ |
-| 압축 DNG | ✅ Leica·DJI 무손실 DNG 통과 / ⏸ **손실** 압축은 libjpeg 필요 |
+| 압축 DNG | ✅ Leica·DJI·Adobe 무손실 DNG 통과 / ✅ Adobe **손실** DNG는 Linux libjpeg 빌드에서 통과(Windows 미링크) |
 | 자동 회귀 테스트 | ✅ 17개 |
 | 실패 시 rawler/RawSpeed 비교 | ⏸ Nikon HE에 대해 문헌 조사만 수행 |
 
