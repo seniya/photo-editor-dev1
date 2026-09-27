@@ -528,3 +528,96 @@ fn vignette_keeps_clipped_white_neutral() {
     let spread = corner.iter().max().unwrap() - corner.iter().min().unwrap();
     assert!(spread <= 3, "잘린 흰색은 회색으로 어두워진다: {corner:?}");
 }
+
+/// 주황·보라 밴드: 0이면 항등, 주황 채도를 내리면 주황은 옅어지고 파랑은 그대로다.
+#[test]
+fn orange_band_targets_orange_only() {
+    use photo_core::extension::{Extension, Slot};
+    let render = |rgb: [f32; 3], ext: Extension| {
+        let ctx = context().expect("GPU");
+        let (w, h) = (4u32, 4u32);
+        let raw = rgb.map(|c| (c * 60000.0).round() as u16);
+        let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+        meta.cfa = CfaPattern::NoCfa;
+        meta.colors = 3;
+        let f = RawFrame::new_interleaved(meta, (0..w * h).flat_map(|_| raw).collect(), w * 3, 3)
+            .unwrap();
+        let out = pipeline(ctx)
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    extension: ext,
+                    ..Default::default()
+                },
+                Tile {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+            )
+            .unwrap();
+        [out[0], out[1], out[2]]
+    };
+    let orange = [0.8, 0.3, 0.05];
+    let blue = [0.05, 0.1, 0.6];
+    let mut ext = Extension::default();
+    assert_eq!(render(orange, ext), render(orange, Extension::default()));
+    ext.set(Slot::OrangeSaturation, -1.0);
+    let muted = render(orange, ext);
+    let plain = render(orange, Extension::default());
+    let spread = |p: [u8; 3]| i32::from(p[0]) - i32::from(p[2]);
+    assert!(spread(muted) + 30 < spread(plain), "{muted:?} vs {plain:?}");
+    assert_eq!(
+        render(blue, ext),
+        render(blue, Extension::default()),
+        "파랑은 그대로"
+    );
+}
+
+/// 파라메트릭 곡선: 어두운 영역을 올리면 어두운 회색이 밝아지고 흰색·검정은 그대로다.
+#[test]
+fn parametric_shadows_lift_dark_gray() {
+    use photo_core::extension::{Extension, Slot};
+    let render = |v: f32, ext: Extension| {
+        let ctx = context().expect("GPU");
+        let (w, h) = (4u32, 4u32);
+        let raw = (v * 60000.0).round() as u16;
+        let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+        meta.cfa = CfaPattern::NoCfa;
+        meta.colors = 3;
+        let f = RawFrame::new_interleaved(meta, vec![raw; (w * h * 3) as usize], w * 3, 3).unwrap();
+        pipeline(ctx)
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    extension: ext,
+                    ..Default::default()
+                },
+                Tile {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+            )
+            .unwrap()[0]
+    };
+    let mut ext = Extension::default();
+    ext.set(Slot::CurveShadows, 1.0);
+    let dark = 0.01;
+    assert!(render(dark, ext) > render(dark, Extension::default()) + 5);
+    // CPU 기준 식과 2 LSB 안에서 같다.
+    let perceptual = dark.powf(1.0 / 2.2);
+    let expected = photo_core::extension::parametric(perceptual, &ext).powf(2.2);
+    let byte = (linear_to_srgb(expected) * 255.0).round() as u8;
+    assert!(
+        render(dark, ext).abs_diff(byte) <= 2,
+        "{} vs {byte}",
+        render(dark, ext)
+    );
+    assert_eq!(render(1.0, ext), 255);
+    assert_eq!(render(0.0, ext), 0);
+}

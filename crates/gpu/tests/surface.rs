@@ -198,6 +198,7 @@ fn blit_matches_pipeline_output() {
     let params = DevelopParams {
         clip_overlay: false,
         geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
+        extension: Default::default(),
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
@@ -316,6 +317,7 @@ fn blit_works_for_rgba_target() {
     let params = DevelopParams {
         clip_overlay: false,
         geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
+        extension: Default::default(),
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),

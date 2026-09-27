@@ -144,6 +144,15 @@ impl CopyGroups {
                 basic.set(slot, source.basic().get(slot));
             }
         }
+        // 확장 층: 주황·보라 밴드는 색 그룹, 파라메트릭 곡선은 톤 그룹과 함께 옮긴다.
+        let mut extension = result.extension();
+        for slot in crate::extension::Slot::ALL {
+            let color = (slot as usize) < 6;
+            if (color && self.hsl) || (!color && self.tone) {
+                extension.set(slot, source.extension().get(slot));
+            }
+        }
+        result.set_extension(extension);
         // 자르기 후 효과(비네팅·그레인)는 톤 그룹과 함께 옮긴다.
         if self.tone {
             for effect in crate::basic::Effect::ALL {
@@ -187,6 +196,26 @@ mod tests {
             .apply(&source, &target),
             source
         );
+    }
+
+    /// 확장 층: 주황·보라는 색 그룹, 파라메트릭 곡선은 톤 그룹과 함께 옮긴다.
+    #[test]
+    fn extension_follows_color_and_tone_groups() {
+        use crate::extension::{Extension, Slot};
+        let mut source = EditSpec::neutral();
+        let mut ext = Extension::default();
+        ext.set(Slot::PurpleHue, 0.1);
+        ext.set(Slot::CurveLights, 0.5);
+        source.set_extension(ext);
+        let tone_only = CopyGroups {
+            hsl: false,
+            ..CopyGroups::default()
+        }
+        .apply(&source, &EditSpec::neutral());
+        assert_eq!(tone_only.extension().get(Slot::CurveLights), 0.5);
+        assert_eq!(tone_only.extension().get(Slot::PurpleHue), 0.0);
+        let modified = CopyGroups::modified(&source);
+        assert!(modified.hsl && modified.tone);
     }
 
     /// 사용자 방향은 구도 그룹과 함께 옮기고 톤 복사는 건드리지 않는다.

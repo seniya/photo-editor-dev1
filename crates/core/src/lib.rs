@@ -59,6 +59,8 @@ pub mod color_edit;
 
 // Lightroom Basic 패널의 확장 값(흰색·검정 계열, 외관). PED10(ADR-0137).
 pub mod basic;
+/// 편집 확장 층(PED11): 색상 믹서 주황·보라, 파라메트릭 곡선.
+pub mod extension;
 // 텍스처·부분 대비·안개 제거용 저해상도 안내 영상.
 pub mod guide;
 // 켈빈·색조 표시와 WB 사전 설정·스포이트.

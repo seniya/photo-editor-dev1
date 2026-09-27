@@ -66,6 +66,8 @@ pub struct DevelopParams {
     pub clip_overlay: bool,
     /// 자르기 `[왼, 위, 오른, 아래, 수평 각도]`. 자르기 후 효과(비네팅·그레인)의 좌표 기준이다.
     pub geometry: [f32; 5],
+    /// 편집 확장 층(주황·보라 밴드, 파라메트릭 곡선). 모두 0이면 셰이더가 건너뛴다.
+    pub extension: photo_core::extension::Extension,
     /// 원본 좌표의 국소 보정.
     pub masks: photo_core::masks::Masks,
     /// 렌더 v2 색 편집.
@@ -147,6 +149,7 @@ impl Default for DevelopParams {
             basic: Default::default(),
             clip_overlay: false,
             geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
+            extension: Default::default(),
             masks: Default::default(),
             color_edit: Default::default(),
             lens: Default::default(),
@@ -177,6 +180,7 @@ impl DevelopParams {
                 let [_, _, l, t, r, b, angle] = spec.adjustments();
                 [l, t, r, b, angle]
             },
+            extension: spec.extension(),
             masks: spec.masks(),
             color_edit: spec.color_edit(),
             lens: spec.lens(),
@@ -222,6 +226,7 @@ impl DevelopParams {
             .iter()
             .flatten()
             .any(|v| v.is_finite() && *v != 0.0)
+            || self.extension.has_hsl()
     }
 
     /// 셰이더가 읽을 형태로 옮긴다. 네 번째 성분은 정렬용 여백이다.
@@ -369,6 +374,9 @@ struct ShaderParams {
     /// 자르기 후 효과. [0] 비네팅(양·중간점·원형도·페더), [1] 그레인(양·크기·거칠기·켜짐),
     /// [2]·[3] 활성 영역 정규 좌표 → 자르기 정규 좌표 아핀 행(x·y 계수와 이동, w는 출력 폭·높이 px).
     effects: [[f32; 4]; 4],
+    /// 확장 층. [0] 주황 색조·채도·광도·켜짐, [1] 보라 색조·채도·광도·곡선 켜짐,
+    /// [2] 곡선 제어점 x1~x4, [3] y1~y4, [4] 접선 t0~t3, [5] t4·t5(x0=y0=0, x5=y5=1).
+    extension: [[f32; 4]; 6],
     _pad2: [u32; 0],
 }
 
@@ -926,8 +934,33 @@ fn build_shader_params(
         },
         display: [u32::from(params.clip_overlay), 0, 0, 0],
         effects: effects_uniform(meta, &params),
+        extension: extension_uniform(&params.extension),
         _pad2: [],
     }
+}
+
+/// 확장 층 유니폼. 곡선 제어점과 접선은 CPU 기준 구현(`parametric_points`)이 계산한다.
+fn extension_uniform(ext: &photo_core::extension::Extension) -> [[f32; 4]; 6] {
+    use photo_core::extension::Slot;
+    let (x, y, t) = photo_core::extension::parametric_points(ext);
+    [
+        [
+            ext.get(Slot::OrangeHue),
+            ext.get(Slot::OrangeSaturation),
+            ext.get(Slot::OrangeLuminance),
+            if ext.has_hsl() { 1.0 } else { 0.0 },
+        ],
+        [
+            ext.get(Slot::PurpleHue),
+            ext.get(Slot::PurpleSaturation),
+            ext.get(Slot::PurpleLuminance),
+            if ext.has_curve() { 1.0 } else { 0.0 },
+        ],
+        [x[1], x[2], x[3], x[4]],
+        [y[1], y[2], y[3], y[4]],
+        [t[0], t[1], t[2], t[3]],
+        [t[4], t[5], 0.0, 0.0],
+    ]
 }
 
 /// 자르기 후 효과 유니폼. 효과가 없으면 모두 0이라 셰이더가 건너뛴다.
@@ -2291,7 +2324,7 @@ mod tests {
         // 렌즈 32바이트·활성 영역 16바이트·노이즈/선명화 각 16바이트를 더한다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 3696,
+            size, 3792,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

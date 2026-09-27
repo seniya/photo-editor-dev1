@@ -151,6 +151,18 @@ pub fn to_xmp(spec: &EditSpec) -> String {
             "   <{NS_PREFIX}:BasicV1>{values}</{NS_PREFIX}:BasicV1>\n"
         ));
     }
+    if !spec.extension().is_identity() {
+        let values = spec
+            .extension()
+            .values()
+            .iter()
+            .map(f32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        hsl.push_str(&format!(
+            "   <{NS_PREFIX}:ExtensionV1>{values}</{NS_PREFIX}:ExtensionV1>\n"
+        ));
+    }
     if spec.denoise() != crate::denoise::Denoise::default() {
         let values = spec
             .denoise()
@@ -265,7 +277,37 @@ const CRS_EFFECTS: [(&str, crate::basic::Effect); 7] = [
     ("GrainFrequency", crate::basic::Effect::GrainRoughness),
 ];
 
-/// Lightroom HSL 태그 이름(우리 6밴드 순서). 주황·보라는 쓰지 않는다.
+/// Lightroom 태그와 확장 층 슬롯. 값은 저장 값 × 배율이고 분할점은 기본값을 더한 백분율이다.
+const CRS_EXTENSION: [(&str, crate::extension::Slot, f32, f32); 13] = {
+    use crate::extension::Slot as E;
+    [
+        ("HueAdjustmentOrange", E::OrangeHue, 400.0, 0.0),
+        (
+            "SaturationAdjustmentOrange",
+            E::OrangeSaturation,
+            100.0,
+            0.0,
+        ),
+        ("LuminanceAdjustmentOrange", E::OrangeLuminance, 100.0, 0.0),
+        ("HueAdjustmentPurple", E::PurpleHue, 400.0, 0.0),
+        (
+            "SaturationAdjustmentPurple",
+            E::PurpleSaturation,
+            100.0,
+            0.0,
+        ),
+        ("LuminanceAdjustmentPurple", E::PurpleLuminance, 100.0, 0.0),
+        ("ParametricHighlights", E::CurveHighlights, 100.0, 0.0),
+        ("ParametricLights", E::CurveLights, 100.0, 0.0),
+        ("ParametricDarks", E::CurveDarks, 100.0, 0.0),
+        ("ParametricShadows", E::CurveShadows, 100.0, 0.0),
+        ("ParametricShadowSplit", E::SplitShadows, 100.0, 25.0),
+        ("ParametricMidtoneSplit", E::SplitMidtones, 100.0, 50.0),
+        ("ParametricHighlightSplit", E::SplitHighlights, 100.0, 75.0),
+    ]
+};
+
+/// Lightroom HSL 태그 이름(우리 6밴드 순서). 주황·보라는 확장 층([`CRS_EXTENSION`])이 쓴다.
 const CRS_HSL: [&str; 6] = ["Red", "Yellow", "Green", "Aqua", "Blue", "Magenta"];
 
 /// Lightroom 이름·척도의 사본 값. 정수 −100~+100(부호 포함), 흑백·자르기 여부는 True/False다.
@@ -296,6 +338,20 @@ fn crs_elements(spec: &EditSpec) -> String {
             if basic.monochrome() { "True" } else { "False" }.into(),
         ),
     ];
+    let extension = spec.extension();
+    for (name, slot, scale, offset) in CRS_EXTENSION {
+        let value = (extension.get(slot) * scale + offset)
+            .round()
+            .clamp(-100.0, 100.0) as i32;
+        rows.push((
+            name,
+            if offset == 0.0 {
+                format!("{value:+}")
+            } else {
+                value.to_string()
+            },
+        ));
+    }
     for (name, effect) in CRS_EFFECTS {
         let value = (basic.effect(effect) * 100.0).round() as i32;
         let signed = matches!(
@@ -394,6 +450,7 @@ pub fn crs_names() -> Vec<String> {
             names.push(format!("{kind}{n}"));
         }
     }
+    names.extend(CRS_EXTENSION.iter().map(|(name, ..)| name.to_string()));
     names
 }
 
@@ -571,6 +628,20 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
         spec.set_basic(basic);
         found = true;
     }
+    let tag = format!("{NS_PREFIX}:ExtensionV1");
+    if let Some(raw) = find_property(text, &tag) {
+        let values = raw
+            .split_whitespace()
+            .map(|v| parse_number(&tag, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let extension =
+            crate::extension::Extension::from_values(&values).ok_or(XmpError::InvalidValue {
+                property: tag,
+                value: raw,
+            })?;
+        spec.set_extension(extension);
+        found = true;
+    }
     let tag = format!("{NS_PREFIX}:DenoiseV1");
     if let Some(raw) = find_property(text, &tag) {
         let values = raw
@@ -737,6 +808,16 @@ fn read_lightroom(text: &str, spec: &mut EditSpec) -> Result<bool, XmpError> {
             found = true;
         }
         spec.set_basic(basic);
+    }
+    if !own("ExtensionV1") {
+        let mut extension = spec.extension();
+        for (name, slot, scale, offset) in CRS_EXTENSION {
+            if let Some(v) = crs(name)? {
+                extension.set(slot, (v - offset) / scale);
+                found = true;
+            }
+        }
+        spec.set_extension(extension);
     }
     let own_hsl = HSL_BAND_TAGS.iter().any(|name| own(&format!("Hsl{name}")));
     if !own_hsl {

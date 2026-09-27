@@ -175,7 +175,8 @@ impl State {
             || !self.user_preset_browser.valid()
             || self.selected.len() > 100
             || !self.offset.is_multiple_of(100)
-            || self.hsl_band >= 6
+            // 0~5는 기본 여섯 밴드, 6·7은 주황·보라(roadmap_131 E2)다.
+            || self.hsl_band >= 8
             || !self.zoom.is_finite()
             || !(0.1..=16.0).contains(&self.zoom)
             || self

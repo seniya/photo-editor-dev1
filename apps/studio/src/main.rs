@@ -1980,9 +1980,59 @@ fn normalize_path_input(raw: &str) -> PathBuf {
 ///
 /// LibRaw가 다루는 것 중 흔한 것들이다. 목록에 없는 확장자도 "모든 파일"로 고를 수
 /// 있으므로, 여기 없다고 지원하지 않는 것은 아니다.
-/// 색상 밴드 이름. `photo_core::edit::HSL_BANDS`와 순서가 같아야 한다 —
-/// 60도 간격의 RGB 원색과 보색이다.
-const HSL_BAND_NAMES: [&str; 6] = ["빨강", "노랑", "초록", "청록", "파랑", "자홍"];
+/// Lightroom 8밴드 순서의 (밴드 번호, 이름). 0~5는 기본 밴드, 6·7은 확장 층의 주황·보라다.
+const HSL_BAND_ORDER: [(usize, &str); 8] = [
+    (0, "빨강"),
+    (6, "주황"),
+    (1, "노랑"),
+    (2, "초록"),
+    (3, "청록"),
+    (4, "파랑"),
+    (7, "보라"),
+    (5, "자홍"),
+];
+
+/// 밴드 번호(0~7)의 색조·채도·광도.
+fn hsl_values(spec: &EditSpec, band: usize) -> [f32; 3] {
+    use photo_core::extension::Slot;
+    let ext = spec.extension();
+    match band {
+        6 => [
+            ext.get(Slot::OrangeHue),
+            ext.get(Slot::OrangeSaturation),
+            ext.get(Slot::OrangeLuminance),
+        ],
+        7 => [
+            ext.get(Slot::PurpleHue),
+            ext.get(Slot::PurpleSaturation),
+            ext.get(Slot::PurpleLuminance),
+        ],
+        _ => spec.hsl()[band.min(5)],
+    }
+}
+
+/// 밴드 번호(0~7)에 색조·채도·광도를 쓴다.
+fn set_hsl_values(spec: &mut EditSpec, band: usize, [hue, sat, lum]: [f32; 3]) {
+    use photo_core::extension::Slot;
+    let mut ext = spec.extension();
+    let slots = match band {
+        6 => [
+            Slot::OrangeHue,
+            Slot::OrangeSaturation,
+            Slot::OrangeLuminance,
+        ],
+        7 => [
+            Slot::PurpleHue,
+            Slot::PurpleSaturation,
+            Slot::PurpleLuminance,
+        ],
+        _ => return spec.set_hsl_band(band.min(5), hue, sat, lum),
+    };
+    for (slot, value) in slots.into_iter().zip([hue, sat, lum]) {
+        ext.set(slot, value);
+    }
+    spec.set_extension(ext);
+}
 
 const RAW_EXTENSIONS: &[&str] = photo_catalog::RAW_EXTENSIONS;
 
@@ -5421,6 +5471,14 @@ fn ui(
                             ui.separator();
                         }
                         if tools.shows(Group::Color, spec) {
+                            develop_tools::section(
+                                ui,
+                                "톤 곡선",
+                                spec.extension().has_curve(),
+                                |ui| {
+                                    changed |= parametric_panel(ui, spec);
+                                },
+                            );
                             changed |= color_editor::ui(ui, spec);
                         }
                         if tools.shows(Group::Hsl, spec) {
@@ -5976,8 +6034,8 @@ fn wb_pick(
 /// 색상 밴드 선택과 색조·채도·광도 세 슬라이더.
 fn hsl_panel(ui: &mut egui::Ui, spec: &mut EditSpec, hsl_band: &mut usize) -> bool {
     ui.horizontal_wrapped(|ui| {
-        for (i, name) in HSL_BAND_NAMES.iter().enumerate() {
-            let label = if spec.hsl()[i].iter().any(|v| *v != 0.0) {
+        for (i, name) in HSL_BAND_ORDER {
+            let label = if hsl_values(spec, i).iter().any(|v| *v != 0.0) {
                 format!("• {name}")
             } else {
                 name.to_string()
@@ -5985,15 +6043,93 @@ fn hsl_panel(ui: &mut egui::Ui, spec: &mut EditSpec, hsl_band: &mut usize) -> bo
             ui.selectable_value(hsl_band, i, label);
         }
     });
-    let band = (*hsl_band).min(HSL_BAND_NAMES.len() - 1);
-    let [mut hue, mut sat, mut lum] = spec.hsl()[band];
+    let band = (*hsl_band).min(7);
+    let [mut hue, mut sat, mut lum] = hsl_values(spec, band);
     let edited = theme::adjustment(ui, "색조", &mut hue, -HSL_HUE_LIMIT..=HSL_HUE_LIMIT, 0.0)
         | theme::adjustment(ui, "채도", &mut sat, -HSL_GAIN_LIMIT..=HSL_GAIN_LIMIT, 0.0)
         | theme::adjustment(ui, "광도", &mut lum, -HSL_GAIN_LIMIT..=HSL_GAIN_LIMIT, 0.0);
     if edited {
-        spec.set_hsl_band(band, hue, sat, lum);
+        set_hsl_values(spec, band, [hue, sat, lum]);
     }
     edited
+}
+
+/// Lightroom 파라메트릭 톤 곡선: 네 구간과 세 분할점. 위에 곡선 모양을 그린다.
+fn parametric_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
+    use photo_core::extension::{SPLIT_RANGE, Slot};
+    let mut ext = spec.extension();
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().min(260.0), 110.0),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 2.0, theme::CARD);
+    let [a, b, c] = ext.splits();
+    for split in [a, b, c] {
+        let x = rect.left() + rect.width() * split;
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0_f32, theme::BORDER),
+        );
+    }
+    let points: Vec<egui::Pos2> = (0..=64)
+        .map(|i| {
+            let x = i as f32 / 64.0;
+            let y = photo_core::extension::parametric(x, &ext);
+            egui::pos2(
+                rect.left() + rect.width() * x,
+                rect.bottom() - rect.height() * y,
+            )
+        })
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.5_f32, theme::TEXT),
+    ));
+    let mut changed = false;
+    for slot in [
+        Slot::CurveHighlights,
+        Slot::CurveLights,
+        Slot::CurveDarks,
+        Slot::CurveShadows,
+    ] {
+        let mut value = ext.get(slot);
+        let label = slot.label().trim_start_matches("곡선 ");
+        if theme::scaled(
+            ui,
+            label,
+            &mut value,
+            -1.0..=1.0,
+            0.0,
+            theme::Scale::Percent,
+        ) {
+            ext.set(slot, value);
+            changed = true;
+        }
+    }
+    ui.weak("분할점");
+    for (slot, base) in [
+        (Slot::SplitShadows, 0.25),
+        (Slot::SplitMidtones, 0.5),
+        (Slot::SplitHighlights, 0.75),
+    ] {
+        let mut value = base + ext.get(slot);
+        if theme::scaled(
+            ui,
+            slot.label(),
+            &mut value,
+            base - SPLIT_RANGE..=base + SPLIT_RANGE,
+            base,
+            theme::Scale::Percent,
+        ) {
+            ext.set(slot, value - base);
+            changed = true;
+        }
+    }
+    if changed {
+        spec.set_extension(ext);
+    }
+    changed
 }
 
 /// 자르기 후 비네팅·그레인(Lightroom Effects). 양이 0이면 나머지 값은 결과에 영향이 없다.
@@ -6672,6 +6808,71 @@ mod tests {
     /// 소니 ARW가 파일 선택 대화상자의 필터에 있어야 한다.
     ///
     /// 목록에 없어도 "모든 파일"로 열 수 있지만, 대화상자에서 보이지 않으면
+    /// 색상 믹서는 Lightroom 8밴드 순서로 보이고, 주황·보라는 확장 층에 저장된다.
+    /// 파라메트릭 곡선 패널은 네 구간과 세 분할점을 보인다.
+    #[test]
+    fn hsl_eight_bands_and_parametric_panel() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut spec = EditSpec::neutral();
+        set_hsl_values(&mut spec, 6, [0.05, -0.5, 0.2]);
+        assert_eq!(hsl_values(&spec, 6), [0.05, -0.5, 0.2]);
+        assert!(spec.extension().has_hsl());
+        assert_eq!(
+            spec.hsl(),
+            EditSpec::neutral().hsl(),
+            "기본 여섯 밴드는 그대로"
+        );
+        set_hsl_values(&mut spec, 1, [0.0, 0.3, 0.0]);
+        assert_eq!(spec.hsl()[1][1], 0.3);
+        let mut band = 6usize;
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                hsl_panel(ui, &mut spec, &mut band);
+                parametric_panel(ui, &mut spec);
+            });
+        });
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        let order: Vec<usize> = [
+            "빨강",
+            "• 주황",
+            "• 노랑",
+            "초록",
+            "청록",
+            "파랑",
+            "보라",
+            "자홍",
+        ]
+        .iter()
+        .map(|name| {
+            texts
+                .iter()
+                .position(|t| t == name)
+                .unwrap_or_else(|| panic!("{name}: {texts:?}"))
+        })
+        .collect();
+        assert!(
+            order.windows(2).all(|w| w[0] < w[1]),
+            "Lightroom 순서: {order:?}"
+        );
+        for label in [
+            "밝은 영역",
+            "밝음",
+            "어두움",
+            "어두운 영역",
+            "가운데 분할점",
+        ] {
+            assert!(texts.iter().any(|t| t == label), "{label}");
+        }
+    }
+
     /// **지원하지 않는다고 오해하게 된다** — 실제로 그 문의를 받았다.
     #[test]
     fn dialog_filter_covers_common_brands() {

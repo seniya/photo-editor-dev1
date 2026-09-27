@@ -26,7 +26,9 @@ impl Group {
             Self::Sharpen => "디테일 detail 선명하게 하기 sharpening",
             Self::Lens => "렌즈 교정 lens corrections 왜곡 비네팅",
             Self::Range => "톤 범위 고급 블랙 화이트 포인트 하이라이트 여유 levels",
-            Self::Color => "톤 곡선 tone curve 자유 곡선 RGB 색 보정 color grading",
+            Self::Color => {
+                "톤 곡선 tone curve 파라메트릭 parametric 자유 곡선 RGB 색 보정 color grading"
+            }
             Self::Hsl => "색상 믹서 color mixer HSL 색조 채도 광도",
             Self::Effects => "효과 effects 비네팅 vignette 그레인 grain 자르기 후",
         }
@@ -53,8 +55,11 @@ impl Group {
                     || spec.white_point() != neutral.white_point()
                     || spec.highlight_headroom() != neutral.highlight_headroom()
             }
-            Self::Color => spec.color_edit() != neutral.color_edit(),
-            Self::Hsl => spec.hsl() != neutral.hsl(),
+            Self::Color => {
+                spec.color_edit() != neutral.color_edit()
+                    || spec.extension().values()[6..13] != [0.0; 7]
+            }
+            Self::Hsl => spec.hsl() != neutral.hsl() || spec.extension().has_hsl(),
             Self::Effects => photo_core::basic::Effect::ALL
                 .iter()
                 .any(|e| spec.basic().effect(*e) != e.range().0),

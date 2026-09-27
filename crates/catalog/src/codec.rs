@@ -4,6 +4,20 @@ use photo_core::edit::EditSpec;
 
 /// 확장 보정이 없으면 PED1/PED2를 유지하고 WB·구도가 있으면 PED3로 감싼다.
 pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
+    // PED11(태그 `PEDB`)은 PED10보다도 바깥층이다. 확장 층 값이 모두 0이면 붙이지 않는다.
+    // 기반 길이는 u32다(마스크·곡선을 담은 PED10이 u16을 넘을 여지를 남긴다).
+    if !spec.extension().is_identity() {
+        let mut base = *spec;
+        base.set_extension(Default::default());
+        let legacy = encode(&base);
+        let mut bytes = b"PEDB".to_vec();
+        bytes.extend_from_slice(&(legacy.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&legacy);
+        for value in spec.extension().values() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        return bytes;
+    }
     // PED10(태그 `PEDA`)은 가장 바깥 층이다. Basic 확장 값이 모두 0이면 붙이지 않으므로
     // 새 도구를 쓰지 않은 편집은 이전 빌드에서도 그대로 열린다(ADR-0137).
     if !spec.basic().is_identity() {
@@ -121,6 +135,37 @@ pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
 
 /// 길이·버전·유한 값·허용 범위를 확인하고 잘못된 DB 값을 조용히 클램프하지 않는다.
 pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
+    if bytes.starts_with(b"PEDB") {
+        let extra = photo_core::extension::VALUE_COUNT * 4;
+        if bytes.len() < 8 + 104 + extra {
+            return Err(CatalogError::InvalidData("잘린 PED11".into()));
+        }
+        let size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        if size.checked_add(8 + extra) != Some(bytes.len())
+            || ![
+                b"PED1", b"PED2", b"PED3", b"PED4", b"PED5", b"PED6", b"PED7", b"PED8", b"PED9",
+                b"PEDA",
+            ]
+            .contains(&bytes[8..12].try_into().unwrap())
+        {
+            return Err(CatalogError::InvalidData("잘못된 PED11 기반".into()));
+        }
+        let mut spec = decode(&bytes[8..8 + size])?;
+        let values: Vec<_> = bytes[8 + size..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| f32::from_le_bytes(*v))
+            .collect();
+        spec.set_extension(
+            photo_core::extension::Extension::from_values(&values)
+                .ok_or_else(|| CatalogError::InvalidData("잘못된 확장 층 값".into()))?,
+        );
+        if encode(&spec) != bytes {
+            return Err(CatalogError::InvalidData("비정규 PED11".into()));
+        }
+        return Ok(spec);
+    }
     if bytes.starts_with(b"PEDA") {
         let extra = photo_core::basic::VALUE_COUNT * 4;
         if bytes.len() < 6 + 104 + extra {
@@ -631,5 +676,47 @@ mod color_tests {
         assert!(decode(&bad).is_err());
         spec.set_color_edit(Default::default());
         assert_eq!(encode(&spec), legacy);
+    }
+
+    /// PED11(`PEDB`)은 확장 층 값이 있을 때만 PED10까지 감싸고, 예약 슬롯·손상·비정규 바이트를 거부한다.
+    #[test]
+    fn ped11_wraps_ped10_and_is_strict() {
+        use photo_core::basic::{Basic, Slot};
+        use photo_core::extension::{Extension, Slot as E};
+        let mut spec = EditSpec::neutral();
+        let mut basic = Basic::default();
+        basic.set(Slot::Clarity, 0.3);
+        spec.set_basic(basic);
+        assert!(encode(&spec).starts_with(b"PEDA"));
+        let mut ext = Extension::default();
+        ext.set(E::OrangeSaturation, -0.5);
+        ext.set(E::CurveShadows, 0.4);
+        spec.set_extension(ext);
+        let bytes = encode(&spec);
+        assert!(bytes.starts_with(b"PEDB"));
+        assert_eq!(&bytes[8..12], b"PEDA");
+        assert_eq!(decode(&bytes).unwrap(), spec);
+        let mut reserved = bytes.clone();
+        let at = bytes.len() - 4;
+        reserved[at..].copy_from_slice(&0.5f32.to_le_bytes());
+        assert!(decode(&reserved).is_err(), "예약 슬롯 거부");
+        let mut truncated = bytes.clone();
+        truncated.pop();
+        assert!(decode(&truncated).is_err());
+        let mut zero = bytes.clone();
+        let tail = zero.len() - photo_core::extension::VALUE_COUNT * 4;
+        zero[tail..].fill(0);
+        assert!(decode(&zero).is_err(), "값이 모두 0인 PED11은 비정규");
+        // XMP 왕복(pdev:ExtensionV1)과 Lightroom 태그.
+        let xmp = photo_core::xmp::to_xmp(&spec);
+        assert!(
+            xmp.contains("ExtensionV1") && xmp.contains("<crs:SaturationAdjustmentOrange>-50<"),
+            "{xmp}"
+        );
+        assert!(
+            xmp.contains("<crs:ParametricShadows>+40<")
+                && xmp.contains("<crs:ParametricMidtoneSplit>50<")
+        );
+        assert_eq!(photo_core::xmp::from_xmp(&xmp).unwrap().extension(), ext);
     }
 }

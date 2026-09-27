@@ -195,6 +195,7 @@ fn run() -> Result<(), String> {
                 DevelopParams {
                     clip_overlay: false,
                     geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
+                    extension: Default::default(),
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),

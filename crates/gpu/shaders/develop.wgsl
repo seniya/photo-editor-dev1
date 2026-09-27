@@ -135,6 +135,9 @@ struct Params {
     // 자르기 후 효과(E1). [0] 비네팅 양·중간점·원형도·페더, [1] 그레인 양·크기·거칠기·켜짐,
     // [2]·[3] 활성 영역 정규 좌표 → 자르기 정규 좌표 아핀 행(xyz), w는 자르기 출력 폭·높이(px).
     effects: array<vec4<f32>, 4>,
+    // 편집 확장 층(E2·E3). [0] 주황 hsl·켜짐, [1] 보라 hsl·곡선 켜짐, [2] 곡선 x1~x4, [3] y1~y4,
+    // [4] 접선 t0~t3, [5] t4·t5. 끝점은 (0,0)·(1,1)로 고정이다.
+    extension: array<vec4<f32>, 6>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -1222,6 +1225,22 @@ fn apply_hsl(rgb: vec3<f32>) -> vec3<f32> {
         sat_gain = sat_gain + w * p.y;
         lum_gain = lum_gain + w * p.z;
     }
+    // 주황(30°)·보라(270°): 기존 밴드 위에 겹쳐 더하는 ±30° 좁은 밴드(E2). 0이면 기여가 없다.
+    if params.extension[0].w != 0.0 {
+        for (var e = 0u; e < 2u; e = e + 1u) {
+            let center = select(0.75, 1.0 / 12.0, e == 0u);
+            var d = hue_turns - center;
+            d = d - round(d);
+            let x = abs(d) * 12.0;
+            if x < 1.0 {
+                let w = 0.5 * (1.0 + cos(PI * x));
+                let p = params.extension[e].xyz;
+                hue_shift = hue_shift + w * p.x;
+                sat_gain = sat_gain + w * p.y;
+                lum_gain = lum_gain + w * p.z;
+            }
+        }
+    }
 
     // 회전. 0에서 정확히 항등이다.
     let angle = hue_shift * 2.0 * PI;
@@ -1647,6 +1666,54 @@ fn grain_noise(p: vec2<f32>, roughness: f32) -> f32 {
     return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
+/// 파라메트릭 곡선 제어점 i(0~5)의 x·y·접선.
+fn curve_point(i: u32) -> vec3<f32> {
+    if i == 0u {
+        return vec3<f32>(0.0, 0.0, params.extension[4].x);
+    }
+    if i == 5u {
+        return vec3<f32>(1.0, 1.0, params.extension[5].y);
+    }
+    var t = params.extension[5].x;
+    if i < 4u {
+        t = params.extension[4][i];
+    }
+    return vec3<f32>(params.extension[2][i - 1u], params.extension[3][i - 1u], t);
+}
+
+/// 파라메트릭 곡선(단조 3차 에르미트). `photo_core::extension::parametric`과 같은 식이다.
+fn parametric_curve(x: f32) -> f32 {
+    let v = clamp(x, 0.0, 1.0);
+    var i = 4u;
+    for (var k = 0u; k < 5u; k = k + 1u) {
+        if v <= curve_point(k + 1u).x {
+            i = k;
+            break;
+        }
+    }
+    let a = curve_point(i);
+    let b = curve_point(i + 1u);
+    let h = b.x - a.x;
+    let u = (v - a.x) / h;
+    let u2 = u * u;
+    let u3 = u2 * u;
+    let y = (2.0 * u3 - 3.0 * u2 + 1.0) * a.y + (u3 - 2.0 * u2 + u) * h * a.z
+        + (-2.0 * u3 + 3.0 * u2) * b.y + (u3 - u2) * h * b.z;
+    return clamp(y, 0.0, 1.0);
+}
+
+/// 채널마다 지각(감마 2.2) 공간에서 파라메트릭 곡선을 건다. 1을 넘는 값은 그대로 둔다.
+fn apply_parametric(rgb: vec3<f32>) -> vec3<f32> {
+    var out = rgb;
+    for (var c = 0u; c < 3u; c = c + 1u) {
+        let v = rgb[c];
+        if v > 0.0 && v < 1.0 {
+            out[c] = pow(parametric_curve(pow(v, 1.0 / 2.2)), 2.2);
+        }
+    }
+    return out;
+}
+
 /// 자르기 후 비네팅과 그레인(Lightroom Effects). 좌표는 최종 자르기 사진 기준이다.
 fn apply_effects(input: vec3<f32>, gid: vec2<u32>) -> vec3<f32> {
     let uv = output_uv(gid);
@@ -1779,6 +1846,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     srgb_linear = apply_tone(srgb_linear, params.contrast);
     srgb_linear = apply_local_contrast(srgb_linear, texture_band, clarity_band);
+    // 파라메트릭 곡선(E3). Basic 톤 뒤, 색 조절 앞이다.
+    if params.extension[1].w != 0.0 {
+        srgb_linear = apply_parametric(srgb_linear);
+    }
     srgb_linear = desaturate_compressed_highlights(srgb_linear, overflow);
 
     // 색상·채도·휘도 조절. 톤 곡선 **뒤**다 — 밝기가 정해진 뒤에 색을 다루어야

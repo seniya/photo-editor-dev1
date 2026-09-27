@@ -799,6 +799,21 @@ pub(crate) fn differences(base: EditSpec, current: EditSpec) -> Vec<Difference> 
             });
         }
     }
+    for slot in photo_core::extension::Slot::ALL {
+        let (before, after) = (base.extension().get(slot), current.extension().get(slot));
+        if before != after {
+            rows.push(Difference {
+                group: if (slot as usize) < 6 {
+                    Group::Color
+                } else {
+                    Group::Basic
+                },
+                label: slot.label().to_owned(),
+                before: before.to_string(),
+                after: after.to_string(),
+            });
+        }
+    }
     for effect in photo_core::basic::Effect::ALL {
         let (before, after) = (base.basic().effect(effect), current.basic().effect(effect));
         if before != after {
