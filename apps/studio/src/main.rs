@@ -49,6 +49,7 @@ mod denoise_editor;
 mod denoise_tests;
 #[cfg(test)]
 mod detail_tests;
+mod develop_left;
 mod develop_tools;
 mod diagnostics;
 mod export;
@@ -294,6 +295,8 @@ struct App {
     pending_input: Option<std::time::Instant>,
     /// 자동 저장 대기: 마지막으로 바뀐 편집·선별과 그 시각(ADR-0136, roadmap_131 A3).
     autosave: Option<(EditSpec, photo_catalog::Selection, std::time::Instant)>,
+    /// 이력 패널에서 마우스를 올린 단계(화면 미리 보기 전용).
+    history_hover: Option<(photo_catalog::PhotoId, EditSpec)>,
     /// 가져오기 창의 선택(열려 있을 때만).
     import_dialog: Option<import_plan::Options>,
     /// 진행 중인 복사·이동.
@@ -411,6 +414,7 @@ impl App {
             pending_input: None,
             autosave: None,
             import_dialog: None,
+            history_hover: None,
             import_job: None,
             ctx: None,
             pipeline: None,
@@ -2362,6 +2366,16 @@ impl App {
                 data.insert_temp(egui::Id::new("source-navigation"), navigation);
             });
         }
+        // 현상 왼쪽 이력 패널에 보일 현재 사진의 타임라인.
+        let timeline = if self.grid.shown {
+            None
+        } else {
+            self.current
+                .as_ref()
+                .and_then(|p| self.history.timeline(&p.id, self.spec))
+        };
+        let hover_id = self.current.as_ref().map(|p| p.id.clone());
+        let mut left_hover = None;
         // 필드를 분해해 서로 다른 필드의 빌림이 겹치지 않게 한다.
         let Self {
             camera_analysis,
@@ -2457,6 +2471,11 @@ impl App {
                 selection,
                 current.as_ref().and_then(|p| p.metadata.capture.as_ref()),
             );
+            if !grid.shown && photo.is_some() {
+                let (event, hover) = develop_left::show(ui_ctx, timeline.as_ref(), *busy || dialog_open);
+                if let Some(develop_left::Event::Jump(index)) = event { action = Action::HistoryJump(index); }
+                left_hover = hover;
+            }
             if !mask_editor::active(ui_ctx) && mask_editor::leave(ui_ctx, spec, current.as_ref().map(|p| p.id.as_str())) { action = Action::Changed; }
             if !grid.shown && photo.is_some() {
                 let next = snapshot.bar(ui_ctx, current.as_ref().map(|p| &p.id), *spec,
@@ -2661,6 +2680,12 @@ impl App {
         });
         live.egui_state
             .handle_platform_output(&live.window, output.platform_output.clone());
+        // 이력 단계에 마우스를 올리면 화면만 그 단계로 다시 그린다.
+        let hover = hover_id.zip(left_hover);
+        if hover != self.history_hover {
+            self.history_hover = hover;
+            self.dirty = true;
+        }
         Some((action, output))
     }
 
@@ -3510,11 +3535,20 @@ impl App {
             Action::Panels(panels) => {
                 if let Some(live) = &self.live {
                     let ctx = live.egui_ctx.clone();
-                    let left = self.grid.sources_visible(&ctx);
+                    // 왼쪽 패널은 라이브러리에서는 소스, 현상에서는 이력 패널이다.
+                    let left = if self.grid.shown {
+                        self.grid.sources_visible(&ctx)
+                    } else {
+                        develop_left::visible(&ctx)
+                    };
                     let next = lr_keys::PanelState::read(&ctx, left).toggle(panels);
                     next.write(&ctx);
                     if next.left != left {
-                        self.grid.sources_open = Some(next.left);
+                        if self.grid.shown {
+                            self.grid.sources_open = Some(next.left);
+                        } else {
+                            develop_left::set_visible(&ctx, next.left);
+                        }
                     }
                 }
             }
@@ -3614,6 +3648,15 @@ impl App {
                 }
             }
             Action::ImportStart => self.start_import(),
+            Action::HistoryJump(index) => {
+                if let Some(photo) = &self.current
+                    && let Some(spec) = self.history.jump(&photo.id, index)
+                {
+                    self.spec = spec;
+                    self.history_hover = None;
+                    self.dirty = true;
+                }
+            }
             Action::RenamePhoto { id, path, name } => {
                 if self.current.as_ref().is_some_and(|p| p.id == id) && self.photo.is_some() {
                     self.fail("현상에 열린 사진은 이름을 바꿀 수 없습니다. 다른 사진을 연 뒤 다시 시도하세요.".into());
@@ -4650,6 +4693,8 @@ enum Action {
     AutoWhiteBalance,
     /// 가져오기 창: 목적지 폴더 고르기.
     ImportDestination,
+    /// 이력 패널의 단계로 이동.
+    HistoryJump(usize),
     /// 파일 이름 바꾸기(F2).
     RenamePhoto {
         id: photo_catalog::PhotoId,

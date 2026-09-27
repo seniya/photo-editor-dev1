@@ -264,6 +264,14 @@ impl App {
             return self.spec;
         }
         let id = self.current.as_ref().map(|p| &p.id);
+        // 이력 패널에서 올린 단계는 화면에만 보인다(저장·출력 명세는 그대로).
+        if let Some((hover_id, spec)) = &self.history_hover
+            && Some(hover_id) == id
+            && self.presets.draft.is_none()
+            && self.presets.precision.is_none()
+        {
+            return *spec;
+        }
         if self.presets.draft.is_none() && self.presets.precision.is_none() {
             self.snapshot.visible(id, self.spec)
         } else {

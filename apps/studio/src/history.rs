@@ -190,6 +190,22 @@ impl History {
             .map(|e| e.revision)
     }
 
+    /// 타임라인 위치로 한 번에 이동한다(이력 패널 클릭). 되돌리기/다시 실행을 반복한 것과 같다.
+    pub fn jump(&mut self, id: &PhotoId, index: usize) -> Option<EditSpec> {
+        let cursor = self.entries.get(id)?.undo.len();
+        let mut spec = None;
+        if index < cursor {
+            for _ in index..cursor {
+                spec = self.undo(id);
+            }
+        } else {
+            for _ in cursor..index {
+                spec = self.redo(id);
+            }
+        }
+        spec
+    }
+
     /// 현재 사진의 마지막 편집을 취소하고 화면에 적용할 명세를 반환한다.
     pub fn undo(&mut self, id: &PhotoId) -> Option<EditSpec> {
         let e = self.entries.get_mut(id)?;
@@ -232,6 +248,27 @@ pub struct Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 이력 패널 이동은 위치 차이만큼 되돌리기/다시 실행과 같다.
+    #[test]
+    fn jump_moves_across_undo_and_redo() {
+        let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
+        let mut history = History::default();
+        let specs: Vec<_> = (0..4)
+            .map(|i| {
+                let mut s = EditSpec::neutral();
+                s.set_exposure_ev(i as f32 * 0.5);
+                s
+            })
+            .collect();
+        for s in &specs {
+            history.observe(&id, *s, false);
+        }
+        assert_eq!(history.jump(&id, 1), Some(specs[1]));
+        assert_eq!(history.timeline(&id, specs[1]).unwrap().cursor, 1);
+        assert_eq!(history.jump(&id, 3), Some(specs[3]));
+        assert_eq!(history.jump(&id, 3), None, "같은 위치는 그대로");
+    }
+
     /// 드래그 묶음·새 편집 후 redo 폐기·사진별 분리를 확인한다.
     #[test]
     fn gestures_and_photo_isolation() {
