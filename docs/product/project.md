@@ -71,11 +71,11 @@ LibRaw의 CDDL 선택은 [기존 결정](../adr/ADR-0003-LibRaw-라이선스-선
 
 ## 5. 남은 로드맵
 
-보고서 P0 개발 이후 Windows 판정·P1 후속은 [roadmap_130](../roadmaps/roadmap_130.md),
-출시·자료 대기는 [roadmap_121](../roadmaps/roadmap_121.md), 기존 UI Windows 확인은
-[roadmap_124](../roadmaps/roadmap_124.md), 구도·히스토그램·비교 후속은 [roadmap_128](../roadmaps/roadmap_128.md), UI 재정비 개발 이후 사용성·Windows 판정은
-[roadmap_126](../roadmaps/roadmap_126.md)에 있다. v1 출시 판정(W1~W6·배포/정책),
-자료·결정이 필요한 후속 개발이 남았다. 오너 입력 없이 진행한 B 트랙과 로드맵122의 개발·Linux 검증은 완료했다. v1 상한과 출시 기준은 유지하며
+2026-09-27 오너 결정으로 v1 기준을 "Lightroom Classic 기본 작업(A~D)과 같은 조작"으로 재정의했다
+([ADR-0136](../adr/ADR-0136-Lightroom-Classic-기본-작업을-v1-기준으로-재정의.md)). 개발 순서는
+[roadmap_131](../roadmaps/roadmap_131.md)(골격A→기본 보정B→선별C→반복·비교D)이고, 출시·자료 대기는
+[roadmap_121](../roadmaps/roadmap_121.md)에 있다. v1 출시 판정(W1~W6·배포/정책)과
+자료·결정이 필요한 후속 개발이 남았다. 오너 입력 없이 진행한 B 트랙과 로드맵122의 개발·Linux 검증은 완료했다. 출시 판정 도구와 저장 계약은 유지하며
 개발된 후속 기능(이력·색 편집·마스크·자원·배포 도구)은 모두 `dev`에 통합한다. 앞으로도 개발 완료·검증 후
 `dev` 병합·푸시와 오너 안내까지 진행한다([ADR-0128](../adr/ADR-0128-개발-기능의-dev-통합.md)). AI 모델 등 미구현 과제와 출시 승인은 별도다.
 정리한 로드맵 01~120은 Git 이력(`git show dd864b4:docs/roadmaps/roadmap_NN.md`)에 있으며, 완료는 당시 구현·Linux

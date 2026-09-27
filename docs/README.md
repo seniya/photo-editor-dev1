@@ -3,7 +3,7 @@
 > 갱신: 2026-09-27 · 개발 Linux / 오너 테스트 Windows
 
 세션은 [STATUS](STATUS.md)와 [OWNER-ACTIONS](OWNER-ACTIONS.md)의 미완료 항목에서 시작하고,
-보고서 P0 후속은 [roadmap_130](roadmaps/roadmap_130.md), 구도·히스토그램·비교 후속은 [roadmap_128](roadmaps/roadmap_128.md), UI 재정비의 Windows·사용성 확인은 [roadmap_126](roadmaps/roadmap_126.md), 기존 UI Windows 확인은 [roadmap_124](roadmaps/roadmap_124.md), 출시·자료 대기는 [roadmap_121](roadmaps/roadmap_121.md)의 A(출시 판정)·C(자료 대기)에서 확인한다.
+Lightroom 기본 작업 기준 개발은 [roadmap_131](roadmaps/roadmap_131.md)([ADR-0136](adr/ADR-0136-Lightroom-Classic-기본-작업을-v1-기준으로-재정의.md)), 출시·자료 대기는 [roadmap_121](roadmaps/roadmap_121.md)의 A(출시 판정)·C(자료 대기)에서 확인한다.
 라이브러리 소스 로드맵122는 개발·Linux 검증을 마쳤고 Windows 확인은 OWNER-ACTIONS G에 남아 있다.
 
 ## 브랜치와 문서 범위
@@ -20,7 +20,7 @@
 | 제품 목표 | [project](product/project.md) |
 | v1 포함/제외·출시 완료 조건·배포 정책 | [v1-scope](product/v1-scope.md), [v1-release-criteria](product/v1-release-criteria.md), [v1-distribution-policy](product/v1-distribution-policy.md) |
 | 지금의 기술 상태 | [STATUS](STATUS.md) |
-| 남은 개발·판정 순서 | [roadmap_130](roadmaps/roadmap_130.md)(보고서 P0·P1 후속), [roadmap_128](roadmaps/roadmap_128.md)(구도·분석·비교), [roadmap_126](roadmaps/roadmap_126.md)(UI 후속 판정), [roadmap_124](roadmaps/roadmap_124.md)(Windows), [roadmap_121](roadmaps/roadmap_121.md)(출시·자료) |
+| 남은 개발·판정 순서 | [roadmap_131](roadmaps/roadmap_131.md)(Lightroom 기본 작업 A~F), [roadmap_121](roadmaps/roadmap_121.md)(출시·자료) |
 | 오너가 직접 할 일 | [OWNER-ACTIONS](OWNER-ACTIONS.md) |
 | 결정과 대안 | [ADR 색인](adr/README.md) |
 | 실패·보류·재개 조건 | [research-agenda](research/research-agenda.md) |
@@ -76,7 +76,10 @@ git ls-tree -r --name-only dd864b4 docs/ | less        # 당시 전체 목록
 - 분류 결정의 배경은 [ADR-0013](adr/ADR-0013-문서-분류와-경로-규칙.md).
 
 2026-09-27 구도·분석·비교 개선의 완료 로드맵127은 `git show c7b7786:docs/roadmaps/roadmap_127.md`에
-보존했다. 구현·Linux 검증은 [기록](state/20260927_123530.md), 남은 판정은 [128](roadmaps/roadmap_128.md)에 있다.
+보존했다. 구현·Linux 검증은 [기록](state/20260927_123530.md), 남은 판정은 [roadmap_131](roadmaps/roadmap_131.md)로 대체했다.
 
 2026-09-27 보고서 P0의 완료 로드맵129는 `git show 4e6aa75:docs/roadmaps/roadmap_129.md`로
-보존했다. [개발 기록](state/20260927_134830.md)과 [다음 계획130](roadmaps/roadmap_130.md)을 따른다.
+보존했다. [개발 기록](state/20260927_134830.md)과 [다음 계획131](roadmaps/roadmap_131.md)을 따른다.
+
+2026-09-27 ADR-0136으로 UI Windows 판정 로드맵124·125·126·128·130을 roadmap_131로 대체하고 삭제했다.
+`git show 6c6e7eb:docs/roadmaps/roadmap_130.md`처럼 이전 커밋에서 볼 수 있다.

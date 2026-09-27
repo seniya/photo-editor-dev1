@@ -1,5 +1,8 @@
 # v1 기능 범위
 
+> **2026-09-27 재정의:** v1 기준은 "Lightroom Classic 기본 작업(A~D)과 같은 조작"이다([ADR-0136](../adr/ADR-0136-Lightroom-Classic-기본-작업을-v1-기준으로-재정의.md), [roadmap_131](../roadmaps/roadmap_131.md)).
+> 아래 표는 재정의 전 고정 범위이며 현재 구현의 하한으로 보존한다. 출시 판정 도구·저장 계약은 유지한다.
+
 > 2026-09-27: 모든 개발된 후속 기능을 `dev`에 통합했다([ADR-0128](../adr/ADR-0128-개발-기능의-dev-통합.md)).
 > 이 문서의 기존 v1 범위·판정은 출시 기준으로 보존한다. 현재 `dev`는 DB v9이며,
 > 새 후보에는 [추가 기능 Windows 확인](../guides/followup-owner-validation.md)도 필요하다. 기존 판정을 자동 승계하지 않는다.

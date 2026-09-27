@@ -1,15 +1,15 @@
 # 기술 현황 (STATUS)
 
 > 기준일: 2026-09-27 · 통합 개발·오너 확인 브랜치: `dev` (DB v9)
-> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_130](roadmaps/roadmap_130.md)(보고서 P0 Windows·P1 후속) · [roadmap_128](roadmaps/roadmap_128.md)(구도·히스토그램·비교 Windows) · [roadmap_126](roadmaps/roadmap_126.md)(UI Windows·사용성 판정) · [roadmap_124](roadmaps/roadmap_124.md)(UI Windows 확인) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
+> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_131](roadmaps/roadmap_131.md)(Lightroom 기본 작업 A~F) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 이 문서는 **지금의 사실**이다. 사실이 바뀌면 그 자리에서 고친다. 시점 기록은 `docs/state/`에 남긴다.
 
-**라이브러리 클릭 수정(2026-09-27):** 한 번 클릭은 탐색 커서만 옮기고 더블클릭/Enter로 현상을 연다.
-프리뷰 준비·실패·완료에 같은 규칙을 적용하며 체크 대상과 현상 하단 목록 전환은 유지한다.
-Linux 관련 39개 통과·기존 2개 건너뜀, Windows 실제 입력은 미확인이다.
-[기록·Windows 절차](state/20260927_141855.md), [ADR-0135](adr/ADR-0135-라이브러리-선택과-현상-진입-분리.md).
+**현재 방향(2026-09-27 오너 결정):** v1 기준을 "Lightroom Classic 기본 작업(A 골격·B 기본 보정·C 선별·D 반복/비교)과 같은 조작"으로 재정의했다.
+Lightroom 화면 문법·단축키를 기본값으로 쓰고, PED·DB 이행을 허용하며, XMP에 `crs:` 호환 값을 함께 쓴다.
+출시 판정 도구와 저장 계약은 유지한다([ADR-0136](adr/ADR-0136-Lightroom-Classic-기본-작업을-v1-기준으로-재정의.md), [roadmap_131](roadmaps/roadmap_131.md)).
+근거 보고서: [Lightroom 격차 진단](research/lightroom-gap-review.html)(96개 항목: 있음 9·부분 49·없음 38).
 
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.
 
@@ -19,7 +19,7 @@ Linux 관련 39개 통과·기존 2개 건너뜀, Windows 실제 입력은 미�
 
 ## 0. 요약
 
-**출시 판정 기준** — v1 기능 범위는 로드맵100 구현에 고정했다([ADR-0095](adr/ADR-0095-v1-범위-고정과-출시-조건-중심-로드맵.md)).
+**출시 판정 기준** — 기존 v1 기능 상한 고정(ADR-0095)은 ADR-0136으로 대체했다. 판정 도구와 기존 29개 ID는 그대로 쓴다.
 개발 측 보존 검증·Windows 측정 준비·고정 DXC 동봉·판정 도구까지 끝났고 [최종 대조](validation/v1-release-review.md)는
 **No-Go / 외부 근거 대기**다. 기존 29개 판정은 통과0·부분4·대기20·차단5이며 Windows W1~W6,
 E2c, 배포 고지/소스·법률, 지원/제품 정책이 남았다. Windows 시작 장애(첫 프레임 교착)는 수정 `733f2bc` 뒤
@@ -62,65 +62,14 @@ E2c, 배포 고지/소스·법률, 지원/제품 정책이 남았다. Windows �
 라이브러리 도움말은 XMP의 뜻·저장된 편집·검토 방법·실제 오류를 설명한다.
 Linux 관련 테스트 3개와 fmt 통과, Windows 표시 확인 대기([기록](state/20260927_101436.md)).
 
-**UI 개선 완료(roadmap_123, 2026-09-27):** 라이브러리 카드·사진이 창 폭을 균등하게 채우고
-스크롤 트랙을 별도로 확보한다. 검색·선택·페이지 도구를 압축했고 Windows 폴더의 확장 경로 접두사는 표시에서만 감춘다.
-공통 슬라이더는 원형 손잡이, 버튼은 배경·테두리로 구분한다. 현상 → 구도에서 출력과 같은 좌표의 자르기 격자·
-바깥 음영·8개 손잡이·영역 이동·수평 연동·Esc 취소를 제공한다. `자르기 완료 · 결과 보기`로 결과를 확인한다.
-Linux studio 기본 507개 및 후속 관련 검사, LibRaw/실제 RAW/Vulkan 533개, GPU 표시 5개,
-두 구성 clippy·fmt와 1440×900/800×600(100/150/200%) 화면 캡처를 확인했다.
-저장 형식은 그대로다. Windows 외관·입력 확인은 [roadmap_124](roadmaps/roadmap_124.md)에 남았다.
-근거: [개발·검증 기록](state/20260927_102848.md), [ADR-0129](adr/ADR-0129-사진-중심-반응형-목록과-직접-자르기.md).
-
-roadmap_122(라이브러리 소스 L1~L5)는 완료했다. 남은 출시·자료 과제는 [roadmap_121](roadmaps/roadmap_121.md)(A 출시 판정·C 자료 대기)에 있다.
-
-**UI 전반 재검토·계획(2026-09-27):** 현재 코드·기존 Linux 캡처와 Lightroom Classic/darktable 공식 자료를 비교해
-[전체 점검표](design/studio-workspace.md#2026-09-27-ui-전반-재검토)와 [roadmap_125](roadmaps/roadmap_125.md)를 작성했다.
-공통 배치/용어→라이브러리 선별→현상 패널→사진 위 도구→비교/이력→내보내기 순서이며 두 사진 비교는 별도 비용 검증 단계다.
-‘다크룸’은 제품 확인 전 darktable 중심 가정이며 별도 Darkroom 앱도 보조 검토했다.
-2026-09-27 후속 요청으로 **U0~U7 개발·Linux 검증·인계를 완료**했다. 더보기/체크·채택 용어, 적용 필터 칩·밀도,
-현상 검색·변경 보정·Solo·직접 자르기/마스크, 기준/후보 두 사진 프리뷰, 출력 빠른 설정/대상 요약을 제공한다.
-작업 공간은 v11(기존 v10 읽기 지원), DB v9·PED9는 유지한다. 기준48개·후속64개 캡처를 기록했고 Windows 실사용 판정은 별도로 남았다.
-워크스페이스 기본940개·LibRaw/실제 RAW/Vulkan1,013개와 이후 마스크 재진입 테스트 각1개,
-두 구성 clippy·fmt·core wasm32 검사를 통과했다.
-[개발 기록](state/20260927_111005.md), [Windows 절차](guides/followup-owner-validation.md#482-사진-작업-흐름-ui-재정비-roadmap_125),
-[다음 계획126](roadmaps/roadmap_126.md)에 구현과 실제 사용자 판정을 구분한다.
-기존 roadmap_124 Windows 미확인과 출시 No-Go는 유지한다.
-결정: [ADR-0130](adr/ADR-0130-작업-흐름-중심-UI-재정비.md).
-
-
-**구도·분석·전후 비교 개선(2026-09-27):** 구도 패널에 실시간 결과 미리보기와 직선 추정 자동 수평(±15°),
-출력 크기·제안 각도를 추가했다. 히스토그램은 RGB/R/G/B/휘도, 평균·양끝 비율·호버 값과
-노출/블랙/화이트 조절을 제공한다. 우측 패널의 `사전 설정…`으로 기존 미리보기/적용을 열며,
-비교 바에는 `비교 기준 저장`과 `보정 전`/`보정 후` 선택이 있다. DB v9·PED9·작업 공간 v11은 유지한다.
-Linux 전체 기본947개·LibRaw/실제 RAW/Vulkan1,020개, 최종 배치의 studio529개·비교24개와
-두 구성 clippy·fmt·core wasm 검사를 통과했다. Windows·실사진 수평 품질은 미확인이다.
-[개발·화면 기록](state/20260927_123530.md), [다음 계획128](roadmaps/roadmap_128.md),
-[Windows 안내 4.8.3](guides/followup-owner-validation.md#483-구도히스토그램사전-설정전후-비교-roadmap_127)에 남은 판정을 구분한다.
-결정: [ADR-0133](adr/ADR-0133-구도-결과-표본과-명시적-전후-비교.md).
+**UI 이력(2026-09-27, Linux 검증·Windows 미확인):** 반응형 라이브러리 카드와 직접 자르기(ADR-0129), 작업 흐름 UI 재정비(ADR-0130/0131, 작업 공간 v11),
+두 사진 비교(ADR-0132), 구도 결과·자동 수평·히스토그램 톤 조절·명시적 전후 비교(ADR-0133),
+보고서 P0 보정 우선 배치(ADR-0134), 단일 클릭 탐색·더블클릭 현상(ADR-0135)을 구현했다.
+세부 근거는 `docs/state/20260927_*.md`에 있다. 이 화면들은 roadmap_131 A 골격에서 Lightroom 문법으로 다시 구성한다.
 
 ---
 
 ## 1. 지금 되는 것 / 안 되는 것
-
-**Lightroom 격차 진단(2026-09-27):** 오너의 "혼란스러운 UI·부족한 기능" 지적에 따라 `dev@d1d51ef`를 1920×1080으로 새로 캡처하고,
-Lightroom Classic 공식 도움말(v15.5, 58개 출처)·YouTube 45편(자막 확인 18편)·커뮤니티와 대조한 [HTML 보고서](research/lightroom-gap-review.html)를 작성했다.
-96개 항목 중 있음 9·부분 49·없음 38. 원인을 화면 문법(창 25개, 모드별 다른 구조), 기본 보정 결손(Presence·켈빈 WB·자동 톤·전후 나란히·가상 사본·Sync 계층),
-개발 방식(v1 범위 고정 후 8일간 문서 65,173줄 대 코드 18,121줄)으로 진단하고 골격A→기본 보정B→선별C→반복·비교D→도구E·내보내기F 순서를 제안했다.
-범위 고정 해제 등 오너 결정은 [OWNER-ACTIONS I](OWNER-ACTIONS.md#i-lightroom-격차-보고서-기반-방향-결정). 코드 변경·Windows 확인은 없다.
-
-**Lightroom 비교 검토(2026-09-27):** Adobe 공식 자료·이미지와 `dev@2d1f6d6` 코드·기존 Linux 캡처를
-대조한 [HTML 보고서](research/lightroom-ui-review.html)를 작성했다. 18개 기능/UI 비교, 6개 화면 분석,
-개선 우선순위·Windows 사용성 과제·원문/코드 근거를 담았다. 기본 보정의 발견성, 현재/체크/채택 구분,
-전후 비교의 사진 공간을 우선 개선 후보로 제안한다. 제품 UI 변경·Windows 검증·Lightroom 실기 비교 결과는 아니며,
-기존 로드맵126/128과 출시 No-Go는 유지한다. HTML은 이미지 내장으로 단독 오프라인 열람이 가능하다.
-
-**보고서 P0 구현(2026-09-27):** 노출→WB→톤 순서와 도구 검색 메뉴·접힌 히스토그램,
-현재 배지/테두리와 체크 대상 수, 별도 읽기 전용 차이 창, `저장한 기준`/`현재 보정`,
-출력 크기 모드·고품질 TIFF 안내·완료 경로 복사를 구현했다. DB v9·PED9·작업 공간v11은 유지한다.
-[ADR-0134](adr/ADR-0134-보고서-P0-보정-우선-배치와-대상-표현.md),
-[Windows 확인](guides/followup-owner-validation.md#484-보고서-p0-기본-보정대상비교출력-roadmap_129).
-Linux 워크스페이스 기본952개·LibRaw/실제 RAW/Vulkan1,025개, 두 구성 clippy·fmt·core wasm 검사를 통과했다. 이후 비교 창 위치 수정의 관련25개·두 구성 clippy도 통과했다. Vulkan 캡처44개(최종 비교12개 포함)와 최소창/배율을 확인했다.
-[개발 기록](state/20260927_134830.md)에 근거를 보존한다. Windows 신규 사용자/DPI 판정과 출시 No-Go는 그대로 남는다.
 
 아래는 **통합 `dev`** 기준이다. 기존 [v1 범위](product/v1-scope.md)를 넘는 기능도 포함한다.
 DB v9를 사용하는 현재 `dev`에서 기존 후속 DB를 열 수 있다. v6~v8 DB는 백업 후 자동 이행한다.
@@ -274,7 +223,7 @@ Linux libjpeg 빌드의 studio 가져오기에서 15/15 등록된다. 코퍼스�
 
 ## 4. 열려 있는 것
 
-- **남은 개발·판정 순서:** [roadmap_121](roadmaps/roadmap_121.md) — A(v1 판정), C(자료 대기). 라이브러리 소스는 개발 완료, [후속 Windows 확인 4.10](guides/followup-owner-validation.md#410-라이브러리-소스-가져오기폴더컬렉션-roadmap_122-l1) 대기.
+- **남은 개발·판정 순서:** [roadmap_131](roadmaps/roadmap_131.md) — Lightroom 기본 작업 A~F. [roadmap_121](roadmaps/roadmap_121.md) — A(v1 판정), C(자료 대기). 라이브러리 소스는 개발 완료, [후속 Windows 확인 4.10](guides/followup-owner-validation.md#410-라이브러리-소스-가져오기폴더컬렉션-roadmap_122-l1) 대기.
 - **오너 조치:** [OWNER-ACTIONS.md](OWNER-ACTIONS.md) — Windows W1~W6·후속 Windows 확인, E2c 기준값, LibRaw 소스 호스팅,
   변호사 검토, Nikon HE 방침, 출시 정책.
 - **제품 미결정:** 제품명·브랜딩이 미정이며 **XMP 네임스페이스 URI가 여기에 묶여 있다.** 배포 후에는 이행 없이 바꿀 수
