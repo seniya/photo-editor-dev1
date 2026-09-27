@@ -2,7 +2,7 @@
 
 - 날짜: 2026-09-23
 - 상태: 채택
-- 관련: 117, [research-agenda 110](../research/research-agenda.md#110-저장-통합과-검증-실패-기록)
+- 관련: 117, [research-agenda 110](../research/research-agenda.md#2-해결됨--더-이상-열린-과제가-아니다)
 
 ## 배경
 

@@ -1,9 +1,16 @@
 # 문서 안내
 
-> 갱신: 2026-09-24 · 개발 Linux / 오너 테스트 Windows
+> 갱신: 2026-09-27 · 개발 Linux / 오너 테스트 Windows
 
 세션은 [STATUS](STATUS.md)와 [OWNER-ACTIONS](OWNER-ACTIONS.md)의 미완료 항목에서 시작하고,
-다음 할 일은 [roadmap_122](roadmaps/roadmap_122.md)(라이브러리 소스)와 [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기)에서 고른다.
+남은 일은 [roadmap_121](roadmaps/roadmap_121.md)의 A(출시 판정)·C(자료 대기)에서 확인한다.
+라이브러리 소스 로드맵122는 개발·Linux 검증을 마쳤고 Windows 확인은 OWNER-ACTIONS G에 남아 있다.
+
+## 브랜치와 문서 범위
+
+문서는 v1과 후속 개발선의 상태를 함께 설명한다. 문서를 `dev`에 반영해도 후속 기능 코드가 반영되는 것은 아니다.
+`dev`는 v1(DB v6), `followup/roadmap-108-116`은 후속(DB v9·작업 공간 v10)이다.
+후속 전용 도구·기능의 실행은 해당 브랜치와 [후속 Windows 안내](guides/followup-owner-validation.md)를 따른다.
 
 ## 어디를 보면 되나
 
@@ -12,7 +19,7 @@
 | 제품 목표 | [project](product/project.md) |
 | v1 포함/제외·출시 완료 조건·배포 정책 | [v1-scope](product/v1-scope.md), [v1-release-criteria](product/v1-release-criteria.md), [v1-distribution-policy](product/v1-distribution-policy.md) |
 | 지금의 기술 상태 | [STATUS](STATUS.md) |
-| 남은 개발·판정 순서 | [roadmap_122](roadmaps/roadmap_122.md), [roadmap_121](roadmaps/roadmap_121.md) |
+| 남은 개발·판정 순서 | [roadmap_121](roadmaps/roadmap_121.md) |
 | 오너가 직접 할 일 | [OWNER-ACTIONS](OWNER-ACTIONS.md) |
 | 결정과 대안 | [ADR 색인](adr/README.md) |
 | 실패·보류·재개 조건 | [research-agenda](research/research-agenda.md) |
@@ -48,6 +55,11 @@ git ls-tree -r --name-only dd864b4 docs/ | less        # 당시 전체 목록
 ```
 
 코드 주석이 가리키던 로드맵 절(예: roadmap_02 §4.4)도 이 방법으로 본다.
+
+2026-09-27에는 완료한 로드맵122와 STATUS·ADR·연구 과제에 반영된 9월24일 작업 기록 7개를 정리했다.
+이번 후속 브랜치의 삭제 직전 내용은 `git show 81299dd:docs/<경로>`로 확인한다.
+`dev`에도 같은 정본 구조를 반영했다. `dev` 정리 직전 내용은 `git show 8ce6d95:docs/<경로>`로 확인한다.
+최근 `dev` 전용 검증 기록 3개는 두 브랜치에 보존했고, 기존 측정 근거·오너 판정·ADR·법률 문서는 정리본에 유지한다.
 
 ## 규칙
 

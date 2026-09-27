@@ -2,7 +2,7 @@
 
 - 날짜: 2026-09-23
 - 상태: 채택 (Linux 개발 빌드)
-- 관련: 117, [ADR-0003](ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md), [OWNER-ACTIONS #2](../OWNER-ACTIONS.md#2-libjpeg-개발-패키지-설치)
+- 관련: 117, [ADR-0003](ADR-0003-LibRaw-라이선스-선택-및-배포-조건.md), [OWNER-ACTIONS #2](../OWNER-ACTIONS.md#완료종결된-항목)
 
 ## 배경
 

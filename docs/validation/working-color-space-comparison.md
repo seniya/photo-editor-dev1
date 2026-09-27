@@ -1,7 +1,8 @@
 # 곡선·그레이딩의 sRGB/BT.2020 원색 비교
 
 2026-09-20 Linux, 로드맵111 D의 합성 실험이다. 제품은 기존 선형 sRGB를 유지한다.
-[실험 코드](../../crates/core/examples/color_space_probe.rs)는 제품 렌더 경로를 변경하지 않는다.
+실험 코드는 후속 브랜치의 `crates/core/examples/color_space_probe.rs`이며 제품 렌더 경로를 변경하지 않는다.
+`dev`에는 없으므로 후속 브랜치에서 확인하거나 `git show 81299dd:crates/core/examples/color_space_probe.rs`로 읽는다.
 
 ## 고정 조건
 

@@ -1,7 +1,7 @@
 # 기술 현황 (STATUS)
 
 > 기준일: 2026-09-27 · v1 `dev` / 후속 `followup/roadmap-108-116`
-> 상위: [project.md](product/project.md) · 다음 계획: [roadmap_122](roadmaps/roadmap_122.md)(라이브러리 소스) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
+> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 이 문서는 **지금의 사실**이다. 사실이 바뀌면 그 자리에서 고친다. 시점 기록은 `docs/state/`에 남긴다.
@@ -31,7 +31,7 @@ E2c, 배포 고지/소스·법률, 지원/제품 정책이 남았다. Windows �
 | GPU 안정성 | 컨텍스트 생성/해제 직렬화, 프로세스 공용 wgpu 인스턴스(NVIDIA 교착 제거), 자원 소유자의 해제 순서 명시(`release_with`) | ADR-0110, 0116, 0122 |
 | NR 성능 | 대기 묶음, 축소 미리보기 희소 배치(렌즈 켬 포함), CFA 색별 블랙 접기, 선형 작업면 WB 분리·작업면 재사용 — 모두 결과 바이트 동일 | ADR-0111, 0115, 0117, 0119, 0123 |
 | RAW | sudo 없는 vendor libjpeg로 손실 DNG 해독 — autotools·소스 컴파일 두 경로(Windows 실행 미확인, v1 패키지 끔) | ADR-0109, 0120 |
-| 배포 도구 | 개발 채널 서명 검증·격리 staging, 독립 설치 EXE 빌더(fixture 검증), 사용자 설치/업그레이드/제거 EXE(`--channel user`, `package-studio.ps1 -Installer`, Linux 컴파일 검증·Windows 실행 미확인) | ADR-0104, 0107, 0124 |
+| 배포 도구 | 개발 채널 서명 검증·격리 staging(DB v7 manifest만 허용, 현재 v9 미지원), 독립 설치 EXE 빌더(fixture 검증), 사용자 설치/업그레이드/제거 EXE(`--channel user`, `package-studio.ps1 -Installer`, Linux 컴파일 검증·Windows 실행 미확인) | ADR-0104, 0107, 0124 |
 | 평가 도구 | 로컬 AI 마스크 평가기(모델·추론 미구현), 밝기 구간 진단 | — |
 
 **호환 주의:** 후속 빌드는 DB v9이며 이전 후속 빌드(v7·v8)로 열리지 않는다(이행 전 백업 자동 생성). v8 이하 사진은 "이전 버전에서 가져온 사진" 한 묶음이 된다.
@@ -39,6 +39,10 @@ E2c, 배포 고지/소스·법률, 지원/제품 정책이 남았다. Windows �
 
 **최근 Linux 검증(roadmap_122 L1~L5, 2026-09-25):** 워크스페이스 기본 910·LibRaw(+`develop/libraw`) 988 통과, 두 구성 clippy/fmt 통과. 라이브러리 화면은 Vulkan 오프스크린 캡처로 1440×900·800×600(100~200%) 확인.
 소스 컴파일 경로(libjpeg 켬/끔)의 photo-raw 54개·studio 코퍼스 검사도 통과.
+**v1 `dev`의 최근 Linux 검증(2026-09-27):** studio 기본 451·LibRaw/실제 RAW/Vulkan 473개와 두 구성 clippy 통과.
+이후 하단 프리뷰 관련 UI 18개와 상단 줄의 관련 검사·Vulkan 첫 화면을 확인했다. 근거는
+[dev 반영 기록](state/20260927_001056.md), [하단 프리뷰](state/20260927_002144.md), [상단 줄](state/20260927_004701.md)이다.
+
 Windows 판정은 후속 개발선 전체에서 아직 없다([후속 Windows 안내](guides/followup-owner-validation.md)).
 
 roadmap_122(라이브러리 소스 L1~L5)는 완료했다. 남은 일은 [roadmap_121](roadmaps/roadmap_121.md)(A 출시 판정·C 자료 대기)에 있다.
@@ -46,6 +50,10 @@ roadmap_122(라이브러리 소스 L1~L5)는 완료했다. 남은 일은 [roadma
 ---
 
 ## 1. 지금 되는 것 / 안 되는 것
+
+아래는 **후속 개발선** 기준이다. `dev`의 v1 기능은 [v1 범위](product/v1-scope.md)를 따른다.
+`dev`는 DB v6, 후속 개발선은 DB v9이며 후속 DB를 `dev`로 열 수 없다.
+앱 아이콘·썸네일 중앙 배치·사진 목록 휠 이동·통합 상단 줄은 두 브랜치에 반영했다.
 
 ### 된다
 
@@ -195,7 +203,7 @@ Linux libjpeg 빌드의 studio 가져오기에서 15/15 등록된다. 코퍼스�
 
 ## 4. 열려 있는 것
 
-- **남은 개발·판정 순서:** [roadmap_122](roadmaps/roadmap_122.md) 완료(오너 Windows 확인 4.10 대기). [roadmap_121](roadmaps/roadmap_121.md) — A(v1 판정), C(자료 대기).
+- **남은 개발·판정 순서:** [roadmap_121](roadmaps/roadmap_121.md) — A(v1 판정), C(자료 대기). 라이브러리 소스는 개발 완료, [후속 Windows 확인 4.10](guides/followup-owner-validation.md#410-라이브러리-소스-가져오기폴더컬렉션-roadmap_122-l1) 대기.
 - **오너 조치:** [OWNER-ACTIONS.md](OWNER-ACTIONS.md) — Windows W1~W6·후속 Windows 확인, E2c 기준값, LibRaw 소스 호스팅,
   변호사 검토, Nikon HE 방침, 출시 정책.
 - **제품 미결정:** 제품명·브랜딩이 미정이며 **XMP 네임스페이스 URI가 여기에 묶여 있다.** 배포 후에는 이행 없이 바꿀 수
@@ -207,7 +215,8 @@ Linux libjpeg 빌드의 studio 가져오기에서 15/15 등록된다. 코퍼스�
 
 ## 5. 재현 방법 (Linux 개발 검증)
 
-Windows 오너 실행 절차는 [run-studio](guides/run-studio.md)에 있다.
+아래 명령은 후속 브랜치 `followup/roadmap-108-116`의 Linux 검증 예시다.
+`dev`에는 vendor libjpeg 개발 도구가 없으며, v1·후속별 실행 절차는 [run-studio](guides/run-studio.md)를 따른다.
 
 ```bash
 # 빌드 전제 — LibRaw(와 선택적으로 libjpeg)를 vendor/ 아래에 빌드한다

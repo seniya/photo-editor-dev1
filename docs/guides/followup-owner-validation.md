@@ -1,6 +1,6 @@
 # 후속 개발선 Windows 오너 확인 (로드맵107~122)
 
-> 작성: 2026-09-24 · 브랜치 `followup/roadmap-108-116` · 오너 조치: [OWNER-ACTIONS G](../OWNER-ACTIONS.md#g-후속-개발선-로드맵107120-windows-확인)
+> 작성: 2026-09-24 · 브랜치 `followup/roadmap-108-116` · 오너 조치: [OWNER-ACTIONS G](../OWNER-ACTIONS.md#followup-windows)
 
 v1 후보와 분리된 후속 개발선의 기능을 Windows에서 확인하는 통합 안내서다. 여기의 모든 기능은
 **Linux 개발 머신(GTX 1070/Vulkan)에서만 검증되었고 Windows 결과는 아직 없다.** 이 확인은 v1 출시를
@@ -27,6 +27,8 @@ LibRaw 준비 등 기본 설정은 [실행 안내](run-studio.md)를 따른다.
 git fetch origin
 git switch followup/roadmap-108-116
 git pull --ff-only
+powershell -ExecutionPolicy Bypass -File scripts\fetch-libraw.ps1
+if ($LASTEXITCODE -ne 0) { throw 'LibRaw 준비 실패' }
 cargo build --locked --release -p studio --features libraw
 if ($LASTEXITCODE -ne 0) { throw '빌드 실패' }
 python scripts\fetch-dxc.py
@@ -142,7 +144,12 @@ NSIS 런타임 고지·배포 서명·제품 경로는 [OWNER-ACTIONS B](../OWNE
 
 ### 4.8 공통 입력·배율
 
-- [ ] 4.1~4.4의 주요 조작을 800×600 논리 창과 일반 창, DPI 100/150/200%에서 반복한다.
+아이콘·중앙 배치·휠 이동·통합 상단 줄은 `dev`에도 반영된 공통 UI다. v1 실행본의 결과는 W4에,
+후속 실행본의 결과는 G에 실행 커밋과 함께 기록한다.
+
+- [ ] 후속 빌드는 4.1~4.4, v1은 W1~W3의 주요 조작을 800×600 논리 창과 일반 창, DPI 100/150/200%에서 반복한다.
+- [ ] 가로/세로 사진이 라이브러리 카드와 현상 하단 목록의 선택 테두리 안쪽 중앙에 놓인다. 하단 목록 위 세로 휠이 목록을 좌우로 움직인다.
+- [ ] 새 `studio.exe`의 탐색기·작업 표시줄 아이콘이 제공한 그림과 같다. 설치 EXE를 시험하는 경우 바로가기 아이콘도 확인한다.
 - [ ] 맨 위의 별도 버전 막대 없이 `studio`·라이브러리/현상·파일/명령과 창 버튼이 한 줄에 보인다. 긴 버전·실행 환경은 `정보`에서 확인한다.
 - [ ] `studio` 글자나 상단 빈 공간을 끌어 창을 이동하고 두 번 클릭해 최대화/복원한다. 오른쪽 `─`·`□/❐`·`×`로 최소화·최대화/복원·닫기를 확인한다.
   창 네 모서리와 가장자리를 끌어 크기를 바꾸고, 800×600보다 작아지지 않는지 확인한다. 복사한 시험 DB에서 미저장 편집 뒤 `×`를 눌러 저장 후 종료·재실행을 확인한다.
@@ -213,4 +220,4 @@ Select-String -Path libjpeg-corpus.log -Pattern 'libjpeg 켬|libjpeg 끔|test re
 - [결과 양식](release-owner-results.md)의 항목(커밋·환경·단계·기대/실제)을 쓰고 제목에 절 번호(예: `4.4 래스터`)를 붙인다.
 - 통과·실패·미실행을 구분한다. 실행하지 않은 항목은 비워 두고 통과로 적지 않는다.
 - 결과를 개발 세션에 전달하면 개발 측이 Linux 결과와 분리해 기록하고, 결함은 재현·수정한 뒤 해당 절의 재확인을 요청한다.
-- 모든 절이 판정되면 [OWNER-ACTIONS G](../OWNER-ACTIONS.md#g-후속-개발선-로드맵107120-windows-확인)의 체크박스를 채운다.
+- 모든 절이 판정되면 [OWNER-ACTIONS G](../OWNER-ACTIONS.md#followup-windows)의 체크박스를 채운다.

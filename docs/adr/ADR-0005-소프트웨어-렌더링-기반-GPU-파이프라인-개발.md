@@ -2,7 +2,7 @@
 
 - **상태**: 채택 (Accepted) → **전제 해소 (Superseded by circumstance, 2026-09-03)** — §7 참고
 - **일자**: 2026-09-03
-- **관련 문서**: [ADR-0001](ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) · roadmap_01.md W4·W5 · [OWNER-ACTIONS #1](../OWNER-ACTIONS.md#1-nvidia-드라이버-복구)
+- **관련 문서**: [ADR-0001](ADR-0001-1차-개발-OS-및-기준-벤치마크-머신.md) · roadmap_01.md W4·W5 · [OWNER-ACTIONS #1](../OWNER-ACTIONS.md#완료종결된-항목)
 
 > **2026-09-05 적용 범위 정리**: GPU 미작동 우회 기간은 종료됐다. 타일링·헤드리스 검증은 유지하고 제품 UI는 ADR-0011의 studio다. 개별 타일 크기 제한이 총 업로드/상주량의 센서 크기 독립성을 뜻하지 않으며, 당시 병목·수치와 현재 전체 UI 성능은 구분한다.
 > 현재 사실: [STATUS](../STATUS.md) · 후속 계획: roadmap_03.
@@ -94,9 +94,9 @@ Tauri 창 + wgpu 서피스 연결은 Phase 1의 최소 UI 작업(roadmap_02 §3.
 
 | 후보 | 상태 |
 |---|---|
-| Windows 실기 (GPU 탑재) | [OWNER-ACTIONS #4](../OWNER-ACTIONS.md#4-windows-실기-측정-환경) — 출시 타겟이므로 어차피 필요하다 |
+| Windows 실기 (GPU 탑재) | [OWNER-ACTIONS #4](../OWNER-ACTIONS.md#a-v1-windows-통합-검사-w1w6) — 출시 타겟이므로 어차피 필요하다 |
 | 클라우드 GPU 인스턴스 | 신규 후보. 재부팅 권한 문제가 없다 |
-| 팀원/외부 PC | [OWNER-ACTIONS #3](../OWNER-ACTIONS.md#3-측정용-gpu-환경-확보) |
+| 팀원/외부 PC | [OWNER-ACTIONS #3](../OWNER-ACTIONS.md#h-실제-표본장치-자료-기존-72-3) |
 
 ADR-0001 D4-4가 이미 "Windows 실기 측정 없이는 Phase 1 Go 판정을 내리지 않는다"고 정했으므로, 그 측정이 곧 성능 게이트 판정을 겸한다. 결과적으로 **추가 부담이 늘지 않는다** — 순서만 바뀐다.
 

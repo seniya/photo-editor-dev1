@@ -100,7 +100,7 @@ Linux offscreen egui 실제 RAW 렌더링이다. 1440×900 100%, 최소 800×600
 `studio --gpu-check`를 추가했다. Linux debug Vulkan 전체 점검은 1.790초에 완료했다.
 최종 release 4a3c81a의 Vulkan 점검도 완료했다(준비 1.402초, 프로세스 1.59초).
 `--version`은 4a3c81a50b97/linux-x86_64/libraw=true를 보고했다.
-Windows RTX 5080의 원인 확정과 성공 판정은 [오너 #40](../OWNER-ACTIONS.md#40-windows-xmp-클릭-후-멈춤재실행-실패)에 남겨 둔다.
+Windows RTX 5080의 원인 확정과 성공 판정은 [오너 #40](../OWNER-ACTIONS.md#a-v1-windows-통합-검사-w1w6)에 남겨 둔다.
 PowerShell 실행·ARW 절차. 자동 백엔드 변경은 하지 않는다.
 
 Linux 관련 재현 예시(소요가 긴 ignored 검사는 필요한 경우에만 실행):
