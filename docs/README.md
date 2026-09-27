@@ -29,6 +29,7 @@
 | 출시 판정 기록 | [release-results.json](validation/release-results.json), [결과 양식](guides/release-owner-results.md), [최종 대조](validation/v1-release-review.md) |
 | 배포 고지 | [third-party-notices](legal/third-party-notices.md), [notice-inventory](legal/notice-inventory.md) — 실제 배포/법률 판정은 미완료 |
 | 개발 시간·검증 범위 | [development-timing](guides/development-timing.md) |
+| Lightroom 대비 기능·UI 차이와 개선 후보 | [HTML 비교 보고서](research/lightroom-ui-review.html) — 단일 파일·이미지 내장·검색·인쇄, 2026-09-27 검토 |
 
 ## 폴더
 
