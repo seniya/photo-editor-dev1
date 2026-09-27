@@ -283,6 +283,7 @@ B는 ADR-0003의 정적 링크 결론이 그대로 적용되지 않으므로 라
 각 단계가 끝나면 이 절 아래에 Windows 시나리오 확인 항목을 추가한다.
 
 - [ ] **A 골격 Windows 확인** — [안내 4.11](guides/followup-owner-validation.md#411-lightroom-골격-a-단축키패널자동-저장한-장-보기-roadmap_131-a1a5)의 모듈 키(G/E/D)·패널 키(Tab/Shift+Tab/F6/F8)·선별 자동 다음·오른쪽 패널 순서·이름 더블클릭 초기화·자동 저장(강제 종료 후 유지)·카탈로그 메뉴를 확인한다. 저장 형식 변경 없음. Linux 통과, Windows 미확인
+- [ ] **B 기본 보정 Windows 확인(PED10)** — [안내 4.12](guides/followup-owner-validation.md#412-lightroom-기본-보정-b-basic-패널-전체자동wb흑백xmp-roadmap_131-b1b7)의 시작 전 DB 백업 → Basic 전체 표시·자동 톤·히스토그램 드래그·J·켈빈 WB/스포이트/자동 WB·외관 5종·흑백·출력 일치·XMP `crs:` 값을 확인한다. 새 조절을 쓴 사진은 이전 빌드에서 열리지 않는다. 색상 믹서 밴드 수정으로 기존 HSL 편집의 모습이 바뀐다. Linux 통과, Windows 미확인
 
 ---
 

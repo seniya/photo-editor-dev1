@@ -371,6 +371,44 @@ $env:WGPU_BACKEND = "dx12"
 
 기록: 커밋·EXE SHA256·백엔드·모니터/DPI, 각 번호의 기대/실제, 헷갈렸던 곳(무엇을 찾다 못 찾았는지). Linux 자동 테스트와 오프스크린 캡처는 Windows 통과를 대신하지 않는다.
 
+### 4.12 Lightroom 기본 보정 B: Basic 패널 전체·자동·WB·흑백·XMP (roadmap_131 B1~B7)
+
+**편집 형식이 바뀐다(PED10).** 새 조절(흰색·검정 계열, 텍스처, 부분 대비, 안개 제거, 생동감, 채도, 흑백)을 쓴 사진은 편집이 `PEDA` 태그로 저장된다([ADR-0137](../adr/ADR-0137-PED10-Basic-확장-값의-바깥층-저장.md)).
+DB 스키마는 v9 그대로라 **자동 이행·자동 백업은 일어나지 않는다.** 새 조절을 쓰지 않은 사진은 저장 바이트가 이전과 같다.
+
+- **시작 전 백업:** 기존 카탈로그로 시험한다면 먼저 `카탈로그 ▸ 카탈로그 백업…`을 실행하거나 PowerShell로 DB 파일을 복사한다.
+
+  ```powershell
+  # 앱을 닫은 뒤 실행한다. 기본 카탈로그 위치(§2와 같음)를 날짜가 붙은 폴더로 복사한다.
+  $backup = Join-Path $env:LOCALAPPDATA ('photo-before-ped10-' + (Get-Date -Format 'yyyyMMdd-HHmm'))
+  New-Item -ItemType Directory $backup | Out-Null
+  Copy-Item "$env:LOCALAPPDATA\photo-editor-dev1\catalog.sqlite*" $backup
+  Get-ChildItem $backup
+  ```
+
+  또는 §2의 시험 카탈로그(`--catalog "$trial\catalog.sqlite"`)로 진행하면 기존 카탈로그는 바뀌지 않는다.
+
+- **구버전 복귀 제한:** 새 조절을 쓴 사진은 이 커밋 이전의 `dev` 빌드에서 "지원하지 않는 편집 형식"으로 열리지 않는다. 돌아가려면 위 백업을 복원하거나, 해당 사진의 새 조절 값을 0으로 되돌린 뒤 저장한다.
+- **색상 믹서 결함 수정:** 이전에는 "빨강" 밴드가 파랑을 움직였다. 이미 색상 믹서를 쓴 사진은 이제 슬라이더 이름대로 다르게 보인다(저장 값은 그대로).
+
+```powershell
+git switch dev
+git pull --ff-only origin dev
+cargo build -p studio --features libraw --release
+$env:WGPU_BACKEND = "dx12"
+.\target\release\studio.exe
+```
+
+1. **Basic 패널:** 1920×1080에서 `기본`에 처리(컬러/흑백)·프로필·WB·색온도(K)·색조·노출~검정 계열·외관 5종이 스크롤 없이 모두 보이는지 확인한다. 각 슬라이더를 움직이고, 이름을 더블클릭하면 초기화되는지 본다.
+2. **튜토리얼 순서:** [Julieanne Kost Basic 패널 영상] 순서대로 `Ctrl+U`(자동 톤) → 히스토그램 오른쪽 끝을 끌어 흰색 계열, 왼쪽 끝을 끌어 검정 계열 → 밝은/어두운 영역 → 노출/대비를 조절한다. `J` 또는 히스토그램 모서리 삼각형으로 클리핑 표시(빨강/파랑)를 켜고 끈다. 클리핑 표시는 내보낸 파일에 없어야 한다.
+3. **WB:** 색온도가 켈빈으로 보이는지 본다(Sony α7 IV 실외 사진이면 대략 4500~6500K). `WB` 목록에서 텅스텐·주광을 고르고, `W`(스포이트) 뒤 회색 물체를 클릭해 회색이 되는지, `Ctrl+Shift+U`(자동 WB)가 적용되는지 확인한다. Ctrl+Z로 되돌려 본다.
+4. **외관:** 부분 대비 ±, 텍스처 ±, 안개 제거 ±를 각각 끝까지 움직여 본다. 처음 움직일 때 잠깐 멈추는지(안내 영상 생성, 60MP면 수백 ms 예상) 시간을 기록한다.
+5. **흑백:** `V`로 흑백 전환 → 색상 믹서의 빨강/파랑 광도를 움직여 흑백 밝기가 바뀌는지 본다.
+6. **저장·출력 일치:** 위 조절을 한 사진을 내보내 화면과 비교하고, 앱을 다시 열어 값이 유지되는지 본다.
+7. **XMP:** 사진 옆 `.xmp`를 메모장으로 열어 `crs:Contrast2012`, `crs:Clarity2012`, `crs:ConvertToGrayscale` 등이 Lightroom 척도(−100~+100)로 있는지 본다. Lightroom Classic이 있으면 그 폴더를 가져와 값이 비슷하게 읽히는지 확인한다(렌더 결과는 같지 않다).
+
+기록: 커밋·EXE SHA256·백엔드·사진 기종, 번호별 기대/실제, 첫 국소 조절 지연(ms). Linux 자동 테스트와 캡처는 Windows 통과를 대신하지 않는다.
+
 ## 5. 결과 기록
 
 - [결과 양식](release-owner-results.md)의 항목(커밋·환경·단계·기대/실제)을 쓰고 제목에 절 번호(예: `4.4 래스터`)를 붙인다.

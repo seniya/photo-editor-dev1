@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-27 · 통합 개발·오너 확인 브랜치: `dev` (DB v9)
+> 기준일: 2026-09-28 · 통합 개발·오너 확인 브랜치: `dev` (DB v9 · 편집 PED10)
 > 상위: [project.md](product/project.md) · 남은 계획: [roadmap_131](roadmaps/roadmap_131.md)(Lightroom 기본 작업 A~F) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
@@ -16,6 +16,13 @@ Lightroom 화면 문법·단축키를 기본값으로 쓰고, PED·DB 이행을 
 0.8초 자동 저장, 라이브러리 한 장 보기(E), 한 줄 도구 막대와 `카탈로그` 메뉴. 저장 형식은 그대로다(DB v9·PED9·작업 공간 v11).
 워크스페이스 기본 961·LibRaw/Vulkan 1,034개, 두 구성 clippy·fmt·wasm 통과. [기록](state/20260927_232500.md), [Windows 4.11](guides/followup-owner-validation.md#411-lightroom-골격-a-단축키패널자동-저장한-장-보기-roadmap_131-a1a5).
 영역 순환 키는 F6 → Ctrl+F6, 버튼 이동은 Ctrl+Tab으로 바뀌었다.
+
+**B 기본 보정 완료(2026-09-28, Linux 검증·Windows 미확인):** Basic 패널은 처리(컬러/흑백 V)·프로필·WB(켈빈/색조, 사전 설정, 스포이트 W, 자동 WB)·노출~검정 계열·외관(텍스처·부분 대비·안개 제거·생동감·채도)으로 구성된다.
+그 밖에 자동 톤(Ctrl+U), 히스토그램 5구간 드래그, 클리핑 삼각형·J(화면 전용)를 제공한다. XMP에는 Lightroom `crs:` 사본을 함께 쓰고 Lightroom 사이드카도 가져온다.
+**편집 형식 PED10**(`PEDA`, 새 조절을 쓴 사진만)이 생겼고 DB는 v9 그대로다. 이전 빌드는 PED10 사진을 거부한다([ADR-0137](adr/ADR-0137-PED10-Basic-확장-값의-바깥층-저장.md)).
+국소 조절은 사진당 한 번 만드는 저해상도 안내 영상을 쓴다([ADR-0138](adr/ADR-0138-국소-대비와-안개-제거의-저해상도-안내-영상.md)).
+**색상 믹서 밴드 정렬 결함**("빨강"이 파랑을 움직임)을 고쳤다. 기존 HSL 편집은 모습이 바뀐다.
+워크스페이스 기본 989·LibRaw/Vulkan 1,062개, 두 구성 clippy·fmt·wasm 통과. [기록](state/20260928_003000.md), [Windows 4.12](guides/followup-owner-validation.md#412-lightroom-기본-보정-b-basic-패널-전체자동wb흑백xmp-roadmap_131-b1b7).
 
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.
 
@@ -89,7 +96,7 @@ DB v9를 사용하는 현재 `dev`에서 기존 후속 DB를 열 수 있다. v6~
 | 임베디드 프리뷰 추출 | `photo-raw::preview` | JPEG. 열기 체감을 좌우한다 |
 | 베이어 방향성 / X-Trans 전용 데모자이킹 | `develop.wgsl` | 경계 폭 0.78px / 1.35px(E3 육안 통과) |
 | 비CFA 입력 (linear DNG, Foveon) | `develop.wgsl` | 데모자이킹을 건너뛰는 별도 경로 |
-| 기본 보정 | `photo-core::edit` | 노출·대비·섀도·하이라이트·레벨·HSL 6밴드·하이라이트 여유, 모두 중립값에서 항등 |
+| 기본 보정 | `photo-core::edit`, `basic`, `white_balance`, `auto_tone` | 노출·대비·밝은/어두운 영역·흰색/검정 계열·외관 5종·흑백·레벨·HSL 6밴드·하이라이트 여유, 켈빈 WB·자동 톤. 모두 중립값에서 항등 |
 | 상대 WB·히스토그램·자르기/수평·방향 | `photo-core`, `studio` | 보기와 편집 분리, 8방향 공통 구도 |
 | 선택적 카메라 색감 맞추기 | `photo-core::camera_look` | JPEG 참조 장면별 곡선. 밝은 사진 과다는 미해결(SONY-BRIGHT) |
 | 수동 렌즈 보정·노이즈 감소·선명화 | `photo-core`, GPU | PED4/5/6·XMP·정밀 재현·명시 복사, 디테일 단계 분리 캐시 |
@@ -289,6 +296,8 @@ Windows에서 백엔드를 고르려면 `$env:WGPU_BACKEND = "dx12"`.
 | GPU 검사가 CPU 100%로 멈춤 | `concurrent_context` 10분+ | 이전 세션의 `surface` 검사 프로세스가 남아 GPU 경합. 검사 전 잔여 프로세스 확인 |
 | `git checkout <경로>`로 작업 손실 | 미커밋 변경 사라짐 | 두 번 발생. 실험 전에 커밋한다 |
 | `pkill -f "..."`가 자기 셸을 죽인다 | 종료 코드 144 | 패턴이 자기 명령줄과 맞는다. `pkill -x <이름>` |
+| 새 셰이더 단계가 디테일 경로에서 빠지거나 컴파일 오류 | 검증 오류 `binding is missing` 또는 NR/선명화 켠 사진만 다름 | 디테일 단계가 `develop.wgsl`의 main을 `// 선택한 외관 곡선은` 표식에서 자른다. 톤 단계에 필요한 코드는 표식 **뒤**에 둔다 |
+| egui 슬라이더가 조작 없이 값을 바꾼다 | 저장 값 1.0 → 1.0000001 | `step_by`는 매 프레임 범위 시작 기준 반올림을 한다. 척도 변환 슬라이더에 쓰지 않는다 |
 
 합성 데이터로 성능을 재려면 **분기 발산까지 닮아야 한다**(규칙적 무늬는 실제보다 17% 빨랐다,
 [phase0-benchmark §10](validation/phase0-benchmark.md)).

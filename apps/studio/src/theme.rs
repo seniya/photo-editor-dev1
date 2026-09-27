@@ -261,18 +261,16 @@ pub fn scaled(
             let label_width = (ui.available_width() * 0.30).clamp(56.0, 104.0);
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(label_width, ROW_HEIGHT), egui::Sense::click());
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(label).size(13.0))
-                            .truncate()
-                            .selectable(false),
-                    );
-                },
+            // 이름은 할당한 칸 안에 직접 그린다. 하위 Ui를 쓰면 칸을 한 번 더 차지해 막대 위치가 어긋난다.
+            let galley = egui::WidgetText::from(RichText::new(label).size(13.0)).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                label_width,
+                egui::TextStyle::Body,
             );
+            let top = rect.center().y - galley.size().y / 2.0;
+            ui.painter()
+                .galley(egui::pos2(rect.left(), top), galley, TEXT);
             reset |= response
                 .on_hover_text(format!("{label} · 더블클릭: 초기화"))
                 .double_clicked();
@@ -820,6 +818,35 @@ mod tests {
         }
         assert!(changed);
         assert_eq!(value, 0.0);
+    }
+
+    /// 이름 길이가 달라도 같은 값의 손잡이는 같은 x에 놓인다(이름 칸 이중 할당 회귀 방지).
+    #[test]
+    fn slider_handles_align_across_label_lengths() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut xs = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(300.0);
+                    for label in ["노출", "어두운 영역", "부분 대비"] {
+                        let mut value = 0.0;
+                        scaled(ui, label, &mut value, -1.0..=1.0, 0.0, Scale::Percent);
+                    }
+                });
+            });
+            xs = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Circle(c) => Some(c.center.x),
+                    _ => None,
+                })
+                .collect();
+        }
+        assert_eq!(xs.len(), 3, "{xs:?}");
+        assert!(xs.iter().all(|x| (x - xs[0]).abs() < 0.5), "{xs:?}");
     }
 
     /// Lightroom 척도는 저장 값 중립을 0으로 보이고 조작 없이 저장 값을 바꾸지 않는다.
