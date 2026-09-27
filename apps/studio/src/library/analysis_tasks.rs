@@ -45,6 +45,7 @@ impl Job {
                 path: path.clone(),
                 spec: **spec,
                 result: Err(message),
+                sample: None,
             },
             Self::Camera {
                 generation, photo, ..
@@ -65,23 +66,36 @@ impl Job {
                 frame,
                 spec,
             } => {
+                // 구도 중립의 방향 적용 표본을 한 번 만들고 결과 히스토그램은 CPU 구도로 집계한다.
+                let mut sample = None;
                 let result = renderer
                     .finish_sized(
                         Thumb::Sensor {
                             frame: frame.clone(),
-                            spec: **spec,
+                            spec: crate::view::crop_display_spec(spec),
                         },
                         512,
                     )
                     .and_then(|image| {
-                        photo_core::histogram::Histogram::from_rgba(&image.rgba)
-                            .ok_or("히스토그램 픽셀 오류".into())
+                        let (rgba, _, _) =
+                            photo_core::geometry::Geometry::new(image.width, image.height, spec)
+                                .apply(image.rgba.clone(), image.width, image.height)
+                                .ok_or_else(|| "히스토그램 구도 오류".to_owned())?;
+                        let histogram = photo_core::histogram::Histogram::from_rgba(&rgba)
+                            .ok_or_else(|| "히스토그램 픽셀 오류".to_owned())?;
+                        sample = Some(crate::composition::sample(crate::library::Pixels {
+                            width: image.width,
+                            height: image.height,
+                            rgba: image.rgba,
+                        }));
+                        Ok(histogram)
                     });
                 Event::Histogram {
                     generation: *generation,
                     path: path.clone(),
                     spec: **spec,
                     result: result.map(Box::new),
+                    sample,
                 }
             }
             Self::Camera {

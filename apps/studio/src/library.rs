@@ -309,6 +309,7 @@ pub enum Event {
         path: PathBuf,
         spec: EditSpec,
         result: Result<Box<photo_core::histogram::Histogram>, String>,
+        sample: Option<crate::composition::Sample>,
     },
     Maintenance(String),
     Restored(PathBuf),

@@ -162,31 +162,32 @@ impl State {
                     }
                 } else {
                     match (showing, ready) {
-                        (true, true) => "A · 기준 보정",
-                        (true, false) => "A · 기준 준비 중…",
-                        (false, true) => "B · 현재 보정",
-                        (false, false) => "B · 현재 준비 중…",
+                        (true, true) => "보정 전 표시",
+                        (true, false) => "보정 전 준비 중…",
+                        (false, true) => "보정 후 표시",
+                        (false, false) => "보정 후 준비 중…",
                     }
                 });
-                ui.add_enabled_ui(!blocked, |ui| {
+                // 한 줄의 직접 자식으로 배치해 좁은 창에서도 중첩 줄바꿈의 빈 높이가 생기지 않게 한다.
+                if blocked { ui.disable(); }
                     crate::workspace_keyboard::region(ui, "snapshot-tools", ui.max_rect());
-                    let tools = ui.selectable_label(self.tools_open, "비교 도구");
+                    let tools = ui.selectable_label(self.tools_open, "비교 설정");
                     crate::workspace_keyboard::apply(&tools, "snapshot-tools");
                     if tools.clicked() {
                         self.tools_open = !self.tools_open;
                     }
-                    if ui
-                        .add_enabled(
-                            baseline.is_some(),
-                            egui::Button::new(if showing {
-                                "현재 보기 (B)"
-                            } else {
-                                "기준 보기 (B)"
-                            }),
-                        )
-                        .clicked()
-                    {
-                        action = Action::SnapshotToggle;
+                    if baseline.is_none() && ui.button("비교 기준 저장").on_hover_text("현재 보정 상태를 비교용으로 기억합니다. 이후 편집과 나란히 전후 전환할 수 있습니다.").clicked() {
+                        action = Action::SnapshotCapture;
+                    }
+                    for (label, selected, enabled) in [
+                        ("보정 전", showing, baseline.is_some()),
+                        ("보정 후", !showing, true),
+                    ] {
+                        if ui.add_enabled(enabled, egui::Button::new(label).selected(selected))
+                            .on_hover_text("같은 사진의 저장한 기준과 현재 편집을 전환합니다. 단축키 B")
+                            .clicked() && !selected {
+                            action = Action::SnapshotToggle;
+                        }
                     }
                     let history = ui.button("보정 이력…");
                     crate::workspace_keyboard::register(&history, "edit-history-opener");
@@ -197,9 +198,8 @@ impl State {
                     if ui.button("초기값으로…").clicked() {
                         action = Action::SnapshotInitialReview;
                     }
-                });
-                if baseline.is_some() {
-                    if ui
+                if baseline.is_some()
+                    && ui
                         .add_enabled(
                             !blocked,
                             egui::Button::new("보정 차이 검토").selected(self.review_open),
@@ -207,12 +207,13 @@ impl State {
                         .clicked()
                     {
                         action = Action::SnapshotReview;
-                    }
-                } else {
-                    ui.weak("기준 없음 · 비교 도구에서 캡처");
                 }
             });
-            ui.weak("저장·출력: 현재 보정 · 편집하면 현재 보기");
+            ui.add(egui::Label::new(egui::RichText::new(if baseline.is_some() {
+                "전: 저장한 기준 · 후: 현재 편집 · B: 전환 · 저장·출력은 후"
+            } else {
+                "1. 비교 기준 저장 → 2. 보정 → 3. 전/후 선택"
+            }).small()).truncate()).on_hover_text("기준은 이 사진을 연 동안만 유지됩니다. 보정 전은 저장한 기준, 보정 후는 현재 편집입니다. 저장과 출력에는 현재 편집이 사용됩니다.");
             if self.tools_open {
                 egui::ScrollArea::vertical()
                     .id_salt("snapshot-tools-body")
@@ -220,13 +221,7 @@ impl State {
                     .show(ui, |ui| {
                         ui.add_enabled_ui(!blocked, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                let capture = ui.button(if baseline.is_some() {
-                                    "현재를 기준으로 교체"
-                                } else {
-                                    "현재를 기준으로 캡처"
-                                });
-
-                                if capture.clicked() {
+                                if baseline.is_some() && ui.button("현재를 기준으로 교체").on_hover_text("현재 상태를 새로운 비교 출발점으로 기억합니다.").clicked() {
                                     action = Action::SnapshotCapture;
                                 }
 
@@ -237,6 +232,7 @@ impl State {
                                 ] {
                                     if ui
                                         .add_enabled(baseline.is_some(), egui::Button::new(label))
+                                        .on_hover_text("복원은 실제 보정값을 바꿉니다. 전후 보기만 하려면 위의 보정 전/후를 선택하세요.")
                                         .clicked()
                                     {
                                         action = next;
@@ -1014,7 +1010,7 @@ mod tests {
                     output
                         .shapes
                         .iter()
-                        .any(|s| center(&s.shape, "A · 기준 준비 중…").is_some())
+                        .any(|s| center(&s.shape, "보정 전 준비 중…").is_some())
                 );
                 point = output
                     .shapes
@@ -1087,7 +1083,7 @@ mod tests {
                     output
                         .shapes
                         .iter()
-                        .any(|s| center(&s.shape, "B · 현재 보정").is_some())
+                        .any(|s| center(&s.shape, "보정 후 표시").is_some())
                 );
                 point = output
                     .shapes
@@ -2034,7 +2030,7 @@ mod tests {
             }
             let compact = ui.canvas.height();
             assert!(compact > 380., "compact={compact}");
-            assert!(matches!(ui.click("비교 도구"), Action::None));
+            assert!(matches!(ui.click("비교 설정"), Action::None));
             ui.frame(vec![]);
             assert!(ui.state.tools_open);
             assert!(ui.canvas.height() < compact - 30.);
@@ -2043,7 +2039,7 @@ mod tests {
                 Action::SnapshotRestoreReview
             ));
             ui.state.name = "노출 비교".into();
-            ui.click("비교 도구");
+            ui.click("비교 설정");
             for _ in 0..3 {
                 ui.frame(vec![]);
             }
@@ -2153,7 +2149,7 @@ mod tests {
         );
         assert_eq!(
             crate::workspace_keyboard::region_label(&ui.ctx),
-            "비교 도구"
+            "비교 설정"
         );
         ui.frame(compact_key(egui::Key::Space));
         assert!(ui.state.tools_open);
@@ -2211,7 +2207,7 @@ mod tests {
             Action::None
         ));
         assert!(!egui::Popup::is_any_open(&ui.ctx));
-        ui.click("비교 도구");
+        ui.click("비교 설정");
         assert!(matches!(
             ui.frame(compact_key(egui::Key::Escape)).1,
             Action::None
@@ -2298,5 +2294,90 @@ mod tests {
             egui::epaint::Shape::Vec(shapes) => shapes.iter().find_map(|s| center(s, label)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod guided_tests {
+    use super::*;
+
+    /// 첫 사용은 설정을 열지 않아도 기준을 저장하며 전/후를 명시적으로 선택한다.
+    #[test]
+    fn comparison_has_direct_capture_and_idempotent_before_after_buttons() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
+        let mut state = State::default();
+        let current = EditSpec::neutral();
+        assert!(matches!(
+            click(&ctx, &mut state, &id, current, "비교 기준 저장"),
+            Action::SnapshotCapture
+        ));
+        assert!(!state.tools_open);
+        state.baseline = Some((id.clone(), current));
+        let mut changed = current;
+        changed.set_exposure_ev(1.0);
+        assert!(matches!(
+            click(&ctx, &mut state, &id, changed, "보정 후"),
+            Action::None
+        ));
+        assert!(matches!(
+            click(&ctx, &mut state, &id, changed, "보정 전"),
+            Action::SnapshotToggle
+        ));
+        state.viewing_from = Some(changed);
+        assert!(matches!(
+            click(&ctx, &mut state, &id, changed, "보정 전"),
+            Action::None
+        ));
+        assert!(matches!(
+            click(&ctx, &mut state, &id, changed, "보정 후"),
+            Action::SnapshotToggle
+        ));
+        assert_eq!(state.baseline(Some(&id)), Some(current));
+    }
+
+    /// 보이는 비교 바의 버튼을 실제 포인터 이벤트로 누른다.
+    fn click(
+        ctx: &egui::Context,
+        state: &mut State,
+        id: &PhotoId,
+        current: EditSpec,
+        label: &str,
+    ) -> Action {
+        let mut action = Action::None;
+        let output = ctx.run(Default::default(), |ctx| {
+            action = state.bar(ctx, Some(id), current, Some(current), false);
+        });
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("비교 버튼");
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    action = state.bar(ctx, Some(id), current, Some(current), false);
+                },
+            );
+        }
+        action
     }
 }

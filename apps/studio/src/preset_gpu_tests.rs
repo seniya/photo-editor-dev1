@@ -576,6 +576,7 @@ fn real_corpus_manual_replay_and_repeat_probe() {
             let histogram =
                 photo_core::histogram::Histogram::from_rgba(&[10, 20, 30, 255]).unwrap();
             app.receive(library::Event::Histogram {
+                sample: None,
                 path: raw.clone(),
                 spec: stale,
                 result: Ok(Box::new(histogram.clone())),
@@ -583,6 +584,7 @@ fn real_corpus_manual_replay_and_repeat_probe() {
             });
             assert!(app.photo.as_ref().unwrap().histogram.is_none());
             app.receive(library::Event::Histogram {
+                sample: None,
                 path: raw.clone(),
                 spec: latest,
                 result: Ok(Box::new(histogram.clone())),
@@ -594,6 +596,7 @@ fn real_corpus_manual_replay_and_repeat_probe() {
             );
             app.cancel_preset();
             app.receive(library::Event::Histogram {
+                sample: None,
                 path: raw.clone(),
                 spec: latest,
                 result: Ok(Box::new(histogram)),

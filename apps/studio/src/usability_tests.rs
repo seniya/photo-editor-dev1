@@ -1,0 +1,187 @@
+//! 사용성 피드백의 실제 입력과 공개 데이터 경계를 검증한다.
+use crate::*;
+
+/// 채널 요약은 표본에 대한 값 0/255의 비율이며 센서 클리핑과 구분한다.
+#[test]
+fn histogram_channel_statistics_handle_empty_and_colored_samples() {
+    let h =
+        photo_core::histogram::Histogram::from_rgba(&[0, 10, 20, 255, 255, 30, 40, 255]).unwrap();
+    assert_eq!(histogram_summary(&h, 0), [127.5, 50., 50.]);
+    assert_eq!(histogram_summary(&h, 1), [20., 0., 0.]);
+    let empty = photo_core::histogram::Histogram::from_rgba(&[]).unwrap();
+    assert_eq!(histogram_summary(&empty, 3), [0.; 3]);
+}
+
+/// 히스토그램의 채널 선택은 편집을 바꾸지 않고 톤 숫자 입력은 같은 EditSpec을 변경한다.
+#[test]
+fn histogram_controls_accept_numeric_edit_and_channel_selection() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.style_mut(|s| s.animation_time = 0.);
+    let mut spec = EditSpec::neutral();
+    spec.set_exposure_ev(1.25);
+    let before = spec;
+    click(&ctx, &mut spec, "R");
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<usize>(egui::Id::new("histogram-channel"))),
+        Some(1)
+    );
+    assert_eq!(spec, before);
+    click(&ctx, &mut spec, "히스토그램에서 톤 조절");
+    click(&ctx, &mut spec, "1.25");
+    frame(&ctx, &mut spec, vec![]);
+    let (_, typed) = frame(&ctx, &mut spec, vec![egui::Event::Text("2.5".into())]);
+    let (_, changed) = frame(
+        &ctx,
+        &mut spec,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert!(changed || typed);
+    assert_eq!(spec.exposure_ev(), 2.5);
+    assert_eq!(spec.adjustments(), before.adjustments());
+    assert_eq!(spec.black_point(), before.black_point());
+}
+
+/// 실제 히스토그램·톤 패널을 렌더하고 변경 여부를 수집한다.
+fn frame(
+    ctx: &egui::Context,
+    spec: &mut EditSpec,
+    events: Vec<egui::Event>,
+) -> (egui::FullOutput, bool) {
+    let mut changed = false;
+    let output = ctx.run(
+        egui::RawInput {
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(280.);
+                histogram_ui(ui, None);
+                changed = histogram_controls(ui, spec);
+            });
+        },
+    );
+    (output, changed)
+}
+
+/// 안 잘린 텍스트 중심을 찾아 실제 클릭을 보낸다.
+fn click(ctx: &egui::Context, spec: &mut EditSpec, label: &str) {
+    let (output, _) = frame(ctx, spec, vec![]);
+    let pos = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing {label}"));
+    for pressed in [true, false] {
+        frame(
+            ctx,
+            spec,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    }
+}
+
+/// 우측 패널의 사전 설정 진입은 실제 작업 행동을 반환하고 작업 중에는 편집하지 않는다.
+#[test]
+fn right_panel_preset_entry_routes_and_respects_busy_state() {
+    let Some(gpu) = photo_gpu::GpuContext::for_tests() else {
+        return;
+    };
+    let pipeline = photo_gpu::DevelopPipeline::new(&gpu);
+    let photo = OpenPhoto::build(
+        &gpu,
+        &pipeline,
+        "sample.raw".into(),
+        gpu_check::sample_frame(32, 24),
+        128,
+    )
+    .unwrap();
+    for busy in [false, true] {
+        let ctx = egui::Context::default();
+        let mut spec = EditSpec::neutral();
+        let mut path = String::new();
+        let mut band = 0;
+        let mut selection = photo_catalog::Selection::default();
+        let mut action = Action::None;
+        let output = ctx.run(Default::default(), |ctx| {
+            action = ui(
+                ctx,
+                &mut spec,
+                &mut path,
+                Some(&photo),
+                "",
+                false,
+                &mut band,
+                busy,
+                true,
+                &mut selection,
+                None,
+            );
+        });
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "사전 설정…" => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("우측 사전 설정");
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    action = ui(
+                        ctx,
+                        &mut spec,
+                        &mut path,
+                        Some(&photo),
+                        "",
+                        false,
+                        &mut band,
+                        busy,
+                        true,
+                        &mut selection,
+                        None,
+                    );
+                },
+            );
+        }
+        assert!(if busy {
+            matches!(action, Action::None)
+        } else {
+            matches!(action, Action::Presets)
+        });
+        assert_eq!(spec, EditSpec::neutral());
+    }
+}

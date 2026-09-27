@@ -72,7 +72,7 @@ LibRaw의 CDDL 선택은 [기존 결정](../adr/ADR-0003-LibRaw-라이선스-선
 ## 5. 남은 로드맵
 
 출시·자료 대기는 [roadmap_121](../roadmaps/roadmap_121.md), 기존 UI Windows 확인은
-[roadmap_124](../roadmaps/roadmap_124.md), UI 재정비 개발 이후 사용성·Windows 판정은
+[roadmap_124](../roadmaps/roadmap_124.md), 구도·히스토그램·비교 후속은 [roadmap_128](../roadmaps/roadmap_128.md), UI 재정비 개발 이후 사용성·Windows 판정은
 [roadmap_126](../roadmaps/roadmap_126.md)에 있다. v1 출시 판정(W1~W6·배포/정책),
 자료·결정이 필요한 후속 개발이 남았다. 오너 입력 없이 진행한 B 트랙과 로드맵122의 개발·Linux 검증은 완료했다. v1 상한과 출시 기준은 유지하며
 개발된 후속 기능(이력·색 편집·마스크·자원·배포 도구)은 모두 `dev`에 통합한다. 앞으로도 개발 완료·검증 후

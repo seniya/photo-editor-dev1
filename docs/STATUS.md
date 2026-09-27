@@ -1,7 +1,7 @@
 # 기술 현황 (STATUS)
 
 > 기준일: 2026-09-27 · 통합 개발·오너 확인 브랜치: `dev` (DB v9)
-> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_126](roadmaps/roadmap_126.md)(UI Windows·사용성 판정) · [roadmap_124](roadmaps/roadmap_124.md)(UI Windows 확인) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
+> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_128](roadmaps/roadmap_128.md)(구도·히스토그램·비교 Windows) · [roadmap_126](roadmaps/roadmap_126.md)(UI Windows·사용성 판정) · [roadmap_124](roadmaps/roadmap_124.md)(UI Windows 확인) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 이 문서는 **지금의 사실**이다. 사실이 바뀌면 그 자리에서 고친다. 시점 기록은 `docs/state/`에 남긴다.
@@ -80,6 +80,17 @@ roadmap_122(라이브러리 소스 L1~L5)는 완료했다. 남은 출시·자료
 [다음 계획126](roadmaps/roadmap_126.md)에 구현과 실제 사용자 판정을 구분한다.
 기존 roadmap_124 Windows 미확인과 출시 No-Go는 유지한다.
 결정: [ADR-0130](adr/ADR-0130-작업-흐름-중심-UI-재정비.md).
+
+
+**구도·분석·전후 비교 개선(2026-09-27):** 구도 패널에 실시간 결과 미리보기와 직선 추정 자동 수평(±15°),
+출력 크기·제안 각도를 추가했다. 히스토그램은 RGB/R/G/B/휘도, 평균·양끝 비율·호버 값과
+노출/블랙/화이트 조절을 제공한다. 우측 패널의 `사전 설정…`으로 기존 미리보기/적용을 열며,
+비교 바에는 `비교 기준 저장`과 `보정 전`/`보정 후` 선택이 있다. DB v9·PED9·작업 공간 v11은 유지한다.
+Linux 전체 기본947개·LibRaw/실제 RAW/Vulkan1,020개, 최종 배치의 studio529개·비교24개와
+두 구성 clippy·fmt·core wasm 검사를 통과했다. Windows·실사진 수평 품질은 미확인이다.
+[개발·화면 기록](state/20260927_123530.md), [다음 계획128](roadmaps/roadmap_128.md),
+[Windows 안내 4.8.3](guides/followup-owner-validation.md#483-구도히스토그램사전-설정전후-비교-roadmap_127)에 남은 판정을 구분한다.
+결정: [ADR-0133](adr/ADR-0133-구도-결과-표본과-명시적-전후-비교.md).
 
 ---
 

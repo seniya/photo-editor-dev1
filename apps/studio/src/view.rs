@@ -90,7 +90,8 @@ pub fn crop_ui(ui: &mut egui::Ui, spec: &mut EditSpec, size: (u32, u32)) -> bool
             d.insert_temp(id, enabled);
             d.insert_temp(egui::Id::new("crop-active"), enabled);
         });
-        ui.weak("모서리·변을 끌어 자르고, 안쪽을 끌어 이동합니다. Esc: 현재 드래그 취소");
+        ui.weak("모서리: 자르기 · 안쪽: 이동 · Esc: 드래그 취소");
+        crate::composition::ui(ui, spec, size);
         let mut a = spec.adjustments();
         let aspect_id = egui::Id::new("crop-aspect");
         let mut aspect = ui
@@ -185,6 +186,9 @@ pub fn canvas(ctx: &egui::Context) -> Option<egui::Rect> {
 /// 사진 전환 시 이전 사진의 비율 잠금·드래그를 해제한다. 편집값은 사진별 정본을 따른다.
 pub fn prepare_crop_photo(ctx: &egui::Context, photo_id: &str) {
     let id = egui::Id::new("crop-photo");
+    if ctx.data(|d| d.get_temp::<String>(id)).as_deref() != Some(photo_id) {
+        crate::composition::clear(ctx);
+    }
     ctx.data_mut(|d| {
         let previous = d.get_temp::<String>(id);
         if previous.as_deref() != Some(photo_id) {

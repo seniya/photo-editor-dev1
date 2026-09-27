@@ -41,6 +41,7 @@ mod catalog_bundle;
 mod color_edit_tests;
 mod color_editor;
 mod command_palette;
+mod composition;
 mod curve_editor;
 mod denoise_editor;
 #[cfg(test)]
@@ -102,6 +103,8 @@ mod theme;
 mod tiff_export;
 #[cfg(test)]
 mod tiff_tests;
+#[cfg(test)]
+mod usability_tests;
 mod user_preset_browser;
 mod user_presets;
 mod view;
@@ -1332,6 +1335,7 @@ impl App {
                 }
             }
             library::Event::Histogram {
+                sample,
                 path,
                 spec,
                 result,
@@ -1348,6 +1352,9 @@ impl App {
                     match result {
                         Ok(histogram) => {
                             photo.histogram = Some((spec, *histogram));
+                            if let (Some(live), Some(sample)) = (&self.live, sample) {
+                                composition::publish(&live.egui_ctx, spec, sample);
+                            }
                             self.histogram_error = None;
                         }
                         Err(error) => self.histogram_error = Some(error),
@@ -4607,6 +4614,15 @@ fn ui(
         )
         .show(ctx, |ui| {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("develop-controls-scope"), true));
+            ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
+                if ui
+                    .button("사전 설정…")
+                    .on_hover_text("기본·사용자 사전 설정을 미리 보고 적용합니다.")
+                    .clicked()
+                {
+                    action = Action::Presets;
+                }
+            });
             let category = workspace_ui::categories(ui);
             let tools = develop_tools::search(ui, category);
             use develop_tools::Group;
@@ -4614,6 +4630,23 @@ fn ui(
                 .id_salt(("develop-controls", category))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    // 구도 탭은 직접 조작과 결과를 먼저 보여 작은 창에서도 자동 수평을 찾게 한다.
+                    if category == 3 && tools.shows(Group::Crop, spec) {
+                        ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
+                            if let Some(photo) = photo {
+                                let m = &photo.frame.metadata;
+                                if view::crop_ui(
+                                    ui,
+                                    spec,
+                                    m.orientation
+                                        .output_size(m.active_area.width, m.active_area.height),
+                                ) {
+                                    action = Action::Changed;
+                                }
+                            }
+                        });
+                        ui.separator();
+                    }
                     let histogram = photo
                         .filter(|p| p.rendered_spec == Some(*spec))
                         .and_then(|p| p.histogram.as_ref())
@@ -4631,7 +4664,7 @@ fn ui(
                     }
                     ui.separator();
                     ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
-                        let mut changed = false;
+                        let mut changed = histogram_controls(ui, spec);
                         if tools.shows(Group::Basic, spec) {
                             develop_tools::section(ui, "기본 보정", true, |ui| {
                                 let mut exposure = spec.exposure_ev();
@@ -4818,7 +4851,8 @@ fn ui(
                                 }
                             });
                         }
-                        if tools.shows(Group::Crop, spec)
+                        if category != 3
+                            && tools.shows(Group::Crop, spec)
                             && let Some(photo) = photo
                         {
                             let m = &photo.frame.metadata;
@@ -4992,23 +5026,19 @@ fn histogram_status_ui(ui: &mut egui::Ui, error: Option<&str>) -> bool {
 
 /// 비동기 갱신 중에도 제목·그래프 높이를 유지해 아래 보정 컨트롤이 움직이지 않게 한다.
 fn histogram_ui(ui: &mut egui::Ui, histogram: Option<&photo_core::histogram::Histogram>) {
-    let title = if histogram.is_some() {
-        "히스토그램"
-    } else {
-        "히스토그램 갱신 중…"
-    };
-    ui.add(egui::Label::new(egui::RichText::new(title).small().color(theme::MUTED)).truncate())
-        .on_hover_ui(|ui| {
-            if let Some(histogram) = histogram {
-                ui.label(format!("sRGB 표본 {}픽셀", histogram.samples));
-            } else {
-                ui.label("마지막 보정값의 분석 결과를 기다리는 중입니다.");
-            }
-        });
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 70.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 2.0, theme::CANVAS);
-    let rect = rect.shrink2(egui::vec2(6.0, 4.0));
+    let id = egui::Id::new("histogram-channel");
+    let mut channel = ui.ctx().data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
+    ui.horizontal(|ui| {
+        ui.strong("히스토그램");
+        for (index, label) in ["RGB", "R", "G", "B", "휘도"].iter().enumerate() {
+            ui.selectable_value(&mut channel, index, *label);
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(id, channel));
+    let (plot, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 78.0), egui::Sense::hover());
+    ui.painter().rect_filled(plot, 2.0, theme::CANVAS);
+    let rect = plot.shrink2(egui::vec2(6.0, 4.0));
     for fraction in [0.25, 0.5, 0.75] {
         let x = rect.left() + rect.width() * fraction;
         ui.painter().line_segment(
@@ -5016,36 +5046,116 @@ fn histogram_ui(ui: &mut egui::Ui, histogram: Option<&photo_core::histogram::His
             egui::Stroke::new(0.5_f32, theme::BORDER),
         );
     }
-    let Some(histogram) = histogram else {
-        return;
-    };
-    let max = histogram
-        .bins
-        .iter()
-        .flatten()
-        .copied()
-        .max()
-        .unwrap_or(1)
-        .max(1) as f32;
-    for (bins, color) in histogram.bins.iter().zip([
-        egui::Color32::from_rgb(211, 115, 115),
-        egui::Color32::from_rgb(133, 181, 137),
-        egui::Color32::from_rgb(119, 155, 209),
-        egui::Color32::from_gray(193),
-    ]) {
-        let points = bins
+    if let Some(h) = histogram {
+        let channels: Vec<usize> = if channel == 0 {
+            vec![0, 1, 2]
+        } else {
+            vec![channel - 1]
+        };
+        let max = channels
             .iter()
-            .enumerate()
-            .map(|(i, n)| {
-                egui::pos2(
-                    rect.left() + rect.width() * i as f32 / 255.0,
-                    rect.bottom() - rect.height() * *n as f32 / max,
-                )
-            })
-            .collect();
-        ui.painter()
-            .add(egui::Shape::line(points, egui::Stroke::new(1.0_f32, color)));
+            .flat_map(|c| h.bins[*c])
+            .max()
+            .unwrap_or(1)
+            .max(1) as f32;
+        let colors = [
+            egui::Color32::from_rgb(211, 115, 115),
+            egui::Color32::from_rgb(133, 181, 137),
+            egui::Color32::from_rgb(119, 155, 209),
+            egui::Color32::from_gray(193),
+        ];
+        for c in channels {
+            let points = h.bins[c]
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    egui::pos2(
+                        rect.left() + rect.width() * i as f32 / 255.0,
+                        rect.bottom() - rect.height() * *n as f32 / max,
+                    )
+                })
+                .collect();
+            ui.painter().add(egui::Shape::line(
+                points,
+                egui::Stroke::new(1.0_f32, colors[c]),
+            ));
+        }
+        if let Some(pos) = response.hover_pos() {
+            let bin = (((pos.x - rect.left()) / rect.width()) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as usize;
+            response.on_hover_text(format!(
+                "값 {bin}/255 · R {} · G {} · B {} · 휘도 {} 픽셀",
+                h.bins[0][bin], h.bins[1][bin], h.bins[2][bin], h.bins[3][bin]
+            ));
+        }
     }
+    // 갱신 전후에 같은 두 줄을 확보해 아래 슬라이더가 이동하지 않게 한다.
+    let summary =
+        histogram.map(|h| histogram_summary(h, if channel == 0 { 3 } else { channel - 1 }));
+    ui.add(
+        egui::Label::new(summary.as_ref().map_or_else(
+            || "sRGB 표본 · 갱신 중…".to_owned(),
+            |s| {
+                format!(
+                    "sRGB {}픽셀 · 평균 {:.1}/255",
+                    histogram.unwrap().samples,
+                    s[0]
+                )
+            },
+        ))
+        .truncate(),
+    );
+    ui.add(egui::Label::new(summary.map_or_else(|| "검정 — · 흰색 —".to_owned(),
+        |s| format!("검정 {:.2}% · 흰색 {:.2}%", s[1], s[2]))).truncate())
+        .on_hover_text("선택 채널의 값 0과 255 비율입니다. RGB 보기의 수치는 휘도 기준이며, RAW 센서 클리핑 판정이 아닙니다.");
+}
+
+/// 선택 채널의 표시값 평균과 양끝 비율을 빈 표본에서도 유한한 수치로 반환한다.
+fn histogram_summary(h: &photo_core::histogram::Histogram, channel: usize) -> [f64; 3] {
+    let bins = &h.bins[channel.min(3)];
+    let count = h.samples.max(1) as f64;
+    [
+        bins.iter()
+            .enumerate()
+            .map(|(i, n)| i as f64 * f64::from(*n))
+            .sum::<f64>()
+            / count,
+        f64::from(bins[0]) * 100.0 / count,
+        f64::from(bins[255]) * 100.0 / count,
+    ]
+}
+
+/// 히스토그램 바로 아래에서 동일한 EditSpec의 노출과 레벨을 정밀 조절한다.
+fn histogram_controls(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
+    let before = *spec;
+    ui.collapsing("히스토그램에서 톤 조절", |ui| {
+        let mut ev = spec.exposure_ev();
+        if theme::adjustment(
+            ui,
+            "노출 · EV",
+            &mut ev,
+            -EXPOSURE_EV_MAX..=EXPOSURE_EV_MAX,
+            0.0,
+        ) {
+            spec.set_exposure_ev(ev);
+        }
+        let mut black = spec.black_point();
+        if theme::adjustment(ui, "블랙 포인트", &mut black, 0.0..=BLACK_POINT_MAX, 0.0) {
+            spec.set_black_point(black);
+        }
+        let mut white = spec.white_point();
+        if theme::adjustment(
+            ui,
+            "화이트 포인트",
+            &mut white,
+            WHITE_POINT_MIN..=WHITE_POINT_MAX,
+            1.0,
+        ) {
+            spec.set_white_point(white);
+        }
+    });
+    before != *spec
 }
 
 #[cfg(test)]

@@ -232,7 +232,13 @@ fn histogram_updates_and_discards_stale_results() {
             .unwrap();
         loop {
             let event = worker.events.recv_timeout(Duration::from_secs(10)).unwrap();
-            if let Event::Histogram { result, .. } = &event {
+            if let Event::Histogram { result, sample, .. } = &event {
+                let sample = sample.as_ref().expect("전체 구도 표본");
+                assert!(sample.image.width <= 512 && sample.image.height <= 512);
+                assert_eq!(
+                    sample.image.rgba.len(),
+                    (sample.image.width * sample.image.height * 4) as usize
+                );
                 let histogram = result.as_ref().unwrap().as_ref().clone();
                 for bins in &histogram.bins {
                     assert_eq!(bins.iter().sum::<u32>() as usize, histogram.samples);
@@ -258,6 +264,7 @@ fn histogram_updates_and_discards_stale_results() {
     );
     app.histogram_pending = true;
     app.receive(Event::Histogram {
+        sample: None,
         generation: 7,
         path: path.clone(),
         spec: edited,
@@ -271,6 +278,7 @@ fn histogram_updates_and_discards_stale_results() {
     );
     for (generation, response_path) in [(6, path), (7, dir.path().join("different.DNG"))] {
         app.receive(Event::Histogram {
+            sample: None,
             generation,
             path: response_path,
             spec: edited,

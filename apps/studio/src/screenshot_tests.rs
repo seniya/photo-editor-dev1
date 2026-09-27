@@ -963,6 +963,15 @@ fn capture_workspaces() {
                 develop_tools::open(&egui_ctx, 5);
             }
             if workspace == "crop" {
+                composition::publish(
+                    &egui_ctx,
+                    spec,
+                    composition::sample(library::Pixels {
+                        width: pixels.width,
+                        height: pixels.height,
+                        rgba: pixels.rgba.clone(),
+                    }),
+                );
                 spec.set_adjustments([0.0, 0.0, 0.1, 0.1, 0.9, 0.9, 12.0]);
             }
             let mut selection = photo_catalog::Selection::default();

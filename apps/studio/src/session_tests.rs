@@ -1263,6 +1263,7 @@ fn histogram_generation_and_explicit_retry_preserve_latest_pending() {
     app.histogram_generation = 8;
     app.histogram_pending = true;
     app.receive(library::Event::Histogram {
+        sample: None,
         generation: 7,
         path: "old.raw".into(),
         spec: EditSpec::neutral(),
