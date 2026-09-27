@@ -425,22 +425,22 @@ JPEG·TIFF 등록과 IPTC 메타데이터는 아직 없다(C7a·C8).
 
 ### 4.14 Lightroom 반복·비교 D: 이력·스냅샷·가상 사본·동기화·사전 설정·참조 (roadmap_131 D1~D7)
 
-**DB가 v11로 이행된다.** 앱이 기존 카탈로그를 처음 열 때 이행 전 사본 `.photo-catalog-before-v11-<임의값>.sqlite`를 카탈로그 옆에 자동으로 만든다.
-v11은 스냅샷 표(v10, [ADR-0139](../adr/ADR-0139-스냅샷-영구-저장과-DB-v10.md))와 가상 사본 열(v11, [ADR-0140](../adr/ADR-0140-가상-사본과-DB-v11.md))을 더한다. 편집 형식(PED)은 바뀌지 않는다.
+**DB가 v12로 이행된다(4.14·4.15 공통).** 앱이 기존 카탈로그를 처음 열 때 이행 전 사본 `.photo-catalog-before-v12-<임의값>.sqlite`를 카탈로그 옆에 자동으로 만든다.
+v12는 스냅샷 표(v10, [ADR-0139](../adr/ADR-0139-스냅샷-영구-저장과-DB-v10.md)), 가상 사본 열(v11, [ADR-0140](../adr/ADR-0140-가상-사본과-DB-v11.md)), 사진 정보 표(v12, [ADR-0141](../adr/ADR-0141-사진-정보와-XMP-dc-소유-DB-v12.md))를 더한다. 편집 형식(PED)은 바뀌지 않는다(90° 회전한 사진만 PED10).
 
 - **시작 전 백업(자동 백업과 별도로 권장):**
 
   ```powershell
   # 앱을 닫은 뒤 실행한다.
-  $backup = Join-Path $env:LOCALAPPDATA ('photo-before-db-v11-' + (Get-Date -Format 'yyyyMMdd-HHmm'))
+  $backup = Join-Path $env:LOCALAPPDATA ('photo-before-db-v12-' + (Get-Date -Format 'yyyyMMdd-HHmm'))
   New-Item -ItemType Directory $backup | Out-Null
   Copy-Item "$env:LOCALAPPDATA\photo-editor-dev1\catalog.sqlite*" $backup
   Get-ChildItem $backup
   # 이행 뒤 자동 백업 확인
-  Get-ChildItem "$env:LOCALAPPDATA\photo-editor-dev1" -Filter '.photo-catalog-before-v11-*' -Force
+  Get-ChildItem "$env:LOCALAPPDATA\photo-editor-dev1" -Filter '.photo-catalog-before-v12-*' -Force
   ```
 
-- **구버전 복귀 제한:** v11 카탈로그는 이 커밋 이전의 `dev` 빌드에서 "지원하지 않는 DB"로 열리지 않는다. 돌아가려면 앱을 닫고 백업한 `catalog.sqlite*`를 원래 위치에 되돌린다. 백업 이후의 편집·스냅샷·가상 사본은 사라진다.
+- **구버전 복귀 제한:** v12 카탈로그는 이 커밋 이전의 `dev` 빌드에서 "지원하지 않는 DB"로 열리지 않는다. 돌아가려면 앱을 닫고 백업한 `catalog.sqlite*`를 원래 위치에 되돌린다. 백업 이후의 편집·스냅샷·가상 사본은 사라진다.
 - **가상 사본은 XMP를 쓰지 않는다.** 사본 보정은 카탈로그에만 있다(Lightroom과 같다). 마스터를 카탈로그에서 제거하면 사본도 함께 제거된다.
 
 ```powershell
@@ -460,6 +460,17 @@ $env:WGPU_BACKEND = "dx12"
 7. **참조 보기 `Shift+R`:** 사진 두 장을 차례로 연 뒤 `Shift+R` → 왼쪽 절반에 직전 사진이 참조로 보인다. 필름스트립 사진을 오른쪽 클릭 → `참조 사진으로 보기`로 바꾼다. 다시 `Shift+R`로 끈다.
 
 Y 좌우 전후 보기와 Auto Sync는 아직 없다(D1b·D5b).
+
+### 4.15 미룬 B·C 항목: 메타데이터·JPEG/TIFF·90° 회전 (roadmap_131 C8·C7a·B8)
+
+DB 백업·복귀 제한은 4.14와 같다(v12). 같은 실행본으로 이어서 확인한다.
+
+1. **메타데이터:** 라이브러리에서 사진을 고르고 `E`(한 장 보기) → 오른쪽 `메타데이터`에 제목·설명·저작권·키워드(쉼표로 구분)를 넣고 Enter 또는 다른 칸을 누른다. 입력 중 `P`·숫자 키가 선별을 바꾸지 않아야 한다. 필터 바 검색어에 키워드를 넣어 그 사진만 남는지 본다.
+2. **XMP `dc:`:** 사진 옆 `.xmp`를 메모장으로 열어 `dc:title`·`dc:subject` 안에 값이 있는지 본다. Lightroom에서 키워드를 넣은 사진 폴더를 새로 가져오면 키워드가 보이는지 본다. 이 기능 전에 가져온 사진은 앱에서 정보를 저장하기 전까지 기존 `dc:` 값을 건드리지 않는다.
+3. **JPEG·TIFF:** 휴대폰 JPEG·스캔 TIFF가 있는 폴더를 가져온다. 목록·현상·내보내기가 되고, 중립 상태에서 원본과 색이 같아야 한다. 세로로 찍은 휴대폰 사진이 바로 서 있는지 본다. RAW+JPEG로 찍은 카드는 RAW만 들어와야 한다.
+4. **90° 회전:** 현상에서 `Ctrl+]`/`Ctrl+[`로 돌리고, 자르기를 한 사진도 돌려 자르기 영역이 같이 도는지 본다. `보정` 메뉴의 좌우·상하 뒤집기, 라이브러리 커서 사진의 `Ctrl+]`도 확인한다. 돌린 사진을 내보내 방향이 화면과 같은지, 마스크·WB 스포이트가 돌린 화면에서 맞는 곳을 가리키는지 본다.
+
+JPEG의 ISO·렌즈 등 촬영 정보, 내장 ICC, HEIC, 휴지통 삭제는 아직 없다(C7b).
 
 ## 5. 결과 기록
 

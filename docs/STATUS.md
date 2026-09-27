@@ -1,6 +1,6 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-28 · 통합 개발·오너 확인 브랜치: `dev` (DB v11 · 편집 PED10)
+> 기준일: 2026-09-28 · 통합 개발·오너 확인 브랜치: `dev` (DB v12 · 편집 PED10)
 > 상위: [project.md](product/project.md) · 남은 계획: [roadmap_131](roadmaps/roadmap_131.md)(Lightroom 기본 작업 A~F) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
@@ -34,6 +34,10 @@ JPEG/TIFF 등록(C7a)과 IPTC(C8)는 미뤘다. 워크스페이스 기본 1,004�
 **DB v11**(v10 스냅샷 표·v11 가상 사본 열)로 이행하며 이행 전 백업을 자동으로 만든다([ADR-0139](adr/ADR-0139-스냅샷-영구-저장과-DB-v10.md), [ADR-0140](adr/ADR-0140-가상-사본과-DB-v11.md)). Y 좌우 보기(D1b)·Auto Sync(D5b)는 미뤘다.
 워크스페이스 기본 1,025·LibRaw/Vulkan 1,098개, 두 구성 clippy·fmt·wasm 통과. [기록](state/20260928_052000.md), [Windows 4.14](guides/followup-owner-validation.md#414-lightroom-반복비교-d-이력스냅샷가상-사본동기화사전-설정참조-roadmap_131-d1d7).
 
+**미룬 B·C 항목 완료(2026-09-28, Linux 검증·Windows 미확인):** 메타데이터 패널(한 장 보기 E: 제목·설명·저작권·키워드, XMP `dc:`, 검색 포함, **DB v12**, [ADR-0141](adr/ADR-0141-사진-정보와-XMP-dc-소유-DB-v12.md)),
+JPEG·TIFF 가져오기와 현상(16비트 선형 sRGB, RAW+JPEG 쌍은 RAW만), 90° 회전·뒤집기(Ctrl+[ / Ctrl+], [ADR-0142](adr/ADR-0142-사용자-방향을-Basic-예약-슬롯에-저장.md)).
+HEIC·휴지통 삭제(C7b)와 JPEG 촬영 정보(EXIF ISO·렌즈)는 아직 없다. 워크스페이스 기본 1,041·LibRaw/Vulkan 1,116개, 두 구성 clippy·fmt·wasm 통과. [기록](state/20260928_060000.md), [Windows 4.15](guides/followup-owner-validation.md#415-미룬-bc-항목-메타데이터jpegtiff90-회전-roadmap_131-c8c7ab8).
+
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.
 
 오너 사용 카메라는 **Sony α7 IV(ILCE-7M4)**다(2026-09-12 오너 확인).
@@ -62,10 +66,10 @@ E2c, 배포 고지/소스·법률, 지원/제품 정책이 남았다. Windows �
 | GPU 안정성 | 컨텍스트 생성/해제 직렬화, 프로세스 공용 wgpu 인스턴스(NVIDIA 교착 제거), 자원 소유자의 해제 순서 명시(`release_with`) | ADR-0110, 0116, 0122 |
 | NR 성능 | 대기 묶음, 축소 미리보기 희소 배치(렌즈 켬 포함), CFA 색별 블랙 접기, 선형 작업면 WB 분리·작업면 재사용 — 모두 결과 바이트 동일 | ADR-0111, 0115, 0117, 0119, 0123 |
 | RAW | sudo 없는 vendor libjpeg로 손실 DNG 해독 — autotools·소스 컴파일 두 경로(Windows 실행 미확인, v1 패키지 끔) | ADR-0109, 0120 |
-| 배포 도구 | 개발 채널 서명 검증·격리 staging(DB v7 manifest만 허용, 현재 v11 미지원), 독립 설치 EXE 빌더(fixture 검증), 사용자 설치/업그레이드/제거 EXE(`--channel user`, `package-studio.ps1 -Installer`, Linux 컴파일 검증·Windows 실행 미확인) | ADR-0104, 0107, 0124 |
+| 배포 도구 | 개발 채널 서명 검증·격리 staging(DB v7 manifest만 허용, 현재 v12 미지원), 독립 설치 EXE 빌더(fixture 검증), 사용자 설치/업그레이드/제거 EXE(`--channel user`, `package-studio.ps1 -Installer`, Linux 컴파일 검증·Windows 실행 미확인) | ADR-0104, 0107, 0124 |
 | 평가 도구 | 로컬 AI 마스크 평가기(모델·추론 미구현), 밝기 구간 진단 | — |
 
-**호환 주의:** 현재 `dev`는 DB v11이며 병합 전 `dev`(v6)·이전 후속 빌드(v7~v10)로 열리지 않는다(이행 전 백업 자동 생성). v8 이하 사진은 "이전 버전에서 가져온 사진" 한 묶음이 된다.
+**호환 주의:** 현재 `dev`는 DB v12이며 병합 전 `dev`(v6)·이전 후속 빌드(v7~v11)로 열리지 않는다(이행 전 백업 자동 생성). v8 이하 사진은 "이전 버전에서 가져온 사진" 한 묶음이 된다.
 래스터 격자가 있는 편집(PED9)은 이전 후속 빌드에서 거부된다.
 
 **최근 Linux 검증(roadmap_122 L1~L5, 2026-09-25):** 워크스페이스 기본 910·LibRaw(+`develop/libraw`) 988 통과, 두 구성 clippy/fmt 통과. 라이브러리 화면은 Vulkan 오프스크린 캡처로 1440×900·800×600(100~200%) 확인.
@@ -95,7 +99,7 @@ Linux 관련 테스트 3개와 fmt 통과, Windows 표시 확인 대기([기록]
 ## 1. 지금 되는 것 / 안 되는 것
 
 아래는 **통합 `dev`** 기준이다. 기존 [v1 범위](product/v1-scope.md)를 넘는 기능도 포함한다.
-DB v11을 사용하는 현재 `dev`에서 기존 후속 DB를 열 수 있다. v6~v10 DB는 백업 후 자동 이행한다.
+DB v12를 사용하는 현재 `dev`에서 기존 후속 DB를 열 수 있다. v6~v11 DB는 백업 후 자동 이행한다.
 앱 아이콘·썸네일 중앙 배치·사진 목록 휠 이동·통합 상단 줄도 유지한다.
 
 ### 된다
@@ -111,7 +115,7 @@ DB v11을 사용하는 현재 `dev`에서 기존 후속 DB를 열 수 있다. v6
 | 선택적 카메라 색감 맞추기 | `photo-core::camera_look` | JPEG 참조 장면별 곡선. 밝은 사진 과다는 미해결(SONY-BRIGHT) |
 | 수동 렌즈 보정·노이즈 감소·선명화 | `photo-core`, GPU | PED4/5/6·XMP·정밀 재현·명시 복사, 디테일 단계 분리 캐시 |
 | JPEG/PNG/16-bit TIFF 일괄 출력 | `studio` | 저장 스냅숏·직렬 큐·타일·형식별 예산 초과 거부 |
-| 카탈로그 | `photo-catalog`, `studio` | SQLite WAL 정본, 5만 장 제한 chunk 가져오기·재개, 촬영정보/선별 검색·정렬, 가져오기·폴더·컬렉션 범위, 스냅샷·가상 사본(DB v11) |
+| 카탈로그 | `photo-catalog`, `studio` | SQLite WAL 정본, 5만 장 제한 chunk 가져오기·재개, 촬영정보/선별 검색·정렬, 가져오기·폴더·컬렉션 범위, 스냅샷·가상 사본·사진 정보(DB v12) |
 | XMP | `photo-core::xmp`, `studio` | 원문 보존 동기화, 충돌 선택, 일괄 검토·정합·재구축(비모달, 사진별 적용) |
 | 카탈로그 운영 | `studio` | 무결성 점검·보고서, 원본 루트 재연결(SHA-256), 작업 묶음 `.pewb`, 복원 |
 | 사전 설정·재현 | `studio` | 기본/사용자 사전 설정·이동/백업·일괄 검토, 카메라 곡선 정밀 제어, 원본 확인 재현 JSON |

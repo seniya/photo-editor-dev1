@@ -285,7 +285,8 @@ B는 ADR-0003의 정적 링크 결론이 그대로 적용되지 않으므로 라
 - [ ] **A 골격 Windows 확인** — [안내 4.11](guides/followup-owner-validation.md#411-lightroom-골격-a-단축키패널자동-저장한-장-보기-roadmap_131-a1a5)의 모듈 키(G/E/D)·패널 키(Tab/Shift+Tab/F6/F8)·선별 자동 다음·오른쪽 패널 순서·이름 더블클릭 초기화·자동 저장(강제 종료 후 유지)·카탈로그 메뉴를 확인한다. 저장 형식 변경 없음. Linux 통과, Windows 미확인
 - [ ] **B 기본 보정 Windows 확인(PED10)** — [안내 4.12](guides/followup-owner-validation.md#412-lightroom-기본-보정-b-basic-패널-전체자동wb흑백xmp-roadmap_131-b1b7)의 시작 전 DB 백업 → Basic 전체 표시·자동 톤·히스토그램 드래그·J·켈빈 WB/스포이트/자동 WB·외관 5종·흑백·출력 일치·XMP `crs:` 값을 확인한다. 새 조절을 쓴 사진은 이전 빌드에서 열리지 않는다. 색상 믹서 밴드 수정으로 기존 HSL 편집의 모습이 바뀐다. Linux 통과, Windows 미확인
 - [ ] **C 선별 Windows 확인** — [안내 4.13](guides/followup-owner-validation.md#413-lightroom-선별-c-선택비교선택-보기가져오기-roadmap_131-c1c7)의 선택 규칙(클릭/Ctrl/Shift/화살표)·배지·색 라벨 6~9·즉시 필터·비교 C·선택 보기 N·가져오기 복사/이동·F2·Delete·1,000장 스크롤. 저장 형식 변경 없음. Linux 통과, Windows 미확인
-- [ ] **D 반복·비교 Windows 확인(DB v11)** — [안내 4.14](guides/followup-owner-validation.md#414-lightroom-반복비교-d-이력스냅샷가상-사본동기화사전-설정참조-roadmap_131-d1d7)의 시작 전 DB 백업 → 자동 이행 백업 파일 확인 → 전후 `\`·이력 호버/클릭·스냅샷 저장·재시작 유지·왼쪽 사전 설정 양·이전(Ctrl+Alt+V)·동기화 30장·가상 사본 컬러/흑백 출력과 XMP 불변·참조 보기(Shift+R). v11 DB는 이전 빌드에서 열리지 않는다. Linux 통과, Windows 미확인
+- [ ] **D 반복·비교 Windows 확인(DB v12)** — [안내 4.14](guides/followup-owner-validation.md#414-lightroom-반복비교-d-이력스냅샷가상-사본동기화사전-설정참조-roadmap_131-d1d7)의 시작 전 DB 백업 → 자동 이행 백업 파일 확인 → 전후 `\`·이력 호버/클릭·스냅샷 저장·재시작 유지·왼쪽 사전 설정 양·이전(Ctrl+Alt+V)·동기화 30장·가상 사본 컬러/흑백 출력과 XMP 불변·참조 보기(Shift+R). v12 DB는 이전 빌드에서 열리지 않는다. Linux 통과, Windows 미확인
+- [ ] **미룬 B·C 항목 Windows 확인** — [안내 4.15](guides/followup-owner-validation.md#415-미룬-bc-항목-메타데이터jpegtiff90-회전-roadmap_131-c8c7ab8)의 메타데이터 저장·입력 중 단축키 차단·키워드 검색·XMP `dc:`·JPEG/TIFF 가져오기(중립 색 일치, 세로 휴대폰 사진, RAW+JPEG는 RAW만)·90° 회전(자르기 동행, 출력 방향, 마스크·스포이트 좌표). Linux 통과, Windows 미확인
 
 ---
 

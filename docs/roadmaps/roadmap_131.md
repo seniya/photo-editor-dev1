@@ -81,3 +81,4 @@ UI Windows 판정은 A 골격이 화면을 바꾸면서 대상이 사라지므�
 | B1~B7 기본 보정 | `28b2cd0`…`b2a7d0e` | PED10, 안내 영상 국소 조절, 켈빈 WB, 자동 톤, 흑백, 히스토그램 드래그·J, XMP crs. Linux 989/1,062 통과. Windows는 [4.12](../guides/followup-owner-validation.md#412-lightroom-기본-보정-b-basic-패널-전체자동wb흑백xmp-roadmap_131-b1b7) 대기. B8(회전)은 C 뒤로 |
 | C1~C7 선별 | `769e9e2`…`a6775a8` | 선택 통합, 배지·색 라벨, 즉시 필터, 1,000장 창, 비교/선택 보기, 가져오기 복사/이동, F2·Delete. Linux 1,004/1,077 통과. C7a·C8은 D 뒤로 |
 | D1~D7 반복·비교 | `d848f82`…`a4404b2` | \\ 초기 비교, 왼쪽 패널(사전 설정 양·스냅샷·이력), 이전·동기화, 가상 사본, 참조 보기. DB v11. Linux 1,025/1,098 통과. D1b(Y 좌우)·D5b(Auto Sync)는 미룸 |
+| C8·C7a·B8 미룬 항목 | `e6a1116`…`b37929e` | 메타데이터 패널·XMP dc:(DB v12), JPEG·TIFF 가져오기·현상, 90° 회전·뒤집기. Linux 1,041/1,116 통과. C7b(HEIC·휴지통)는 미룸 |
