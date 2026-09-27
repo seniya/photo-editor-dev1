@@ -85,9 +85,19 @@ fn location_changes_follow_master_and_removal_cascades() {
     let other = catalog
         .create_virtual_copy(&master.id, &EditSpec::neutral())
         .unwrap();
-    assert_eq!(catalog.remove_photos(std::slice::from_ref(&other.id)).unwrap(), 1);
+    assert_eq!(
+        catalog
+            .remove_photos(std::slice::from_ref(&other.id))
+            .unwrap(),
+        1
+    );
     assert!(catalog.load(&master.id).is_ok());
-    assert_eq!(catalog.remove_photos(std::slice::from_ref(&master.id)).unwrap(), 2);
+    assert_eq!(
+        catalog
+            .remove_photos(std::slice::from_ref(&master.id))
+            .unwrap(),
+        2
+    );
     assert!(catalog.load(&copy.id).is_err());
     assert_eq!(catalog.count().unwrap(), 0);
 }
