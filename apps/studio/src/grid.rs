@@ -639,7 +639,7 @@ impl Grid {
                         )
                         .clicked()
                     {
-                        action = Action::OpenPath(first.unwrap().path.clone());
+                        action = Action::OpenPhoto(first.unwrap().id.clone());
                     }
                     if ui
                         .add_enabled(
@@ -685,6 +685,16 @@ impl Grid {
                             id,
                             photos: selected.clone(),
                         });
+                    }
+                    if ui
+                        .add_enabled(
+                            !busy && self.keyboard.id.is_some(),
+                            egui::Button::new("가상 사본 만들기"),
+                        )
+                        .on_hover_text("같은 원본으로 다른 보정을 따로 둡니다 · Ctrl+'")
+                        .clicked()
+                    {
+                        action = Action::VirtualCopy;
                     }
                     if ui
                         .add_enabled(
@@ -874,11 +884,7 @@ impl Grid {
                                                             }
                                                             ui.add(
                                                                 egui::Label::new(
-                                                                    photo
-                                                                        .path
-                                                                        .file_name()
-                                                                        .unwrap_or_default()
-                                                                        .to_string_lossy(),
+                                                                    crate::grid::display_name(photo),
                                                                 )
                                                                 .truncate(),
                                                             )
@@ -937,8 +943,8 @@ impl Grid {
                                                             }
                                                         }
                                                         if response.double_clicked() {
-                                                            action = Action::OpenPath(
-                                                                photo.path.clone(),
+                                                            action = Action::OpenPhoto(
+                                                                photo.id.clone(),
                                                             );
                                                         }
                                                         // 선별 배지: 값이 있을 때만 보이고 마우스를 올리면 빈 별·깃발을 흐리게 보인다.
@@ -1195,6 +1201,7 @@ impl Grid {
                 ui.label(format!("선택한 {count}장을 카탈로그에서 제거합니다."));
                 ui.label("남는 것: 원본 RAW 파일과 XMP sidecar(디스크에서 지우지 않음).");
                 ui.label("사라지는 것: 카탈로그의 보정·별점·플래그·라벨, 편집 이력, 컬렉션 구성.");
+                ui.label("마스터 사진을 제거하면 그 가상 사본도 함께 제거합니다.");
                 ui.weak("같은 폴더를 다시 가져오면 XMP에 동기화된 보정·선별은 되살아나지만 편집 이력은 돌아오지 않습니다.");
                 ui.horizontal(|ui| {
                     if ui
@@ -1249,7 +1256,7 @@ impl Grid {
     }
 
     /// 현재 페이지 순서의 이전/다음 선택 사진만 찾고 페이지 끝에서 순환하지 않는다.
-    pub fn adjacent_selected_path(&self, id: &PhotoId, delta: i32) -> Option<std::path::PathBuf> {
+    pub fn adjacent_selected_id(&self, id: &PhotoId, delta: i32) -> Option<PhotoId> {
         let index = self.photos.iter().position(|p| &p.id == id)?;
         let photo = match delta {
             -1 => self.photos[..index]
@@ -1261,14 +1268,14 @@ impl Grid {
                 .find(|p| self.selected.contains(&p.id)),
             _ => None,
         }?;
-        Some(photo.path.clone())
+        Some(photo.id.clone())
     }
 
     /// 현재 페이지 순서로만 이동한다. 목록 밖 사진/페이지 경계에서 임의 사진을 열지 않는다.
-    pub fn adjacent_path(&self, id: &PhotoId, delta: i32) -> Option<std::path::PathBuf> {
+    pub fn adjacent_id(&self, id: &PhotoId, delta: i32) -> Option<PhotoId> {
         let index = self.photos.iter().position(|p| &p.id == id)?;
         let next = index.checked_add_signed(delta as isize)?;
-        self.photos.get(next).map(|p| p.path.clone())
+        self.photos.get(next).map(|p| p.id.clone())
     }
 
     /// 현상 중에도 사진 이동과 현재 사진 표시를 유지하고 가시 썸네일만 요청한다.
@@ -1295,7 +1302,7 @@ impl Grid {
                 crate::workspace_keyboard::region(ui, "filmstrip-list", ui.max_rect());
                 ui.horizontal(|ui| {
                     for (delta, label) in [(-1, "‹"), (1, "›")] {
-                        let path = current.and_then(|id| self.adjacent_path(id, delta));
+                        let path = current.and_then(|id| self.adjacent_id(id, delta));
                         if ui
                             .add_enabled(navigating && path.is_some(), egui::Button::new(label))
                             .on_hover_text(if delta < 0 {
@@ -1305,7 +1312,7 @@ impl Grid {
                             })
                             .clicked()
                         {
-                            action = Action::OpenPath(path.unwrap());
+                            action = Action::OpenPhoto(path.unwrap());
                         }
                     }
                     let focused = crate::workspace_keyboard::target(ctx, "filmstrip-list")
@@ -1329,13 +1336,13 @@ impl Grid {
                     }
 
                     for (delta, label) in [(-1, "이전 선택"), (1, "다음 선택")] {
-                        let path = current.and_then(|id| self.adjacent_selected_path(id, delta));
+                        let path = current.and_then(|id| self.adjacent_selected_id(id, delta));
                         if ui
                             .add_enabled(navigating && path.is_some(), egui::Button::new(label))
                             .on_hover_text("선택한 다른 사진으로 이동 · 전환 전 변경 저장")
                             .clicked()
                         {
-                            action = Action::OpenPath(path.unwrap());
+                            action = Action::OpenPhoto(path.unwrap());
                         }
                     }
                     ui.weak("전환 전 저장");
@@ -1428,14 +1435,8 @@ impl Grid {
                                             &photo.selection,
                                         );
                                         ui.add(
-                                            egui::Label::new(
-                                                photo
-                                                    .path
-                                                    .file_name()
-                                                    .unwrap_or_default()
-                                                    .to_string_lossy(),
-                                            )
-                                            .truncate(),
+                                            egui::Label::new(crate::grid::display_name(photo))
+                                                .truncate(),
                                         )
                                         .on_hover_text(photo.path.display().to_string());
                                         response
@@ -1458,7 +1459,7 @@ impl Grid {
                                 clicked_selection = Some((photo.id.clone(), modifiers));
                             } else {
                                 clicked_selection = Some((photo.id.clone(), egui::Modifiers::NONE));
-                                action = Action::OpenPath(photo.path.clone());
+                                action = Action::OpenPhoto(photo.id.clone());
                             }
                         }
                     }
@@ -1653,6 +1654,16 @@ struct GridLayout {
     inner_width: f32,
     image_height: f32,
     row_height: f32,
+}
+
+/// 목록에 보일 이름: 파일 이름, 가상 사본이면 사본 이름을 붙인다(Lightroom 페이지 접힘 표시 대신).
+pub fn display_name(photo: &Photo) -> String {
+    let name = photo.path.file_name().unwrap_or_default().to_string_lossy();
+    if photo.master.is_some() {
+        format!("{name} · {}", photo.copy_name)
+    } else {
+        name.into_owned()
+    }
 }
 
 impl GridLayout {
@@ -2225,9 +2236,7 @@ mod navigation_tests {
                     },
                 );
                 if !pressed {
-                    assert!(
-                        matches!(action, Action::OpenPath(path) if path == grid.photos[1].path)
-                    );
+                    assert!(matches!(action, Action::OpenPhoto(id) if id == grid.photos[1].id));
                 }
             }
             let id = grid.photos[1].id.clone();
@@ -2335,11 +2344,11 @@ mod navigation_tests {
         }
         let first = grid.photos[0].clone();
         let last = grid.photos[2].clone();
-        assert!(grid.adjacent_path(&first.id, -1).is_none());
-        assert!(grid.adjacent_path(&last.id, 1).is_none());
+        assert!(grid.adjacent_id(&first.id, -1).is_none());
+        assert!(grid.adjacent_id(&last.id, 1).is_none());
         assert_eq!(
-            grid.adjacent_path(&first.id, 1),
-            Some(grid.photos[1].path.clone())
+            grid.adjacent_id(&first.id, 1),
+            Some(grid.photos[1].id.clone())
         );
         for preparing in [false, true] {
             let ctx = egui::Context::default();
@@ -2378,7 +2387,7 @@ mod navigation_tests {
                     },
                 );
             }
-            assert!(matches!(action,Action::OpenPath(path) if path==grid.photos[1].path));
+            assert!(matches!(action,Action::OpenPhoto(id) if id == grid.photos[1].id));
         }
     }
 }
@@ -2678,7 +2687,7 @@ mod workflow_tests {
                             busy,
                         );
                         if step == 3 && !busy {
-                            assert!(matches!(action, Action::OpenPath(path) if path == photo.path));
+                            assert!(matches!(action, Action::OpenPhoto(id) if id == photo.id));
                         } else {
                             assert!(
                                 matches!(action, Action::None),
@@ -2713,7 +2722,7 @@ mod workflow_tests {
                         assert!(matches!(action, Action::None));
                         assert_eq!(grid.keyboard.id, Some(grid.photos[0].id.clone()));
                     } else {
-                        assert!(matches!(action, Action::OpenPath(path) if path == photo.path));
+                        assert!(matches!(action, Action::OpenPhoto(id) if id == photo.id));
                     }
                 }
             }
@@ -2971,24 +2980,24 @@ mod workflow_tests {
         let (_dir, mut grid) = fixture();
         let p = grid.photos.clone();
         assert_eq!(
-            grid.adjacent_selected_path(&p[0].id, 1),
-            Some(p[2].path.clone())
+            grid.adjacent_selected_id(&p[0].id, 1),
+            Some(p[2].id.clone())
         );
         assert_eq!(
-            grid.adjacent_selected_path(&p[1].id, -1),
-            Some(p[0].path.clone())
+            grid.adjacent_selected_id(&p[1].id, -1),
+            Some(p[0].id.clone())
         );
-        assert!(grid.adjacent_selected_path(&p[0].id, -1).is_none());
-        assert!(grid.adjacent_selected_path(&p[2].id, 1).is_none());
-        assert!(grid.adjacent_selected_path(&p[0].id, 0).is_none());
+        assert!(grid.adjacent_selected_id(&p[0].id, -1).is_none());
+        assert!(grid.adjacent_selected_id(&p[2].id, 1).is_none());
+        assert!(grid.adjacent_selected_id(&p[0].id, 0).is_none());
         grid.photos.reverse();
         assert_eq!(
-            grid.adjacent_selected_path(&p[2].id, 1),
-            Some(p[0].path.clone())
+            grid.adjacent_selected_id(&p[2].id, 1),
+            Some(p[0].id.clone())
         );
         grid.page(100, 101, vec![p[3].clone()]);
         assert!(grid.selected.is_empty());
-        assert!(grid.adjacent_selected_path(&p[0].id, 1).is_none());
+        assert!(grid.adjacent_selected_id(&p[0].id, 1).is_none());
     }
 
     /// 선택 보정 시작/다음 선택은 원래 OpenPath 동작만 내며 잠금 중에는 열지 않는다.
@@ -3003,9 +3012,7 @@ mod workflow_tests {
                     Action::None
                 ));
                 let action = click(&mut grid, label, strip, false, ppp);
-                assert!(
-                    matches!(action, Action::OpenPath(path) if path == grid.photos[index].path)
-                );
+                assert!(matches!(action, Action::OpenPhoto(id) if id == grid.photos[index].id));
                 assert_eq!(grid.selected.len(), 2);
             }
             grid.selected.clear();

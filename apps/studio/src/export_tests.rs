@@ -513,6 +513,7 @@ fn mixed_edit_export_cancel_restart_probe() {
     while rounds < 6 || started.elapsed() < Duration::from_secs(60) {
         worker
             .request(Command::Open {
+                photo: None,
                 path: paths[rounds % 2].clone(),
                 save: None,
             })
@@ -645,6 +646,7 @@ fn mixed_edit_export_cancel_restart_probe() {
         if rounds % 4 == 0 {
             worker
                 .request(Command::Open {
+                    photo: None,
                     path: paths[rounds % 2].clone(),
                     save: None,
                 })
@@ -653,6 +655,7 @@ fn mixed_edit_export_cancel_restart_probe() {
         }
         worker
             .request(Command::Open {
+                photo: None,
                 path: paths[(rounds + 1) % 2].clone(),
                 save: None,
             })
@@ -876,6 +879,7 @@ fn shutdown_during_export_joins_and_preserves_saved_edit() {
     let worker = WorkerGuard(Worker::start(db.clone(), Arc::new(|| {})));
     worker
         .request(Command::Open {
+            photo: None,
             path: raw,
             save: None,
         })

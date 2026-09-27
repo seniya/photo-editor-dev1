@@ -60,14 +60,9 @@ impl Grid {
     }
 
     /// 경로의 사진으로 커서를 옮긴다. 필름스트립 클릭과 이전/다음 버튼이 쓴다.
-    fn loupe_point_to(&mut self, path: &std::path::Path) {
-        if let Some(id) = self
-            .photos
-            .iter()
-            .find(|p| p.path == path)
-            .map(|p| p.id.clone())
-        {
-            self.keyboard.point_to(id);
+    fn loupe_point_to(&mut self, id: &PhotoId) {
+        if self.photos.iter().any(|p| &p.id == id) {
+            self.keyboard.point_to(id.clone());
         }
     }
 
@@ -89,12 +84,9 @@ impl Grid {
         }
         let focused = self.loupe_photo().map(|p| p.id.clone());
         match self.filmstrip(ctx, worker, busy, focused.as_ref()) {
-            Action::OpenPath(path) => self.loupe_point_to(&path),
+            Action::OpenPhoto(id) => self.loupe_point_to(&id),
             Action::Navigate(delta) => {
-                if let Some(path) = focused
-                    .as_ref()
-                    .and_then(|id| self.adjacent_path(id, delta))
-                {
+                if let Some(path) = focused.as_ref().and_then(|id| self.adjacent_id(id, delta)) {
                     self.loupe_point_to(&path);
                 }
             }
@@ -158,11 +150,8 @@ impl Grid {
                 }
                 ui.separator();
                 ui.strong("정보");
-                ui.add(
-                    egui::Label::new(photo.path.file_name().unwrap_or_default().to_string_lossy())
-                        .truncate(),
-                )
-                .on_hover_text(photo.path.display().to_string());
+                ui.add(egui::Label::new(crate::grid::display_name(photo)).truncate())
+                    .on_hover_text(photo.path.display().to_string());
                 let m = &photo.metadata;
                 ui.label(format!("{} {}", m.make, m.model).trim().to_owned());
                 ui.label(crate::capture_text(m.capture.as_ref()));
@@ -188,7 +177,7 @@ impl Grid {
                         .as_ref()
                         .and_then(|p| self.photos.iter().position(|q| q.id == p.id));
                     if let (Some(photo), Some(index)) = (&photo, index) {
-                        ui.strong(photo.path.file_name().unwrap_or_default().to_string_lossy());
+                        ui.strong(crate::grid::display_name(photo));
                         ui.weak(format!("{} / {}", index + 1, self.photos.len()));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -201,7 +190,7 @@ impl Grid {
                             .clicked()
                             && let Some(photo) = &photo
                         {
-                            action = Action::OpenPath(photo.path.clone());
+                            action = Action::OpenPhoto(photo.id.clone());
                         }
                     });
                 });
@@ -242,7 +231,7 @@ impl Grid {
                     && !busy
                     && let Some(photo) = &photo
                 {
-                    action = Action::OpenPath(photo.path.clone());
+                    action = Action::OpenPhoto(photo.id.clone());
                 }
             });
         if !busy && !ctx.wants_keyboard_input() && matches!(action, Action::None) {
@@ -334,7 +323,7 @@ mod tests {
             &ctx,
             key(egui::Key::Enter, egui::Modifiers::NONE),
         );
-        assert!(matches!(action, Action::OpenPath(path) if path == grid.photos[1].path));
+        assert!(matches!(action, Action::OpenPhoto(id) if id == grid.photos[1].id));
         grid.set_loupe(false, None);
         assert!(grid.preview.is_none(), "격자로 돌아가면 큰 프리뷰를 놓는다");
     }

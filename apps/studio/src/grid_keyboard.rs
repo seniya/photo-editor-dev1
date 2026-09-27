@@ -204,7 +204,7 @@ impl Grid {
         }
 
         if keys::pressed(ctx, Key::Enter, Modifiers::NONE) {
-            return Action::OpenPath(photo.path.clone());
+            return Action::OpenPhoto(photo.id.clone());
         }
         if keys::pressed(ctx, Key::Space, Modifiers::NONE) {
             self.keyboard.anchor = Some(photo.id.clone());
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(grid.keyboard.id, Some(grid.photos[99].id.clone()));
         assert!(!grid.keyboard.reveal);
         assert!(
-            matches!(frame(&mut grid, &ctx, Some((Key::Enter, Modifiers::NONE)), false), Action::OpenPath(path) if path == grid.photos[99].path)
+            matches!(frame(&mut grid, &ctx, Some((Key::Enter, Modifiers::NONE)), false), Action::OpenPhoto(id) if id == grid.photos[99].id)
         );
     }
 

@@ -474,7 +474,33 @@ impl App {
     }
 
     /// 미저장 편집을 먼저 커밋하도록 요청하고 새 RAW는 작업 스레드에서 연다.
-    fn open(&mut self, path: PathBuf, _target_width: u32) {
+    fn open(&mut self, path: PathBuf, target_width: u32) {
+        self.open_with(path, None, target_width);
+    }
+
+    /// 카탈로그 사진을 ID로 연다. 가상 사본은 마스터와 경로가 같아 ID로만 구분된다.
+    fn open_photo(&mut self, id: photo_catalog::PhotoId) {
+        let path = self
+            .grid
+            .photos
+            .iter()
+            .chain(self.current.iter())
+            .find(|p| p.id == id)
+            .map(|p| p.path.clone());
+        match path {
+            Some(path) => self.open_with(path, Some(id), self.image_target_width()),
+            None => self
+                .fail("목록에서 사진을 찾지 못했습니다. 목록을 새로 고친 뒤 다시 여세요.".into()),
+        }
+    }
+
+    /// 원본을 연다. `photo`가 있으면 그 경로의 카탈로그 사진 가운데 그 ID(가상 사본 포함)를 연다.
+    fn open_with(
+        &mut self,
+        path: PathBuf,
+        photo: Option<photo_catalog::PhotoId>,
+        _target_width: u32,
+    ) {
         if let Err(error) = validate_raw_input(&path) {
             self.fail(error);
             return;
@@ -483,7 +509,12 @@ impl App {
             return;
         }
         // Lightroom Previous: 다른 사진으로 넘어갈 때 지금 보정을 기억한다.
-        if self.photo.is_some() && self.current.as_ref().is_some_and(|p| p.path != path) {
+        if self.photo.is_some()
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|p| p.path != path || photo.as_ref().is_some_and(|id| *id != p.id))
+        {
             self.previous_spec = Some(self.spec);
         }
         self.cancel_preset();
@@ -497,11 +528,13 @@ impl App {
         let awaiting_save = save.is_some();
         if self.request(library::Command::Open {
             path: path.clone(),
+            photo: photo.clone(),
             save,
         }) {
             self.snapshot = Default::default();
             self.history_review = Default::default();
-            self.source_navigation.begin(path.clone(), awaiting_save);
+            self.source_navigation
+                .begin(path.clone(), photo, awaiting_save);
             self.busy = true;
             self.after_save = AfterSave::Opening;
             self.info(format!("{} 열기 준비 중…", path.display()));
@@ -793,6 +826,22 @@ impl App {
                 }
                 if let Some(source) = self.grid.sources.receive(result, &self.grid.filter.source) {
                     self.select_source(source);
+                }
+            }
+            library::Event::VirtualCopyCreated(result) => {
+                self.busy = false;
+                match result {
+                    Ok(copy) => {
+                        self.info(format!("{}을 만들었습니다.", grid::display_name(&copy)));
+                        // Lightroom처럼 새 사본으로 옮긴다. 현상 중이면 사본을 열고, 라이브러리면 커서만 옮긴다.
+                        if !self.grid.shown && self.photo.is_some() {
+                            let width = self.image_target_width();
+                            self.open_with(copy.path.clone(), Some(copy.id.clone()), width);
+                        } else {
+                            self.grid.keyboard.point_to(copy.id.clone());
+                        }
+                    }
+                    Err(error) => self.fail(format!("가상 사본을 만들지 못했습니다: {error}")),
                 }
             }
             library::Event::Snapshots { photo, rows, error } => {
@@ -1243,7 +1292,12 @@ impl App {
                     .as_ref()
                     .is_some_and(|worker| worker.source_generation() == generation)
                 {
-                    self.source_navigation.begin(path, false);
+                    let photo = self
+                        .source_navigation
+                        .photo
+                        .clone()
+                        .filter(|_| self.source_navigation.path.as_ref() == Some(&path));
+                    self.source_navigation.begin(path, photo, false);
                 }
             }
             library::Event::SourceProgress(progress) => {
@@ -2064,8 +2118,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::DroppedFile(path) if !self.batch_review.modal() => {
                 self.path_input = path.to_string_lossy().into_owned();
-                let w = self.image_target_width();
-                self.open(path, w);
+                self.handle(Action::OpenPath(path));
                 if let Some(live) = &self.live {
                     live.window.request_redraw();
                 }
@@ -2534,7 +2587,7 @@ impl App {
             }
             if !grid.shown {
                 if workspace_ui::filmstrip_visible(ui_ctx) {
-                    let focused = source_navigation.path.as_ref().and_then(|path| grid.photos.iter().find(|photo| &photo.path == path)).map(|photo| photo.id.clone()).or_else(|| current.as_ref().map(|photo| photo.id.clone()));
+                    let focused = source_navigation.photo.clone().or_else(|| source_navigation.path.as_ref().and_then(|path| grid.photos.iter().find(|photo| &photo.path == path)).map(|photo| photo.id.clone())).or_else(|| current.as_ref().map(|photo| photo.id.clone()));
                     let next=grid.filmstrip(ui_ctx,worker.as_ref(),*busy || dialog_open,focused.as_ref());
                     if !matches!(next,Action::None) {action=next;}
                 }
@@ -2833,6 +2886,7 @@ impl App {
             && matches!(
                 action,
                 Action::OpenPath(_)
+                    | Action::OpenPhoto(_)
                     | Action::Navigate(_)
                     | Action::Library
                     | Action::Develop
@@ -3670,16 +3724,17 @@ impl App {
                 }
             }
             Action::Navigate(delta) => {
-                let selected = self
-                    .source_navigation
-                    .path
-                    .as_ref()
-                    .and_then(|path| self.grid.photos.iter().find(|photo| &photo.path == path))
+                let selected =
+                    match &self.source_navigation.photo {
+                        Some(id) => self.grid.photos.iter().find(|photo| &photo.id == id),
+                        None => self.source_navigation.path.as_ref().and_then(|path| {
+                            self.grid.photos.iter().find(|photo| &photo.path == path)
+                        }),
+                    }
                     .or(self.current.as_ref());
-                if let Some(path) =
-                    selected.and_then(|photo| self.grid.adjacent_path(&photo.id, delta))
+                if let Some(id) = selected.and_then(|photo| self.grid.adjacent_id(&photo.id, delta))
                 {
-                    self.open(path, self.image_target_width());
+                    self.open_photo(id);
                 }
             }
             Action::Import => {
@@ -3807,6 +3862,25 @@ impl App {
             Action::OpenPath(path) => {
                 let width = self.image_target_width();
                 self.open(path, width);
+            }
+            Action::OpenPhoto(id) => self.open_photo(id),
+            Action::VirtualCopy => {
+                let developing = !self.grid.shown && self.photo.is_some();
+                let target = if developing {
+                    self.current
+                        .as_ref()
+                        .map(|p| (p.id.clone(), Some(Box::new(self.spec))))
+                } else {
+                    self.grid.keyboard.id.clone().map(|id| (id, None))
+                };
+                match target {
+                    Some((photo, spec)) => {
+                        if self.request(library::Command::VirtualCopy { photo, spec }) {
+                            self.busy = true;
+                        }
+                    }
+                    None => self.info("가상 사본을 만들 사진을 먼저 고르세요.".into()),
+                }
             }
             Action::Copy => {
                 self.clipboard = Some(self.spec);
@@ -4174,7 +4248,7 @@ impl App {
             {
                 self.handle(Action::Develop)
             }
-            Some((_, path)) => self.handle(Action::OpenPath(path)),
+            Some((id, _)) => self.handle(Action::OpenPhoto(id)),
             None => self.handle(Action::Develop),
         }
     }
@@ -4385,7 +4459,8 @@ impl App {
             && !self.busy
             && let Some(path) = self.source_navigation.path.clone()
         {
-            self.open(path, self.image_target_width());
+            let photo = self.source_navigation.photo.clone();
+            self.open_with(path, photo, self.image_target_width());
         }
         if cancel_source && self.source_can_navigate() {
             self.request(library::Command::CancelOpen);
@@ -4963,6 +5038,10 @@ enum Action {
     Prepare,
     Page(u32),
     OpenPath(PathBuf),
+    /// 카탈로그 사진을 ID로 연다(가상 사본 구분).
+    OpenPhoto(photo_catalog::PhotoId),
+    /// 현상 중인 사진(또는 라이브러리 커서 사진)의 가상 사본을 만든다(Ctrl+').
+    VirtualCopy,
     Export,
 }
 
@@ -5072,6 +5151,8 @@ fn ui(
                         for (label, next) in [
                             ("보정 복사 · Ctrl+Shift+C", Action::Copy),
                             ("보정 붙여넣기 · Ctrl+Shift+V", Action::Paste),
+                            ("이전 사진 보정 · Ctrl+Alt+V", Action::PastePrevious),
+                            ("가상 사본 만들기 · Ctrl+'", Action::VirtualCopy),
                             ("사전 설정…", Action::Presets),
                         ] {
                             if ui.button(label).clicked() {

@@ -42,6 +42,7 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
             return match (key, modifiers.shift, developing) {
                 (egui::Key::S, true, true) => Action::SyncSettings,
                 (egui::Key::O, false, _) => Action::Browse,
+                (egui::Key::Quote, false, _) => Action::VirtualCopy,
                 (egui::Key::C, true, true) => Action::Copy,
                 (egui::Key::V, true, true) => Action::Paste,
                 (egui::Key::L, true, _) => Action::Library,

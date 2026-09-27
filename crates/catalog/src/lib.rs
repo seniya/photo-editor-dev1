@@ -707,7 +707,11 @@ impl Catalog {
             // 모든 사진은 (사본이면 마스터의) 위치를 가지므로 위치 조건이 없으면 조인하지 않고 센다.
             &format!(
                 "SELECT count(*) FROM photos p{} JOIN selections s ON s.photo_id=p.id{clause}",
-                if clause.contains("l.") { " JOIN locations l ON l.photo_id=p.location_id" } else { "" }
+                if clause.contains("l.") {
+                    " JOIN locations l ON l.photo_id=p.location_id"
+                } else {
+                    ""
+                }
             ),
             rusqlite::params_from_iter(values.iter()),
             |row| row.get(0),

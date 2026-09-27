@@ -822,6 +822,29 @@ mod tests {
         );
     }
 
+    /// 라이브러리에서 Ctrl+'는 커서 사진의 가상 사본을 만들고, 새 사본으로 커서를 옮긴다.
+    #[test]
+    fn virtual_copy_from_library_moves_cursor_to_copy() {
+        let (_dir, catalog, mut app) = fixture();
+        app.grid.shown = true;
+        let master = app.grid.photos[1].clone();
+        app.grid.keyboard.point_to(master.id.clone());
+        app.handle(Action::VirtualCopy);
+        until(&mut app, |app| !app.busy && app.grid.photos.len() == 4);
+        let copy = app
+            .grid
+            .photos
+            .iter()
+            .find(|p| p.master.is_some())
+            .cloned()
+            .unwrap();
+        assert_eq!(copy.master.as_ref(), Some(&master.id));
+        assert_eq!(copy.path, master.path);
+        assert_eq!(app.grid.keyboard.id.as_ref(), Some(&copy.id));
+        assert_eq!(crate::grid::display_name(&copy), "사진1.ARW · 사본 1");
+        assert_eq!(catalog.count().unwrap(), 4);
+    }
+
     /// 스냅샷은 작업 스레드로 저장·이름 바꾸기·지우기되고, 적용은 일반 편집(되돌리기 가능)이다.
     #[test]
     fn snapshots_persist_and_apply_as_edit() {

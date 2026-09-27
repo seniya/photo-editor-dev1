@@ -76,7 +76,13 @@ pub fn items(
                 Format::Png => "png",
                 Format::Tiff16 => "tif",
             };
-            let destination = directory.join(format!("{stem}{}.{extension}", options.suffix));
+            // 가상 사본은 마스터와 파일 이름이 겹치지 않게 사본 이름을 붙인다(예: `a-사본1.jpg`).
+            let copy = if photo.master.is_some() {
+                format!("-{}", photo.copy_name.replace(' ', ""))
+            } else {
+                String::new()
+            };
+            let destination = directory.join(format!("{stem}{copy}{}.{extension}", options.suffix));
             Ok(Item {
                 photo,
                 destination,
@@ -820,6 +826,24 @@ pub fn plan(
 #[cfg(test)]
 mod plan_tests {
     use super::*;
+    /// 가상 사본 출력 이름은 마스터와 겹치지 않는다.
+    #[test]
+    fn virtual_copy_exports_do_not_collide_with_master() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("a.arw");
+        std::fs::write(&raw, b"raw").unwrap();
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let master = catalog
+            .register(&raw, &photo_catalog::PhotoMetadata::default())
+            .unwrap();
+        let copy = catalog
+            .create_virtual_copy(&master.id, &master.spec)
+            .unwrap();
+        let out = items(vec![master, copy], dir.path(), &Options::default()).unwrap();
+        assert_eq!(out[0].destination.file_name().unwrap(), "a_edited.jpg");
+        assert_eq!(out[1].destination.file_name().unwrap(), "a-사본1_edited.jpg");
+    }
+
     /// 동명 RAW·기존 파일 대소문자·잘못된 접미사를 출력 전에 검출한다.
     #[test]
     fn preflight_reports_collisions_without_writing() {

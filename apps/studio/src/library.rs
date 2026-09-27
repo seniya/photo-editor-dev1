@@ -93,6 +93,11 @@ pub enum Command {
     Collection(CollectionChange),
     /// 사진을 카탈로그에서만 제거한다(원본·XMP 유지).
     RemovePhotos(Vec<PhotoId>),
+    /// 가상 사본을 만든다(Lightroom Ctrl+'). `spec`이 없으면 원본 사진의 저장된 편집으로 시작한다.
+    VirtualCopy {
+        photo: PhotoId,
+        spec: Option<Box<EditSpec>>,
+    },
     /// 사진 스냅샷 읽기·추가·이름 바꾸기·지우기(roadmap_131 D3). 결과는 항상 새 목록이다.
     Snapshot {
         photo: PhotoId,
@@ -210,6 +215,8 @@ pub enum Command {
     Preview(ImageRequest),
     Open {
         path: PathBuf,
+        /// 그 경로의 카탈로그 사진 가운데 열 ID(가상 사본). 없으면 경로의 마스터 사진이다.
+        photo: Option<PhotoId>,
         save: Option<Save>,
     },
     MatchCamera {
@@ -266,6 +273,8 @@ pub enum Event {
     PhotosRemoved(Result<u64, String>),
     /// 이름 바꾸기 결과. 성공이면 새 위치의 사진이다.
     PhotoRenamed(Result<Photo, String>),
+    /// 새 가상 사본. 목록 페이지도 다시 보낸다.
+    VirtualCopyCreated(Result<Photo, String>),
     /// 스냅샷 변경 뒤의 목록. 변경이 실패해도 읽을 수 있으면 현재 목록을 함께 보낸다.
     Snapshots {
         photo: PhotoId,
@@ -828,6 +837,8 @@ fn run(
     // 기본 목록은 세대 0이다. worker 시작 전에 들어온 UI 요청의 새 세대를 빌려 표시하지 않는다.
     let mut page_generation = 0;
     let mut resume_sync = true;
+    // 가상 사본 열기: 그 원본 세대의 헤더 등록 뒤 마스터 대신 이 ID를 연다.
+    let mut open_copy: Option<(u64, PhotoId)> = None;
     let mut xmp_tasks = xmp_tasks::Worker::default();
     let mut xmp_inventory = xmp_inventory::Worker::default();
     let mut xmp_apply = xmp_apply::Worker::default();
@@ -850,7 +861,12 @@ fn run(
             output.send(Event::SourceCache(sources.report()));
             if reply.generation == *epochs.sources.lock().unwrap() {
                 let generation = reply.generation;
-                let result = finish_source(&mut catalog, reply, &mut sources, output);
+                let copy = open_copy
+                    .as_ref()
+                    .filter(|(g, _)| *g == generation)
+                    .map(|(_, id)| id.clone());
+                let result =
+                    finish_source(&mut catalog, reply, &mut sources, output, copy.as_ref());
                 if let Err(message) = result {
                     output.send(Event::OpenFailed {
                         generation,
@@ -987,6 +1003,24 @@ fn run(
                 Command::Sources => {
                     publish_sources(&catalog, output);
                     Ok(())
+                }
+                Command::VirtualCopy { photo, spec } => {
+                    let result = catalog
+                        .load(&photo)
+                        .and_then(|source| {
+                            let spec = spec.map_or(source.spec, |s| *s);
+                            catalog.create_virtual_copy(&photo, &spec)
+                        })
+                        .map_err(|e| e.to_string());
+                    output.send(Event::VirtualCopyCreated(result));
+                    publish_page(
+                        &catalog,
+                        offset,
+                        &filter,
+                        page_generation,
+                        &epochs.pages,
+                        output,
+                    )
                 }
                 Command::Snapshot { photo, change } => {
                     let error = match change {
@@ -1931,11 +1965,13 @@ fn run(
                     }
                     Ok(())
                 }
-                Command::Open { path, save } => prepare_open(&mut catalog, &path, save, output)
-                    .map(|()| {
+                Command::Open { path, photo, save } => {
+                    prepare_open(&mut catalog, &path, save, output).map(|()| {
                         resume_sync = true;
+                        open_copy = photo.map(|id| (source_generation, id));
                         sources.submit(source_generation, super::source_worker::Job::Header(path));
-                    }),
+                    })
+                }
                 Command::MatchCamera {
                     generation,
                     photo,
@@ -2499,6 +2535,18 @@ fn prepare_open(
     Ok(())
 }
 
+/// 경로로 등록·조회한 마스터 대신 요청한 가상 사본을 고른다. 같은 원본을 공유할 때만 바꾼다.
+fn resolve_copy(catalog: &Catalog, master: Photo, copy: Option<&PhotoId>) -> Result<Photo, String> {
+    let Some(id) = copy.filter(|id| **id != master.id) else {
+        return Ok(master);
+    };
+    let chosen = catalog.load(id).map_err(|e| e.to_string())?;
+    if chosen.path != master.path {
+        return Err("가상 사본의 원본 연결이 바뀌었습니다. 목록을 새로 고치세요.".into());
+    }
+    Ok(chosen)
+}
+
 /// worker가 준비한 헤더/XMP를 정본에 최초 한 번만 적용한다.
 fn register_source(catalog: &mut Catalog, request: Registration) -> Result<Photo, String> {
     let photo = catalog
@@ -2525,6 +2573,7 @@ fn finish_source(
     reply: super::source_worker::Reply,
     sources: &mut super::source_worker::Worker,
     output: &Output,
+    copy: Option<&PhotoId>,
 ) -> Result<(), String> {
     use super::source_worker::{Job, Prepared, stamp};
     match reply.result? {
@@ -2532,7 +2581,8 @@ fn finish_source(
             if stamp(&request.path)? != before {
                 return Err("등록 전 원본이 바뀌었습니다.".into());
             }
-            let photo = register_source(catalog, request)?;
+            let master = register_source(catalog, request)?;
+            let photo = resolve_copy(catalog, master, copy)?;
             sources.submit(reply.generation, Job::Decode(Box::new(photo)));
         }
         Prepared::Frame(previous, frame, before) => {
@@ -3543,6 +3593,7 @@ mod tests {
         };
         worker
             .request(Command::Open {
+                photo: None,
                 path: "a.raw".into(),
                 save: None,
             })
@@ -3551,6 +3602,7 @@ mod tests {
         assert!(
             worker
                 .request(Command::Open {
+                    photo: None,
                     path: "b.raw".into(),
                     save: None
                 })
@@ -3709,6 +3761,7 @@ mod tests {
             let started = Instant::now();
             worker
                 .request(Command::Open {
+                    photo: None,
                     path: path.clone(),
                     save: None,
                 })
@@ -3942,6 +3995,7 @@ mod tests {
         spec.set_exposure_ev(1.125);
         worker
             .request(Command::Open {
+                photo: None,
                 path: photo.path.with_extension("XMP"),
                 save: Some(Save {
                     journal: None,
@@ -3965,6 +4019,7 @@ mod tests {
         );
         worker
             .request(Command::Open {
+                photo: None,
                 path: photo.path.with_file_name("missing.raw"),
                 save: Some(Save {
                     journal: None,
@@ -3994,6 +4049,7 @@ mod tests {
         spec.set_exposure_ev(1.125);
         worker
             .request(Command::Open {
+                photo: None,
                 path: photo.path.with_file_name("missing.raw"),
                 save: Some(Save {
                     journal: None,
@@ -4025,6 +4081,28 @@ mod tests {
             Catalog::open(&db).unwrap().load(&photo.id).unwrap().spec,
             spec
         );
+    }
+
+    /// 가상 사본 열기는 같은 원본의 사본만 고르고, 다른 원본 ID는 거부한다.
+    #[test]
+    fn open_resolves_virtual_copy_of_same_source() {
+        let (dir, db, master) = fixture();
+        let mut catalog = Catalog::open(&db).unwrap();
+        let copy = catalog
+            .create_virtual_copy(&master.id, &master.spec)
+            .unwrap();
+        let chosen = resolve_copy(&catalog, master.clone(), Some(&copy.id)).unwrap();
+        assert_eq!(chosen.id, copy.id);
+        assert_eq!(
+            resolve_copy(&catalog, master.clone(), None).unwrap().id,
+            master.id
+        );
+        let other_path = dir.path().join("other.ARW");
+        std::fs::write(&other_path, b"other").unwrap();
+        let other = catalog
+            .register(&other_path, &PhotoMetadata::default())
+            .unwrap();
+        assert!(resolve_copy(&catalog, master, Some(&other.id)).is_err());
     }
 
     /// 센서 준비 중 저장된 최신 편집이 완료 공개에 사용되고 이전 스냅숏은 복원되지 않는다.
@@ -4060,6 +4138,7 @@ mod tests {
             },
             &mut sources,
             &output,
+            None,
         )
         .unwrap();
         assert!(
@@ -4096,7 +4175,8 @@ mod tests {
                     )),
                 },
                 &mut sources,
-                &output
+                &output,
+                None
             )
             .is_err()
         );

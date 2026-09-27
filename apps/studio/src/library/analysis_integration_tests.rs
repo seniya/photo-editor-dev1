@@ -32,6 +32,7 @@ fn analysis_corpus_commands_probe() {
         let original = Sha256::digest(fs::read(&path).unwrap());
         worker
             .request(Command::Open {
+                photo: None,
                 path: path.clone(),
                 save: None,
             })

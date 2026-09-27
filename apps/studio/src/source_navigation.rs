@@ -4,14 +4,22 @@ use std::path::PathBuf;
 #[derive(Default)]
 pub struct State {
     pub path: Option<PathBuf>,
+    /// 여는 사진 ID(가상 사본은 마스터와 경로가 같아 ID로 구분한다). 경로만 아는 열기는 없음.
+    pub photo: Option<photo_catalog::PhotoId>,
     pub awaiting_save: bool,
     pub failure: Option<String>,
 }
 
 impl State {
     /// 요청 접수에 성공했을 때만 새 목적지와 저장 대기를 기록한다.
-    pub fn begin(&mut self, path: PathBuf, awaiting_save: bool) {
+    pub fn begin(
+        &mut self,
+        path: PathBuf,
+        photo: Option<photo_catalog::PhotoId>,
+        awaiting_save: bool,
+    ) {
         self.path = Some(path);
+        self.photo = photo;
         self.awaiting_save = awaiting_save;
         self.failure = None;
     }
@@ -95,7 +103,7 @@ mod tests {
                 crate::theme::install(&ctx);
                 ctx.set_pixels_per_point(scale);
                 let mut state = State::default();
-                state.begin(PathBuf::from("사진.ARW"), false);
+                state.begin(PathBuf::from("사진.ARW"), None, false);
                 state.fail("연결을 확인하세요.\n".repeat(300));
                 let mut position = None;
                 for _ in 0..4 {

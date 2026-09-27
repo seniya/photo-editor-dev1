@@ -155,7 +155,7 @@ impl Grid {
                         activate = Some(photo.id.clone());
                     }
                     if response.double_clicked() {
-                        action = Action::OpenPath(photo.path.clone());
+                        action = Action::OpenPhoto(photo.id.clone());
                     }
                 }
             });

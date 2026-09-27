@@ -36,7 +36,13 @@ fn copy_shares_source_and_keeps_own_edit() {
     let saved = catalog.load(&copy.id).unwrap();
     assert_eq!(saved.spec, next);
     assert_eq!(saved.sync_state, "synced");
-    assert!(catalog.pending_xmp(10).unwrap().iter().all(|p| p.id != copy.id));
+    assert!(
+        catalog
+            .pending_xmp(10)
+            .unwrap()
+            .iter()
+            .all(|p| p.id != copy.id)
+    );
     assert!(catalog.xmp_sync_input(&copy.id, saved.revision).is_err());
 
     // 사본의 사본은 같은 마스터의 다음 번호다.
@@ -70,16 +76,18 @@ fn location_changes_follow_master_and_removal_cascades() {
     assert!(!catalog.load(&master.id).unwrap().online);
     catalog.set_online(&master.id, true).unwrap();
 
-    let renamed = catalog.rename_file(&copy.id, &master.path, "b.arw").unwrap();
+    let renamed = catalog
+        .rename_file(&copy.id, &master.path, "b.arw")
+        .unwrap();
     assert_eq!(renamed.id, master.id);
     assert_eq!(catalog.load(&copy.id).unwrap().path, renamed.path);
 
     let other = catalog
         .create_virtual_copy(&master.id, &EditSpec::neutral())
         .unwrap();
-    assert_eq!(catalog.remove_photos(&[other.id.clone()]).unwrap(), 1);
+    assert_eq!(catalog.remove_photos(std::slice::from_ref(&other.id)).unwrap(), 1);
     assert!(catalog.load(&master.id).is_ok());
-    assert_eq!(catalog.remove_photos(&[master.id.clone()]).unwrap(), 2);
+    assert_eq!(catalog.remove_photos(std::slice::from_ref(&master.id)).unwrap(), 2);
     assert!(catalog.load(&copy.id).is_err());
     assert_eq!(catalog.count().unwrap(), 0);
 }

@@ -482,6 +482,7 @@ mod integration_tests {
                     saved = value;
                     worker
                         .request(Command::Open {
+                            photo: None,
                             path: saved.path.clone(),
                             save: None,
                         })

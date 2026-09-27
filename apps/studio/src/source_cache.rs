@@ -658,6 +658,7 @@ fn worker_revisit_and_manual_clear_use_session_cache() {
         }
         worker
             .request(Command::Open {
+                photo: None,
                 path: path.clone(),
                 save: None,
             })
@@ -699,7 +700,13 @@ fn export_command_latency_probe() {
     let worker = Worker::start(dir.path().join("catalog.sqlite"), Arc::new(|| {}));
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../assets/test-raw/Sony_A4_owner_sample.ARW");
-    worker.request(Command::Open { path, save: None }).unwrap();
+    worker
+        .request(Command::Open {
+            photo: None,
+            path,
+            save: None,
+        })
+        .unwrap();
     let photo = loop {
         match worker.events.recv_timeout(Duration::from_secs(60)).unwrap() {
             Event::Opened { photo, .. } => break photo,

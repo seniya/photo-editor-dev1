@@ -15,7 +15,10 @@ pub const VIRTUAL_COPY_LIMIT: usize = 99;
 pub(crate) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     for (column, definition) in [
         ("master_id", "TEXT REFERENCES photos(id)"),
-        ("copy_name", "TEXT NOT NULL DEFAULT '' CHECK(length(copy_name) <= 128)"),
+        (
+            "copy_name",
+            "TEXT NOT NULL DEFAULT '' CHECK(length(copy_name) <= 128)",
+        ),
         (
             "location_id",
             "TEXT GENERATED ALWAYS AS (coalesce(master_id, id)) VIRTUAL",
@@ -116,11 +119,9 @@ impl Catalog {
     /// 위치를 가진 사진(가상 사본이면 마스터)의 ID.
     pub fn location_owner(&self, id: &PhotoId) -> Result<PhotoId> {
         self.connection
-            .query_row(
-                "SELECT location_id FROM photos WHERE id=?1",
-                [&id.0],
-                |r| r.get(0),
-            )
+            .query_row("SELECT location_id FROM photos WHERE id=?1", [&id.0], |r| {
+                r.get(0)
+            })
             .optional()?
             .map(PhotoId)
             .ok_or(CatalogError::NotFound)
