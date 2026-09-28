@@ -777,3 +777,81 @@ fn range_masks_intersect_by_luminance_and_color() {
     assert!(color.range_weight(0, [0.5, 0.05, 0.05]) > 0.99);
     assert!(color.range_weight(0, [0.05, 0.05, 0.5]) < 0.01);
 }
+
+/// 점 제거(E7): 먼지(밝은 점)를 복제로 덮으면 주변과 같아지고, 힐링은 원본이 어두워도 대상 주변
+/// 밝기에 맞춘다. 원본이 다른 타일에 있어도 된다(프레임 전체에서 읽는다). 점이 없으면 바이트가 같다.
+#[test]
+fn spot_removal_clones_and_heals_across_tiles() {
+    use photo_core::spots::{Spot, Spots};
+    let ctx = context().expect("GPU");
+    let (w, h) = (64u32, 32u32);
+    let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    // 왼쪽 절반 회색 12000, 오른쪽 절반 어두운 6000. 왼쪽 (16,16)에 먼지(50000).
+    let mut data = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let dust = (x as i32 - 16).pow(2) + (y as i32 - 16).pow(2) <= 4;
+            let v = if dust {
+                50000
+            } else if x < 32 {
+                12000
+            } else {
+                6000
+            };
+            data.extend([v; 3]);
+        }
+    }
+    let f = RawFrame::new_interleaved(meta, data, w * 3, 3).unwrap();
+    let render = |spots: Spots, tile: Tile| {
+        pipeline(ctx)
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    spots,
+                    ..Default::default()
+                },
+                tile,
+            )
+            .unwrap()
+    };
+    let left = Tile {
+        x: 0,
+        y: 0,
+        width: 32,
+        height: h,
+    };
+    let plain = render(Spots::default(), left);
+    let at = |x: u32, y: u32| ((y * 32 + x) * 4) as usize;
+    assert!(plain[at(16, 16)] > 200, "먼지");
+    // 복제: 원본은 같은 절반의 깨끗한 곳.
+    let mut clone = Spot::new([16.5 / 64.0, 16.5 / 32.0], 5.0 / 32.0, 0.5);
+    clone.source = [8.0 / 64.0, 16.5 / 32.0];
+    clone.heal = false;
+    clone.feather = 0.0;
+    let cloned = render(Spots::from_list(&[clone]).unwrap(), left);
+    assert!(
+        cloned[at(16, 16)].abs_diff(plain[at(8, 8)]) <= 2,
+        "먼지가 주변과 같다"
+    );
+    // 힐링: 원본을 어두운 오른쪽 타일 밖(다른 타일)에 두어도 대상 주변 밝기로 맞춘다.
+    let mut heal = clone;
+    heal.source = [48.0 / 64.0, 16.5 / 32.0];
+    heal.heal = true;
+    let healed = render(Spots::from_list(&[heal]).unwrap(), left);
+    assert!(
+        healed[at(16, 16)].abs_diff(plain[at(8, 8)]) <= 3,
+        "힐링이 밝기를 맞춘다: {}",
+        healed[at(16, 16)]
+    );
+    let mut raw_clone = heal;
+    raw_clone.heal = false;
+    let dark = render(Spots::from_list(&[raw_clone]).unwrap(), left);
+    assert!(
+        dark[at(16, 16)] + 20 < plain[at(8, 8)],
+        "복제는 원본의 어두운 값을 그대로 가져온다"
+    );
+    assert_eq!(render(Spots::default(), left), plain);
+}

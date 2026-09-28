@@ -223,7 +223,7 @@ impl Worker {
                         let writer = std::thread::current();
                         job.active = Some((
                             index,
-                            std::thread::spawn(move || {
+                            crate::spawn(move || {
                                 let started = std::time::Instant::now();
                                 let prepared = match input {
                                     Input::Rebuild(source, reviewed) => {
@@ -464,7 +464,7 @@ mod tests {
         let index = job.queue.pop_front().unwrap();
         job.active = Some((
             index,
-            std::thread::spawn(move || {
+            crate::spawn(move || {
                 wait.recv().unwrap();
                 (Prepared::Rebuild(source.prepare_rebuild(None)), 0.)
             }),
@@ -661,7 +661,7 @@ mod tests {
         let index = job.queue.pop_front().unwrap();
         job.active = Some((
             index,
-            std::thread::spawn(|| panic!("injected XMP preparation failure")),
+            crate::spawn(|| panic!("injected XMP preparation failure")),
         ));
         assert!(matches!(
             finish(&mut worker, &mut catalog, &ImageEpochs::default()),

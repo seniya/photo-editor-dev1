@@ -197,6 +197,7 @@ fn run() -> Result<(), String> {
                     geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
                     extension: Default::default(),
                     mask_locals: Default::default(),
+                    spots: Default::default(),
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),

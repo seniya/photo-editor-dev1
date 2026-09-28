@@ -1181,7 +1181,7 @@ mod tests {
             let db = db.clone();
             let package = package.clone();
             let barrier = barrier.clone();
-            writers.push(std::thread::spawn(move || {
+            writers.push(crate::spawn(move || {
                 let catalog = Catalog::open(&db).unwrap();
                 let (presets, _) = user_presets::Store::open(&db);
                 let (history, _) = batch_history::Store::open(&db);
@@ -1216,7 +1216,7 @@ mod tests {
             let source = package.clone();
             let destination = destination.clone();
             let barrier = barrier.clone();
-            restorers.push(std::thread::spawn(move || {
+            restorers.push(crate::spawn(move || {
                 barrier.wait();
                 restore(&source, &destination, Selection::default(), || false).is_ok()
             }));

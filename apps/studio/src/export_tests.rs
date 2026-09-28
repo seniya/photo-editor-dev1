@@ -996,3 +996,52 @@ fn range_color_pick_sets_mask_hue() {
     d -= d.round();
     assert!(d.abs() < 0.05, "{} vs {blue}", range.hue);
 }
+
+/// 점 제거는 열린 사진의 화면 현상에도 들어간다: 점을 더하면 센서를 다시 올려 먼지가 사라진다(E7).
+#[test]
+fn spot_removal_reaches_open_photo_render() {
+    use photo_core::spots::{Spot, Spots};
+    let ctx = photo_gpu::GpuContext::for_tests().expect("실제 GPU가 필요합니다.");
+    let pipeline = photo_gpu::DevelopPipeline::new(&ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dust.jpg");
+    let rgb: Vec<u8> = (0..64 * 64)
+        .flat_map(|i| {
+            let (x, y) = (i % 64, i / 64);
+            if (x - 20).pow(2) + (y - 32).pow(2) <= 9 {
+                [250u8; 3]
+            } else {
+                [90u8; 3]
+            }
+        })
+        .collect();
+    jpeg_encoder::Encoder::new_file(&path, 100)
+        .unwrap()
+        .encode(&rgb, 64, 64, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    let frame = Arc::new(crate::decode(&path).unwrap());
+    let mut photo = crate::render::OpenPhoto::build(&ctx, &pipeline, path, frame, 64).unwrap();
+    let center = |photo: &crate::render::OpenPhoto| {
+        let tiles = pipeline.read_frame(&ctx, &photo.targets).unwrap();
+        let w = photo.plan.out_width();
+        let (x, y) = (20 * w / 64, 32 * photo.plan.out_height() / 64);
+        let mut full = vec![0u8; (w * photo.plan.out_height() * 4) as usize];
+        for (tile, data) in photo.plan.tiles().iter().zip(&tiles) {
+            for row in 0..tile.height {
+                let src = (row * tile.width * 4) as usize;
+                let dst = (((tile.y + row) * w + tile.x) * 4) as usize;
+                full[dst..dst + (tile.width * 4) as usize]
+                    .copy_from_slice(&data[src..src + (tile.width * 4) as usize]);
+            }
+        }
+        full[((y * w + x) * 4) as usize]
+    };
+    photo.render(&ctx, &pipeline, &EditSpec::neutral()).unwrap();
+    assert!(center(&photo) > 200, "먼지");
+    let mut spec = EditSpec::neutral();
+    let mut spot = Spot::new([20.5 / 64.0, 32.5 / 64.0], 6.0 / 64.0, 1.0);
+    spot.source = [44.0 / 64.0, 32.5 / 64.0];
+    spec.set_spots(Spots::from_list(&[spot]).unwrap());
+    photo.render(&ctx, &pipeline, &spec).unwrap();
+    assert!(center(&photo) < 120, "먼지가 사라진다: {}", center(&photo));
+}

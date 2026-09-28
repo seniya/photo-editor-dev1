@@ -79,7 +79,7 @@ impl Task {
         let (sender, receiver) = mpsc::sync_channel(REGISTER_CHUNK_LIMIT);
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
-        let handle = std::thread::spawn(move || {
+        let handle = crate::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let discovering = walker.discovering;
                 let reply = match walker.next() {

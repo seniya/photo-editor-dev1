@@ -4,6 +4,19 @@ use photo_core::edit::EditSpec;
 
 /// 확장 보정이 없으면 PED1/PED2를 유지하고 WB·구도가 있으면 PED3로 감싼다.
 pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
+    // PED13(태그 `PEDD`)는 가장 바깥층이다. 점 제거가 없으면 붙이지 않는다.
+    if !spec.spots().is_empty() {
+        let mut base = *spec;
+        base.set_spots(Default::default());
+        let legacy = encode(&base);
+        let mut bytes = b"PEDD".to_vec();
+        bytes.extend_from_slice(&(legacy.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&legacy);
+        for value in spec.spots().values() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        return bytes;
+    }
     // PED12(태그 `PEDC`)는 가장 바깥층이다. 마스크별 로컬 값이 모두 0이면 붙이지 않는다.
     if !spec.mask_locals().is_identity() {
         let mut base = *spec;
@@ -148,6 +161,37 @@ pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
 
 /// 길이·버전·유한 값·허용 범위를 확인하고 잘못된 DB 값을 조용히 클램프하지 않는다.
 pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
+    if bytes.starts_with(b"PEDD") {
+        let extra = photo_core::spots::VALUE_COUNT * 4;
+        if bytes.len() < 8 + 104 + extra {
+            return Err(CatalogError::InvalidData("잘린 PED13".into()));
+        }
+        let size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        if size.checked_add(8 + extra) != Some(bytes.len())
+            || ![
+                b"PED1", b"PED2", b"PED3", b"PED4", b"PED5", b"PED6", b"PED7", b"PED8", b"PED9",
+                b"PEDA", b"PEDB", b"PEDC",
+            ]
+            .contains(&bytes[8..12].try_into().unwrap())
+        {
+            return Err(CatalogError::InvalidData("잘못된 PED13 기반".into()));
+        }
+        let mut spec = decode(&bytes[8..8 + size])?;
+        let values: Vec<_> = bytes[8 + size..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| f32::from_le_bytes(*v))
+            .collect();
+        spec.set_spots(
+            photo_core::spots::Spots::from_values(&values)
+                .ok_or_else(|| CatalogError::InvalidData("잘못된 점 제거 값".into()))?,
+        );
+        if encode(&spec) != bytes {
+            return Err(CatalogError::InvalidData("비정규 PED13".into()));
+        }
+        return Ok(spec);
+    }
     if bytes.starts_with(b"PEDC") {
         let extra = photo_core::mask_locals::VALUE_COUNT * 4;
         if bytes.len() < 8 + 104 + extra {

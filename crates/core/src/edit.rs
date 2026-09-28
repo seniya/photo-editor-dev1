@@ -106,6 +106,8 @@ pub struct EditSpec {
     extension: crate::extension::Extension,
     /// 마스크별 로컬 Basic 세트. 모두 0이면 이전 형식 그대로다.
     mask_locals: crate::mask_locals::MaskLocals,
+    /// 점 제거. 비어 있으면 이전 형식 그대로다.
+    spots: crate::spots::Spots,
     /// 원본 좌표의 제한 비파괴 마스크.
     masks: crate::masks::Masks,
     /// 후속 렌더 v2의 자유 곡선과 영역별 그레이딩.
@@ -170,6 +172,16 @@ impl EditSpec {
     /// 안내 영상(국소 대비·안개 제거)이 필요한가. 전역 값이나 마스크 로컬 값 어느 쪽이든 쓰면 참이다.
     pub fn needs_guide(&self) -> bool {
         self.basic.needs_guide() || (!self.masks.is_empty() && self.mask_locals.needs_guide())
+    }
+
+    /// 점 제거 목록.
+    pub fn spots(&self) -> crate::spots::Spots {
+        self.spots
+    }
+
+    /// 검증된 점 목록을 원자 교체한다.
+    pub fn set_spots(&mut self, value: crate::spots::Spots) {
+        self.spots = value;
     }
 
     /// 마스크별 로컬 Basic 세트.
@@ -263,6 +275,7 @@ impl EditSpec {
             basic: Default::default(),
             extension: Default::default(),
             mask_locals: Default::default(),
+            spots: Default::default(),
             masks: Default::default(),
             color_edit: Default::default(),
             lens: crate::lens::Lens::default(),
@@ -496,6 +509,7 @@ impl EditSpec {
         self.basic.is_identity()
             && self.extension.is_identity()
             && self.mask_locals.is_identity()
+            && self.spots.is_empty()
             && self.masks.is_empty()
             && self.color_edit.is_identity()
             && self.sharpen == crate::sharpen::Sharpen::default()

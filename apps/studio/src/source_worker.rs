@@ -163,7 +163,7 @@ impl Worker {
             started: self.requested.unwrap().1,
             pending: false,
         });
-        let handle = std::thread::spawn(move || {
+        let handle = crate::spawn(move || {
             let cancelled = || {
                 cancelled_task.load(Ordering::Relaxed)
                     || stop.load(Ordering::Relaxed)

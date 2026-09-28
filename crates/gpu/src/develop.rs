@@ -16,6 +16,7 @@ mod detail;
 #[cfg(all(test, feature = "reference-tests"))]
 mod detail_reference_tests;
 mod mask_raster;
+mod spot_patch;
 
 use photo_core::raw_frame::{CfaColor, CfaPattern, RawFrame, RawMetadata};
 
@@ -70,6 +71,8 @@ pub struct DevelopParams {
     pub extension: photo_core::extension::Extension,
     /// 마스크별 로컬 Basic 세트. 모두 0이면 셰이더가 건너뛴다.
     pub mask_locals: photo_core::mask_locals::MaskLocals,
+    /// 점 제거. 업로드할 센서 영역 사본에 적용한다(셰이더는 모른다).
+    pub spots: photo_core::spots::Spots,
     /// 원본 좌표의 국소 보정.
     pub masks: photo_core::masks::Masks,
     /// 렌더 v2 색 편집.
@@ -153,6 +156,7 @@ impl Default for DevelopParams {
             geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
             extension: Default::default(),
             mask_locals: Default::default(),
+            spots: Default::default(),
             masks: Default::default(),
             color_edit: Default::default(),
             lens: Default::default(),
@@ -185,6 +189,7 @@ impl DevelopParams {
             },
             extension: spec.extension(),
             mask_locals: spec.mask_locals(),
+            spots: spec.spots(),
             masks: spec.masks(),
             color_edit: spec.color_edit(),
             lens: spec.lens(),
@@ -1151,10 +1156,10 @@ impl DevelopPipeline {
         params: DevelopParams,
     ) -> Result<SensorUpload, GpuError> {
         if params.lens.is_identity() {
-            self.upload(ctx, frame, tile, params.effective_scale())
+            self.upload_with(ctx, frame, tile, params.effective_scale(), &params.spots)
         } else {
             let region = lens_region(&frame.metadata, params, tile)?;
-            self.upload(ctx, frame, region, 1)
+            self.upload_with(ctx, frame, region, 1, &params.spots)
         }
     }
     /// 셰이더를 컴파일하고 파이프라인을 만든다.
@@ -1318,6 +1323,18 @@ impl DevelopPipeline {
         tile: Tile,
         scale: u32,
     ) -> Result<SensorUpload, GpuError> {
+        self.upload_with(ctx, frame, tile, scale, &Default::default())
+    }
+
+    /// [`upload`](Self::upload)에 점 제거를 더한다. 영역에 걸치는 점이 있으면 사본을 만들어 고친다.
+    pub fn upload_with(
+        &self,
+        ctx: &GpuContext,
+        frame: &RawFrame,
+        tile: Tile,
+        scale: u32,
+        spots: &photo_core::spots::Spots,
+    ) -> Result<SensorUpload, GpuError> {
         let meta = &frame.metadata;
         let max_dim = ctx.max_texture_dimension();
         let scale = scale.max(1);
@@ -1377,7 +1394,12 @@ impl DevelopPipeline {
         //
         // 3채널만 예외다. 4채널로 넓히는 것은 성분 배치가 달라지는 일이라
         // 사본 없이는 불가능하다.
-        let zero_copy = channels == texture_channels;
+        let patches = if spots.is_empty() {
+            Vec::new()
+        } else {
+            spot_patch::patches(frame, spots, (src_x, src_y, src_w, src_h))
+        };
+        let zero_copy = channels == texture_channels && patches.is_empty();
 
         let mut packed: Vec<u16> = Vec::new();
         if !zero_copy {
@@ -1413,6 +1435,16 @@ impl DevelopPipeline {
             }
         }
 
+        if !patches.is_empty() {
+            spot_patch::apply(
+                frame,
+                &patches,
+                &mut packed,
+                (src_x, src_y),
+                (src_w, src_h),
+                texture_channels as usize,
+            );
+        }
         // 원본을 그대로 올릴 때는 타일의 왼쪽 위 픽셀이 놓인 바이트를 offset으로 준다.
         // 슬라이스는 프레임 전체를 넘긴다 — 마지막 행이 버퍼 끝에서 잘리지 않는지는
         // wgpu가 검증한다.

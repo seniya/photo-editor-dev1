@@ -43,7 +43,7 @@ impl Worker {
         let cancel = self.cancel.clone();
         let latest = epochs.files.clone();
         self.epoch = Some((latest.clone(), generation));
-        let handle = std::thread::spawn(move || {
+        let handle = crate::spawn(move || {
             let cancelled = || {
                 cancel.load(Ordering::Relaxed)
                     || stop.load(Ordering::Relaxed)

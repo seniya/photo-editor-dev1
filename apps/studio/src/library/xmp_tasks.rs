@@ -90,7 +90,7 @@ impl Worker {
                     Ok(input) => {
                         self.started = self.started.saturating_add(1);
                         let wake = output.wake.clone();
-                        let task = std::thread::spawn(move || {
+                        let task = crate::spawn(move || {
                             let prepared = input.prepare();
                             wake();
                             prepared
@@ -171,7 +171,7 @@ mod tests {
         let first = catalog.load(&photo.id).unwrap();
         let input = catalog.xmp_sync_input(&first.id, first.revision).unwrap();
         let (release, wait) = mpsc::sync_channel(1);
-        let task = std::thread::spawn(move || {
+        let task = crate::spawn(move || {
             wait.recv().unwrap();
             input.prepare()
         });
@@ -234,7 +234,7 @@ mod tests {
             active: Some((
                 photo.id.clone(),
                 photo.revision,
-                std::thread::spawn(move || input.prepare()),
+                crate::spawn(move || input.prepare()),
             )),
             ..Default::default()
         };

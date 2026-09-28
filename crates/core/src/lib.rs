@@ -63,6 +63,8 @@ pub mod basic;
 pub mod extension;
 /// 마스크별 로컬 Basic 세트(PED12).
 pub mod mask_locals;
+/// 점 제거(PED13).
+pub mod spots;
 /// 대상 조정 도구(TAT).
 pub mod tat;
 // 텍스처·부분 대비·안개 제거용 저해상도 안내 영상.

@@ -234,7 +234,7 @@ impl Worker {
         let wake = self.wake.clone();
         #[cfg(test)]
         let before = self.before.take();
-        let handle = std::thread::spawn(move || {
+        let handle = crate::spawn(move || {
             let start = Instant::now();
             let generation = job.request.generation;
             let cancelled = || {

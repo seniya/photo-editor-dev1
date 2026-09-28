@@ -83,7 +83,7 @@ impl Worker {
             finished: AtomicBool::new(false),
         });
         let state = shared.clone();
-        let thread = std::thread::spawn(move || {
+        let thread = crate::spawn(move || {
             let mut photo: Option<OpenPhoto> = None;
             let mut pipeline = None;
             loop {

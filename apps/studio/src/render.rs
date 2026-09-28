@@ -24,6 +24,8 @@ pub struct OpenPhoto {
     guide: Option<Arc<photo_core::guide::Guide>>,
     /// 센서 영역을 준비할 때 사용한 렌즈. 기하/활성 상태가 바뀌면 재업로드한다.
     prepared_lens: photo_core::lens::Lens,
+    /// 센서 업로드에 적용한 점 제거(바뀌면 다시 올린다).
+    prepared_spots: photo_core::spots::Spots,
     prepared_denoise_active: bool,
     prepared_viewport: Option<photo_gpu::Tile>,
     /// 확대 시 다음 현상에서 준비할 전체 출력 좌표의 가시 영역.
@@ -117,6 +119,7 @@ impl OpenPhoto {
             clip_overlay: false,
             guide: None,
             prepared_lens: Default::default(),
+            prepared_spots: Default::default(),
             prepared_denoise_active: false,
             missing_mask_rasters: 0,
             mask_draft: None,
@@ -154,6 +157,7 @@ impl OpenPhoto {
             clip_overlay: self.clip_overlay,
             guide: self.guide.clone(),
             prepared_lens: self.prepared_lens,
+            prepared_spots: self.prepared_spots,
             prepared_denoise_active: self.prepared_denoise_active,
             missing_mask_rasters: self.missing_mask_rasters,
             mask_draft: None,
@@ -229,6 +233,7 @@ impl OpenPhoto {
             || self.prepared_viewport != self.requested_viewport
             || self.prepared_lens.is_identity() != spec.lens().is_identity()
             || self.prepared_lens.values()[..3] != spec.lens().values()[..3]
+            || self.prepared_spots != spec.spots()
         {
             let mut plan = TilePlan::build(ctx, &self.frame, params).map_err(|e| e.to_string())?;
             if let Some(region) = self.requested_viewport {
@@ -238,7 +243,8 @@ impl OpenPhoto {
             let reuse = self.plan.scale() == plan.scale()
                 && self.plan.render_tiles() == tiles
                 && self.prepared_lens.is_identity() == spec.lens().is_identity()
-                && self.prepared_lens.values()[..3] == spec.lens().values()[..3];
+                && self.prepared_lens.values()[..3] == spec.lens().values()[..3]
+                && self.prepared_spots == spec.spots();
             if !reuse {
                 self.targets.clear_detail_cache();
                 let bytes = preview_budget(&self.frame, &tiles, params, 0)?;
@@ -262,6 +268,7 @@ impl OpenPhoto {
             }
             self.plan = plan;
             self.prepared_lens = spec.lens();
+            self.prepared_spots = spec.spots();
             self.prepared_viewport = self.requested_viewport;
             self.prepared_sharpen = spec.sharpen();
             self.prepared_denoise_active = !spec.denoise().is_identity();

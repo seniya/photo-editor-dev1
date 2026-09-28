@@ -103,6 +103,8 @@ impl CopyGroups {
         if self.masks {
             result.set_masks(source.masks());
             result.set_mask_locals(source.mask_locals());
+            // 점 제거는 사진마다 위치가 달라 마스크와 함께 옮긴다(Lightroom 복사 대화상자의 Spot Removal).
+            result.set_spots(source.spots());
         }
         if self.sharpen {
             result.set_sharpen(source.sharpen());

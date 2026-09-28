@@ -283,7 +283,7 @@ impl Worker {
             let mut renderer = self.renderer.take().unwrap_or_default();
             let job = input.job.clone();
             let wake = output.wake.clone();
-            let task = std::thread::spawn(move || {
+            let task = crate::spawn(move || {
                 let started = Instant::now();
                 let event = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     job.run(&mut renderer)
@@ -371,7 +371,7 @@ mod tests {
         let job = histogram(1);
         let response = job.failure("차단 테스트 완료".into());
         let (release, wait) = mpsc::sync_channel(1);
-        let task = std::thread::spawn(move || {
+        let task = crate::spawn(move || {
             wait.recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap();
             (Default::default(), response, 1.)
@@ -498,7 +498,7 @@ mod recovery_tests {
             source: 0,
             cancel: 0,
         };
-        let task = std::thread::spawn(
+        let task = crate::spawn(
             || -> (super::super::super::render::ThumbnailRenderer, Event, f64) {
                 panic!("injected analysis panic")
             },

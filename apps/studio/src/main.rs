@@ -106,6 +106,7 @@ mod snapshot;
 mod source_cache;
 mod source_navigation;
 mod source_worker;
+mod spot_tool;
 mod theme;
 mod tiff_export;
 #[cfg(test)]
@@ -2039,6 +2040,22 @@ fn set_hsl_values(spec: &mut EditSpec, band: usize, [hue, sat, lum]: [f32; 3]) {
 
 const RAW_EXTENSIONS: &[&str] = photo_catalog::RAW_EXTENSIONS;
 
+/// 작업 스레드 스택(16MiB). 편집 명세가 커져(마스크·점 제거·확장 층) 큰 명령·사진 값을 지역
+/// 변수로 옮기는 작업 루프가 기본 2MiB를 넘었다(디버그 빌드 테스트에서 스택 넘침).
+const WORKER_STACK: usize = 16 * 1024 * 1024;
+
+/// 넉넉한 스택으로 작업 스레드를 띄운다. 모든 작업 스레드가 이 함수를 쓴다.
+pub(crate) fn spawn<F, T>(f: F) -> std::thread::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    std::thread::Builder::new()
+        .stack_size(WORKER_STACK)
+        .spawn(f)
+        .expect("작업 스레드 시작")
+}
+
 /// XMP는 사진이 아닌 보정 정보이므로 RAW 디코더나 편집 저장 전에 거부한다.
 fn validate_raw_input(path: &std::path::Path) -> Result<(), String> {
     if path
@@ -2701,6 +2718,14 @@ impl App {
                     }
                     if !dialog_open && !*busy && let Some(p) = photo.as_ref() && let Some((mask, uv)) = range_pick(ui_ctx, view, spec, p) {
                         action = Action::PickRangeColor(mask, uv);
+                    }
+                    if let Some(p) = photo.as_ref() {
+                        spot_overlay(ui_ctx, view, spec, p);
+                        if !dialog_open && !*busy && spot_tool::active(ui_ctx) && !wb_picker_active(ui_ctx)
+                            && ui_ctx.data(|d| d.get_temp::<Option<usize>>(egui::Id::new("range-pick"))).flatten().is_none()
+                            && let Some(uv) = click_point(ui_ctx, view, spec, p) {
+                            action = Action::AddSpot(uv);
+                        }
                     }
                 }
             }
@@ -3997,6 +4022,26 @@ impl App {
                     self.info("돌릴 사진을 먼저 고르세요.".into());
                 }
             }
+            Action::SpotTool => {
+                if let Some(live) = &self.live {
+                    let on = !spot_tool::active(&live.egui_ctx);
+                    spot_tool::set_active(&live.egui_ctx, on);
+                    if on {
+                        develop_tools::open(&live.egui_ctx, 7);
+                    }
+                }
+            }
+            Action::AddSpot(uv) => {
+                if let (Some(live), Some(photo)) = (&self.live, &self.photo) {
+                    let a = photo.frame.metadata.active_area;
+                    let aspect = a.width.min(a.height) as f32 / a.width.max(1) as f32;
+                    if spot_tool::add(&live.egui_ctx, &mut self.spec, uv, aspect) {
+                        self.dirty = true;
+                    } else {
+                        self.info("점은 16개까지입니다. 패널에서 지운 뒤 다시 누르세요.".into());
+                    }
+                }
+            }
             Action::PickRangeColor(mask, uv) => {
                 if let Some(photo) = self.photo.as_mut() {
                     let camera = photo.guide().fine.sample(uv);
@@ -5267,6 +5312,10 @@ enum Action {
     Tat(TatInput),
     /// 범위 마스크 색을 사진에서 고른다(마스크 번호, 원본 정규 좌표).
     PickRangeColor(usize, [f32; 2]),
+    /// 점 제거 점을 더한다(원본 정규 좌표).
+    AddSpot([f32; 2]),
+    /// 점 제거 도구 켜기/끄기(Q).
+    SpotTool,
     /// 90° 회전·뒤집기(Ctrl+[ / Ctrl+]). 현상 중이면 열린 사진, 라이브러리면 커서 사진.
     Rotate(photo_core::orientation::Orientation),
     /// 사진 정보를 저장한다.
@@ -5581,6 +5630,16 @@ fn ui(
                                 spec.lens() != Default::default(),
                                 |ui| {
                                     changed |= lens_editor::ui(ui, spec);
+                                },
+                            );
+                        }
+                        if tools.shows(Group::Spots, spec) {
+                            develop_tools::section(
+                                ui,
+                                "점 제거",
+                                spot_tool::active(ui.ctx()),
+                                |ui| {
+                                    changed |= spot_tool::ui(ui, spec);
                                 },
                             );
                         }
@@ -6195,6 +6254,35 @@ fn range_pick(
     let picked = click_point(ctx, view, spec, photo)?;
     ctx.data_mut(|d| d.insert_temp::<Option<usize>>(egui::Id::new("range-pick"), None));
     Some((mask, picked))
+}
+
+/// 점 제거 도구가 켜진 동안 점을 사진 위에 그린다(렌즈 보정 좌표는 무시한 근사).
+fn spot_overlay(ctx: &egui::Context, view: &view::ViewState, spec: &EditSpec, photo: &OpenPhoto) {
+    let Some(area) = view::canvas(ctx) else {
+        return;
+    };
+    let m = &photo.frame.metadata;
+    let size = (m.active_area.width, m.active_area.height);
+    let orientation = spec.oriented(m.orientation);
+    let oriented = orientation.output_size(size.0, size.1);
+    let geometry = photo_core::geometry::Geometry::new(oriented.0, oriented.1, spec);
+    let ppp = ctx.pixels_per_point();
+    let r = view.rect(
+        egui::Rect::from_min_max(area.min * ppp, area.max * ppp),
+        geometry.output_size(),
+        ppp,
+    );
+    let rect = egui::Rect::from_min_max(r.min / ppp, r.max / ppp);
+    // 반지름은 활성 영역 짧은 변 대비이므로 화면에서는 표시 사각형의 같은 비율로 근사한다.
+    let short = size.0.min(size.1) as f32;
+    let scale = rect.width() / geometry.output_size().0.max(1) as f32;
+    spot_tool::overlay(ctx, spec, short * scale, |uv| {
+        let q = geometry.forward(orientation.forward(uv));
+        Some(egui::pos2(
+            rect.left() + q[0] * rect.width(),
+            rect.top() + q[1] * rect.height(),
+        ))
+    });
 }
 
 /// 사진 위 클릭 한 번을 원본 정규 좌표로 바꾼다(스포이트 공통).

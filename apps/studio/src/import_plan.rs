@@ -298,7 +298,7 @@ impl Job {
         {
             let cancel = cancel.clone();
             let progress = progress.clone();
-            std::thread::spawn(move || {
+            crate::spawn(move || {
                 let report = match raw_files(&options.source)
                     .and_then(|files| plan(&options, &files, |p| date_of(p)))
                 {

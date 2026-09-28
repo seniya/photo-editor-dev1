@@ -520,7 +520,7 @@ impl Worker {
         let worker_epochs = epochs.clone();
         let worker_cancel = cancel.clone();
         let worker_stop = stop.clone();
-        std::thread::spawn(move || {
+        crate::spawn(move || {
             let output = Output { tx, wake };
             if let Err(e) = run(
                 path,
@@ -3400,7 +3400,7 @@ impl ExportTask {
         let task_telemetry = telemetry.clone();
         let task_item = item.clone();
         let task_cancel = cancel.clone();
-        let handle = std::thread::spawn(move || {
+        let handle = crate::spawn(move || {
             let result = export_snapshot(
                 &mut renderer,
                 &task_item,
