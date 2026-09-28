@@ -38,6 +38,7 @@ impl App {
             pan: [self.view.pan.x, self.view.pan.y],
             native: self.view.native,
             export: self.export_options.clone(),
+            export_presets: self.export_presets.clone(),
             recent_directory: self.recent_directory.clone(),
             copy_groups: [
                 self.copy_groups.wb,
@@ -80,6 +81,7 @@ impl App {
         self.presets.preferences = state.preset_browser.clone();
         self.presets.users.preferences = state.user_preset_browser.clone();
         self.export_options = state.export.clone();
+        self.export_presets = state.export_presets.clone();
         self.recent_directory = state.recent_directory.clone();
         [
             self.copy_groups.wb,

@@ -265,6 +265,10 @@ struct App {
     export_selection: Option<Vec<photo_catalog::Photo>>,
     export_from_checks: bool,
     export_options: export::Options,
+    /// 사용자 출력 프리셋(F2, 작업 공간에 저장).
+    export_presets: Vec<export::ExportPreset>,
+    /// 이전 설정으로 내보내기: 대상 확인이 충돌 없이 끝나면 바로 시작한다.
+    export_auto_start: bool,
     exporting: bool,
     export_failed: Vec<export::Item>,
     export_rows: Vec<export_queue::Row>,
@@ -397,6 +401,8 @@ impl App {
             export_selection: None,
             export_from_checks: false,
             export_options: Default::default(),
+            export_presets: Vec::new(),
+            export_auto_start: false,
             exporting: false,
             export_failed: Vec::new(),
             export_rows: Vec::new(),
@@ -751,6 +757,19 @@ impl App {
             AfterSave::ReplayExport => self.export_replay(),
             AfterSave::UndoBatch => self.undo_batch(),
             AfterSave::ExportBatch => self.export_batch(),
+            AfterSave::ExportPrevious => {
+                // 여러 장을 골랐거나 라이브러리면 선택 전체, 아니면 현재 사진을 마지막 설정·폴더로 내보낸다.
+                if self.grid.shown || self.grid.selected.len() > 1 {
+                    self.export_batch();
+                } else {
+                    self.export_from_checks = false;
+                    self.invalidate_export_plan();
+                    self.export_selection = self.current.clone().map(|p| vec![p]);
+                }
+                self.export_directory = self.recent_directory.clone();
+                self.export_auto_start = true;
+                self.plan_export();
+            }
             AfterSave::Library => {
                 self.grid.shown = true;
                 self.request_page(self.grid.offset, self.grid.filter.clone());
@@ -1269,8 +1288,13 @@ impl App {
             }
             library::Event::ExportPlan { generation, result } => {
                 if generation == self.export_plan_generation && self.export_selection.is_some() {
+                    let ready = matches!(&result, Ok(plan) if plan.conflicts.is_empty());
                     self.export_plan = Some(result);
                     self.export_plan_pending = false;
+                    // 이전 설정으로 내보내기: 충돌이 없으면 대화상자 없이 시작하고, 있으면 대화상자에서 보인다.
+                    if std::mem::take(&mut self.export_auto_start) && ready {
+                        self.start_export();
+                    }
                 }
             }
             library::Event::Workspace(state) => self.restore_workspace(state),
@@ -2591,6 +2615,7 @@ impl App {
             import_dialog,
             export_from_checks,
             export_options,
+            export_presets,
             export_directory,
             recent_directory,
             export_plan,
@@ -2743,7 +2768,7 @@ impl App {
                 let before = export_options.clone();
                 let next=theme::export_dialog(ui_ctx,photos,export_options,
                     theme::ExportContext { directory: export_directory.as_deref(), recent: recent_directory.as_deref(),
-                        plan: export_plan.as_ref(), pending: *export_plan_pending, from_checks: *export_from_checks }, *exporting);
+                        plan: export_plan.as_ref(), pending: *export_plan_pending, from_checks: *export_from_checks, presets: export_presets }, *exporting);
                 if *export_options != before { action = Action::ExportInvalidate; }
                 else if !matches!(next,Action::None) {action=next;}
             }
@@ -4275,6 +4300,32 @@ impl App {
                     self.plan_export();
                 }
             }
+            Action::ExportPrevious => {
+                if self.recent_directory.is_none() {
+                    self.info("이전 출력 폴더가 없습니다. 한 번 내보낸 뒤 다시 쓰세요.".into());
+                    self.handle(if self.grid.shown {
+                        Action::ExportBatch
+                    } else {
+                        Action::Export
+                    });
+                } else {
+                    self.save(AfterSave::ExportPrevious);
+                }
+            }
+            Action::ExportPresetSave(name) => {
+                if self.export_presets.len() < export::PRESET_LIMIT {
+                    self.export_presets.retain(|p| p.name != name);
+                    self.export_presets.push(export::ExportPreset {
+                        name,
+                        options: self.export_options.clone(),
+                    });
+                }
+            }
+            Action::ExportPresetDelete(index) => {
+                if index < self.export_presets.len() {
+                    self.export_presets.remove(index);
+                }
+            }
             Action::ExportRecent => {
                 self.export_directory = self.recent_directory.clone();
                 self.plan_export();
@@ -5095,6 +5146,8 @@ enum AfterSave {
     Reproduction,
     UndoBatch,
     ExportBatch,
+    /// 이전 설정·폴더로 바로 내보내기(Ctrl+Alt+Shift+E).
+    ExportPrevious,
     None,
     Library,
     Close,
@@ -5308,6 +5361,12 @@ enum Action {
     VirtualCopy,
     /// 참조 보기 켜기/끄기(Shift+R).
     ReferenceView,
+    /// 이전 설정으로 내보내기(Ctrl+Alt+Shift+E).
+    ExportPrevious,
+    /// 현재 출력 설정을 이 이름의 프리셋으로 저장한다.
+    ExportPresetSave(String),
+    /// 출력 프리셋을 지운다.
+    ExportPresetDelete(usize),
     /// 대상 조정 도구(TAT) 입력.
     Tat(TatInput),
     /// 범위 마스크 색을 사진에서 고른다(마스크 번호, 원본 정규 좌표).

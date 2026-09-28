@@ -822,6 +822,35 @@ mod tests {
         );
     }
 
+    /// 출력 프리셋을 저장하고, 이전 설정으로 내보내기는 마지막 폴더로 대상을 확인한 뒤 충돌이
+    /// 없으면 대화상자 없이 시작한다(F2).
+    #[test]
+    fn export_presets_and_export_previous_start_without_dialog() {
+        let (dir, _catalog, mut app) = fixture();
+        app.export_options.long_edge = 800;
+        app.handle(Action::ExportPresetSave("작은 파일".into()));
+        assert_eq!(app.export_presets.len(), 1);
+        assert_eq!(app.export_presets[0].options.long_edge, 800);
+        app.handle(Action::ExportPresetSave("작은 파일".into()));
+        assert_eq!(app.export_presets.len(), 1, "같은 이름은 바꾼다");
+        app.handle(Action::ExportPresetDelete(0));
+        assert!(app.export_presets.is_empty());
+
+        let out = dir.path().join("출력");
+        std::fs::create_dir(&out).unwrap();
+        app.recent_directory = Some(out);
+        app.grid.shown = true;
+        app.handle(Action::ExportPrevious);
+        until(&mut app, |app| {
+            app.exporting || app.export_plan.is_some() && !app.export_auto_start
+        });
+        assert!(
+            app.exporting,
+            "충돌이 없으면 바로 시작한다: {:?}",
+            app.export_plan.as_ref().map(|p| p.is_ok())
+        );
+    }
+
     /// 메타데이터 저장은 작업 스레드로 카탈로그에 쓰고 패널에 새 값을 돌려준다.
     #[test]
     fn metadata_save_round_trips_through_worker() {

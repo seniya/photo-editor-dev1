@@ -119,6 +119,9 @@ pub struct State {
     pub copy_masks: bool,
     pub preset_browser: crate::preset_browser::Preferences,
     pub user_preset_browser: crate::user_preset_browser::Preferences,
+    /// 사용자 출력 프리셋(F2). 이전 작업 공간에는 없어 빈 목록이다.
+    #[serde(default)]
+    pub export_presets: Vec<export::ExportPreset>,
 }
 /// 버전 표시가 빠진 과거/수동 설정은 현재 버전으로 간주하지 않는다.
 fn unsupported_version() -> u32 {
@@ -151,6 +154,7 @@ impl Default for State {
             copy_masks: false,
             preset_browser: Default::default(),
             user_preset_browser: Default::default(),
+            export_presets: Vec::new(),
         }
     }
 }
@@ -191,6 +195,7 @@ impl State {
                 .chain(self.selected.iter())
                 .any(|id| photo_catalog::PhotoId::parse(id).is_none())
             || !export::valid_options(&self.export)
+            || !export::valid_presets(&self.export_presets)
         {
             return Err("작업 공간 설정 버전 또는 값이 지원 범위를 벗어났습니다.".into());
         }
@@ -418,6 +423,11 @@ mod tests {
         state.filter.text = "서울".into();
         state.filter.sort = SortKey::Rating;
         state.export.long_edge = 1600;
+        state.export.name_template = "{date}_{seq}".into();
+        state.export_presets = vec![export::ExportPreset {
+            name: "웹".into(),
+            options: state.export.clone(),
+        }];
         a.save(&state).unwrap();
         assert!(b.save(&State::default()).is_err());
         let (_, loaded) = Store::open(&db);
@@ -425,6 +435,16 @@ mod tests {
         assert_eq!(loaded.filter, state.filter);
         assert_eq!(loaded.view().pan, egui::vec2(42.0, -31.0));
         assert_eq!(loaded.export.long_edge, 1600);
+        assert_eq!(loaded.export.name_template, "{date}_{seq}");
+        assert_eq!(loaded.export_presets, state.export_presets);
+        let bad = State {
+            export_presets: vec![export::ExportPreset {
+                name: " ".into(),
+                options: export::Options::default(),
+            }],
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err(), "빈 이름 프리셋 거부");
         assert_eq!(loaded.offset, 100);
         assert_eq!(fs::read(db).unwrap(), b"database untouched");
     }

@@ -1179,6 +1179,7 @@ fn capture_workspaces() {
                                     ..Default::default()
                                 },
                                 theme::ExportContext {
+                                    presets: &[],
                                     directory: Some(dir.path()),
                                     recent: Some(dir.path()),
                                     plan: Some(&Ok(export::Plan {

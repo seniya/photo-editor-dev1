@@ -368,6 +368,8 @@ pub struct ExportContext<'a> {
     pub recent: Option<&'a std::path::Path>,
     pub plan: Option<&'a Result<export::Plan, String>>,
     pub pending: bool,
+    /// 사용자 출력 프리셋(F2).
+    pub presets: &'a [export::ExportPreset],
 }
 
 /// 출력 대상을 먼저 보여 주고 크기 프리셋과 실제 파일명 예시로 반복 입력을 줄인다.
@@ -397,6 +399,31 @@ pub fn export_dialog(
                     if ui.add_enabled(!exporting && !context.pending,egui::Button::new(label)).clicked() {options.format=format;options.long_edge=edge;options.quality=quality;}
                 }
             });
+            // 사용자 출력 프리셋(F2): 누르면 적용, 오른쪽 클릭으로 지운다. 좁은 창에서 아래 단추를 밀어내지
+            // 않도록 접어 둔다.
+            egui::CollapsingHeader::new(format!("내 프리셋 ({})", context.presets.len()))
+                .id_salt("export-presets").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, preset) in context.presets.iter().enumerate() {
+                        let response = ui.add_enabled(!exporting && !context.pending, egui::Button::new(&preset.name));
+                        if response.clicked() {*options = preset.options.clone();}
+                        response.context_menu(|ui| {
+                            if ui.button("지우기").clicked() {action = Action::ExportPresetDelete(i); ui.close();}
+                        });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let id = egui::Id::new("export-preset-name");
+                    let mut name = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+                    ui.add(egui::TextEdit::singleline(&mut name).hint_text("프리셋 이름").char_limit(export::PRESET_NAME_LIMIT).desired_width(160.0));
+                    let can = !name.trim().is_empty() && context.presets.len() < export::PRESET_LIMIT;
+                    if ui.add_enabled(can, egui::Button::new("현재 설정 저장")).clicked() {
+                        action = Action::ExportPresetSave(name.trim().to_owned());
+                        name.clear();
+                    }
+                    ui.ctx().data_mut(|d| d.insert_temp(id, name));
+                });
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.label("형식");
                 ui.selectable_value(&mut options.format,export::Format::Jpeg,"JPEG · 공유용");
@@ -408,14 +435,14 @@ pub fn export_dialog(
             export_size_ui(ui, &mut options.long_edge);
             ui.horizontal(|ui| {
                 ui.label("파일 이름");
-                ui.add(egui::TextEdit::singleline(&mut options.name_template).desired_width(200.0))
+                ui.add(egui::TextEdit::singleline(&mut options.name_template).desired_width(150.0))
                     .on_hover_text("{name} 원본 이름 · {seq} 순번 · {date} 촬영일 · {copy} 가상 사본");
-            });
-            ui.horizontal_wrapped(|ui| {
-                for token in ["{name}", "{seq}", "{date}", "{copy}"] {
-                    if ui.small_button(token).clicked() {options.name_template.push_str(token);}
-                }
-                if ui.small_button("기본").clicked() {options.name_template="{name}".into();}
+                ui.menu_button("토큰", |ui| {
+                    for token in ["{name}", "{seq}", "{date}", "{copy}"] {
+                        if ui.button(token).clicked() {options.name_template.push_str(token); ui.close();}
+                    }
+                    if ui.button("기본으로").clicked() {options.name_template="{name}".into(); ui.close();}
+                });
             });
             ui.horizontal(|ui| { ui.label("접미사");ui.add(egui::TextEdit::singleline(&mut options.suffix).desired_width(240.0)); });
             if !export::valid_template(&options.name_template) {
@@ -1036,6 +1063,7 @@ mod tests {
                         &photos,
                         &mut options,
                         ExportContext {
+                            presets: &[],
                             directory: Some(dir.path()),
                             recent: Some(dir.path()),
                             plan: Some(&plan),
@@ -1057,6 +1085,7 @@ mod tests {
                     &photos,
                     &mut options,
                     ExportContext {
+                        presets: &[],
                         directory: Some(dir.path()),
                         recent: Some(dir.path()),
                         plan: Some(&plan),
@@ -1171,6 +1200,7 @@ mod export_workflow_tests {
                     std::slice::from_ref(photo),
                     options,
                     ExportContext {
+                        presets: &[],
                         from_checks: true,
                         ..Default::default()
                     },

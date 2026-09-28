@@ -25,6 +25,27 @@ pub struct Options {
     pub name_template: String,
 }
 
+/// 이름 붙인 출력 설정(Lightroom 사용자 내보내기 사전 설정, roadmap_131 F2).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExportPreset {
+    pub name: String,
+    pub options: Options,
+}
+
+/// 저장할 수 있는 출력 프리셋 수와 이름 길이.
+pub const PRESET_LIMIT: usize = 20;
+pub const PRESET_NAME_LIMIT: usize = 40;
+
+/// 프리셋 목록이 유효한지(개수·이름·설정).
+pub fn valid_presets(presets: &[ExportPreset]) -> bool {
+    presets.len() <= PRESET_LIMIT
+        && presets.iter().all(|p| {
+            !p.name.trim().is_empty()
+                && p.name.chars().count() <= PRESET_NAME_LIMIT
+                && valid_options(&p.options)
+        })
+}
+
 /// 템플릿 최대 문자 수.
 pub const TEMPLATE_LIMIT: usize = 120;
 

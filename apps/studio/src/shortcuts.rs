@@ -28,6 +28,9 @@ pub fn action(ctx: &egui::Context, busy: bool, dialog: bool, developing: bool) -
                     _ => {}
                 }
             }
+            if modifiers.command && modifiers.alt && modifiers.shift && *key == egui::Key::E {
+                return Action::ExportPrevious;
+            }
             if developing
                 && modifiers.command
                 && modifiers.alt
