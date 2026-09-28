@@ -28,6 +28,7 @@
 | 3 | [G. 통합 dev 추가 기능 Windows 확인](#followup-windows) (기존 #73~#77, #72의 110~114 판정) | 통합 `dev` 추가 기능의 Windows 판정 |
 | 3 | [H. 실제 표본·장치 자료](#h-실제-표본장치-자료-기존-72-3) (기존 #72, #3, #10의 Sony 밝은 표본) | 108 Sony 수정, 109/113 확대 지원, 114 AI 평가 |
 | 1 | [I. Lightroom 격차 보고서 기반 방향 결정](#i-lightroom-격차-보고서-기반-방향-결정) | 보고서 A~F 단계 착수, 편집 형식 확장 |
+| 2 | [J. 렌즈 프로필 데이터 라이선스 결정](#j-렌즈-프로필-데이터-라이선스-결정-roadmap_131-e9) | roadmap_131 E9 렌즈 프로필 자동 보정 |
 | 보류 | [#8 Tauri 전제 패키지와 디스플레이 세션](#8-tauri-전제-패키지와-디스플레이-세션-보류) | 없음 — Tauri 도입 결정 시에만 재개 |
 
 v1 기능은 로드맵100 기준으로 고정했다. 손실 DNG·내장 GPU·Tauri·5만 장 전체 성능은 v1 지원 확대에서
@@ -287,9 +288,19 @@ B는 ADR-0003의 정적 링크 결론이 그대로 적용되지 않으므로 라
 - [ ] **C 선별 Windows 확인** — [안내 4.13](guides/followup-owner-validation.md#413-lightroom-선별-c-선택비교선택-보기가져오기-roadmap_131-c1c7)의 선택 규칙(클릭/Ctrl/Shift/화살표)·배지·색 라벨 6~9·즉시 필터·비교 C·선택 보기 N·가져오기 복사/이동·F2·Delete·1,000장 스크롤. 저장 형식 변경 없음. Linux 통과, Windows 미확인
 - [ ] **D 반복·비교 Windows 확인(DB v12)** — [안내 4.14](guides/followup-owner-validation.md#414-lightroom-반복비교-d-이력스냅샷가상-사본동기화사전-설정참조-roadmap_131-d1d7)의 시작 전 DB 백업 → 자동 이행 백업 파일 확인 → 전후 `\`·이력 호버/클릭·스냅샷 저장·재시작 유지·왼쪽 사전 설정 양·이전(Ctrl+Alt+V)·동기화 30장·가상 사본 컬러/흑백 출력과 XMP 불변·참조 보기(Shift+R). v12 DB는 이전 빌드에서 열리지 않는다. Linux 통과, Windows 미확인
 - [ ] **미룬 B·C 항목 Windows 확인** — [안내 4.15](guides/followup-owner-validation.md#415-미룬-bc-항목-메타데이터jpegtiff90-회전-roadmap_131-c8c7ab8)의 메타데이터 저장·입력 중 단축키 차단·키워드 검색·XMP `dc:`·JPEG/TIFF 가져오기(중립 색 일치, 세로 휴대폰 사진, RAW+JPEG는 RAW만)·90° 회전(자르기 동행, 출력 방향, 마스크·스포이트 좌표). Linux 통과, Windows 미확인
+- [ ] **E5~E8 도구 확장 Windows 확인(PED12·PED13)** — [안내 4.17](guides/followup-owner-validation.md#417-lightroom-도구-확장-e5e8-마스크-로컬범위점-제거upright-roadmap_131-e5e8)의 마스크 로컬 Basic(대비·밝은/어두운 영역·부분 대비 등)·범위 마스크(휘도·색, 스포이트)·점 제거(Q, 힐링·복제, 먼지 3개)·변형(수직 원근으로 건물 세로선 세우기, 원본 밖 검정). 새 도구를 쓴 사진은 이전 빌드에서 열리지 않는다. Linux 통과, Windows 미확인
 - [ ] **E1~E4 도구 확장 Windows 확인(PED11)** — [안내 4.16](guides/followup-owner-validation.md#416-lightroom-도구-확장-e1e4-효과8밴드파라메트릭-곡선대상-조정-roadmap_131-e1e4)의 비네팅(잘린 흰색이 회색으로 어두워짐, 자르기 중심)·그레인(출력 포함)·8밴드 순서와 주황 밴드 분리·기존 HSL 편집 불변·파라메트릭 곡선·대상 조정(끌어도 이동 안 함, Esc)·XMP crs. 새 조절을 쓴 사진은 이전 빌드에서 열리지 않는다. Linux 통과, Windows 미확인
 
 ---
+
+## J. 렌즈 프로필 데이터 라이선스 결정 (roadmap_131 E9)
+
+Lightroom의 "Enable Profile Corrections"처럼 카메라·렌즈 EXIF로 왜곡·비네팅·색수차를 자동 보정하려면 렌즈 프로필 자료가 필요하다. 후보는 **lensfun**(자료 CC BY-SA 3.0, 라이브러리 LGPL-3)과 제조사 내장 보정 정보(DNG·일부 RAW의 opcode·메이커노트)다.
+
+- [ ] lensfun 자료(CC BY-SA 3.0)를 앱에 번들해도 되는지(저작자 표시·동일 조건 변경 허락이 배포 패키지와 상용 판매에 주는 영향) 결정한다. [E. 변호사 검토](#e-상용-배포-전-변호사-검토-기존-6)와 함께 판단해도 된다.
+- [ ] 허용하지 않으면 제조사 내장 보정 정보(DNG `OpcodeList`, 메이커노트)만 쓰는 범위로 한정할지 결정한다.
+
+결정 전까지 개발은 수동 렌즈 보정(왜곡·비네팅·중심)만 유지하고 E9는 착수하지 않는다.
 
 ## #8 Tauri 전제 패키지와 디스플레이 세션 (보류)
 
