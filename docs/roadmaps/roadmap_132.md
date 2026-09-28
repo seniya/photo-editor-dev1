@@ -13,7 +13,8 @@
 |---|---|---|
 | G1 | Y 좌우·Shift+Y 분할 전후 보기(확대 동기화) | roadmap_131 D1b. 화면 합성기가 두 GPU 결과를 그려야 한다 |
 | G2 | `8af46a0` | 마스크 8개(두 번째 묶음 PED14, 격자 제외), 스택 16MiB. 이름·복제는 남김 |
-| G4a | (이 커밋) | JPEG·TIFF EXIF: 제조사·모델·ISO·셔터·조리개·초점거리·렌즈·촬영 시각. 가져오기 날짜 폴더도 EXIF 촬영일을 쓴다. 내장 ICC는 G4b |
+| G4a | `b91b753` | JPEG·TIFF EXIF: 제조사·모델·ISO·셔터·조리개·초점거리·렌즈·촬영 시각. 가져오기 날짜 폴더도 EXIF 촬영일을 쓴다. 내장 ICC는 G4b |
+| G4b | (이 커밋) | 내장 ICC(행렬·TRC: curv·para) 해석. 화소는 선형 프로파일 RGB, 색 행렬이 sRGB(D65, Bradford)로 옮긴다. LUT·CMYK 프로파일은 sRGB로 가정 |
 | G2 | 마스크 개수 늘리기(8)·이름·복제 | roadmap_131 E5b. 마스크 payload·래스터 바인딩·XMP `MasksV2` 새 버전 |
 | G3 | 출력 색공간(Display P3·Adobe RGB, ICC 포함) | roadmap_131 F5. GPU 색역 맞춤 목표를 출력 색공간으로 바꾸는 경로와 ICC 생성 |
 | G4 | JPEG·TIFF 촬영 정보(EXIF ISO·셔터·렌즈·촬영일)와 내장 ICC | C7a 후속. 필터·날짜 폴더·색 정확도 |

@@ -129,11 +129,6 @@ fn exif_to_orientation(value: u32) -> Orientation {
     })
 }
 
-/// sRGB 8비트 → 16비트 선형 표.
-fn srgb_table_8() -> [u16; 256] {
-    std::array::from_fn(|i| linear_u16(i as f32 / 255.0))
-}
-
 /// sRGB 부호화 값(0~1)을 16비트 선형으로.
 fn linear_u16(v: f32) -> u16 {
     let linear = if v <= 0.040_45 {
@@ -150,27 +145,29 @@ pub fn decode(path: &Path) -> Result<RawFrame, String> {
     let pixels = width as usize * height as usize;
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let reader = std::io::BufReader::new(file);
-    let mut data = Vec::with_capacity(pixels * 3);
+    // 먼저 부호화 값(16비트로 늘린 RGB)을 모으고, 끝에서 내장 ICC(없으면 sRGB) 곡선으로 선형화한다.
+    let mut encoded: Vec<u16> = Vec::with_capacity(pixels * 3);
+    let icc: Option<Vec<u8>>;
     if is_jpeg(path) {
         let mut decoder = jpeg_decoder::Decoder::new(reader);
         let bytes = decoder
             .decode()
             .map_err(|e| format!("JPEG 해독 오류: {e}"))?;
         let info = decoder.info().ok_or("JPEG 머리글이 없습니다.")?;
-        let table = srgb_table_8();
+        icc = decoder.icc_profile();
         match info.pixel_format {
             jpeg_decoder::PixelFormat::RGB24 => {
-                data.extend(bytes.iter().map(|&b| table[b as usize]))
+                encoded.extend(bytes.iter().map(|&b| u16::from(b) * 257))
             }
             jpeg_decoder::PixelFormat::L8 => {
-                data.extend(bytes.iter().flat_map(|&b| [table[b as usize]; 3]))
+                encoded.extend(bytes.iter().flat_map(|&b| [u16::from(b) * 257; 3]))
             }
-            jpeg_decoder::PixelFormat::L16 => data.extend(
+            jpeg_decoder::PixelFormat::L16 => encoded.extend(
                 bytes
                     .as_chunks::<2>()
                     .0
                     .iter()
-                    .flat_map(|c| [linear_u16(f32::from(u16::from_be_bytes(*c)) / 65535.0); 3]),
+                    .flat_map(|c| [u16::from_be_bytes(*c); 3]),
             ),
             jpeg_decoder::PixelFormat::CMYK32 => {
                 return Err("CMYK JPEG는 지원하지 않습니다.".into());
@@ -183,6 +180,7 @@ pub fn decode(path: &Path) -> Result<RawFrame, String> {
         let color = decoder
             .colortype()
             .map_err(|e| format!("TIFF 색 형식 오류: {e}"))?;
+        icc = decoder.get_tag_u8_vec(tiff::tags::Tag::IccProfile).ok();
         let image = decoder
             .read_image()
             .map_err(|e| format!("TIFF 해독 오류: {e}"))?;
@@ -193,25 +191,54 @@ pub fn decode(path: &Path) -> Result<RawFrame, String> {
             ColorType::GrayA(8 | 16) => 2,
             other => return Err(format!("지원하지 않는 TIFF 색 형식입니다: {other:?}")),
         };
-        let table = srgb_table_8();
         let mut push = |values: &mut dyn Iterator<Item = u16>| {
             let values: Vec<u16> = values.collect();
             for px in values.chunks_exact(channels) {
                 if channels >= 3 {
-                    data.extend_from_slice(&px[..3]);
+                    encoded.extend_from_slice(&px[..3]);
                 } else {
-                    data.extend_from_slice(&[px[0]; 3]);
+                    encoded.extend_from_slice(&[px[0]; 3]);
                 }
             }
         };
         match image {
-            DecodingResult::U8(v) => push(&mut v.iter().map(|&b| table[b as usize])),
-            DecodingResult::U16(v) => {
-                push(&mut v.iter().map(|&x| linear_u16(f32::from(x) / 65535.0)))
-            }
+            DecodingResult::U8(v) => push(&mut v.iter().map(|&b| u16::from(b) * 257)),
+            DecodingResult::U16(v) => push(&mut v.iter().copied()),
             _ => return Err("지원하지 않는 TIFF 표본 형식입니다.".into()),
         }
     }
+    // sRGB와 다른 행렬/TRC 프로파일만 따로 다룬다. 화소는 선형 프로파일 RGB로 두고, 색 행렬이
+    // 선형 sRGB로 옮긴다(넓은 색역을 여기서 자르지 않는다, G4b).
+    let profile = icc
+        .as_deref()
+        .and_then(crate::icc::parse)
+        .filter(|p| !p.is_srgb_like());
+    let tables: Vec<Vec<u16>> = (0..3)
+        .map(|c| {
+            (0..=u16::MAX)
+                .map(|v| {
+                    let x = f32::from(v) / 65535.0;
+                    match &profile {
+                        Some(p) => (p.linear(c, x).clamp(0.0, 1.0) * 65535.0).round() as u16,
+                        None => linear_u16(x),
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let data: Vec<u16> = encoded
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|px| {
+            [
+                tables[0][px[0] as usize],
+                tables[1][px[1] as usize],
+                tables[2][px[2] as usize],
+            ]
+        })
+        .collect();
+    let matrix = profile.as_ref().map(|p| p.to_srgb);
     if data.len() != pixels * 3 {
         return Err("그림 해독 결과 크기가 맞지 않습니다.".into());
     }
@@ -235,7 +262,12 @@ pub fn decode(path: &Path) -> Result<RawFrame, String> {
             white_balance_applied: true,
             camera_multipliers: [1.0; 4],
             reference_multipliers: [1.0; 4],
-            rgb_from_camera: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            rgb_from_camera: match matrix {
+                Some(m) => [
+                    m[0], m[1], m[2], 0.0, m[3], m[4], m[5], 0.0, m[6], m[7], m[8], 0.0,
+                ],
+                None => [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            },
         },
         thumbnail: None,
     };
@@ -319,6 +351,42 @@ mod tests {
         assert_eq!(
             decode(&path).unwrap().metadata.orientation,
             Orientation::from_libraw_flip(6)
+        );
+    }
+
+    /// 내장 Adobe RGB 프로파일: 화소는 선형 프로파일 값, 색 행렬은 프로파일 → sRGB다(G4b).
+    /// sRGB 프로파일이나 프로파일 없음은 기존 항등 경로다.
+    #[test]
+    fn embedded_icc_sets_color_matrix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("adobe.jpg");
+        let icc = crate::icc::tests::profile(
+            [
+                [0.6097, 0.3111, 0.0195],
+                [0.2053, 0.6257, 0.0609],
+                [0.1492, 0.0632, 0.7446],
+            ],
+            2.2,
+        );
+        let mut encoder = jpeg_encoder::Encoder::new_file(&path, 100).unwrap();
+        encoder.add_icc_profile(&icc).unwrap();
+        encoder
+            .encode(&[128u8; 8 * 8 * 3], 8, 8, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        let frame = decode(&path).unwrap();
+        let m = frame.metadata.color.rgb_from_camera;
+        assert!(m[1] < -0.1, "초록 열의 sRGB 빨강 성분이 음수: {m:?}");
+        // 감마 2.2 곡선으로 선형화한다(sRGB 곡선이 아니라).
+        let v = f32::from(frame.data()[0]) / 65535.0;
+        assert!((v - (128.0f32 / 255.0).powf(2.2)).abs() < 0.01, "{v}");
+        let plain = dir.path().join("plain.jpg");
+        jpeg_encoder::Encoder::new_file(&plain, 100)
+            .unwrap()
+            .encode(&[128u8; 8 * 8 * 3], 8, 8, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        assert_eq!(
+            decode(&plain).unwrap().metadata.color.rgb_from_camera[1],
+            0.0
         );
     }
 

@@ -482,8 +482,8 @@ HSL 밴드 중심을 Cb·Cr 각도 0(파랑 쪽)부터 두었기 때문에 "빨�
 ## JPEG·TIFF·메타데이터·회전에서 미룬 것 (roadmap_131 C7a·C8·B8, 2026-09-28)
 
 - **C7b HEIC·휴지통 삭제:** HEIC는 libheif(LGPL, 시스템 설치 또는 vendor 빌드)가 필요하고, 휴지통 삭제는 OS별 API(Windows `IFileOperation`/`SHFileOperation`)가 필요하다. 지금은 Delete가 카탈로그에서만 제거한다. **재개 조건:** 오너가 요청하거나 배포 구성에서 libheif 라이선스 검토가 끝날 때.
-- **JPEG·TIFF 촬영 정보:** EXIF는 방향만 읽는다. ISO·셔터·렌즈·촬영일을 읽지 않아 촬영정보 필터·가져오기 날짜 폴더(파일 시각으로 대신)에 JPEG가 빠진다. 작은 EXIF 해석기를 두거나 LibRaw 없이 쓸 수 있는 해석기 crate를 검토한다.
-- **내장 ICC:** JPEG·TIFF는 sRGB로 가정한다. Adobe RGB·ProPhoto로 저장한 TIFF는 색이 옅게 보인다. ICC 해석(행렬·TRC만)으로 선형 sRGB 변환을 더할 수 있다.
+- **JPEG·TIFF 촬영 정보:** roadmap_132 G4a에서 EXIF(제조사·모델·ISO·셔터·조리개·초점거리·렌즈·촬영 시각)를 읽는다. GPS·메이커노트는 읽지 않는다.
+- **내장 ICC:** 행렬·TRC 프로파일은 roadmap_132 G4b에서 읽는다. LUT 기반(A2B)·CMYK·Lab 프로파일은 아직 sRGB로 가정한다.
 - **JPEG의 XMP:** Lightroom은 JPEG에 XMP를 내장하지만, 이 앱은 `이름.xmp` 사이드카를 쓴다. Lightroom은 JPEG 옆 사이드카를 읽지 않는다.
 - **`tiff:Orientation`:** 사용자 90° 회전을 XMP에 Lightroom 방식으로 쓰지 않는다(`pdev:BasicV1`에만 있다).
 - **계층 키워드(`lr:hierarchicalSubject`)와 키워드 목록 패널:** 최소 키워드 범위를 넘어 미뤘다.

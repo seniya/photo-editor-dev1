@@ -64,6 +64,7 @@ mod grid;
 mod grid_keyboard;
 mod history;
 mod history_review;
+mod icc;
 mod icon;
 mod import_plan;
 mod integrity;
