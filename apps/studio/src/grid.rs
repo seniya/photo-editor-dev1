@@ -1814,6 +1814,7 @@ mod tests {
                 photo: photo.clone(),
                 generation: 1,
                 deliver: true,
+                render: false,
             },
             Err("stale".into()),
         );
@@ -1824,6 +1825,7 @@ mod tests {
                 photo: photo.clone(),
                 generation: 2,
                 deliver: true,
+                render: false,
             },
             Ok(photo_catalog::cache::Image {
                 width: 2,
@@ -1843,6 +1845,7 @@ mod tests {
                 photo,
                 generation: 2,
                 deliver: true,
+                render: false,
             },
             Err("closed".into()),
         );

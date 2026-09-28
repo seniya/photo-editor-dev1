@@ -96,6 +96,12 @@ fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
         if pressed(ctx, Key::R, Modifiers::SHIFT) {
             return Some(Action::ReferenceView);
         }
+        if pressed(ctx, Key::Y, Modifiers::SHIFT) {
+            return Some(Action::BeforeAfter(true));
+        }
+        if pressed(ctx, Key::Y, Modifiers::NONE) {
+            return Some(Action::BeforeAfter(false));
+        }
         if pressed(ctx, Key::J, Modifiers::NONE) {
             // J: 클리핑 표시(화면 전용).
             let on = ctx.data(|d| {

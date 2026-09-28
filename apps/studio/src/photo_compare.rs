@@ -96,6 +96,7 @@ impl Compare {
                 photo: slot.photo.clone(),
                 generation: 1,
                 deliver: true,
+                render: false,
             };
             slot.accept(ctx, &request, Ok(image), crate::resident_budget::global());
         }
@@ -504,6 +505,7 @@ mod tests {
             photo: photos[0].clone(),
             generation: 3,
             deliver: true,
+            render: false,
         };
         compare.slots[0].generation = Some(4);
         compare.slots[0].accept(&ctx, &request, Err("stale".into()), budget);
@@ -529,6 +531,7 @@ mod tests {
             photo: photos[1].clone(),
             generation: 5,
             deliver: true,
+            render: false,
         };
         compare.slots[1].generation = Some(5);
         compare.slots[1].accept(

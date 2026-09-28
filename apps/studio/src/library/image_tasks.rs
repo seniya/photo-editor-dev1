@@ -94,7 +94,13 @@ impl Resources {
         if cancelled() {
             return Err("이미지 준비 취소".into());
         }
-        let hit = match cache.as_mut().map(|store| store.get(&key)) {
+        // 보정 전 보기(G1)의 중립 현상은 카메라 미리 보기와 같은 캐시 키를 쓰므로 캐시를 거친다.
+        let bypass = job.request.render && photo.spec.is_neutral();
+        let hit = match cache
+            .as_mut()
+            .filter(|_| !bypass)
+            .map(|store| store.get(&key))
+        {
             Some(Ok(image)) => image,
             Some(Err(error)) => {
                 eprintln!("파생 캐시 읽기 실패 · 실행 중 비활성: {error}");
@@ -107,7 +113,7 @@ impl Resources {
         let thumb = match hit {
             Some(image) => Thumb::Cached(image),
             None => {
-                let edited = (!photo.spec.is_neutral()).then_some(photo.spec);
+                let edited = (job.request.render || !photo.spec.is_neutral()).then_some(photo.spec);
                 #[cfg(feature = "libraw")]
                 {
                     super::image_cancelable(&photo.path, edited, edge, cancelled)?
@@ -155,6 +161,7 @@ impl Resources {
             return Err("이미지 준비 중 원본이 변경되었습니다.".into());
         }
         if !cache_hit
+            && !bypass
             && let Some(store) = cache.as_mut()
             && let Err(error) = store.put(&key, &image)
         {
@@ -530,6 +537,7 @@ mod tests {
                 photo: photo.clone(),
                 generation,
                 deliver: true,
+                render: false,
             },
             kind,
         }
@@ -587,6 +595,20 @@ mod tests {
     }
 
     /// 캐시 hit도 닫힌 큰 프리뷰 세대에서는 공개할 수 없다.
+    /// 보정 전 보기의 중립 현상(`render`)은 카메라 미리 보기 캐시를 쓰지 않는다(G1).
+    #[test]
+    fn render_request_bypasses_camera_cache() {
+        let (_dir, _db, photo, mut worker) = fixture();
+        let epoch = Arc::new(AtomicU64::new(1));
+        worker.start(job(&photo, 1, Kind::Preview), epoch.clone());
+        assert!(complete(&mut worker).result.unwrap().1, "일반 요청은 캐시");
+        let mut render = job(&photo, 1, Kind::Preview);
+        render.request.render = true;
+        worker.start(render, epoch);
+        let result = complete(&mut worker).result;
+        assert!(!matches!(result, Ok((_, true))), "캐시를 쓰지 않는다");
+    }
+
     #[test]
     fn closing_preview_cancels_blocked_cache_hit() {
         let (_dir, _db, photo, mut worker) = fixture();

@@ -808,6 +808,13 @@ impl App {
     /// 결과를 한 프레임에 두 개까지만 소비한다. GPU 업로드는 UI 스레드에 모은다.
     fn poll_worker(&mut self) {
         self.poll_import_job();
+        // 보정 전 비교 중 자르기·방향이 바뀌면 같은 구도로 다시 요청한다.
+        if let Some(photo) = self.before_photo()
+            && self.reference.before_stale(&photo)
+        {
+            let mode = self.reference.mode;
+            self.reference.set_before(photo, mode, self.worker.as_ref());
+        }
         if let Some(id) = self.grid.metadata.take_load() {
             self.request(library::Command::LoadInfo(id));
         }
@@ -2746,6 +2753,9 @@ impl App {
                     }
                     if let Some(p) = photo.as_ref() {
                         spot_overlay(ui_ctx, view, spec, p);
+                        if let Some(rect) = image_screen_rect(ui_ctx, view, spec, p) {
+                            reference_view::State::split_overlay(reference, ui_ctx, rect);
+                        }
                         if !dialog_open && !*busy && spot_tool::active(ui_ctx) && !wb_picker_active(ui_ctx)
                             && ui_ctx.data(|d| d.get_temp::<Option<usize>>(egui::Id::new("range-pick"))).flatten().is_none()
                             && let Some(uv) = click_point(ui_ctx, view, spec, p) {
@@ -2923,6 +2933,35 @@ impl App {
             self.dirty = true;
         }
         Some((action, output))
+    }
+
+    /// 보정 전 비교(G1)에 쓸 사진: 현재 사진에 보정 전 명세(스냅샷 기준, 없으면 중립)를 담되
+    /// 자르기·방향·원근은 지금 값을 써서 좌우·분할 그림이 같은 구도가 되게 한다.
+    fn before_photo(&self) -> Option<photo_catalog::Photo> {
+        let current = self.current.as_ref()?;
+        let mut before = self
+            .snapshot
+            .baseline(Some(&current.id))
+            .unwrap_or_else(EditSpec::neutral);
+        let mut a = before.adjustments();
+        a[2..].copy_from_slice(&self.spec.adjustments()[2..]);
+        before.set_adjustments(a);
+        let mut basic = before.basic();
+        basic.set_orientation_code(self.spec.basic().orientation_code());
+        before.set_basic(basic);
+        let mut ext = before.extension();
+        for slot in [
+            photo_core::extension::Slot::TransformVertical,
+            photo_core::extension::Slot::TransformHorizontal,
+            photo_core::extension::Slot::TransformAspect,
+            photo_core::extension::Slot::TransformScale,
+        ] {
+            ext.set(slot, self.spec.extension().get(slot));
+        }
+        before.set_extension(ext);
+        let mut photo = current.clone();
+        photo.spec = before;
+        Some(photo)
     }
 
     /// 왼쪽 패널 요청: 이력 이동, 스냅샷 적용·추가·이름 바꾸기·지우기.
@@ -4128,6 +4167,18 @@ impl App {
                 }
                 TatInput::End => self.tat = None,
             },
+            Action::BeforeAfter(split) => {
+                let mode = if split {
+                    reference_view::Mode::Split
+                } else {
+                    reference_view::Mode::Before
+                };
+                if self.reference.active && self.reference.mode == mode {
+                    self.reference.close(self.worker.as_ref());
+                } else if let Some(photo) = self.before_photo() {
+                    self.reference.set_before(photo, mode, self.worker.as_ref());
+                }
+            }
             Action::ReferenceView => {
                 let fallback = self.previous_photo.clone().or_else(|| {
                     // 직전 사진이 없으면 목록에서 현재 사진 다음(없으면 앞) 사진을 쓴다.
@@ -5361,6 +5412,8 @@ enum Action {
     VirtualCopy,
     /// 참조 보기 켜기/끄기(Shift+R).
     ReferenceView,
+    /// 보정 전 비교: 거짓이면 좌우(Y), 참이면 분할(Shift+Y). 같은 키를 다시 누르면 끈다.
+    BeforeAfter(bool),
     /// 이전 설정으로 내보내기(Ctrl+Alt+Shift+E).
     ExportPrevious,
     /// 현재 출력 설정을 이 이름의 프리셋으로 저장한다.
@@ -6313,6 +6366,27 @@ fn range_pick(
     let picked = click_point(ctx, view, spec, photo)?;
     ctx.data_mut(|d| d.insert_temp::<Option<usize>>(egui::Id::new("range-pick"), None));
     Some((mask, picked))
+}
+
+/// 화면에 그려진 사진 사각형(논리 좌표).
+fn image_screen_rect(
+    ctx: &egui::Context,
+    view: &view::ViewState,
+    spec: &EditSpec,
+    photo: &OpenPhoto,
+) -> Option<egui::Rect> {
+    let area = view::canvas(ctx)?;
+    let m = &photo.frame.metadata;
+    let size = (m.active_area.width, m.active_area.height);
+    let oriented = spec.oriented(m.orientation).output_size(size.0, size.1);
+    let dims = photo_core::geometry::Geometry::new(oriented.0, oriented.1, spec).output_size();
+    let ppp = ctx.pixels_per_point();
+    let r = view.rect(
+        egui::Rect::from_min_max(area.min * ppp, area.max * ppp),
+        dims,
+        ppp,
+    );
+    Some(egui::Rect::from_min_max(r.min / ppp, r.max / ppp))
 }
 
 /// 점 제거 도구가 켜진 동안 점을 사진 위에 그린다(렌즈 보정 좌표는 무시한 근사).

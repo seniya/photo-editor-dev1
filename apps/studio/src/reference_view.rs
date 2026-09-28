@@ -14,11 +14,27 @@ struct Image {
     _lease: crate::resident_budget::Lease<'static>,
 }
 
+/// 왼쪽 그림이 무엇인가.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// 다른 사진(Shift+R).
+    #[default]
+    Reference,
+    /// 같은 사진의 보정 전, 왼쪽 절반 패널(Y).
+    Before,
+    /// 같은 사진의 보정 전, 사진 왼쪽 절반에 겹침(Shift+Y).
+    Split,
+}
+
 /// 참조 보기 상태.
 #[derive(Default)]
 pub struct State {
     /// 참조 보기를 켰는지.
     pub active: bool,
+    /// 왼쪽 그림의 종류.
+    pub mode: Mode,
+    /// 참조 보기(Shift+R)가 기억한 다른 사진. 보정 전 보기가 참조를 지우지 않게 따로 둔다.
+    remembered: Option<Photo>,
     /// 참조 사진.
     pub photo: Option<Photo>,
     generation: u64,
@@ -28,16 +44,44 @@ pub struct State {
 impl State {
     /// 참조 사진을 정하고 미리 보기를 요청한다. 같은 버전이면 다시 요청하지 않는다.
     pub fn set(&mut self, photo: Photo, worker: Option<&Worker>) {
-        if self
-            .photo
-            .as_ref()
-            .is_some_and(|p| p.id == photo.id && p.revision == photo.revision)
-            && self.image.is_some()
+        if self.mode != Mode::Reference {
+            self.mode = Mode::Reference;
+            self.image = None;
+        }
+        self.remembered = Some(photo.clone());
+        self.request(photo, worker, false);
+    }
+
+    /// 같은 사진의 보정 전 그림(`before`는 보정 전 명세를 담은 사진)을 요청한다. 명세가 같으면 다시 요청하지 않는다.
+    pub fn set_before(&mut self, before: Photo, mode: Mode, worker: Option<&Worker>) {
+        if self.mode != mode {
+            self.mode = mode;
+        }
+        self.active = true;
+        self.request(before, worker, true);
+    }
+
+    /// 보정 전 보기 중이며 요청한 사진·명세가 `before`와 다른가(다른 사진으로 옮기거나 자르기를 바꿨을 때).
+    pub fn before_stale(&self, before: &Photo) -> bool {
+        self.active
+            && self.mode != Mode::Reference
+            && self
+                .photo
+                .as_ref()
+                .is_some_and(|p| p.id != before.id || p.spec != before.spec)
+    }
+
+    /// 미리 보기를 요청한다. 같은 사진·버전·명세면 받은 그림을 그대로 쓴다.
+    fn request(&mut self, photo: Photo, worker: Option<&Worker>, render: bool) {
+        if self.photo.as_ref().is_some_and(|p| {
+            p.id == photo.id && p.revision == photo.revision && p.spec == photo.spec
+        }) && self.image.is_some()
         {
+            self.photo = Some(photo);
             return;
         }
         self.image = None;
-        match worker.map(|w| w.preview(photo.clone())) {
+        match worker.map(|w| w.preview_with(photo.clone(), render)) {
             Some(Ok(generation)) => self.generation = generation,
             Some(Err(error)) => self.image = Some(Err(error)),
             None => self.image = Some(Err("카탈로그가 준비되지 않았습니다.".into())),
@@ -51,7 +95,7 @@ impl State {
             self.close(worker);
             return false;
         }
-        match self.photo.clone().or(fallback) {
+        match self.remembered.clone().or(fallback) {
             Some(photo) => {
                 self.set(photo, worker);
                 self.active = true;
@@ -106,9 +150,50 @@ impl State {
         None
     }
 
+    /// 분할 보기(Shift+Y): 보정 전 그림의 왼쪽 절반을 사진 사각형 `rect` 왼쪽에 겹쳐 그리고 가운데 선을 긋는다.
+    pub fn split_overlay(state: &State, ctx: &egui::Context, rect: egui::Rect) {
+        if !state.active || state.mode != Mode::Split {
+            return;
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::new("before-split"),
+        ));
+        let half = egui::Rect::from_min_max(rect.min, egui::pos2(rect.center().x, rect.max.y));
+        if let Some(Ok(image)) = &state.image {
+            painter.image(
+                image.texture.id(),
+                half,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+        painter.line_segment(
+            [
+                egui::pos2(rect.center().x, rect.top()),
+                egui::pos2(rect.center().x, rect.bottom()),
+            ],
+            egui::Stroke::new(1.5_f32, egui::Color32::from_white_alpha(200)),
+        );
+        painter.text(
+            egui::pos2(half.left() + 8.0, half.top() + 8.0),
+            egui::Align2::LEFT_TOP,
+            "보정 전",
+            egui::FontId::proportional(13.0),
+            egui::Color32::WHITE,
+        );
+        painter.text(
+            egui::pos2(rect.center().x + 8.0, half.top() + 8.0),
+            egui::Align2::LEFT_TOP,
+            "보정 후",
+            egui::FontId::proportional(13.0),
+            egui::Color32::WHITE,
+        );
+    }
+
     /// 현상 화면 왼쪽 절반에 참조를 그린다. 닫기를 누르면 참을 돌려준다.
     pub fn ui(&self, ctx: &egui::Context) -> bool {
-        if !self.active {
+        if !self.active || self.mode == Mode::Split {
             return false;
         }
         let mut close = false;
@@ -123,8 +208,14 @@ impl State {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.strong("참조");
-                    if let Some(photo) = &self.photo {
+                    ui.strong(if self.mode == Mode::Before {
+                        "보정 전 · Y"
+                    } else {
+                        "참조"
+                    });
+                    if let Some(photo) =
+                        self.photo.as_ref().filter(|_| self.mode == Mode::Reference)
+                    {
                         ui.add(egui::Label::new(crate::grid::display_name(photo)).truncate());
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -143,7 +234,7 @@ impl State {
                         ui.label(error);
                     }
                     Some(Ok(image)) => {
-                        if image.camera {
+                        if image.camera && self.mode == Mode::Reference {
                             ui.weak("카메라 미리 보기(보정 전)");
                         }
                         ui.centered_and_justified(|ui| {
@@ -202,6 +293,7 @@ mod tests {
             photo: photo.clone(),
             generation: state.generation + 1,
             deliver: true,
+            render: false,
         };
         let image = photo_catalog::cache::Image {
             width: 2,
@@ -230,5 +322,32 @@ mod tests {
         assert!(texts.iter().any(|t| t == "참조"));
         assert!(texts.iter().any(|t| t == "참조.ARW"));
         assert!(texts.iter().any(|t| t == "닫기"));
+    }
+
+    /// 보정 전 보기(Y)는 참조 사진을 지우지 않고, 사진이 바뀌면 다시 요청해야 한다고 알린다.
+    /// 분할(Shift+Y)은 왼쪽 패널을 그리지 않는다.
+    #[test]
+    fn before_modes_keep_reference_and_detect_stale() {
+        let (_dir, photo) = photo();
+        let mut state = State::default();
+        state.set(photo.clone(), None);
+        let mut before = photo.clone();
+        before.spec.set_exposure_ev(0.0);
+        state.set_before(before.clone(), Mode::Before, None);
+        assert_eq!(state.mode, Mode::Before);
+        assert!(!state.before_stale(&before));
+        let mut moved = before.clone();
+        let mut a = moved.spec.adjustments();
+        a[2] = 0.1;
+        moved.spec.set_adjustments(a);
+        assert!(state.before_stale(&moved), "자르기가 바뀌면 다시 요청");
+        state.set_before(before.clone(), Mode::Split, None);
+        let ctx = egui::Context::default();
+        let mut shown = true;
+        let _ = ctx.run(Default::default(), |ctx| shown = state.ui(ctx));
+        assert!(!shown);
+        state.close(None);
+        assert!(state.toggle(None, None), "참조 사진은 기억한다");
+        assert_eq!(state.mode, Mode::Reference);
     }
 }

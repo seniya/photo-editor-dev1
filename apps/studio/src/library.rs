@@ -44,6 +44,8 @@ pub struct ImageRequest {
     pub photo: Photo,
     pub generation: u64,
     pub deliver: bool,
+    /// 참이면 중립 편집도 카메라 미리 보기 대신 센서에서 현상한다(보정 전 보기, G1).
+    pub render: bool,
 }
 
 /// UI와 작업 스레드가 공유하는 폐기 세대. DB 저장 요청에는 적용하지 않는다.
@@ -680,6 +682,7 @@ impl Worker {
                 photo,
                 generation: self.thumbnail_generation(),
                 deliver: true,
+                render: false,
             })
             .is_ok()
     }
@@ -691,6 +694,7 @@ impl Worker {
                 photo,
                 generation: self.thumbnail_generation(),
                 deliver: false,
+                render: false,
             })
             .is_ok()
     }
@@ -707,6 +711,11 @@ impl Worker {
 
     /// 최신 큰 프리뷰만 요청한다. 큐가 차면 오류를 표시하고 UI에서 다시 요청할 수 있다.
     pub fn preview(&self, photo: Photo) -> Result<u64, String> {
+        self.preview_with(photo, false)
+    }
+
+    /// [`preview`](Self::preview)에서 `render`가 참이면 중립 편집도 센서에서 현상한다.
+    pub fn preview_with(&self, photo: Photo, render: bool) -> Result<u64, String> {
         let generation = self
             .epochs
             .preview
@@ -716,6 +725,7 @@ impl Worker {
             photo,
             generation,
             deliver: true,
+            render,
         }))?;
         Ok(generation)
     }
@@ -2337,6 +2347,7 @@ fn run(
                                             photo,
                                             generation: 0,
                                             deliver: false,
+                                            render: false,
                                         },
                                         kind: image_tasks::Kind::Background(job.id),
                                     },
