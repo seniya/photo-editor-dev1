@@ -155,10 +155,14 @@ impl State {
         if !state.active || state.mode != Mode::Split {
             return;
         }
-        let painter = ctx.layer_painter(egui::LayerId::new(
+        let mut painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Middle,
             egui::Id::new("before-split"),
         ));
+        // 확대해 사진이 캔버스보다 커도 패널 위에 그리지 않는다.
+        if let Some(canvas) = crate::view::canvas(ctx) {
+            painter.set_clip_rect(canvas);
+        }
         let half = egui::Rect::from_min_max(rect.min, egui::pos2(rect.center().x, rect.max.y));
         if let Some(Ok(image)) = &state.image {
             painter.image(
