@@ -1,0 +1,29 @@
+# 로드맵132 — Lightroom 후속: 미룬 항목과 Windows 판정 반영
+
+2026-09-28. [roadmap_131](roadmap_131.md)(A~F)을 Linux에서 마친 뒤 미룬 항목과 Windows 판정 결과를 이어받는다.
+오너 결정([ADR-0136](../adr/ADR-0136-Lightroom-Classic-기본-작업을-v1-기준으로-재정의.md))과 진행 규칙은 roadmap_131과 같다.
+
+## 0. Windows 판정 반영 (최우선)
+
+[OWNER-ACTIONS I](../OWNER-ACTIONS.md#i-lightroom-격차-보고서-기반-방향-결정--결정-완료2026-09-27)의 A~F 확인 결과가 오면 결함을 먼저 고친다. 결과가 오기 전에는 아래 항목을 차례로 한다.
+
+## 항목
+
+| ID | 내용 | 근거·조건 |
+|---|---|---|
+| G1 | Y 좌우·Shift+Y 분할 전후 보기(확대 동기화) | roadmap_131 D1b. 화면 합성기가 두 GPU 결과를 그려야 한다 |
+| G2 | 마스크 개수 늘리기(8)·이름·복제 | roadmap_131 E5b. 마스크 payload·래스터 바인딩·XMP `MasksV2` 새 버전 |
+| G3 | 출력 색공간(Display P3·Adobe RGB, ICC 포함) | roadmap_131 F5. GPU 색역 맞춤 목표를 출력 색공간으로 바꾸는 경로와 ICC 생성 |
+| G4 | JPEG·TIFF 촬영 정보(EXIF ISO·셔터·렌즈·촬영일)와 내장 ICC | C7a 후속. 필터·날짜 폴더·색 정확도 |
+| G5 | Auto Sync(켜짐 표시·일괄 되돌리기) | roadmap_131 D5b. 오너 요청 시 |
+| G6 | 자동 Upright(직선 검출) · 먼지 찾기(Visualize Spots) | E7·E8 후속 |
+| G7 | HEIC 가져오기 · 휴지통 삭제 | C7b. libheif 라이선스·OS API |
+| G8 | 렌즈 프로필 자동 보정 | E9. [OWNER-ACTIONS J](../OWNER-ACTIONS.md#j-렌즈-프로필-데이터-라이선스-결정-roadmap_131-e9) 결정 뒤 |
+| G9 | Lightroom 호환 XMP 확장(마스크·점 제거 `crs:`, `tiff:Orientation`) | 외부 호환. 렌더가 같다고 약속하지 않는다(ADR-0136) |
+
+순서: G1 → G2 → G3 → G4 → G6 → G9 → (요청·결정 대기) G5·G7·G8.
+
+## 진행 기록
+
+| 항목 | 커밋 | 결과 |
+|---|---|---|

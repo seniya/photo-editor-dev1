@@ -1,7 +1,7 @@
 # 기술 현황 (STATUS)
 
 > 기준일: 2026-09-28 · 통합 개발·오너 확인 브랜치: `dev` (DB v12 · 편집 PED13)
-> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_131](roadmaps/roadmap_131.md)(Lightroom 기본 작업 A~F) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
+> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_132](roadmaps/roadmap_132.md)(Lightroom 후속·Windows 판정 반영) · 완료: [roadmap_131](roadmaps/roadmap_131.md)(A~F) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 이 문서는 **지금의 사실**이다. 사실이 바뀌면 그 자리에서 고친다. 시점 기록은 `docs/state/`에 남긴다.
@@ -44,6 +44,7 @@ HEIC·휴지통 삭제(C7b)와 JPEG 촬영 정보(EXIF ISO·렌즈)는 아직 �
 
 **E5~E8 도구 확장 완료(2026-09-28, Linux 검증·Windows 미확인):** 마스크별 로컬 Basic 세트와 휘도·색 범위 마스크(**PED12**, [ADR-0145](adr/ADR-0145-PED12-마스크-로컬-Basic.md)),
 센서 원본 값에서 하는 점 제거 Q(힐링·복제, **PED13**, [ADR-0146](adr/ADR-0146-점-제거는-센서-원본-값에서.md)), 수동 Upright 변형(원근 호모그래피, 원근 보정 표시)을 제공한다.
+**F 내보내기(2026-09-28, Linux 검증·Windows 미확인):** 파일 이름 템플릿(`{name}`·`{seq}`·`{date}`·`{copy}`), 사용자 출력 프리셋(작업 공간 저장), 이전 설정으로 내보내기(Ctrl+Alt+Shift+E, 충돌 없으면 대화상자 없이), 화면·무광·유광 출력 선명화, 메타데이터 범위(없음·저작권만·전체, JPEG APP1/PNG iTXt XMP). 출력 색공간은 sRGB뿐이다. [Windows 4.18](guides/followup-owner-validation.md#418-lightroom-내보내기-f1f4-이름-템플릿프리셋이전-설정선명화메타데이터-roadmap_131-f1f4).
 렌즈 프로필(E9)은 자료 라이선스 결정 대기([OWNER-ACTIONS J](OWNER-ACTIONS.md#j-렌즈-프로필-데이터-라이선스-결정-roadmap_131-e9)). 작업 스레드 스택은 16MiB다. 워크스페이스 기본 1,066·LibRaw/Vulkan 1,144개 통과. [기록](state/20260928_100000.md), [Windows 4.17](guides/followup-owner-validation.md#417-lightroom-도구-확장-e5e8-마스크-로컬범위점-제거upright-roadmap_131-e5e8).
 
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.
