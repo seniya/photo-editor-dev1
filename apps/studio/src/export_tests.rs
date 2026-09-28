@@ -1008,7 +1008,7 @@ fn spot_removal_reaches_open_photo_render() {
     let rgb: Vec<u8> = (0..64 * 64)
         .flat_map(|i| {
             let (x, y) = (i % 64, i / 64);
-            if (x - 20).pow(2) + (y - 32).pow(2) <= 9 {
+            if (x - 20i32).pow(2) + (y - 32i32).pow(2) <= 9 {
                 [250u8; 3]
             } else {
                 [90u8; 3]
