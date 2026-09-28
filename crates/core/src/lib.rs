@@ -61,6 +61,8 @@ pub mod color_edit;
 pub mod basic;
 /// 편집 확장 층(PED11): 색상 믹서 주황·보라, 파라메트릭 곡선.
 pub mod extension;
+/// 마스크별 로컬 Basic 세트(PED12).
+pub mod mask_locals;
 /// 대상 조정 도구(TAT).
 pub mod tat;
 // 텍스처·부분 대비·안개 제거용 저해상도 안내 영상.

@@ -4,6 +4,19 @@ use photo_core::edit::EditSpec;
 
 /// 확장 보정이 없으면 PED1/PED2를 유지하고 WB·구도가 있으면 PED3로 감싼다.
 pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
+    // PED12(태그 `PEDC`)는 가장 바깥층이다. 마스크별 로컬 값이 모두 0이면 붙이지 않는다.
+    if !spec.mask_locals().is_identity() {
+        let mut base = *spec;
+        base.set_mask_locals(Default::default());
+        let legacy = encode(&base);
+        let mut bytes = b"PEDC".to_vec();
+        bytes.extend_from_slice(&(legacy.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&legacy);
+        for value in spec.mask_locals().values() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        return bytes;
+    }
     // PED11(태그 `PEDB`)은 PED10보다도 바깥층이다. 확장 층 값이 모두 0이면 붙이지 않는다.
     // 기반 길이는 u32다(마스크·곡선을 담은 PED10이 u16을 넘을 여지를 남긴다).
     if !spec.extension().is_identity() {
@@ -135,6 +148,37 @@ pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
 
 /// 길이·버전·유한 값·허용 범위를 확인하고 잘못된 DB 값을 조용히 클램프하지 않는다.
 pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
+    if bytes.starts_with(b"PEDC") {
+        let extra = photo_core::mask_locals::VALUE_COUNT * 4;
+        if bytes.len() < 8 + 104 + extra {
+            return Err(CatalogError::InvalidData("잘린 PED12".into()));
+        }
+        let size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        if size.checked_add(8 + extra) != Some(bytes.len())
+            || ![
+                b"PED1", b"PED2", b"PED3", b"PED4", b"PED5", b"PED6", b"PED7", b"PED8", b"PED9",
+                b"PEDA", b"PEDB",
+            ]
+            .contains(&bytes[8..12].try_into().unwrap())
+        {
+            return Err(CatalogError::InvalidData("잘못된 PED12 기반".into()));
+        }
+        let mut spec = decode(&bytes[8..8 + size])?;
+        let values: Vec<_> = bytes[8 + size..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| f32::from_le_bytes(*v))
+            .collect();
+        spec.set_mask_locals(
+            photo_core::mask_locals::MaskLocals::from_values(&values)
+                .ok_or_else(|| CatalogError::InvalidData("잘못된 마스크 로컬 값".into()))?,
+        );
+        if encode(&spec) != bytes {
+            return Err(CatalogError::InvalidData("비정규 PED12".into()));
+        }
+        return Ok(spec);
+    }
     if bytes.starts_with(b"PEDB") {
         let extra = photo_core::extension::VALUE_COUNT * 4;
         if bytes.len() < 8 + 104 + extra {
@@ -718,5 +762,40 @@ mod color_tests {
                 && xmp.contains("<crs:ParametricMidtoneSplit>50<")
         );
         assert_eq!(photo_core::xmp::from_xmp(&xmp).unwrap().extension(), ext);
+    }
+
+    /// PED12(`PEDC`)는 마스크 로컬 값이 있을 때만 PED11까지 감싸고 예약 슬롯·비정규 바이트를 거부한다.
+    #[test]
+    fn ped12_wraps_mask_locals_and_is_strict() {
+        use photo_core::extension::{Extension, Slot as E};
+        use photo_core::mask_locals::{Local, MaskLocals};
+        let mut spec = EditSpec::neutral();
+        let mut masks = spec.masks();
+        masks.0[0] = photo_core::masks::Mask::new(2).unwrap();
+        spec.set_masks(masks);
+        let mut ext = Extension::default();
+        ext.set(E::CurveDarks, 0.2);
+        spec.set_extension(ext);
+        let mut locals = MaskLocals::default();
+        locals.set(0, Local::Clarity, 0.6);
+        spec.set_mask_locals(locals);
+        let bytes = encode(&spec);
+        assert!(bytes.starts_with(b"PEDC"));
+        assert_eq!(&bytes[8..12], b"PEDB");
+        assert_eq!(decode(&bytes).unwrap(), spec);
+        let mut reserved = bytes.clone();
+        let at = bytes.len() - 4;
+        reserved[at..].copy_from_slice(&0.5f32.to_le_bytes());
+        assert!(decode(&reserved).is_err());
+        let mut zero = bytes.clone();
+        let tail = zero.len() - photo_core::mask_locals::VALUE_COUNT * 4;
+        zero[tail..].fill(0);
+        assert!(decode(&zero).is_err());
+        let xmp = photo_core::xmp::to_xmp(&spec);
+        assert!(xmp.contains("MaskLocalsV1"));
+        assert_eq!(
+            photo_core::xmp::from_xmp(&xmp).unwrap().mask_locals(),
+            locals
+        );
     }
 }

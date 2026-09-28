@@ -143,6 +143,8 @@ pub fn leave(ctx: &egui::Context, spec: &mut EditSpec, photo_id: Option<&str>) -
 pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> bool {
     let before = spec.masks();
     let mut masks = before;
+    let locals_before = spec.mask_locals();
+    let mut locals = locals_before;
     crate::develop_tools::section(
         ui,
         "국소 마스크",
@@ -204,6 +206,7 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
                 }
                 if ui.button("삭제").clicked() {
                     masks.0[selected] = Mask::default();
+                    locals.clear(selected);
                 }
             });
             let mut v = masks.0[selected].values();
@@ -230,6 +233,22 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
                     let bound = if i == 9 { 5. } else { 2. };
                     crate::theme::adjustment(ui, label, &mut v[i], -bound..=bound, 0.);
                 }
+                // 로컬 Basic 세트(E5): 전역 Basic과 같은 이름·척도(−100~+100)다.
+                ui.collapsing("로컬 보정 · Basic", |ui| {
+                    for local in photo_core::mask_locals::Local::ALL {
+                        let mut value = locals.get(selected, local);
+                        if crate::theme::scaled(
+                            ui,
+                            local.label(),
+                            &mut value,
+                            -1.0..=1.0,
+                            0.0,
+                            crate::theme::Scale::Percent,
+                        ) {
+                            locals.set(selected, local, value);
+                        }
+                    }
+                });
                 if let Some(mask) = Mask::from_values(&v) {
                     masks.0[selected] = mask;
                 } else {
@@ -317,7 +336,8 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
         },
     );
     spec.set_masks(masks);
-    before != masks
+    spec.set_mask_locals(locals);
+    before != masks || locals_before != locals
 }
 
 /// 표시 좌표를 자르기/수평→렌즈→EXIF 역변환해 정규 센서 좌표로 옮긴다.

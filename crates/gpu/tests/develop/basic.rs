@@ -621,3 +621,56 @@ fn parametric_shadows_lift_dark_gray() {
     assert_eq!(render(1.0, ext), 255);
     assert_eq!(render(0.0, ext), 0);
 }
+
+/// 마스크 로컬 Basic(E5): 선형 그라디언트의 로컬 어두운 영역 +100은 마스크 쪽(오른쪽)만 밝히고,
+/// 로컬 값이 0이면 로컬 층이 없는 결과와 바이트가 같다. 로컬 채도 −100은 그쪽만 무채색으로 만든다.
+#[test]
+fn mask_local_basic_follows_mask_weight() {
+    use photo_core::mask_locals::{Local, MaskLocals};
+    use photo_core::masks::{Mask, Masks};
+    let ctx = context().expect("GPU");
+    let (w, h) = (64u32, 8u32);
+    let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    let data = (0..w * h).flat_map(|_| [900u16, 600, 400]).collect();
+    let f = RawFrame::new_interleaved(meta, data, w * 3, 3).unwrap();
+    let mut masks = Masks::default();
+    masks.0[0] = Mask::new(1).unwrap();
+    let render = |locals: MaskLocals| {
+        pipeline(ctx)
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    masks,
+                    mask_locals: locals,
+                    ..Default::default()
+                },
+                Tile {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+            )
+            .unwrap()
+    };
+    let plain = render(MaskLocals::default());
+    let mut lift = MaskLocals::default();
+    lift.set(0, Local::Shadows, 1.0);
+    let lifted = render(lift);
+    let px = |x: u32| ((4 * w + x) * 4) as usize;
+    assert_eq!(lifted[px(2)], plain[px(2)], "마스크 밖은 그대로");
+    assert!(lifted[px(60)] > plain[px(60)] + 5, "마스크 쪽은 밝아진다");
+    let mut gray = MaskLocals::default();
+    gray.set(0, Local::Saturation, -1.0);
+    let muted = render(gray);
+    let right = px(62);
+    assert!(
+        muted[right].abs_diff(muted[right + 2]) <= 2,
+        "오른쪽은 무채색"
+    );
+    let left = px(1);
+    assert!(muted[left] > muted[left + 2] + 3, "왼쪽 색은 그대로");
+}

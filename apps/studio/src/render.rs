@@ -306,7 +306,7 @@ impl OpenPhoto {
                 + cache
                 + self.targets.tile_count() as u64 * 4096,
         )?;
-        if spec.basic().needs_guide() {
+        if spec.needs_guide() {
             let guide = self.guide();
             pipeline
                 .set_guide(ctx, &self.targets, &guide)
@@ -774,7 +774,7 @@ pub fn preview(
         .map_err(|e| e.to_string())?;
     // 썸네일·축소 출력도 저장 결과이므로 누락 격자를 허용하지 않는다.
     super::mask_grids::prepare(ctx, pipeline, &targets, spec, true, None)?;
-    if spec.basic().needs_guide() {
+    if spec.needs_guide() {
         let guide = Arc::new(photo_core::guide::Guide::from_frame(frame));
         pipeline
             .set_guide(ctx, &targets, &guide)

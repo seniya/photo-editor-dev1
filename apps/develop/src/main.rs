@@ -1095,7 +1095,7 @@ fn main() -> ExitCode {
         }
     };
 
-    if params.basic.needs_guide() {
+    if params.needs_guide() {
         // 안내 영상은 사진마다 한 번 만든다. 슬라이더 반복 비용과 따로 보고한다.
         let start = Instant::now();
         let guide = std::sync::Arc::new(photo_core::guide::Guide::from_frame(&frame));

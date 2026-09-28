@@ -138,6 +138,22 @@ struct Params {
     // 편집 확장 층(E2·E3). [0] 주황 hsl·켜짐, [1] 보라 hsl·곡선 켜짐, [2] 곡선 x1~x4, [3] y1~y4,
     // [4] 접선 t0~t3, [5] t4·t5. 끝점은 (0,0)·(1,1)로 고정이다.
     extension: array<vec4<f32>, 6>,
+    // 마스크별 로컬 Basic 세트(E5, PED12). x: 켜짐. 값은 마스크마다 vec4 넷(16슬롯).
+    mask_local: vec4<u32>,
+    mask_locals: array<vec4<f32>, 16>,
+}
+
+/// 화소 하나의 톤 조절 값. 전역 슬라이더에 마스크 가중치 × 로컬 값을 더한 결과다.
+struct Tone {
+    contrast: f32,
+    shadows: f32,
+    highlights: f32,
+    whites: f32,
+    blacks: f32,
+    texture: f32,
+    clarity: f32,
+    dehaze: f32,
+    saturation: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -960,7 +976,7 @@ fn apply_regions(x: f32, shadows: f32, highlights: f32) -> f32 {
 /// 톤 곡선과 무관하게 유지되는 근거다.
 ///
 /// 결과가 표현 범위를 넘을 수 있으므로 호출 측이 이어서 [`fit_to_gamut`]을 적용한다.
-fn apply_tone(rgb: vec3<f32>, contrast: f32) -> vec3<f32> {
+fn apply_tone(rgb: vec3<f32>, tone: Tone) -> vec3<f32> {
     let lum = dot(rgb, LUMA_709);
     // 행렬 변환 후 음수나 0이 나올 수 있다. 그 경우 비율 배수를 계산할 수 없다.
     if lum <= 1e-6 {
@@ -968,8 +984,12 @@ fn apply_tone(rgb: vec3<f32>, contrast: f32) -> vec3<f32> {
     }
     // 대비를 먼저 걸고 영역 보정을 얹는다. 순서가 중요하다 — 영역 가중 함수가
     // 0~1 범위를 전제하므로 어깨를 거쳐 범위가 정리된 뒤에 적용해야 한다.
-    let curved = tone_curve(lum, contrast);
-    let adjusted = apply_whites_blacks(apply_regions(curved, params.shadows, params.highlights));
+    let curved = tone_curve(lum, tone.contrast);
+    let adjusted = apply_whites_blacks(
+        apply_regions(curved, tone.shadows, tone.highlights),
+        tone.whites,
+        tone.blacks,
+    );
     return rgb * (adjusted / lum);
 }
 
@@ -978,8 +998,8 @@ fn apply_tone(rgb: vec3<f32>, contrast: f32) -> vec3<f32> {
 /// 센서에서 잘린 하이라이트는 채널 비율이 WB 승수(흔히 자홍)다. 1을 넘은 채로 두면 색역 맞춤이
 /// 흰색으로 정리하지만, 누르기로 범위 안에 들어오면 그 비율이 분홍빛으로 드러난다.
 /// 누르기가 없으면(밝은 영역·흰색 계열 ≥ 0) 아무것도 바꾸지 않아 기존 출력과 같다.
-fn desaturate_compressed_highlights(rgb: vec3<f32>, overflow: f32) -> vec3<f32> {
-    if (params.highlights >= 0.0 && params.basic[0].x >= 0.0) || overflow <= 0.0 {
+fn desaturate_compressed_highlights(rgb: vec3<f32>, overflow: f32, tone: Tone) -> vec3<f32> {
+    if (tone.highlights >= 0.0 && tone.whites >= 0.0) || overflow <= 0.0 {
         return rgb;
     }
     let amount = clamp(overflow / 0.5, 0.0, 1.0);
@@ -990,9 +1010,7 @@ fn desaturate_compressed_highlights(rgb: vec3<f32>, overflow: f32) -> vec3<f32> 
 ///
 /// 감마 2.2 지각 공간에서 양 끝을 움직인다: 흰색 `p + a·p⁴`, 검정 `p + b·(1−p)⁴`.
 /// 계수 상한(0.25, 0.15) 안에서 단조 증가하며 두 값이 0이면 왕복 없이 그대로 돌려준다.
-fn apply_whites_blacks(lum: f32) -> f32 {
-    let whites = params.basic[0].x;
-    let blacks = params.basic[0].y;
+fn apply_whites_blacks(lum: f32, whites: f32, blacks: f32) -> f32 {
     if (whites == 0.0 && blacks == 0.0) || lum <= 0.0 {
         return lum;
     }
@@ -1012,9 +1030,8 @@ fn apply_whites_blacks(lum: f32) -> f32 {
 ///
 /// 휘도를 축으로 색 차이를 늘이거나 줄인다. 생동감은 이미 채도가 높은 색과 주황(피부) 계열을
 /// 덜 움직인다. 두 값이 0이면 그대로 돌려준다.
-fn apply_vibrance_saturation(rgb: vec3<f32>) -> vec3<f32> {
+fn apply_vibrance_saturation(rgb: vec3<f32>, saturation: f32) -> vec3<f32> {
     let vibrance = params.basic[1].y;
-    let saturation = params.basic[1].z;
     if vibrance == 0.0 && saturation == 0.0 {
         return rgb;
     }
@@ -1517,8 +1534,7 @@ fn guide_sample(coarse: bool, p: vec2<f32>) -> vec3<f32> {
 /// 양수는 `J = (I − A)/t + A`로 안개를 걷어 내고(t 하한 0.3), 음수는 대기광 쪽으로 섞어
 /// 안개를 더한다. 대기광은 휘도만 쓴다 — 채널별 대기광은 푸른 하늘·물에서 색이 크게 틀어졌다.
 /// 값이 0이면 그대로 돌려준다.
-fn apply_dehaze(rgb: vec3<f32>, coarse: vec3<f32>) -> vec3<f32> {
-    let amount = params.basic[1].x;
+fn apply_dehaze(rgb: vec3<f32>, coarse: vec3<f32>, amount: f32) -> vec3<f32> {
     if amount == 0.0 {
         return rgb;
     }
@@ -1535,9 +1551,13 @@ fn apply_dehaze(rgb: vec3<f32>, coarse: vec3<f32>) -> vec3<f32> {
 ///
 /// `texture_band`는 log2(화소/촘촘한 층), `clarity_band`는 log2(촘촘/성긴 층)이다. 대역마다
 /// 비율을 늘이거나(양수) 줄여(음수) 세부 대비를 바꾼다. 검정·흰색 끝은 가중치 0이다.
-fn apply_local_contrast(rgb: vec3<f32>, texture_band: f32, clarity_band: f32) -> vec3<f32> {
-    let texture = params.basic[0].z;
-    let clarity = params.basic[0].w;
+fn apply_local_contrast(
+    rgb: vec3<f32>,
+    texture_band: f32,
+    clarity_band: f32,
+    texture: f32,
+    clarity: f32,
+) -> vec3<f32> {
     if texture == 0.0 && clarity == 0.0 {
         return rgb;
     }
@@ -1594,12 +1614,71 @@ fn mask_weight(p:vec2<f32>,start:u32)->f32 {
     if mask_value(start+2u)!=0.0 {weight=1.0-weight;}
     return weight*mask_value(start+3u);
 }
+/// 네 마스크의 이 화소 가중치. 마스크가 없으면 0이다. 톤 단계와 끝의 국소 노출이 함께 쓴다.
+fn mask_weights(p: vec2<f32>) -> vec4<f32> {
+    var w = vec4<f32>(0.0);
+    if params.mask_active.x == 0u {
+        return w;
+    }
+    for (var i = 0u; i < 4u; i++) {
+        w[i] = mask_weight(p, i * 144u);
+    }
+    return w;
+}
+
+/// 마스크 `mask`의 로컬 슬롯 값.
+fn local_value(mask: u32, slot: u32) -> f32 {
+    return params.mask_locals[mask * 4u + slot / 4u][slot % 4u];
+}
+
+/// 전역 슬라이더에 마스크 가중치 × 로컬 값을 더한 이 화소의 톤 값(Lightroom 로컬 보정과 같은 식).
+fn pixel_tone(weights: vec4<f32>) -> Tone {
+    var t = Tone(
+        params.contrast,
+        params.shadows,
+        params.highlights,
+        params.basic[0].x,
+        params.basic[0].y,
+        params.basic[0].z,
+        params.basic[0].w,
+        params.basic[1].x,
+        params.basic[1].z,
+    );
+    if params.mask_local.x == 0u {
+        return t;
+    }
+    for (var i = 0u; i < 4u; i++) {
+        let w = weights[i];
+        if w <= 0.0 {
+            continue;
+        }
+        t.contrast = t.contrast * exp2(w * local_value(i, 0u));
+        t.highlights = t.highlights + w * local_value(i, 1u);
+        t.shadows = t.shadows + w * local_value(i, 2u);
+        t.whites = t.whites + w * local_value(i, 3u);
+        t.blacks = t.blacks + w * local_value(i, 4u);
+        t.texture = t.texture + w * local_value(i, 5u);
+        t.clarity = t.clarity + w * local_value(i, 6u);
+        t.dehaze = t.dehaze + w * local_value(i, 7u);
+        t.saturation = t.saturation + w * local_value(i, 8u);
+    }
+    t.highlights = clamp(t.highlights, -1.0, 1.0);
+    t.shadows = clamp(t.shadows, -1.0, 1.0);
+    t.whites = clamp(t.whites, -1.0, 1.0);
+    t.blacks = clamp(t.blacks, -1.0, 1.0);
+    t.texture = clamp(t.texture, -1.0, 1.0);
+    t.clarity = clamp(t.clarity, -1.0, 1.0);
+    t.dehaze = clamp(t.dehaze, -1.0, 1.0);
+    t.saturation = clamp(t.saturation, -1.0, 1.0);
+    return t;
+}
+
 // 렌더 v3: 국소 노출과 적/청 EV를 색 보정 뒤에 적용한다.
-fn apply_masks(input:vec3<f32>,p:vec2<f32>)->vec3<f32> {
+fn apply_masks(input:vec3<f32>,weights:vec4<f32>)->vec3<f32> {
     if params.mask_active.x==0u {return input;}
     var rgb=input;
     for(var i=0u;i<4u;i++) {
-        let start=i*144u;let w=mask_weight(p,start);let ev=mask_value(start+9u);
+        let start=i*144u;let w=weights[i];let ev=mask_value(start+9u);
         rgb*=exp2(vec3<f32>(ev+mask_value(start+10u),ev,ev+mask_value(start+11u))*w);
     }
     return rgb;
@@ -1812,9 +1891,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (디테일 단계는 위 표식에서 main을 자르므로 이 블록은 직접 경로와 톤 단계에만 들어간다.)
     // 국소 대비·안개 제거는 사진 전체의 저해상도 안내 영상과 비교한다. 노출 앞의 선형 값을 쓰므로
     // 대역 비율은 노출과 무관하다. 조절이 모두 0이거나 안내 영상이 없으면 건너뛴다.
+    // 마스크 가중치는 한 번만 계산해 로컬 톤 값과 끝의 국소 노출이 함께 쓴다(E5).
+    let weights = mask_weights(mask_source_uv(gid.xy));
+    let tone = pixel_tone(weights);
     var texture_band = 0.0;
     var clarity_band = 0.0;
-    if params.guide.w != 0.0 && (params.basic[0].z != 0.0 || params.basic[0].w != 0.0 || params.basic[1].x != 0.0) {
+    if params.guide.w != 0.0 && (tone.texture != 0.0 || tone.clarity != 0.0 || tone.dehaze != 0.0) {
         let uv = mask_source_uv(gid.xy);
         let fine = guide_sample(false, uv);
         let coarse = guide_sample(true, uv);
@@ -1823,7 +1905,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let lc = max(dot(coarse, LUMA_709), 1e-5);
         texture_band = clamp(log2(lp / lf), -2.0, 2.0);
         clarity_band = clamp(log2(lf / lc), -2.0, 2.0);
-        srgb_linear = apply_dehaze(srgb_linear, coarse);
+        srgb_linear = apply_dehaze(srgb_linear, coarse, tone.dehaze);
     }
 
     if params.look_active != 0u {
@@ -1844,25 +1926,25 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // 블랙·화이트 포인트. 톤 곡선 **앞**이다 — 곡선이 다룰 입력 범위를 먼저 정한다.
     srgb_linear = apply_levels(srgb_linear, params.black_point, params.white_point);
 
-    srgb_linear = apply_tone(srgb_linear, params.contrast);
-    srgb_linear = apply_local_contrast(srgb_linear, texture_band, clarity_band);
+    srgb_linear = apply_tone(srgb_linear, tone);
+    srgb_linear = apply_local_contrast(srgb_linear, texture_band, clarity_band, tone.texture, tone.clarity);
     // 파라메트릭 곡선(E3). Basic 톤 뒤, 색 조절 앞이다.
     if params.extension[1].w != 0.0 {
         srgb_linear = apply_parametric(srgb_linear);
     }
-    srgb_linear = desaturate_compressed_highlights(srgb_linear, overflow);
+    srgb_linear = desaturate_compressed_highlights(srgb_linear, overflow, tone);
 
     // 색상·채도·휘도 조절. 톤 곡선 **뒤**다 — 밝기가 정해진 뒤에 색을 다루어야
     // 밴드 가중치가 의도한 색에 걸린다. 채도를 올리면 색역 밖으로 나갈 수 있고
     // 그것은 뒤의 색역 맞춤이 처리한다.
     srgb_linear = apply_hsl(srgb_linear);
-    srgb_linear = apply_vibrance_saturation(srgb_linear);
+    srgb_linear = apply_vibrance_saturation(srgb_linear, tone.saturation);
     // 흑백 처리(V). 색상 믹서의 광도가 흑백 혼합 역할을 하고, 뒤의 색 보정으로 분할 톤을 줄 수 있다.
     if params.basic[1].w != 0.0 {
         srgb_linear = vec3<f32>(dot(srgb_linear, LUMA_709));
     }
     srgb_linear = apply_color_edit(srgb_linear);
-    srgb_linear = apply_masks(srgb_linear,mask_source_uv(gid.xy));
+    srgb_linear = apply_masks(srgb_linear, weights);
 
     // 화이트 레벨을 넘는 밝기를 표현 범위로 눌러 담는다. 색역 맞춤 **앞**이어야 한다 —
     // 색역 맞춤은 목표 휘도를 0~1로 자르므로, 1을 넘는 휘도가 먼저 정리되어야 혼합

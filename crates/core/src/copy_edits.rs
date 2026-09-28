@@ -102,6 +102,7 @@ impl CopyGroups {
         let mut result = *target;
         if self.masks {
             result.set_masks(source.masks());
+            result.set_mask_locals(source.mask_locals());
         }
         if self.sharpen {
             result.set_sharpen(source.sharpen());

@@ -799,6 +799,22 @@ pub(crate) fn differences(base: EditSpec, current: EditSpec) -> Vec<Difference> 
             });
         }
     }
+    for mask in 0..photo_core::masks::MASK_COUNT {
+        for local in photo_core::mask_locals::Local::ALL {
+            let (before, after) = (
+                base.mask_locals().get(mask, local),
+                current.mask_locals().get(mask, local),
+            );
+            if before != after {
+                rows.push(Difference {
+                    group: Group::Color,
+                    label: format!("마스크 {} {}", mask + 1, local.label()),
+                    before: before.to_string(),
+                    after: after.to_string(),
+                });
+            }
+        }
+    }
     for slot in photo_core::extension::Slot::ALL {
         let (before, after) = (base.extension().get(slot), current.extension().get(slot));
         if before != after {

@@ -151,6 +151,18 @@ pub fn to_xmp(spec: &EditSpec) -> String {
             "   <{NS_PREFIX}:BasicV1>{values}</{NS_PREFIX}:BasicV1>\n"
         ));
     }
+    if !spec.mask_locals().is_identity() {
+        let values = spec
+            .mask_locals()
+            .values()
+            .iter()
+            .map(f32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        hsl.push_str(&format!(
+            "   <{NS_PREFIX}:MaskLocalsV1>{values}</{NS_PREFIX}:MaskLocalsV1>\n"
+        ));
+    }
     if !spec.extension().is_identity() {
         let values = spec
             .extension()
@@ -626,6 +638,20 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
             value: raw,
         })?;
         spec.set_basic(basic);
+        found = true;
+    }
+    let tag = format!("{NS_PREFIX}:MaskLocalsV1");
+    if let Some(raw) = find_property(text, &tag) {
+        let values = raw
+            .split_whitespace()
+            .map(|v| parse_number(&tag, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let locals =
+            crate::mask_locals::MaskLocals::from_values(&values).ok_or(XmpError::InvalidValue {
+                property: tag,
+                value: raw,
+            })?;
+        spec.set_mask_locals(locals);
         found = true;
     }
     let tag = format!("{NS_PREFIX}:ExtensionV1");

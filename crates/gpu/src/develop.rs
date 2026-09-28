@@ -68,6 +68,8 @@ pub struct DevelopParams {
     pub geometry: [f32; 5],
     /// 편집 확장 층(주황·보라 밴드, 파라메트릭 곡선). 모두 0이면 셰이더가 건너뛴다.
     pub extension: photo_core::extension::Extension,
+    /// 마스크별 로컬 Basic 세트. 모두 0이면 셰이더가 건너뛴다.
+    pub mask_locals: photo_core::mask_locals::MaskLocals,
     /// 원본 좌표의 국소 보정.
     pub masks: photo_core::masks::Masks,
     /// 렌더 v2 색 편집.
@@ -150,6 +152,7 @@ impl Default for DevelopParams {
             clip_overlay: false,
             geometry: [0.0, 0.0, 1.0, 1.0, 0.0],
             extension: Default::default(),
+            mask_locals: Default::default(),
             masks: Default::default(),
             color_edit: Default::default(),
             lens: Default::default(),
@@ -181,6 +184,7 @@ impl DevelopParams {
                 [l, t, r, b, angle]
             },
             extension: spec.extension(),
+            mask_locals: spec.mask_locals(),
             masks: spec.masks(),
             color_edit: spec.color_edit(),
             lens: spec.lens(),
@@ -221,6 +225,11 @@ impl DevelopParams {
     ///
     /// 하나라도 0이 아니면 참이다. 모두 0이면 대수적으로 항등이므로 셰이더가 그
     /// 단계를 건너뛰게 해 화소마다 여섯 밴드를 도는 비용을 없앤다.
+    /// 안내 영상이 필요한가(전역 또는 마스크 로컬의 텍스처·부분 대비·안개 제거).
+    pub fn needs_guide(&self) -> bool {
+        self.basic.needs_guide() || (!self.masks.is_empty() && self.mask_locals.needs_guide())
+    }
+
     fn hsl_is_active(&self) -> bool {
         self.hsl
             .iter()
@@ -377,6 +386,9 @@ struct ShaderParams {
     /// 확장 층. [0] 주황 색조·채도·광도·켜짐, [1] 보라 색조·채도·광도·곡선 켜짐,
     /// [2] 곡선 제어점 x1~x4, [3] y1~y4, [4] 접선 t0~t3, [5] t4·t5(x0=y0=0, x5=y5=1).
     extension: [[f32; 4]; 6],
+    /// 마스크별 로컬 값. x: 켜짐(마스크가 있고 로컬 값이 하나라도 있을 때).
+    mask_local: [u32; 4],
+    mask_locals: [[f32; 4]; 16],
     _pad2: [u32; 0],
 }
 
@@ -935,6 +947,13 @@ fn build_shader_params(
         display: [u32::from(params.clip_overlay), 0, 0, 0],
         effects: effects_uniform(meta, &params),
         extension: extension_uniform(&params.extension),
+        mask_local: [
+            u32::from(!params.masks.is_empty() && !params.mask_locals.is_identity()),
+            0,
+            0,
+            0,
+        ],
+        mask_locals: params.mask_locals.uniform(),
         _pad2: [],
     }
 }
@@ -1691,7 +1710,7 @@ impl DevelopPipeline {
         if cancelled() {
             return Err(GpuError::DeviceUnavailable("현상 취소됨".into()));
         }
-        if params.basic.needs_guide() && !targets.guide_ready() {
+        if params.needs_guide() && !targets.guide_ready() {
             return Err(GpuError::DeviceUnavailable(
                 "텍스처·부분 대비·안개 제거에 필요한 안내 영상이 준비되지 않았습니다.".into(),
             ));
@@ -1919,7 +1938,7 @@ impl DevelopPipeline {
         params: DevelopParams,
         tile: Tile,
     ) -> Result<Vec<u8>, GpuError> {
-        if params.basic.needs_guide() {
+        if params.needs_guide() {
             // 한 번만 그리는 편의 경로는 프레임이 있으므로 안내 영상도 여기서 만든다.
             return self.render_tile_cancellable(ctx, frame, params, tile, &|| false);
         }
@@ -1965,7 +1984,7 @@ impl DevelopPipeline {
         if params.masks.has_raster() {
             self.set_mask_rasters(ctx, &targets, params.masks, rasters)?;
         }
-        if params.basic.needs_guide() {
+        if params.needs_guide() {
             let guide = std::sync::Arc::new(photo_core::guide::Guide::from_frame(frame));
             self.set_guide(ctx, &targets, &guide)?;
         }
@@ -2324,7 +2343,7 @@ mod tests {
         // 렌즈 32바이트·활성 영역 16바이트·노이즈/선명화 각 16바이트를 더한다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 3792,
+            size, 4064,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

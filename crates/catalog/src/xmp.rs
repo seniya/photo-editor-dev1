@@ -11,8 +11,9 @@ const X: &str = "adobe:ns:meta/";
 const DC: &str = "http://purl.org/dc/elements/1.1/";
 /// 정보(C8)로 소유하는 Dublin Core 태그. `subject`는 목록(Bag), 나머지는 언어 대안(Alt)이다.
 const DC_NAMES: [&str; 4] = ["title", "description", "rights", "subject"];
-const EDIT_NAMES: [&str; 23] = [
+const EDIT_NAMES: [&str; 24] = [
     "BasicV1",
+    "MaskLocalsV1",
     "ExtensionV1",
     "MasksV1",
     "MasksV2",
@@ -297,6 +298,8 @@ fn read_state(parsed: &Parsed<'_>) -> Result<State, String> {
                 photo_core::basic::VALUE_COUNT
             } else if key == "pdev:ExtensionV1" {
                 photo_core::extension::VALUE_COUNT
+            } else if key == "pdev:MaskLocalsV1" {
+                photo_core::mask_locals::VALUE_COUNT
             } else if key == "pdev:CameraLookV1" {
                 99
             } else if key == "pdev:DenoiseV1" || key == "pdev:SharpenV1" {
