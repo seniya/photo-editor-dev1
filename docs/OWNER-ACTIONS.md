@@ -290,6 +290,7 @@ B는 ADR-0003의 정적 링크 결론이 그대로 적용되지 않으므로 라
 - [ ] **미룬 B·C 항목 Windows 확인** — [안내 4.15](guides/followup-owner-validation.md#415-미룬-bc-항목-메타데이터jpegtiff90-회전-roadmap_131-c8c7ab8)의 메타데이터 저장·입력 중 단축키 차단·키워드 검색·XMP `dc:`·JPEG/TIFF 가져오기(중립 색 일치, 세로 휴대폰 사진, RAW+JPEG는 RAW만)·90° 회전(자르기 동행, 출력 방향, 마스크·스포이트 좌표). Linux 통과, Windows 미확인
 - [ ] **E5~E8 도구 확장 Windows 확인(PED12·PED13)** — [안내 4.17](guides/followup-owner-validation.md#417-lightroom-도구-확장-e5e8-마스크-로컬범위점-제거upright-roadmap_131-e5e8)의 마스크 로컬 Basic(대비·밝은/어두운 영역·부분 대비 등)·범위 마스크(휘도·색, 스포이트)·점 제거(Q, 힐링·복제, 먼지 3개)·변형(수직 원근으로 건물 세로선 세우기, 원본 밖 검정). 새 도구를 쓴 사진은 이전 빌드에서 열리지 않는다. Linux 통과, Windows 미확인
 - [ ] **F 내보내기 Windows 확인** — [안내 4.18](guides/followup-owner-validation.md#418-lightroom-내보내기-f1f4-이름-템플릿프리셋이전-설정선명화메타데이터-roadmap_131-f1f4)의 이름 템플릿·내 프리셋(재시작 유지)·Ctrl+Alt+Shift+E·출력 선명화·메타데이터(탐색기 속성에 제목·저작권·태그). 저장 형식 변경 없음. Linux 통과, Windows 미확인
+- [ ] **roadmap_132 G1·G2 Windows 확인(PED14·스택 설정)** — [안내 4.19](guides/followup-owner-validation.md#419-roadmap_132-g1g2-보정-전-좌우분할마스크-8개)의 Y 좌우·Shift+Y 분할(같은 구도, 앱 중립 현상)·마스크 5~8(칠하기 없음, 재시작 유지)·studio.exe 스택 16MiB 확인(`dumpbin /headers`). Linux 통과, Windows 미확인
 - [ ] **E1~E4 도구 확장 Windows 확인(PED11)** — [안내 4.16](guides/followup-owner-validation.md#416-lightroom-도구-확장-e1e4-효과8밴드파라메트릭-곡선대상-조정-roadmap_131-e1e4)의 비네팅(잘린 흰색이 회색으로 어두워짐, 자르기 중심)·그레인(출력 포함)·8밴드 순서와 주황 밴드 분리·기존 HSL 편집 불변·파라메트릭 곡선·대상 조정(끌어도 이동 안 함, Esc)·XMP crs. 새 조절을 쓴 사진은 이전 빌드에서 열리지 않는다. Linux 통과, Windows 미확인
 
 ---
