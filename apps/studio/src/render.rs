@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use photo_core::edit::EditSpec;
 use photo_core::orientation::Orientation;
+use photo_core::output_space::OutputSpace;
 use photo_core::raw_frame::RawFrame;
 use photo_gpu::tiling::{PREVIEW_BUDGET_MS, RenderCost, scale_for_display};
 use photo_gpu::{DevelopParams, DevelopPipeline, DevelopTargets, GpuContext, TilePlan};
@@ -541,13 +542,28 @@ pub(crate) fn export_scratch_budget(
     Ok(peak)
 }
 
-/// 1024px 이하 타일과 단일 센서 방향 RGBA 뒤 구도·축소를 최종 버퍼로 바로 계산한다.
+/// sRGB로 [`render_export_in`]을 부른다.
+#[cfg(all(test, feature = "libraw"))]
 fn render_export(
     ctx: &GpuContext,
     pipeline: &DevelopPipeline,
     frame: &RawFrame,
     spec: &EditSpec,
     edge: u32,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<super::work_budget::Retained<super::library::Pixels>, String> {
+    render_export_in(ctx, pipeline, frame, spec, edge, OutputSpace::Srgb, cancel)
+}
+
+/// 1024px 이하 타일과 단일 센서 방향 RGBA 뒤 구도·축소를 최종 버퍼로 바로 계산한다.
+/// 결과 코드 값은 `space`의 원색·전달 함수다(G3).
+fn render_export_in(
+    ctx: &GpuContext,
+    pipeline: &DevelopPipeline,
+    frame: &RawFrame,
+    spec: &EditSpec,
+    edge: u32,
+    space: OutputSpace,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<super::work_budget::Retained<super::library::Pixels>, String> {
     use std::sync::atomic::Ordering;
@@ -558,7 +574,10 @@ fn render_export(
     let (w, h) = (area.width, area.height);
     let (ow, oh) = spec.oriented(frame.metadata.orientation).output_size(w, h);
     let (gw, gh) = photo_core::geometry::Geometry::new(ow, oh, spec).output_size();
-    let params = DevelopParams::from_edit(spec, 1);
+    let params = DevelopParams {
+        output_space: space,
+        ..DevelopParams::from_edit(spec, 1)
+    };
     let tile_edge = (if spec.lens().is_identity() { 1024 } else { 512 })
         .min(DevelopPipeline::max_output_tile(ctx, 1));
     let scratch = export_scratch_budget(frame, params, tile_edge, false, cancel)?;
@@ -664,10 +683,22 @@ impl ThumbnailRenderer {
     }
 
     /// 작업 스레드 디바이스를 재사용하되 선형 float 파이프라인은 TIFF 요청 때만 만든다.
+    #[cfg(test)]
     pub fn export_linear(
         &mut self,
         frame: &RawFrame,
         spec: &EditSpec,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<super::work_budget::Retained<super::tiff_export::LinearPixels>, String> {
+        self.export_linear_in(frame, spec, OutputSpace::Srgb, cancel)
+    }
+
+    /// [`Self::export_linear`]를 `space` 원색의 선형 값으로 만든다(G3).
+    pub fn export_linear_in(
+        &mut self,
+        frame: &RawFrame,
+        spec: &EditSpec,
+        space: OutputSpace,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<super::work_budget::Retained<super::tiff_export::LinearPixels>, String> {
         if self.gpu.is_none() {
@@ -679,15 +710,28 @@ impl ThumbnailRenderer {
         let pipeline = self
             .linear
             .get_or_insert_with(|| DevelopPipeline::new_linear(ctx));
-        super::tiff_export::render(ctx, pipeline, frame, spec, cancel)
+        super::tiff_export::render_in(ctx, pipeline, frame, spec, space, cancel)
     }
 
     /// 작업 스레드 디바이스에서 출력하며 UI의 map/poll과 분리한다.
+    #[cfg(all(test, feature = "libraw"))]
     pub fn export(
         &mut self,
         frame: &RawFrame,
         spec: &EditSpec,
         edge: u32,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<super::work_budget::Retained<super::library::Pixels>, String> {
+        self.export_in(frame, spec, edge, OutputSpace::Srgb, cancel)
+    }
+
+    /// [`Self::export`]를 `space` 색공간 코드 값으로 만든다(G3).
+    pub fn export_in(
+        &mut self,
+        frame: &RawFrame,
+        spec: &EditSpec,
+        edge: u32,
+        space: OutputSpace,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<super::work_budget::Retained<super::library::Pixels>, String> {
         if self.gpu.is_none() {
@@ -696,7 +740,7 @@ impl ThumbnailRenderer {
             self.gpu = Some((ctx, pipeline));
         }
         let (ctx, pipeline) = self.gpu.as_ref().unwrap();
-        render_export(ctx, pipeline, frame, spec, edge, cancel)
+        render_export_in(ctx, pipeline, frame, spec, edge, space, cancel)
     }
 
     /// JPEG/캐시에는 GPU를 만들지 않는다. 센서 폴백은 같은 스레드에서 한 장씩 현상한다.

@@ -29,6 +29,35 @@ pub struct Options {
     pub sharpen_amount: SharpenAmount,
     /// 출력 파일에 넣을 메타데이터 범위(roadmap_131 F4).
     pub metadata: MetadataScope,
+    /// 출력 색공간(roadmap_132 G3). 파일에는 그 공간의 ICC를 넣는다.
+    pub color_space: ColorSpace,
+}
+
+/// 출력 색공간(Lightroom Color Space). 저장 형식을 core 타입과 분리해 이름을 고정한다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ColorSpace {
+    /// sRGB(기본값).
+    #[default]
+    Srgb,
+    /// Display P3.
+    DisplayP3,
+    /// Adobe RGB (1998).
+    AdobeRgb,
+}
+
+impl ColorSpace {
+    /// 선택 목록 순서.
+    pub const ALL: [Self; 3] = [Self::Srgb, Self::DisplayP3, Self::AdobeRgb];
+
+    /// 현상·ICC 계산에 쓰는 core 값.
+    pub fn space(self) -> photo_core::output_space::OutputSpace {
+        use photo_core::output_space::OutputSpace;
+        match self {
+            Self::Srgb => OutputSpace::Srgb,
+            Self::DisplayP3 => OutputSpace::DisplayP3,
+            Self::AdobeRgb => OutputSpace::AdobeRgb,
+        }
+    }
 }
 
 /// 출력 메타데이터 범위(Lightroom Include: Copyright Only / All). 원본 EXIF·GPS는 어느 쪽에도 넣지 않는다.
@@ -263,6 +292,7 @@ impl Default for Options {
             sharpen_for: SharpenFor::None,
             sharpen_amount: SharpenAmount::Standard,
             metadata: MetadataScope::None,
+            color_space: ColorSpace::Srgb,
         }
     }
 }
@@ -457,11 +487,13 @@ fn linear_to_srgb(value: f64) -> u8 {
     (encoded * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-/// EXIF TIFF: IFD0의 ExifIFD 포인터와 ColorSpace=sRGB만 포함한다. GPS/원본 메타는 없다.
-fn srgb_exif() -> Vec<u8> {
+/// EXIF TIFF: IFD0의 ExifIFD 포인터와 ColorSpace만 포함한다. GPS/원본 메타는 없다.
+/// sRGB가 아니면 ColorSpace는 0xFFFF(Uncalibrated)이고 색은 ICC가 정한다.
+fn color_exif(srgb: bool) -> Vec<u8> {
     let mut bytes = b"II\x2a\0\x08\0\0\0".to_vec();
     bytes.extend_from_slice(&[1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
-    bytes.extend_from_slice(&[1, 0, 1, 0xa0, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+    let [lo, hi] = if srgb { 1u16 } else { 0xffff }.to_le_bytes();
+    bytes.extend_from_slice(&[1, 0, 1, 0xa0, 3, 0, 1, 0, 0, 0, lo, hi, 0, 0, 0, 0, 0, 0]);
     bytes
 }
 
@@ -572,13 +604,23 @@ fn encode(
     xmp: Option<&str>,
 ) -> Result<(), String> {
     let mut writer = std::io::BufWriter::new(destination);
+    let srgb = options.color_space == ColorSpace::Srgb;
     match options.format {
         Format::Tiff16 => return Err("TIFF는 고정밀 현상 경로가 필요합니다.".into()),
         Format::Png => {
-            let mut encoder = png::Encoder::new(&mut writer, pixels.width, pixels.height);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+            let mut info = png::Info::with_size(pixels.width, pixels.height);
+            info.color_type = png::ColorType::Rgba;
+            info.bit_depth = png::BitDepth::Eight;
+            let mut encoder = if srgb {
+                let mut encoder =
+                    png::Encoder::with_info(&mut writer, info).map_err(|e| e.to_string())?;
+                encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+                encoder
+            } else {
+                // sRGB 청크와 iCCP는 함께 두지 않는다(PNG 규격).
+                info.icc_profile = Some(options.color_space.space().icc_profile().into());
+                png::Encoder::with_info(&mut writer, info).map_err(|e| e.to_string())?
+            };
             if let Some(xmp) = xmp {
                 encoder
                     .add_itxt_chunk("XML:com.adobe.xmp".into(), xmp.into())
@@ -600,8 +642,13 @@ fn encode(
             }
             let mut encoder = jpeg_encoder::Encoder::new(&mut writer, options.quality);
             encoder
-                .add_exif_metadata(&srgb_exif())
+                .add_exif_metadata(&color_exif(srgb))
                 .map_err(|e| e.to_string())?;
+            if !srgb {
+                encoder
+                    .add_icc_profile(&options.color_space.space().icc_profile())
+                    .map_err(|e| e.to_string())?;
+            }
             if let Some(xmp) = xmp {
                 let mut segment = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
                 segment.extend_from_slice(xmp.as_bytes());
@@ -1245,6 +1292,82 @@ mod plan_tests {
                     .unwrap();
             }
         }
+    }
+
+    /// 넓은 색공간 출력(G3)은 그 공간의 ICC를 넣고 sRGB 표시를 빼며, EXIF ColorSpace는 Uncalibrated다.
+    #[test]
+    fn wide_color_space_embeds_matching_icc() {
+        let dir = tempfile::tempdir().unwrap();
+        let pixels = || Pixels {
+            width: 8,
+            height: 8,
+            rgba: [200, 60, 30, 255].repeat(64),
+        };
+        for space in [ColorSpace::DisplayP3, ColorSpace::AdobeRgb] {
+            let options = Options {
+                color_space: space,
+                ..Default::default()
+            };
+            let jpg = dir.path().join(format!("{space:?}.jpg"));
+            write(&jpg, pixels(), &options, &AtomicBool::new(false)).unwrap();
+            let bytes = std::fs::read(&jpg).unwrap();
+            let mut decoder = jpeg_decoder::Decoder::new(bytes.as_slice());
+            decoder.decode().unwrap();
+            let icc = decoder.icc_profile().unwrap();
+            assert_eq!(icc, space.space().icc_profile());
+            // ExifIFD의 ColorSpace(0xA001) = 0xFFFF.
+            assert!(bytes.windows(8).any(|w| w == [1, 0xa0, 3, 0, 1, 0, 0, 0]));
+            let at = bytes
+                .windows(8)
+                .position(|w| w == [1, 0xa0, 3, 0, 1, 0, 0, 0])
+                .unwrap();
+            assert_eq!(&bytes[at + 8..at + 10], &[0xff, 0xff]);
+            // 파일의 ICC를 다시 읽으면 목표 → sRGB 행렬이 core 행렬의 역이다.
+            let profile = crate::icc::parse(&icc).unwrap();
+            assert!(!profile.is_srgb_like());
+            let m = space.space().from_srgb();
+            let back = profile.to_srgb;
+            for i in 0..9 {
+                let (r, c) = (i / 3, i % 3);
+                let v: f64 = (0..3).map(|k| f64::from(back[r * 3 + k]) * m[k][c]).sum();
+                let id = if r == c { 1.0 } else { 0.0 };
+                assert!((v - id).abs() < 2e-3, "{space:?} {r}{c} {v}");
+            }
+            let png = dir.path().join(format!("{space:?}.png"));
+            write(
+                &png,
+                pixels(),
+                &Options {
+                    format: Format::Png,
+                    ..options
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            let decoder =
+                png::Decoder::new(std::io::BufReader::new(std::fs::File::open(png).unwrap()));
+            let reader = decoder.read_info().unwrap();
+            assert!(reader.info().srgb.is_none());
+            assert_eq!(
+                reader.info().icc_profile.as_deref(),
+                Some(space.space().icc_profile().as_slice())
+            );
+        }
+        // sRGB 기본값은 이전과 같다: ICC 없이 EXIF ColorSpace = 1.
+        let jpg = dir.path().join("srgb.jpg");
+        write(&jpg, pixels(), &Options::default(), &AtomicBool::new(false)).unwrap();
+        let bytes = std::fs::read(&jpg).unwrap();
+        let mut decoder = jpeg_decoder::Decoder::new(bytes.as_slice());
+        decoder.decode().unwrap();
+        assert!(decoder.icc_profile().is_none());
+        let at = bytes
+            .windows(8)
+            .position(|w| w == [1, 0xa0, 3, 0, 1, 0, 0, 0])
+            .unwrap();
+        assert_eq!(&bytes[at + 8..at + 10], &[1, 0]);
+        // 색공간 필드가 없던 저장 옵션은 sRGB로 읽힌다.
+        let old: Options = serde_json::from_str(r#"{"format":"Jpeg","quality":80}"#).unwrap();
+        assert_eq!(old.color_space, ColorSpace::Srgb);
     }
 
     /// 가상 사본 출력 이름은 마스터와 겹치지 않는다.

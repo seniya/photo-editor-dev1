@@ -76,4 +76,6 @@ pub mod auto_tone;
 
 pub mod masks;
 // 자유 브러시/모델 경계를 담는 원본 좌표 래스터 마스크의 저장 형식.
+/// 출력 색공간(sRGB·Display P3·Adobe RGB)과 ICC 생성(G3).
+pub mod output_space;
 pub mod raster_mask;

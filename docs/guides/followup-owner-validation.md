@@ -522,6 +522,24 @@ dumpbin /headers .\target\release\studio.exe | Select-String "stack reserve"
 1. **보정 전 좌우 `Y`:** 보정한 사진에서 `Y` → 왼쪽 절반에 보정 전(스냅샷이 있으면 그 상태, 없으면 가져온 상태)이 같은 자르기로 보인다. 다시 `Y`로 끈다. 카메라 JPEG가 아니라 앱의 중립 현상이어야 한다.
 2. **분할 `Shift+Y`:** 사진 가운데 세로선 왼쪽이 보정 전, 오른쪽이 보정 후인지 본다. 자르기를 바꾸면 보정 전도 같은 구도로 다시 그려져야 한다.
 3. **마스크 8개:** `국소 마스크`에 1~8칸이 보인다. 5~8칸에 선형·방사형·선분 마스크를 만들고 로컬 보정을 걸어 적용되는지, 5~8칸에는 `칠하기`가 없는지, 앱을 다시 열어도 남는지 본다.
+### 4.20 roadmap_132 G3·G4: 출력 색공간, JPEG·TIFF EXIF·내장 ICC
+
+편집 형식·DB 변경은 없다. 작업 공간·출력 프리셋 JSON에 `color_space`가 더해진다.
+
+```powershell
+git switch dev
+git pull --ff-only origin dev
+cargo build -p studio --features libraw --release
+```
+
+1. **출력 색공간:** 채도가 높은 사진(꽃·네온·하늘)을 내보내기 창의 형식 줄 오른쪽 `sRGB ▾`에서 `Display P3`로 JPEG, `Adobe RGB (1998)`로 TIFF를 만든다. Windows 사진 앱 또는 Photoshop에서 열어 sRGB 출력과 색이 같게(색 관리 앱) 보이는지, 파일 `속성 ▸ 자세히`의 색 표현이 `보정되지 않음`(sRGB가 아님)인지 본다. 색 관리가 없는 뷰어에서 옅게 보이는 것은 정상이다.
+2. **ICC 확인(선택):** Photoshop `편집 ▸ 프로필 할당` 창이나 ExifTool로 프로필 이름이 `Display P3`·`Adobe RGB (1998)`인지 본다.
+   ```powershell
+   exiftool -ICC_Profile:ProfileDescription -ColorSpace .\out\사진.jpg
+   ```
+3. **JPEG·TIFF 촬영 정보(G4a):** 카메라·휴대폰 JPEG를 가져와 정보 패널에 ISO·셔터·조리개·초점거리·렌즈가 보이는지, 촬영일 날짜 폴더로 들어가는지, 필터(카메라·렌즈·ISO)에 잡히는지 본다.
+4. **내장 ICC(G4b):** Adobe RGB로 저장된 JPEG(카메라 설정 Adobe RGB 또는 Photoshop 변환본)를 가져와 Windows 사진 앱과 같은 채도로 보이는지 본다. 이전 빌드는 옅게 보였다.
+
 ## 5. 결과 기록
 
 - [결과 양식](release-owner-results.md)의 항목(커밋·환경·단계·기대/실제)을 쓰고 제목에 절 번호(예: `4.4 래스터`)를 붙인다.

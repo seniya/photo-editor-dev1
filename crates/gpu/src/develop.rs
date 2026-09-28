@@ -77,6 +77,8 @@ pub struct DevelopParams {
     pub extra_masks: photo_core::masks::Masks,
     /// 두 번째 묶음의 로컬 값.
     pub extra_mask_locals: photo_core::mask_locals::MaskLocals,
+    /// 출력 색공간(G3). 화면·썸네일은 항상 sRGB이고 내보내기만 바꾼다.
+    pub output_space: photo_core::output_space::OutputSpace,
     /// 원본 좌표의 국소 보정.
     pub masks: photo_core::masks::Masks,
     /// 렌더 v2 색 편집.
@@ -163,6 +165,7 @@ impl Default for DevelopParams {
             spots: Default::default(),
             extra_masks: Default::default(),
             extra_mask_locals: Default::default(),
+            output_space: Default::default(),
             masks: Default::default(),
             color_edit: Default::default(),
             lens: Default::default(),
@@ -198,6 +201,7 @@ impl DevelopParams {
             spots: spec.spots(),
             extra_masks: spec.extra_masks(),
             extra_mask_locals: spec.extra_mask_locals(),
+            output_space: Default::default(),
             masks: spec.masks(),
             color_edit: spec.color_edit(),
             lens: spec.lens(),
@@ -407,6 +411,8 @@ struct ShaderParams {
     /// 두 번째 마스크 묶음(5~8).
     mask_data2: [[f32; 4]; 144],
     mask_locals2: [[f32; 4]; 16],
+    /// 출력 색공간. 행 = 선형 sRGB → 목표 원색, [0].w 켜짐, [1].w 감마 곡선, [2].w 감마.
+    output: [[f32; 4]; 3],
     _pad2: [u32; 0],
 }
 
@@ -982,8 +988,22 @@ fn build_shader_params(
         mask_locals: params.mask_locals.uniform(),
         mask_data2: params.extra_masks.uniform(),
         mask_locals2: params.extra_mask_locals.uniform(),
+        output: output_uniform(params.output_space),
         _pad2: [],
     }
+}
+
+/// 출력 색공간 유니폼. sRGB면 모두 꺼진다.
+fn output_uniform(space: photo_core::output_space::OutputSpace) -> [[f32; 4]; 3] {
+    use photo_core::output_space::{OutputSpace, Transfer};
+    let m = space.from_srgb();
+    let (gamma_on, gamma) = match space.transfer() {
+        Transfer::Srgb => (0.0, 1.0),
+        Transfer::Gamma(g) => (1.0, g as f32),
+    };
+    let on = if space == OutputSpace::Srgb { 0.0 } else { 1.0 };
+    let row = |r: usize, w: f32| [m[r][0] as f32, m[r][1] as f32, m[r][2] as f32, w];
+    [row(0, on), row(1, gamma_on), row(2, gamma)]
 }
 
 /// 확장 층 유니폼. 곡선 제어점과 접선은 CPU 기준 구현(`parametric_points`)이 계산한다.
@@ -1223,6 +1243,9 @@ impl DevelopPipeline {
                 .replace("linear_to_srgb(srgb_linear.r)", "srgb_linear.r")
                 .replace("linear_to_srgb(srgb_linear.g)", "srgb_linear.g")
                 .replace("linear_to_srgb(srgb_linear.b)", "srgb_linear.b")
+                .replace("encode_output(srgb_linear.r)", "srgb_linear.r")
+                .replace("encode_output(srgb_linear.g)", "srgb_linear.g")
+                .replace("encode_output(srgb_linear.b)", "srgb_linear.b")
         } else {
             source.to_owned()
         };
@@ -2398,7 +2421,7 @@ mod tests {
         // 렌즈 32바이트·활성 영역 16바이트·노이즈/선명화 각 16바이트를 더한다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 6624,
+            size, 6672,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

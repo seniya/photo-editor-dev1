@@ -12,9 +12,6 @@
 | ID | 내용 | 근거·조건 |
 |---|---|---|
 | G1 | Y 좌우·Shift+Y 분할 전후 보기(확대 동기화) | roadmap_131 D1b. 화면 합성기가 두 GPU 결과를 그려야 한다 |
-| G2 | `8af46a0` | 마스크 8개(두 번째 묶음 PED14, 격자 제외), 스택 16MiB. 이름·복제는 남김 |
-| G4a | `b91b753` | JPEG·TIFF EXIF: 제조사·모델·ISO·셔터·조리개·초점거리·렌즈·촬영 시각. 가져오기 날짜 폴더도 EXIF 촬영일을 쓴다. 내장 ICC는 G4b |
-| G4b | (이 커밋) | 내장 ICC(행렬·TRC: curv·para) 해석. 화소는 선형 프로파일 RGB, 색 행렬이 sRGB(D65, Bradford)로 옮긴다. LUT·CMYK 프로파일은 sRGB로 가정 |
 | G2 | 마스크 개수 늘리기(8)·이름·복제 | roadmap_131 E5b. 마스크 payload·래스터 바인딩·XMP `MasksV2` 새 버전 |
 | G3 | 출력 색공간(Display P3·Adobe RGB, ICC 포함) | roadmap_131 F5. GPU 색역 맞춤 목표를 출력 색공간으로 바꾸는 경로와 ICC 생성 |
 | G4 | JPEG·TIFF 촬영 정보(EXIF ISO·셔터·렌즈·촬영일)와 내장 ICC | C7a 후속. 필터·날짜 폴더·색 정확도 |
@@ -30,4 +27,8 @@
 
 | 항목 | 커밋 | 결과 |
 |---|---|---|
-| G1 | (이 커밋) | Y 좌우·Shift+Y 분할 보정 전 보기. 보정 전 = 스냅샷 기준(없으면 중립) + 지금 구도. 중립도 센서에서 현상(카메라 미리 보기 캐시 우회). 분할은 화면 맞춤에서 정확하다 |
+| G1 | `5eee2eb`·`672cebe` | Y 좌우·Shift+Y 분할 보정 전 보기. 보정 전 = 스냅샷 기준(없으면 중립) + 지금 구도. 중립도 센서에서 현상(카메라 미리 보기 캐시 우회). 분할은 화면 맞춤에서 정확하다 |
+| G2 | `8af46a0` | 마스크 8개(두 번째 묶음 PED14, 격자 제외), 스택 16MiB. 이름·복제는 남김 |
+| G4a | `b91b753` | JPEG·TIFF EXIF: 제조사·모델·ISO·셔터·조리개·초점거리·렌즈·촬영 시각. 가져오기 날짜 폴더도 EXIF 촬영일을 쓴다. 내장 ICC는 G4b |
+| G4b | `0d94dc3` | 내장 ICC(행렬·TRC: curv·para) 해석. 화소는 선형 프로파일 RGB, 색 행렬이 sRGB(D65, Bradford)로 옮긴다. LUT·CMYK 프로파일은 sRGB로 가정 |
+| G3 | (이 커밋) | 출력 색공간 sRGB·Display P3·Adobe RGB(1998). 셰이더가 색역 맞춤 앞에서 목표 원색으로 옮기고 목표 전달 함수로 부호화한다. JPEG·PNG·TIFF에 그 공간의 ICC v2(생성)를 넣고, sRGB가 아니면 EXIF ColorSpace=Uncalibrated·PNG sRGB 청크 없음 ([ADR-0148](../adr/ADR-0148-출력-색공간과-ICC-생성.md)) |

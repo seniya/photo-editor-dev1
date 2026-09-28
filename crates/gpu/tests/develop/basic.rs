@@ -875,6 +875,7 @@ fn second_mask_bank_applies() {
                 DevelopParams {
                     extra_masks: extra,
                     extra_mask_locals: locals,
+                    output_space: Default::default(),
                     ..Default::default()
                 },
                 Tile {

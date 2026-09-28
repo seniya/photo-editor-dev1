@@ -3534,27 +3534,35 @@ fn export_snapshot(
     if cancel.load(Ordering::Relaxed) {
         return Err("출력 취소됨".into());
     }
+    let space = item.options.color_space.space();
     if item.options.format == super::export::Format::Tiff16 {
         let pixels = measure(telemetry, Phase::Render, || {
-            renderer.export_linear(&frame, &item.photo.spec, cancel)
+            renderer.export_linear_in(&frame, &item.photo.spec, space, cancel)
         })?;
         let orientation = item.photo.spec.oriented(frame.metadata.orientation);
         drop(frame);
         verify()?;
         measure(telemetry, Phase::Write, || {
-            super::tiff_export::write(
+            super::tiff_export::write_in(
                 &item.destination,
                 &pixels,
                 orientation,
                 &item.photo.spec,
                 item.options.long_edge,
+                space,
                 cancel,
             )
         })?;
         return Ok(());
     }
     let pixels = measure(telemetry, Phase::Render, || {
-        renderer.export(&frame, &item.photo.spec, item.options.long_edge, cancel)
+        renderer.export_in(
+            &frame,
+            &item.photo.spec,
+            item.options.long_edge,
+            space,
+            cancel,
+        )
     })?;
     drop(frame); // 인코딩 전에 출력 디코더 센서 버퍼를 해제한다.
     verify()?;

@@ -44,9 +44,12 @@ HEIC·휴지통 삭제(C7b)와 JPEG 촬영 정보(EXIF ISO·렌즈)는 아직 �
 
 **E5~E8 도구 확장 완료(2026-09-28, Linux 검증·Windows 미확인):** 마스크별 로컬 Basic 세트와 휘도·색 범위 마스크(**PED12**, [ADR-0145](adr/ADR-0145-PED12-마스크-로컬-Basic.md)),
 센서 원본 값에서 하는 점 제거 Q(힐링·복제, **PED13**, [ADR-0146](adr/ADR-0146-점-제거는-센서-원본-값에서.md)), 수동 Upright 변형(원근 호모그래피, 원근 보정 표시)을 제공한다.
-**F 내보내기(2026-09-28, Linux 검증·Windows 미확인):** 파일 이름 템플릿(`{name}`·`{seq}`·`{date}`·`{copy}`), 사용자 출력 프리셋(작업 공간 저장), 이전 설정으로 내보내기(Ctrl+Alt+Shift+E, 충돌 없으면 대화상자 없이), 화면·무광·유광 출력 선명화, 메타데이터 범위(없음·저작권만·전체, JPEG APP1/PNG iTXt XMP). 출력 색공간은 sRGB뿐이다. [Windows 4.18](guides/followup-owner-validation.md#418-lightroom-내보내기-f1f4-이름-템플릿프리셋이전-설정선명화메타데이터-roadmap_131-f1f4).
+**F 내보내기(2026-09-28, Linux 검증·Windows 미확인):** 파일 이름 템플릿(`{name}`·`{seq}`·`{date}`·`{copy}`), 사용자 출력 프리셋(작업 공간 저장), 이전 설정으로 내보내기(Ctrl+Alt+Shift+E, 충돌 없으면 대화상자 없이), 화면·무광·유광 출력 선명화, 메타데이터 범위(없음·저작권만·전체, JPEG APP1/PNG iTXt XMP). 출력 색공간은 G3에서 넓혔다(아래). [Windows 4.18](guides/followup-owner-validation.md#418-lightroom-내보내기-f1f4-이름-템플릿프리셋이전-설정선명화메타데이터-roadmap_131-f1f4).
 **roadmap_132 진행(2026-09-28, Linux 검증·Windows 미확인):** G1 보정 전 좌우(Y)·분할(Shift+Y) 보기, G2 마스크 8개(두 번째 묶음 **PED14**, 격자 제외, [ADR-0147](adr/ADR-0147-마스크-두-번째-묶음과-스택-크기.md)).
-편집 명세가 약 6.4KiB가 되어 스택을 16MiB로 올렸다: `.cargo/config.toml`의 `RUST_MIN_STACK`(테스트·실행), Windows studio 주 스레드 링크 `/STACK:16777216`, 작업 스레드 `crate::spawn`. 워크스페이스 기본 1,075·LibRaw/Vulkan 1,153개 통과. [Windows 4.19](guides/followup-owner-validation.md#419-roadmap_132-g1g2-보정-전-좌우분할마스크-8개).
+편집 명세가 약 6.4KiB가 되어 스택을 16MiB로 올렸다: `.cargo/config.toml`의 `RUST_MIN_STACK`(테스트·실행), Windows studio 주 스레드 링크 `/STACK:16777216`, 작업 스레드 `crate::spawn`. [Windows 4.19](guides/followup-owner-validation.md#419-roadmap_132-g1g2-보정-전-좌우분할마스크-8개).
+G4a JPEG·TIFF EXIF 촬영 정보(제조사·모델·ISO·셔터·조리개·초점거리·렌즈·촬영 시각, 날짜 폴더), G4b 내장 ICC(행렬·TRC) 존중(LUT·CMYK는 sRGB 가정),
+G3 출력 색공간 sRGB·Display P3·Adobe RGB(1998) — 셰이더가 색역 맞춤 앞에서 목표 원색으로 옮기고 파일에 생성한 ICC v2를 넣는다. 화면은 항상 sRGB([ADR-0148](adr/ADR-0148-출력-색공간과-ICC-생성.md)).
+G3 뒤 워크스페이스 기본 1,086·LibRaw/Vulkan 1,164개 통과. [Windows 4.20](guides/followup-owner-validation.md#420-roadmap_132-g3g4-출력-색공간-jpegtiff-exif내장-icc).
 렌즈 프로필(E9)은 자료 라이선스 결정 대기([OWNER-ACTIONS J](OWNER-ACTIONS.md#j-렌즈-프로필-데이터-라이선스-결정-roadmap_131-e9)). 작업 스레드 스택은 16MiB다. 워크스페이스 기본 1,066·LibRaw/Vulkan 1,144개 통과. [기록](state/20260928_100000.md), [Windows 4.17](guides/followup-owner-validation.md#417-lightroom-도구-확장-e5e8-마스크-로컬범위점-제거upright-roadmap_131-e5e8).
 
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.

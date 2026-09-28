@@ -255,6 +255,7 @@ fn exposure_doubles_linear_value() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -289,6 +290,7 @@ fn exposure_doubles_linear_value() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -551,6 +553,7 @@ fn scale_produces_decimated_output() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -627,6 +630,7 @@ fn reused_targets_reflect_parameter_changes() {
         spots: Default::default(),
         extra_masks: Default::default(),
         extra_mask_locals: Default::default(),
+        output_space: Default::default(),
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
@@ -721,6 +725,7 @@ fn batched_tiles_match_individual_rendering() {
         spots: Default::default(),
         extra_masks: Default::default(),
         extra_mask_locals: Default::default(),
+        output_space: Default::default(),
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
@@ -804,6 +809,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -840,6 +846,7 @@ fn non_positive_contrast_is_coerced_to_identity() {
                     spots: Default::default(),
                     extra_masks: Default::default(),
                     extra_mask_locals: Default::default(),
+                    output_space: Default::default(),
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
@@ -911,6 +918,7 @@ fn contrast_preserves_neutrality() {
                         spots: Default::default(),
                         extra_masks: Default::default(),
                         extra_mask_locals: Default::default(),
+                        output_space: Default::default(),
                         basic: Default::default(),
                         lens: Default::default(),
                         denoise: Default::default(),
@@ -986,6 +994,7 @@ fn contrast_preserves_tonal_order() {
                         spots: Default::default(),
                         extra_masks: Default::default(),
                         extra_mask_locals: Default::default(),
+                        output_space: Default::default(),
                         basic: Default::default(),
                         lens: Default::default(),
                         denoise: Default::default(),
@@ -1059,6 +1068,7 @@ fn white_stays_white_across_contrast() {
                     spots: Default::default(),
                     extra_masks: Default::default(),
                     extra_mask_locals: Default::default(),
+                    output_space: Default::default(),
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
@@ -1136,6 +1146,7 @@ fn highlight_desaturates_instead_of_shifting_hue() {
                     spots: Default::default(),
                     extra_masks: Default::default(),
                     extra_mask_locals: Default::default(),
+                    output_space: Default::default(),
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
@@ -1220,6 +1231,7 @@ fn directional_demosaic_reconstructs_one_dimensional_pattern() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -1316,6 +1328,7 @@ fn chroma_does_not_bleed_across_color_edge() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -1412,6 +1425,7 @@ fn separated_channels_pass_through_without_demosaic() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -1497,6 +1511,7 @@ fn region_adjustments_never_invert_tonal_order() {
                             spots: Default::default(),
                             extra_masks: Default::default(),
                             extra_mask_locals: Default::default(),
+                            output_space: Default::default(),
                             basic: Default::default(),
                             lens: Default::default(),
                             denoise: Default::default(),
@@ -1572,6 +1587,7 @@ fn region_adjustments_preserve_black_and_white() {
                             spots: Default::default(),
                             extra_masks: Default::default(),
                             extra_mask_locals: Default::default(),
+                            output_space: Default::default(),
                             basic: Default::default(),
                             lens: Default::default(),
                             denoise: Default::default(),
@@ -1645,6 +1661,7 @@ fn region_adjustments_preserve_neutrality() {
                         spots: Default::default(),
                         extra_masks: Default::default(),
                         extra_mask_locals: Default::default(),
+                        output_space: Default::default(),
                         basic: Default::default(),
                         lens: Default::default(),
                         denoise: Default::default(),
@@ -1717,6 +1734,7 @@ fn shadow_lift_affects_dark_tones_more() {
                     spots: Default::default(),
                     extra_masks: Default::default(),
                     extra_mask_locals: Default::default(),
+                    output_space: Default::default(),
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
@@ -1824,6 +1842,7 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -1875,6 +1894,66 @@ fn out_of_gamut_colors_are_compressed_not_clipped() {
         out[i + 2],
         expected_byte(0.4)
     );
+}
+
+/// 출력 색공간(G3): sRGB 결과를 선형으로 되돌려 목표 원색 행렬과 전달 함수를 적용한 값이
+/// P3·Adobe RGB 렌더와 같아야 한다. sRGB 밖의 색(순수 적색 쪽)은 목표 공간 안이면 잘리지 않는다.
+#[test]
+fn output_space_converts_primaries_before_gamut_fit() {
+    use photo_core::output_space::OutputSpace;
+    let Some(ctx) = context() else { return };
+    let pipeline = pipeline(ctx);
+    let (w, h) = (8u32, 8u32);
+    let data = [800u16, 100, 100].repeat((w * h) as usize);
+    let mut metadata = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 1000);
+    metadata.cfa = CfaPattern::NoCfa;
+    metadata.colors = 3;
+    metadata.color.rgb_from_camera = [
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0,
+    ];
+    let f = RawFrame::new_interleaved(metadata, data, w * 3, 3).expect("3채널 프레임");
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let render = |space| {
+        pipeline
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    output_space: space,
+                    ..DevelopParams::default()
+                },
+                tile,
+            )
+            .expect("현상")
+    };
+    let srgb = render(OutputSpace::Srgb);
+    let i = ((4 * w + 4) * 4) as usize;
+    let decode = |b: u8| {
+        let v = b as f64 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let linear = [0, 1, 2].map(|c| decode(srgb[i + c]));
+    for space in [OutputSpace::DisplayP3, OutputSpace::AdobeRgb] {
+        let out = render(space);
+        let m = space.from_srgb();
+        for c in 0..3 {
+            let target: f64 = (0..3).map(|k| m[c][k] * linear[k]).sum();
+            let expected = (space.encode(target) * 255.0).round() as u8;
+            assert_close(out[i + c], expected, 3, &format!("{space:?} 채널 {c}"));
+        }
+        assert_ne!(&out[i..i + 3], &srgb[i..i + 3], "{space:?}");
+    }
 }
 
 /// 사본 없이 올린 4채널 센서에서, **행 중간에서 시작하는 타일**이 올바른 픽셀을
@@ -1938,6 +2017,7 @@ fn zero_copy_tile_reads_correct_pixels_at_nonzero_origin() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -2145,6 +2225,7 @@ fn xtrans_reconstructs_one_dimensional_pattern() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -2219,6 +2300,7 @@ fn xtrans_uniform_sensor_stays_neutral() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -2298,6 +2380,7 @@ fn xtrans_nyquist_pattern_collapses_toward_neutral() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -2394,6 +2477,7 @@ fn neutral_headroom_changes_nothing() {
         spots: Default::default(),
         extra_masks: Default::default(),
         extra_mask_locals: Default::default(),
+        output_space: Default::default(),
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
@@ -2472,6 +2556,7 @@ fn headroom_preserves_channel_ratios() {
         spots: Default::default(),
         extra_masks: Default::default(),
         extra_mask_locals: Default::default(),
+        output_space: Default::default(),
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),
@@ -2568,6 +2653,7 @@ fn headroom_never_inverts_tonal_order() {
                     spots: Default::default(),
                     extra_masks: Default::default(),
                     extra_mask_locals: Default::default(),
+                    output_space: Default::default(),
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),
@@ -2678,6 +2764,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                 spots: Default::default(),
                 extra_masks: Default::default(),
                 extra_mask_locals: Default::default(),
+                output_space: Default::default(),
                 basic: Default::default(),
                 lens: Default::default(),
                 denoise: Default::default(),
@@ -2724,6 +2811,7 @@ fn tone_stage_preserves_chromatic_channel_ratios() {
                     spots: Default::default(),
                     extra_masks: Default::default(),
                     extra_mask_locals: Default::default(),
+                    output_space: Default::default(),
                     basic: Default::default(),
                     lens: Default::default(),
                     denoise: Default::default(),

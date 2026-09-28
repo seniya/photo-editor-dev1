@@ -144,6 +144,8 @@ struct Params {
     // 두 번째 마스크 묶음(마스크 5~8, G2). 래스터는 쓰지 않는다. 켜짐은 `mask_active.y`다.
     mask_data2: array<vec4<f32>, 144>,
     mask_locals2: array<vec4<f32>, 16>,
+    // 출력 색공간(G3). 행 = 선형 sRGB → 목표 원색 행렬, [0].w 켜짐, [1].w 감마 곡선 켜짐, [2].w 감마.
+    output: array<vec4<f32>, 3>,
 }
 
 /// 화소 하나의 톤 조절 값. 전역 슬라이더에 마스크 가중치 × 로컬 값을 더한 결과다.
@@ -1364,6 +1366,14 @@ fn linear_to_srgb(c: f32) -> f32 {
     return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
 }
 
+/// 출력 색공간의 전달 함수로 부호화한다. 감마 공간(Adobe RGB)이 아니면 sRGB 곡선이다.
+fn encode_output(c: f32) -> f32 {
+    if params.output[1].w != 0.0 {
+        return pow(clamp(c, 0.0, 1.0), 1.0 / params.output[2].w);
+    }
+    return linear_to_srgb(c);
+}
+
 /// sRGB 축의 저장 곡선을 적용한 뒤 선형 작업 공간으로 되돌린다. HDR 범위는 보존한다.
 fn camera_look_channel(value: f32, channel: u32) -> f32 {
     if value <= 0.0 || value >= 1.0 { return value; }
@@ -2002,6 +2012,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // 휘도를 0~1로 자르는 것은 **의도된 것**이다. 혼합 대상이 표현 가능한 회색이어야
     // 하며, 그러지 않으면 혼합해도 범위 안으로 들어오지 않는다.
     let target_luminance = clamp(dot(srgb_linear, LUMA_709), 0.0, 1.0);
+    // 출력 색공간이 sRGB가 아니면 색역 맞춤 앞에서 목표 원색으로 옮긴다. 백색이 같아(D65)
+    // 휘도·회색은 그대로이므로 sRGB 기준 목표 휘도를 그대로 쓴다.
+    if params.output[0].w != 0.0 {
+        srgb_linear = vec3<f32>(
+            dot(params.output[0].xyz, srgb_linear),
+            dot(params.output[1].xyz, srgb_linear),
+            dot(params.output[2].xyz, srgb_linear),
+        );
+    }
     srgb_linear = fit_to_gamut(srgb_linear, target_luminance);
 
     // 자르기 후 효과는 표현 범위로 정리된 값에 건다. 먼저 걸면 센서에서 잘린 흰색(채널이 1을
@@ -2021,9 +2040,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let out_color = vec4<f32>(
-        linear_to_srgb(srgb_linear.r),
-        linear_to_srgb(srgb_linear.g),
-        linear_to_srgb(srgb_linear.b),
+        encode_output(srgb_linear.r),
+        encode_output(srgb_linear.g),
+        encode_output(srgb_linear.b),
         1.0,
     );
     textureStore(output, vec2<i32>(i32(gid.x), i32(gid.y)), out_color);

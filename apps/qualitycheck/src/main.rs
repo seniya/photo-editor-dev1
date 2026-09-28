@@ -264,6 +264,7 @@ fn run() -> Result<(), String> {
         spots: Default::default(),
         extra_masks: Default::default(),
         extra_mask_locals: Default::default(),
+        output_space: Default::default(),
         basic: Default::default(),
         lens: Default::default(),
         denoise: Default::default(),

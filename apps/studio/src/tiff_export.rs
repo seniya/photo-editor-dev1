@@ -1,4 +1,5 @@
 //! 선형 float 현상·면적 평균 뒤 한 번만 양자화하는 제한 RGB16 sRGB TIFF 출력.
+use photo_core::output_space::OutputSpace;
 use photo_core::raw_frame::RawFrame;
 use photo_core::{edit::EditSpec, geometry::Geometry, orientation::Orientation};
 use photo_gpu::{DevelopParams, DevelopPipeline, GpuContext, Tile};
@@ -39,7 +40,7 @@ fn budget_with_scratch(sensor: u64, w: u32, h: u32, scratch: u64) -> Result<u64,
     Ok(bytes)
 }
 
-/// 한 타일씩 float readback을 RGB32 원본으로 합성하며 렌즈의 전체 좌표 계약을 유지한다.
+/// sRGB로 [`render_in`]을 부른다.
 pub fn render(
     ctx: &GpuContext,
     pipeline: &DevelopPipeline,
@@ -47,10 +48,26 @@ pub fn render(
     spec: &EditSpec,
     cancel: &AtomicBool,
 ) -> Result<super::work_budget::Retained<LinearPixels>, String> {
+    render_in(ctx, pipeline, frame, spec, OutputSpace::Srgb, cancel)
+}
+
+/// 한 타일씩 float readback을 RGB32 원본으로 합성하며 렌즈의 전체 좌표 계약을 유지한다.
+/// 값은 `space` 원색의 선형 값이다(G3).
+pub fn render_in(
+    ctx: &GpuContext,
+    pipeline: &DevelopPipeline,
+    frame: &RawFrame,
+    spec: &EditSpec,
+    space: OutputSpace,
+    cancel: &AtomicBool,
+) -> Result<super::work_budget::Retained<LinearPixels>, String> {
     let area = frame.metadata.active_area;
     let (w, h) = (area.width, area.height);
     let edge = 512.min(DevelopPipeline::max_output_tile(ctx, 1));
-    let params = DevelopParams::from_edit(spec, 1);
+    let params = DevelopParams {
+        output_space: space,
+        ..DevelopParams::from_edit(spec, 1)
+    };
     let scratch = super::render::export_scratch_budget(frame, params, edge, true, cancel)?;
     let reservation = budget_with_scratch(frame.data().len() as u64 * 2, w, h, scratch)?;
     let retained = super::resident_budget::global().reserve_kind(
@@ -121,14 +138,9 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
     }
 }
 
-/// 면적 평균한 선형 값에 sRGB 전달 함수를 적용하고 unsigned 16-bit로 한 번 반올림한다.
-fn quantize(v: f64) -> u16 {
-    let s = if v <= 0.0031308 {
-        v * 12.92
-    } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
-    };
-    (s * 65535.0).round().clamp(0.0, 65535.0) as u16
+/// 면적 평균한 선형 값에 출력 공간 전달 함수를 적용하고 unsigned 16-bit로 한 번 반올림한다.
+fn quantize(v: f64, space: OutputSpace) -> u16 {
+    (space.encode(v) * 65535.0).round().clamp(0.0, 65535.0) as u16
 }
 
 /// 한 출력 행만 만든다. EXIF/구도 gather 후 정수 면적 가중치·f64 누산을 사용한다.
@@ -138,6 +150,7 @@ fn row(
     geometry: &Geometry,
     size: (u32, u32),
     y: u32,
+    space: OutputSpace,
     cancel: &AtomicBool,
 ) -> Result<Vec<u16>, String> {
     let (ow, oh) = orientation.output_size(pixels.width, pixels.height);
@@ -171,19 +184,51 @@ fn row(
             }
         }
         for c in 0..3 {
-            out[x as usize * 3 + c] = quantize(sum[c] / (u64::from(gw) * u64::from(gh)) as f64);
+            out[x as usize * 3 + c] =
+                quantize(sum[c] / (u64::from(gw) * u64::from(gh)) as f64, space);
         }
     }
     Ok(out)
 }
 
-/// RGB16 무압축 TIFF를 행 스트립으로 기록하고 완료/동기화 후에만 새 파일로 공개한다.
+/// sRGB로 [`write_in`]을 부른다.
+#[cfg(test)]
 pub fn write(
     destination: &Path,
     pixels: &LinearPixels,
     orientation: Orientation,
     spec: &EditSpec,
     edge: u32,
+    cancel: &AtomicBool,
+) -> Result<(u32, u32), String> {
+    write_in(
+        destination,
+        pixels,
+        orientation,
+        spec,
+        edge,
+        OutputSpace::Srgb,
+        cancel,
+    )
+}
+
+/// 출력 공간의 ICC 프로파일. sRGB는 기존에 넣던 표준 프로파일을 그대로 쓴다.
+pub(crate) fn icc_for(space: OutputSpace) -> std::borrow::Cow<'static, [u8]> {
+    match space {
+        OutputSpace::Srgb => std::borrow::Cow::Borrowed(ICC),
+        other => std::borrow::Cow::Owned(other.icc_profile()),
+    }
+}
+
+/// RGB16 무압축 TIFF를 행 스트립으로 기록하고 완료/동기화 후에만 새 파일로 공개한다.
+/// `pixels`는 `space` 원색의 선형 값이며 전달 함수와 ICC도 그 공간을 따른다.
+pub fn write_in(
+    destination: &Path,
+    pixels: &LinearPixels,
+    orientation: Orientation,
+    spec: &EditSpec,
+    edge: u32,
+    space: OutputSpace,
     cancel: &AtomicBool,
 ) -> Result<(u32, u32), String> {
     budget(0, pixels.width, pixels.height)?;
@@ -217,7 +262,7 @@ pub fn write(
         image.rows_per_strip(1).map_err(|e| e.to_string())?;
         image
             .encoder()
-            .write_tag(tiff::tags::Tag::IccProfile, ICC)
+            .write_tag(tiff::tags::Tag::IccProfile, &*icc_for(space))
             .map_err(|e| e.to_string())?;
         image
             .encoder()
@@ -226,7 +271,15 @@ pub fn write(
         for y in 0..size.1 {
             check_cancel(cancel)?;
             image
-                .write_strip(&row(pixels, orientation, &geometry, size, y, cancel)?)
+                .write_strip(&row(
+                    pixels,
+                    orientation,
+                    &geometry,
+                    size,
+                    y,
+                    space,
+                    cancel,
+                )?)
                 .map_err(|e| e.to_string())?;
         }
         image.finish().map_err(|e| e.to_string())
@@ -304,6 +357,7 @@ mod tests {
             &geometry,
             (2, 1),
             0,
+            OutputSpace::Srgb,
             &AtomicBool::new(false),
         )
         .unwrap();
@@ -316,6 +370,41 @@ mod tests {
     }
 
     /// 전체 방향·구도를 독립 정수 표본 기준과 대조하고 예산/NaN 거부를 확인한다.
+    /// Adobe RGB TIFF(G3)는 감마 563/256으로 부호화하고 같은 공간의 ICC를 넣는다.
+    #[test]
+    fn tiff_wide_space_uses_its_transfer_and_icc() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("adobe.tif");
+        let pixels = LinearPixels {
+            width: 2,
+            height: 1,
+            rgb: vec![0.18; 6],
+        };
+        let space = OutputSpace::AdobeRgb;
+        write_in(
+            &path,
+            &pixels,
+            Orientation::from_libraw_flip(0),
+            &EditSpec::neutral(),
+            0,
+            space,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(
+            decoder.get_tag_u8_vec(tiff::tags::Tag::IccProfile).unwrap(),
+            space.icc_profile()
+        );
+        let tiff::decoder::DecodingResult::U16(rgb) = decoder.read_image().unwrap() else {
+            panic!("RGB16")
+        };
+        let expected = (0.18f64.powf(256.0 / 563.0) * 65535.0).round() as u16;
+        assert!(rgb.iter().all(|&v| v == expected), "{rgb:?} {expected}");
+        assert_ne!(expected, quantize(0.18, OutputSpace::Srgb));
+    }
+
     #[test]
     fn tiff_geometry_budget_and_invalid_samples() {
         assert!(budget(120_000_000, 10000, 6000).is_ok());
@@ -338,6 +427,7 @@ mod tests {
                     &geometry,
                     (w, h),
                     y,
+                    OutputSpace::Srgb,
                     &AtomicBool::new(false),
                 )
                 .unwrap();
@@ -345,7 +435,10 @@ mod tests {
                     let (sx, sy) = orientation.source_coords(x, y, 33, 17);
                     assert_eq!(
                         actual[x as usize * 3],
-                        quantize(f64::from(pixels.rgb[(sy * 33 + sx) as usize * 3]))
+                        quantize(
+                            f64::from(pixels.rgb[(sy * 33 + sx) as usize * 3]),
+                            OutputSpace::Srgb
+                        )
                     );
                 }
             }
@@ -403,6 +496,7 @@ mod geometry_tests {
                         &geometry,
                         (gw, gh),
                         y,
+                        OutputSpace::Srgb,
                         &AtomicBool::new(false),
                     )
                     .unwrap();
@@ -411,7 +505,7 @@ mod geometry_tests {
                         let index = reference[i] as usize + ((reference[i + 1] as usize) << 8);
                         assert_eq!(
                             actual[x as usize * 3],
-                            quantize(f64::from(pixels.rgb[index * 3]))
+                            quantize(f64::from(pixels.rgb[index * 3]), OutputSpace::Srgb)
                         );
                     }
                 }

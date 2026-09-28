@@ -240,10 +240,12 @@ fn source(stage: Stage, format: wgpu::TextureFormat) -> String {
         text = text.replace("rgba8unorm", "rgba32float");
         if matches!(stage, Stage::Tone) {
             for c in ["r", "g", "b"] {
-                text = text.replace(
-                    &format!("linear_to_srgb(srgb_linear.{c})"),
-                    &format!("srgb_linear.{c}"),
-                );
+                for f in ["linear_to_srgb", "encode_output"] {
+                    text = text.replace(
+                        &format!("{f}(srgb_linear.{c})"),
+                        &format!("srgb_linear.{c}"),
+                    );
+                }
             }
         }
     }

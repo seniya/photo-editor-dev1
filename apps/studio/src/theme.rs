@@ -429,8 +429,18 @@ pub fn export_dialog(
                 ui.selectable_value(&mut options.format,export::Format::Jpeg,"JPEG · 공유용");
                 ui.selectable_value(&mut options.format,export::Format::Png,"PNG · 무손실");
                 ui.selectable_value(&mut options.format,export::Format::Tiff16,"TIFF · 16-bit");
+                ui.separator();
+                egui::ComboBox::from_id_salt("export-color-space")
+                    .selected_text(options.color_space.space().label())
+                    .show_ui(ui, |ui| {
+                        for value in export::ColorSpace::ALL {
+                            ui.selectable_value(&mut options.color_space, value, value.space().label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("출력 색공간. sRGB는 웹·일반 화면용입니다. Display P3·Adobe RGB는 더 넓은 색을 담고 파일에 ICC를 넣으며, 색 관리가 없는 프로그램에서는 색이 옅어 보일 수 있습니다.");
             });
-            if options.format==export::Format::Tiff16 { ui.label("보정 결과를 16-bit TIFF로 저장합니다.").on_hover_text("RAW 원본·카탈로그·보정 이력 백업은 포함하지 않습니다. RGB 16-bit · sRGB ICC · 무압축 약 6바이트/픽셀"); }
+            if options.format==export::Format::Tiff16 { ui.label("보정 결과를 16-bit TIFF로 저장합니다.").on_hover_text("RAW 원본·카탈로그·보정 이력 백업은 포함하지 않습니다. RGB 16-bit · 선택한 색공간 ICC · 무압축 약 6바이트/픽셀"); }
             if options.format==export::Format::Jpeg { ui.add(egui::Slider::new(&mut options.quality,1..=100).text("품질")); }
             export_size_ui(ui, &mut options.long_edge);
             if options.format != export::Format::Tiff16 {
