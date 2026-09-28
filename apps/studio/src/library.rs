@@ -2964,6 +2964,9 @@ fn read_sidecar(path: &Path) -> Seed {
 /// 가져오기 날짜 폴더용 촬영 현지 날짜(EXIF). 읽지 못하면 `None`.
 #[cfg(feature = "libraw")]
 pub fn capture_date(path: &Path) -> Option<crate::import_plan::Date> {
+    if super::raster::is_raster(path) {
+        return raster_capture_date(path);
+    }
     let raw = photo_raw::LibRawFile::open(path).ok()?;
     let capture = raw.capture_metadata().ok()?;
     crate::import_plan::parse_local_date(capture.time.local.as_deref()?)
@@ -2971,8 +2974,14 @@ pub fn capture_date(path: &Path) -> Option<crate::import_plan::Date> {
 
 /// 백엔드가 없는 빌드는 촬영일을 모른다(호출자가 파일 시각으로 대신한다).
 #[cfg(not(feature = "libraw"))]
-pub fn capture_date(_path: &Path) -> Option<crate::import_plan::Date> {
-    None
+pub fn capture_date(path: &Path) -> Option<crate::import_plan::Date> {
+    raster_capture_date(path)
+}
+
+/// JPEG·TIFF의 EXIF 촬영일(가져오기 날짜 폴더, G4).
+fn raster_capture_date(path: &Path) -> Option<crate::import_plan::Date> {
+    let meta = super::raster::metadata(path).ok()?;
+    crate::import_plan::parse_local_date(meta.capture?.time.local.as_deref()?)
 }
 
 /// 카메라·유효 치수는 센서 언팩 없이 확보한다.

@@ -3,7 +3,7 @@
 //!
 //! 색은 sRGB로 가정하고(내장 ICC는 읽지 않는다), 카메라 행렬은 항등·WB는 이미 적용됨으로 둔다.
 //! 그래서 중립 편집은 원본 그림을 그대로 다시 보인다. 켈빈 WB는 제공하지 않는다(색조 상대값만).
-//! EXIF는 방향만 읽는다. 촬영 정보(ISO·렌즈 등)는 아직 읽지 않는다.
+//! EXIF에서 방향과 촬영 정보(제조사·모델·ISO·셔터·조리개·초점거리·렌즈·촬영 시각)를 읽는다(G4).
 use photo_catalog::PhotoMetadata;
 use photo_core::{
     orientation::Orientation,
@@ -73,18 +73,19 @@ fn check_size(width: u32, height: u32) -> Result<(), String> {
 
 /// 해독하지 않고 치수와 방향만 읽는다(등록용).
 pub fn metadata(path: &Path) -> Result<PhotoMetadata, String> {
-    let (width, height, _) = header(path)?;
+    let (width, height, _, exif) = header(path)?;
+    let exif = exif.unwrap_or_default();
     Ok(PhotoMetadata {
-        make: String::new(),
-        model: String::new(),
+        make: exif.make.clone(),
+        model: exif.model.clone(),
         width,
         height,
-        capture: None,
+        capture: Some(exif.capture()),
     })
 }
 
-/// 치수와 방향(LibRaw flip 표기).
-fn header(path: &Path) -> Result<(u32, u32, Orientation), String> {
+/// 치수·방향(LibRaw flip 표기)과 EXIF.
+fn header(path: &Path) -> Result<(u32, u32, Orientation, Option<crate::exif::Exif>), String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let reader = std::io::BufReader::new(file);
     if is_jpeg(path) {
@@ -95,11 +96,13 @@ fn header(path: &Path) -> Result<(u32, u32, Orientation), String> {
         let info = decoder.info().ok_or("JPEG 머리글이 없습니다.")?;
         let (w, h) = (u32::from(info.width), u32::from(info.height));
         check_size(w, h)?;
-        let orientation = decoder
-            .exif_data()
-            .and_then(exif_orientation)
+        let exif = decoder.exif_data().and_then(crate::exif::parse_bytes);
+        let orientation = exif
+            .as_ref()
+            .and_then(|e| e.orientation)
+            .map(|v| exif_to_orientation(u32::from(v)))
             .unwrap_or(Orientation::NORMAL);
-        Ok((w, h, orientation))
+        Ok((w, h, orientation, exif))
     } else {
         let mut decoder =
             tiff::decoder::Decoder::new(reader).map_err(|e| format!("TIFF 머리글 오류: {e}"))?;
@@ -112,7 +115,7 @@ fn header(path: &Path) -> Result<(u32, u32, Orientation), String> {
             .ok()
             .map(exif_to_orientation)
             .unwrap_or(Orientation::NORMAL);
-        Ok((w, h, orientation))
+        Ok((w, h, orientation, crate::exif::parse_file(path)))
     }
 }
 
@@ -123,39 +126,6 @@ fn exif_to_orientation(value: u32) -> Orientation {
         6 => 6,
         8 => 5,
         _ => 0,
-    })
-}
-
-/// JPEG APP1 EXIF(TIFF 구조)의 0번 IFD에서 방향 태그(0x0112)만 찾는다.
-fn exif_orientation(exif: &[u8]) -> Option<Orientation> {
-    let tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
-    let little = match tiff.get(..2)? {
-        b"II" => true,
-        b"MM" => false,
-        _ => return None,
-    };
-    let u16_at = |o: usize| -> Option<u16> {
-        let b: [u8; 2] = tiff.get(o..o + 2)?.try_into().ok()?;
-        Some(if little {
-            u16::from_le_bytes(b)
-        } else {
-            u16::from_be_bytes(b)
-        })
-    };
-    let u32_at = |o: usize| -> Option<u32> {
-        let b: [u8; 4] = tiff.get(o..o + 4)?.try_into().ok()?;
-        Some(if little {
-            u32::from_le_bytes(b)
-        } else {
-            u32::from_be_bytes(b)
-        })
-    };
-    let ifd = u32_at(4)? as usize;
-    let count = u16_at(ifd)? as usize;
-    (0..count.min(512)).find_map(|i| {
-        let entry = ifd + 2 + i * 12;
-        (u16_at(entry)? == 0x0112)
-            .then(|| u16_at(entry + 8).map(|v| exif_to_orientation(u32::from(v))))?
     })
 }
 
@@ -176,7 +146,7 @@ fn linear_u16(v: f32) -> u16 {
 
 /// 그림을 해독해 16비트 선형 RGB 프레임으로 만든다.
 pub fn decode(path: &Path) -> Result<RawFrame, String> {
-    let (width, height, orientation) = header(path)?;
+    let (width, height, orientation, _) = header(path)?;
     let pixels = width as usize * height as usize;
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let reader = std::io::BufReader::new(file);
@@ -328,6 +298,30 @@ mod tests {
         assert_eq!(&frame.data()[..6], &[0, 0, 0, 65535, 65535, 65535]);
     }
 
+    /// JPEG의 EXIF에서 제조사·모델·ISO·촬영 시각을 읽는다(G4).
+    #[test]
+    fn jpeg_exif_fills_capture_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("phone.jpg");
+        let mut encoder = jpeg_encoder::Encoder::new_file(&path, 90).unwrap();
+        encoder
+            .add_exif_metadata(&crate::exif::tests::sample())
+            .unwrap();
+        encoder
+            .encode(&[100u8; 8 * 8 * 3], 8, 8, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        let meta = metadata(&path).unwrap();
+        assert_eq!((meta.make.as_str(), meta.model.as_str()), ("Sony", "A7M4"));
+        let capture = meta.capture.unwrap();
+        assert_eq!(capture.iso, Some(400.0));
+        assert_eq!(capture.time.local.as_deref(), Some("2026-09-28T10:30:00"));
+        // 방향 6(세로)도 같은 EXIF에서 읽는다.
+        assert_eq!(
+            decode(&path).unwrap().metadata.orientation,
+            Orientation::from_libraw_flip(6)
+        );
+    }
+
     /// RAW+JPEG 쌍의 JPEG는 가져오지 않고, 혼자 있는 JPEG·TIFF와 RAW는 가져온다.
     #[test]
     fn raw_jpeg_pairs_import_only_the_raw() {
@@ -347,8 +341,14 @@ mod tests {
     fn exif_orientation_is_read() {
         let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0".to_vec();
         exif.extend_from_slice(&[0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0]);
-        let orientation = exif_orientation(&exif).unwrap();
-        assert_eq!(orientation, Orientation::from_libraw_flip(6));
-        assert!(exif_orientation(b"junk").is_none());
+        let value = crate::exif::parse_bytes(&exif)
+            .unwrap()
+            .orientation
+            .unwrap();
+        assert_eq!(
+            exif_to_orientation(u32::from(value)),
+            Orientation::from_libraw_flip(6)
+        );
+        assert!(crate::exif::parse_bytes(b"junk").is_none());
     }
 }

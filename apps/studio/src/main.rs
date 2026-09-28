@@ -52,6 +52,7 @@ mod detail_tests;
 mod develop_left;
 mod develop_tools;
 mod diagnostics;
+mod exif;
 mod export;
 mod export_queue;
 #[cfg(all(test, feature = "libraw"))]
