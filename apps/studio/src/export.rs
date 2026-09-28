@@ -76,7 +76,9 @@ pub fn sharpen_output(pixels: &mut Pixels, target: SharpenFor, amount: SharpenAm
     let norm: f32 = kernel.iter().sum();
     let luma: Vec<f32> = pixels
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]))
         .collect();
     let blur = |data: &[f32], horizontal: bool| -> Vec<f32> {
@@ -99,7 +101,7 @@ pub fn sharpen_output(pixels: &mut Pixels, target: SharpenFor, amount: SharpenAm
         out
     };
     let blurred = blur(&blur(&luma, true), false);
-    for (i, p) in pixels.rgba.chunks_exact_mut(4).enumerate() {
+    for (i, p) in pixels.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let detail = strength * (luma[i] - blurred[i]);
         for c in p.iter_mut().take(3) {
             *c = (f32::from(*c) + detail).round().clamp(0.0, 255.0) as u8;
