@@ -233,6 +233,58 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
                     let bound = if i == 9 { 5. } else { 2. };
                     crate::theme::adjustment(ui, label, &mut v[i], -bound..=bound, 0.);
                 }
+                // 범위 마스크(E6): 휘도·색 범위로 이 마스크를 좁힌다(교차).
+                ui.collapsing("범위 마스크", |ui| {
+                    use photo_core::mask_locals::Range;
+                    let mut range = locals.range(selected);
+                    let before = range;
+                    ui.horizontal(|ui| {
+                        for (kind, label) in [
+                            (Range::None, "없음"),
+                            (Range::Luminance, "휘도"),
+                            (Range::Color, "색"),
+                        ] {
+                            ui.selectable_value(&mut range.kind, kind, label);
+                        }
+                    });
+                    match range.kind {
+                        Range::Luminance => {
+                            crate::theme::adjustment(ui, "아래", &mut range.low, 0.0..=1.0, 0.0);
+                            crate::theme::adjustment(ui, "위", &mut range.high, 0.0..=1.0, 1.0);
+                            crate::theme::adjustment(
+                                ui,
+                                "매끄러움",
+                                &mut range.smoothness,
+                                0.0..=1.0,
+                                0.5,
+                            );
+                        }
+                        Range::Color => {
+                            let mut degrees = range.hue * 360.0;
+                            if crate::theme::adjustment(ui, "색상°", &mut degrees, 0.0..=359.0, 0.0)
+                            {
+                                range.hue = degrees / 360.0;
+                            }
+                            crate::theme::adjustment(ui, "양", &mut range.amount, 0.0..=1.0, 0.5);
+                            if ui
+                                .button("사진에서 색 고르기")
+                                .on_hover_text("사진을 눌러 그 색을 범위로 고릅니다 · Esc 취소")
+                                .clicked()
+                            {
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp::<Option<usize>>(
+                                        egui::Id::new("range-pick"),
+                                        Some(selected),
+                                    )
+                                });
+                            }
+                        }
+                        Range::None => {}
+                    }
+                    if range != before {
+                        locals.set_range(selected, range);
+                    }
+                });
                 // 로컬 Basic 세트(E5): 전역 Basic과 같은 이름·척도(−100~+100)다.
                 ui.collapsing("로컬 보정 · Basic", |ui| {
                     for local in photo_core::mask_locals::Local::ALL {

@@ -2699,6 +2699,9 @@ impl App {
                     if !dialog_open && !*busy && let Some(p) = photo.as_ref() && let Some(uv) = wb_pick(ui_ctx, view, spec, p) {
                         action = Action::PickWhiteBalance(uv);
                     }
+                    if !dialog_open && !*busy && let Some(p) = photo.as_ref() && let Some((mask, uv)) = range_pick(ui_ctx, view, spec, p) {
+                        action = Action::PickRangeColor(mask, uv);
+                    }
                 }
             }
             if grid.shown {
@@ -3994,6 +3997,28 @@ impl App {
                     self.info("돌릴 사진을 먼저 고르세요.".into());
                 }
             }
+            Action::PickRangeColor(mask, uv) => {
+                if let Some(photo) = self.photo.as_mut() {
+                    let camera = photo.guide().fine.sample(uv);
+                    let rgb = photo_core::tat::camera_to_linear(
+                        &photo.frame.metadata.color,
+                        self.spec.wb_gains(),
+                        camera,
+                    );
+                    match photo_core::tat::hue_turns(rgb) {
+                        Some(hue) => {
+                            let mut locals = self.spec.mask_locals();
+                            let mut range = locals.range(mask);
+                            range.kind = photo_core::mask_locals::Range::Color;
+                            range.hue = hue;
+                            locals.set_range(mask, range);
+                            self.spec.set_mask_locals(locals);
+                            self.dirty = true;
+                        }
+                        None => self.info("무채색이라 색 범위로 고를 수 없습니다.".into()),
+                    }
+                }
+            }
             Action::Tat(input) => match input {
                 TatInput::Start(target, uv) => {
                     if let Some(photo) = self.photo.as_mut() {
@@ -5240,6 +5265,8 @@ enum Action {
     ReferenceView,
     /// 대상 조정 도구(TAT) 입력.
     Tat(TatInput),
+    /// 범위 마스크 색을 사진에서 고른다(마스크 번호, 원본 정규 좌표).
+    PickRangeColor(usize, [f32; 2]),
     /// 90° 회전·뒤집기(Ctrl+[ / Ctrl+]). 현상 중이면 열린 사진, 라이브러리면 커서 사진.
     Rotate(photo_core::orientation::Orientation),
     /// 사진 정보를 저장한다.
@@ -6136,6 +6163,37 @@ fn wb_pick(
         set_wb_picker(ctx, false);
         return None;
     }
+    let picked = click_point(ctx, view, spec, photo);
+    if picked.is_some() {
+        set_wb_picker(ctx, false);
+    }
+    picked
+}
+
+/// 범위 마스크 색 스포이트가 켜진 동안 사진 클릭을 (마스크 번호, 원본 정규 좌표)로 바꾼다.
+fn range_pick(
+    ctx: &egui::Context,
+    view: &view::ViewState,
+    spec: &EditSpec,
+    photo: &OpenPhoto,
+) -> Option<(usize, [f32; 2])> {
+    let mask = ctx.data(|d| d.get_temp::<Option<usize>>(egui::Id::new("range-pick")))??;
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.insert_temp::<Option<usize>>(egui::Id::new("range-pick"), None));
+        return None;
+    }
+    let picked = click_point(ctx, view, spec, photo)?;
+    ctx.data_mut(|d| d.insert_temp::<Option<usize>>(egui::Id::new("range-pick"), None));
+    Some((mask, picked))
+}
+
+/// 사진 위 클릭 한 번을 원본 정규 좌표로 바꾼다(스포이트 공통).
+fn click_point(
+    ctx: &egui::Context,
+    view: &view::ViewState,
+    spec: &EditSpec,
+    photo: &OpenPhoto,
+) -> Option<[f32; 2]> {
     let area = view::canvas(ctx)?;
     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
     let pos = ctx.input(|i| {
@@ -6162,11 +6220,7 @@ fn wb_pick(
         (pos.x - rect.left()) / rect.width(),
         (pos.y - rect.top()) / rect.height(),
     ];
-    let picked = mask_editor::source_point(q, size, spec.oriented(m.orientation), spec);
-    if picked.is_some() {
-        set_wb_picker(ctx, false);
-    }
-    picked
+    mask_editor::source_point(q, size, spec.oriented(m.orientation), spec)
 }
 
 /// 색상 밴드 선택과 색조·채도·광도 세 슬라이더.

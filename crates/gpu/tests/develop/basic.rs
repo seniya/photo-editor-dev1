@@ -674,3 +674,106 @@ fn mask_local_basic_follows_mask_weight() {
     let left = px(1);
     assert!(muted[left] > muted[left + 2] + 3, "왼쪽 색은 그대로");
 }
+
+/// 범위 마스크(E6): 휘도 범위로 교차하면 어두운 화소만, 색 범위로 교차하면 목표 색 화소만
+/// 로컬 보정을 받는다. CPU 기준 식(`range_weight`)과 결과가 맞는다.
+#[test]
+fn range_masks_intersect_by_luminance_and_color() {
+    use photo_core::mask_locals::{Local, MaskLocals, Range, RangeMask};
+    use photo_core::masks::{Mask, Masks};
+    let ctx = context().expect("GPU");
+    let (w, h) = (8u32, 2u32);
+    let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    // 위 줄: 어두운 회색·밝은 회색이 번갈아, 아래 줄: 빨강·파랑이 번갈아.
+    let row0: Vec<[u16; 3]> = (0..w)
+        .map(|x| if x % 2 == 0 { [1500; 3] } else { [40000; 3] })
+        .collect();
+    let row1: Vec<[u16; 3]> = (0..w)
+        .map(|x| {
+            if x % 2 == 0 {
+                [30000, 3000, 3000]
+            } else {
+                [3000, 3000, 30000]
+            }
+        })
+        .collect();
+    let data = row0.iter().chain(row1.iter()).flatten().copied().collect();
+    let f = RawFrame::new_interleaved(meta, data, w * 3, 3).unwrap();
+    let mut masks = Masks::default();
+    // 방사형 마스크를 크게 잡아 사진 전체가 가중치 1에 가깝게 한다.
+    let mut v = Mask::new(2).unwrap().values();
+    v[4..9].copy_from_slice(&[0.5, 0.5, 1.0, 0.5, 0.0]);
+    masks.0[0] = Mask::from_values(&v).unwrap();
+    let render = |locals: MaskLocals| {
+        pipeline(ctx)
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    masks,
+                    mask_locals: locals,
+                    ..Default::default()
+                },
+                Tile {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+            )
+            .unwrap()
+    };
+    let base = MaskLocals::default();
+    let plain = render(base);
+    let at = |x: u32, y: u32| ((y * w + x) * 4) as usize;
+    let mut lum = base;
+    lum.set(0, Local::Saturation, -1.0);
+    lum.set(0, Local::Shadows, 1.0);
+    lum.set_range(
+        0,
+        RangeMask {
+            kind: Range::Luminance,
+            low: 0.0,
+            high: 0.4,
+            ..RangeMask::default()
+        },
+    );
+    let dark = render(lum);
+    assert!(
+        dark[at(2, 0)] > plain[at(2, 0)] + 5,
+        "어두운 화소는 밝아진다"
+    );
+    assert!(
+        dark[at(3, 0)].abs_diff(plain[at(3, 0)]) <= 2,
+        "밝은 화소는 그대로"
+    );
+    let mut color = base;
+    color.set(0, Local::Saturation, -1.0);
+    let red_hue = photo_core::tat::hue_turns([0.5, 0.05, 0.05]).unwrap();
+    color.set_range(
+        0,
+        RangeMask {
+            kind: Range::Color,
+            hue: red_hue,
+            amount: 0.3,
+            ..RangeMask::default()
+        },
+    );
+    let only_red = render(color);
+    let red = at(4, 1);
+    let blue = at(5, 1);
+    assert!(
+        only_red[red].abs_diff(only_red[red + 2]) <= 3,
+        "빨강은 무채색: {:?}",
+        &only_red[red..red + 3]
+    );
+    assert_eq!(
+        &only_red[blue..blue + 3],
+        &plain[blue..blue + 3],
+        "파랑은 그대로"
+    );
+    assert!(color.range_weight(0, [0.5, 0.05, 0.05]) > 0.99);
+    assert!(color.range_weight(0, [0.05, 0.05, 0.5]) < 0.01);
+}

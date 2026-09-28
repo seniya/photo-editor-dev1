@@ -1614,14 +1614,44 @@ fn mask_weight(p:vec2<f32>,start:u32)->f32 {
     if mask_value(start+2u)!=0.0 {weight=1.0-weight;}
     return weight*mask_value(start+3u);
 }
+/// 범위 마스크 가중치(E6, `MaskLocals::range_weight`와 같은 식). `rgb`는 노출 적용 뒤 선형 값이다.
+fn range_weight(mask: u32, rgb: vec3<f32>) -> f32 {
+    let kind = local_value(mask, 9u);
+    if kind == 0.0 {
+        return 1.0;
+    }
+    if kind == 0.5 {
+        let v = pow(clamp(dot(rgb, LUMA_709), 0.0, 1.0), 1.0 / 2.2);
+        let s = 0.01 + 0.2 * local_value(mask, 12u);
+        let low = local_value(mask, 10u);
+        let high = local_value(mask, 11u);
+        return smoothstep(low - s, low + s, v) * (1.0 - smoothstep(high - s, high + s, v));
+    }
+    let y = dot(rgb, LUMA_709);
+    let cb = (rgb.b - y) / CB_SCALE;
+    let cr = (rgb.r - y) / CR_SCALE;
+    if sqrt(cb * cb + cr * cr) < 0.001 {
+        return 0.0;
+    }
+    let hue = atan2(cr, cb) / (2.0 * PI) - HSL_RED_TURNS;
+    var d = hue - local_value(mask, 13u);
+    d = d - round(d);
+    let width = 0.02 + 0.2 * local_value(mask, 14u);
+    return 1.0 - smoothstep(width * 0.5, width, abs(d));
+}
+
 /// 네 마스크의 이 화소 가중치. 마스크가 없으면 0이다. 톤 단계와 끝의 국소 노출이 함께 쓴다.
-fn mask_weights(p: vec2<f32>) -> vec4<f32> {
+/// 범위 마스크가 있으면 그 가중치를 곱한다(교차).
+fn mask_weights(p: vec2<f32>, rgb: vec3<f32>) -> vec4<f32> {
     var w = vec4<f32>(0.0);
     if params.mask_active.x == 0u {
         return w;
     }
     for (var i = 0u; i < 4u; i++) {
         w[i] = mask_weight(p, i * 144u);
+        if params.mask_local.x != 0u && w[i] > 0.0 {
+            w[i] = w[i] * range_weight(i, rgb);
+        }
     }
     return w;
 }
@@ -1892,7 +1922,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // 국소 대비·안개 제거는 사진 전체의 저해상도 안내 영상과 비교한다. 노출 앞의 선형 값을 쓰므로
     // 대역 비율은 노출과 무관하다. 조절이 모두 0이거나 안내 영상이 없으면 건너뛴다.
     // 마스크 가중치는 한 번만 계산해 로컬 톤 값과 끝의 국소 노출이 함께 쓴다(E5).
-    let weights = mask_weights(mask_source_uv(gid.xy));
+    let weights = mask_weights(mask_source_uv(gid.xy), srgb_linear * exp2(params.exposure_ev));
     let tone = pixel_tone(weights);
     var texture_band = 0.0;
     var clarity_band = 0.0;

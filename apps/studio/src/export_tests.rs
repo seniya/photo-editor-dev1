@@ -970,3 +970,29 @@ fn targeted_adjustment_moves_bands_under_the_pointer() {
     app.handle(Action::Tat(TatInput::End));
     assert!(app.tat.is_none());
 }
+
+/// 범위 마스크 색 스포이트: 사진의 한 점을 고르면 그 마스크의 범위가 그 색상의 색 범위가 된다(E6).
+#[test]
+fn range_color_pick_sets_mask_hue() {
+    use crate::Action;
+    use photo_core::mask_locals::Range;
+    let ctx = photo_gpu::GpuContext::for_tests().expect("실제 GPU가 필요합니다.");
+    let pipeline = photo_gpu::DevelopPipeline::new(&ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blue.jpg");
+    let rgb: Vec<u8> = (0..32 * 32).flat_map(|_| [30u8, 60, 200]).collect();
+    jpeg_encoder::Encoder::new_file(&path, 100)
+        .unwrap()
+        .encode(&rgb, 32, 32, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    let frame = Arc::new(crate::decode(&path).unwrap());
+    let mut app = crate::App::new(None);
+    app.photo = Some(crate::render::OpenPhoto::build(&ctx, &pipeline, path, frame, 256).unwrap());
+    app.handle(Action::PickRangeColor(1, [0.5, 0.5]));
+    let range = app.spec.mask_locals().range(1);
+    assert_eq!(range.kind, Range::Color);
+    let blue = photo_core::tat::hue_turns([0.012, 0.045, 0.58]).unwrap();
+    let mut d = range.hue - blue;
+    d -= d.round();
+    assert!(d.abs() < 0.05, "{} vs {blue}", range.hue);
+}

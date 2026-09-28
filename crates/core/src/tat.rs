@@ -54,6 +54,17 @@ pub fn camera_to_linear(
     })
 }
 
+/// 선형 sRGB 색의 색상(회전 수, 빨강 0, 0~1). 무채색이면 `None`이다(셰이더와 같은 식).
+pub fn hue_turns(rgb: [f32; 3]) -> Option<f32> {
+    let y = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    let cb = (rgb[2] - y) / 1.8556;
+    let cr = (rgb[0] - y) / 1.5748;
+    if (cb * cb + cr * cr).sqrt() < 0.001 {
+        return None;
+    }
+    Some((cr.atan2(cb) / std::f32::consts::TAU - RED_TURNS).rem_euclid(1.0))
+}
+
 /// 선형 sRGB 색의 밴드 가중치(셰이더 `apply_hsl`과 같은 창). 무채색이면 모두 0이다.
 pub fn band_weights(rgb: [f32; 3]) -> [f32; 8] {
     let y = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
