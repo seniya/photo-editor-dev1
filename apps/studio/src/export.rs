@@ -14,11 +14,58 @@ pub enum Format {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Options {
     pub format: Format,
     pub quality: u8,
     pub long_edge: u32,
     pub suffix: String,
+    /// 파일 이름 템플릿(roadmap_131 F1). `{name}` 원본 이름, `{seq}` 순번(001~), `{date}` 촬영일
+    /// (YYYYMMDD, 없으면 비움), `{copy}` 가상 사본 이름. 뒤에 접미사가 붙는다.
+    pub name_template: String,
+}
+
+/// 템플릿 최대 문자 수.
+pub const TEMPLATE_LIMIT: usize = 120;
+
+/// 템플릿이 쓸 수 있는 글자와 길이인지.
+pub fn valid_template(template: &str) -> bool {
+    !template.trim().is_empty()
+        && template.chars().count() <= TEMPLATE_LIMIT
+        && !template
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+}
+
+/// 사진 한 장의 출력 파일 이름(확장자·접미사 앞). `index`는 0부터의 순번이다.
+///
+/// 템플릿에 `{copy}`가 없으면 가상 사본은 이름 뒤에 `-사본N`을 붙여 마스터와 겹치지 않게 한다.
+pub fn render_name(template: &str, photo: &photo_catalog::Photo, index: usize) -> String {
+    let stem = photo
+        .path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let copy = photo.copy_name.replace(' ', "");
+    let date = photo
+        .metadata
+        .capture
+        .as_ref()
+        .and_then(|c| c.time.local.as_deref())
+        .map(|t| t.get(..10).unwrap_or("").replace('-', ""))
+        .unwrap_or_default();
+    let mut name = template
+        .replace("{name}", &stem)
+        .replace("{seq}", &format!("{:03}", index + 1))
+        .replace("{date}", &date)
+        .replace("{copy}", &copy);
+    if photo.master.is_some() && !template.contains("{copy}") {
+        name.push('-');
+        name.push_str(&copy);
+    }
+    let trimmed = name.trim().to_owned();
+    if trimmed.is_empty() { stem } else { trimmed }
 }
 
 impl Default for Options {
@@ -29,6 +76,7 @@ impl Default for Options {
             quality: 90,
             long_edge: 0,
             suffix: "_edited".into(),
+            name_template: "{name}".into(),
         }
     }
 }
@@ -49,6 +97,7 @@ pub fn valid_options(options: &Options) -> bool {
             .suffix
             .chars()
             .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+        && valid_template(&options.name_template)
 }
 
 /// 사진 순서와 식별을 고정하고 경로 구분자를 포함한 접미사를 거부한다.
@@ -65,24 +114,18 @@ pub fn items(
     }
     photos
         .into_iter()
-        .map(|photo| {
-            let stem = photo
-                .path
-                .file_stem()
-                .ok_or("원본 파일명이 없습니다.")?
-                .to_string_lossy();
+        .enumerate()
+        .map(|(index, photo)| {
+            if photo.path.file_stem().is_none() {
+                return Err("원본 파일명이 없습니다.".to_string());
+            }
+            let name = render_name(&options.name_template, &photo, index);
             let extension = match options.format {
                 Format::Jpeg => "jpg",
                 Format::Png => "png",
                 Format::Tiff16 => "tif",
             };
-            // 가상 사본은 마스터와 파일 이름이 겹치지 않게 사본 이름을 붙인다(예: `a-사본1.jpg`).
-            let copy = if photo.master.is_some() {
-                format!("-{}", photo.copy_name.replace(' ', ""))
-            } else {
-                String::new()
-            };
-            let destination = directory.join(format!("{stem}{copy}{}.{extension}", options.suffix));
+            let destination = directory.join(format!("{name}{}.{extension}", options.suffix));
             Ok(Item {
                 photo,
                 destination,
@@ -858,6 +901,40 @@ mod plan_tests {
             "아래 왼쪽 모서리는 원본 밖(검정)"
         );
         assert!(at(out.width / 2, out.height / 2) > 150, "가운데는 원본");
+    }
+
+    /// 이름 템플릿: 순번·원본 이름·사본 토큰을 채우고, 경로 문자는 거부한다.
+    #[test]
+    fn name_template_renders_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("IMG_1.arw");
+        std::fs::write(&raw, b"raw").unwrap();
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let master = catalog
+            .register(&raw, &photo_catalog::PhotoMetadata::default())
+            .unwrap();
+        let copy = catalog
+            .create_virtual_copy(&master.id, &master.spec)
+            .unwrap();
+        assert_eq!(render_name("{name}", &master, 0), "IMG_1");
+        assert_eq!(render_name("여행_{seq}", &master, 11), "여행_012");
+        assert_eq!(render_name("{name}_{copy}", &copy, 0), "IMG_1_사본1");
+        assert_eq!(render_name("{name}", &copy, 0), "IMG_1-사본1");
+        assert_eq!(
+            render_name("{date}", &master, 0),
+            "IMG_1",
+            "촬영일이 없으면 원본 이름"
+        );
+        assert!(!valid_template("a/b") && !valid_template(" ") && valid_template("{name}"));
+        let options = Options {
+            name_template: "{seq}".into(),
+            ..Options::default()
+        };
+        let out = items(vec![master, copy], dir.path(), &options).unwrap();
+        assert_eq!(
+            out[1].destination.file_name().unwrap(),
+            "002-사본1_edited.jpg"
+        );
     }
 
     /// 가상 사본 출력 이름은 마스터와 겹치지 않는다.

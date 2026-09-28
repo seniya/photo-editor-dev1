@@ -27,13 +27,13 @@ pub struct Output {
 }
 
 impl Output {
-    /// 출력 형식/품질/크기만 복사하고 사용자의 파일명 접미사는 유지한다.
+    /// 출력 형식/품질/크기만 복사하고 사용자의 파일명 접미사·템플릿 등 나머지는 유지한다.
     pub(crate) fn options(self, current: &export::Options) -> export::Options {
         export::Options {
             format: self.format,
             quality: self.quality,
             long_edge: self.long_edge,
-            suffix: current.suffix.clone(),
+            ..current.clone()
         }
     }
 }

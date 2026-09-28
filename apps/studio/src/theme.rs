@@ -406,11 +406,24 @@ pub fn export_dialog(
             if options.format==export::Format::Tiff16 { ui.label("보정 결과를 16-bit TIFF로 저장합니다.").on_hover_text("RAW 원본·카탈로그·보정 이력 백업은 포함하지 않습니다. RGB 16-bit · sRGB ICC · 무압축 약 6바이트/픽셀"); }
             if options.format==export::Format::Jpeg { ui.add(egui::Slider::new(&mut options.quality,1..=100).text("품질")); }
             export_size_ui(ui, &mut options.long_edge);
+            ui.horizontal(|ui| {
+                ui.label("파일 이름");
+                ui.add(egui::TextEdit::singleline(&mut options.name_template).desired_width(200.0))
+                    .on_hover_text("{name} 원본 이름 · {seq} 순번 · {date} 촬영일 · {copy} 가상 사본");
+            });
+            ui.horizontal_wrapped(|ui| {
+                for token in ["{name}", "{seq}", "{date}", "{copy}"] {
+                    if ui.small_button(token).clicked() {options.name_template.push_str(token);}
+                }
+                if ui.small_button("기본").clicked() {options.name_template="{name}".into();}
+            });
             ui.horizontal(|ui| { ui.label("접미사");ui.add(egui::TextEdit::singleline(&mut options.suffix).desired_width(240.0)); });
-            if let Some(photo)=photos.first() {
-                let stem=photo.path.file_stem().unwrap_or_default().to_string_lossy();
+            if !export::valid_template(&options.name_template) {
+                ui.colored_label(ERROR, "파일 이름에 쓸 수 없는 글자가 있거나 비어 있습니다.");
+            } else if let Some(photo)=photos.first() {
+                let name=export::render_name(&options.name_template, photo, 0);
                 let ext=match options.format {export::Format::Jpeg=>"jpg",export::Format::Png=>"png",export::Format::Tiff16=>"tif"};
-                ui.add(egui::Label::new(format!("예: {stem}{}.{ext}",options.suffix)).truncate());
+                ui.add(egui::Label::new(format!("예: {name}{}.{ext}",options.suffix)).truncate());
             }
             ui.separator();
             if let Some(directory) = context.directory {
