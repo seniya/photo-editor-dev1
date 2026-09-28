@@ -580,3 +580,101 @@ fn edited_blit_matches_rotated_cropped_export() {
         }
     }
 }
+
+/// 원근 변형(E8) 표시: 동차 w로 그린 타일이 CPU 호모그래피 출력과 맞는다(원본 밖은 제외).
+#[test]
+fn edited_blit_matches_perspective_export() {
+    let _readback = READBACK_LOCK.lock().expect("블릿 readback 직렬화");
+    let Some(owned_ctx) = context() else {
+        return;
+    };
+    let ctx = &owned_ctx;
+    let pipeline = DevelopPipeline::new(ctx);
+    let (w, h) = (48, 32);
+    let frame = frame(w, h, positional_data(w, h));
+    let tiles = [
+        Tile {
+            x: 0,
+            y: 0,
+            width: 24,
+            height: h,
+        },
+        Tile {
+            x: 24,
+            y: 0,
+            width: 24,
+            height: h,
+        },
+    ];
+    let uploads = tiles
+        .iter()
+        .map(|tile| pipeline.upload(ctx, &frame, *tile, 1).unwrap())
+        .collect::<Vec<_>>();
+    let targets = pipeline
+        .create_targets(ctx, &frame.metadata, &tiles, &uploads)
+        .unwrap();
+    pipeline
+        .render_frame(ctx, &frame.metadata, DevelopParams::default(), &targets)
+        .unwrap();
+    let pixels = pipeline.read_frame(ctx, &targets).unwrap();
+    let mut full = vec![0; (w * h * 4) as usize];
+    for (tile, data) in tiles.iter().zip(pixels) {
+        tiling::blit(
+            &mut full,
+            w,
+            h,
+            tile.x,
+            tile.y,
+            tile.width,
+            tile.height,
+            &data,
+        );
+    }
+    let mut spec = photo_core::edit::EditSpec::neutral();
+    let mut ext = photo_core::extension::Extension::default();
+    ext.set(photo_core::extension::Slot::TransformVertical, 0.9);
+    ext.set(photo_core::extension::Slot::TransformHorizontal, -0.4);
+    spec.set_extension(ext);
+    let geometry = photo_core::geometry::Geometry::new(w, h, &spec);
+    let (expected, ow, oh) = geometry.apply(full, w, h).unwrap();
+    let blit = BlitPipeline::new(ctx, wgpu::TextureFormat::Rgba8Unorm);
+    let dest = render_target(ctx, ow, oh, wgpu::TextureFormat::Rgba8Unorm);
+    let view = dest.create_view(&Default::default());
+    blit.draw_edited(
+        ctx,
+        &targets,
+        &view,
+        (ow, oh),
+        &[(0, 0), (24, 0)],
+        ((w, h), (0.0, 0.0, ow as f32, oh as f32)),
+        photo_core::orientation::Orientation::NORMAL,
+        &spec,
+        (0, 0, ow, oh),
+    )
+    .unwrap();
+    let actual = read_texture(ctx, &dest);
+    let (mut compared, mut wrong) = (0, 0);
+    for (index, (a, b)) in actual
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(expected.as_chunks::<4>().0.iter())
+        .enumerate()
+    {
+        let uv = geometry.inverse([
+            ((index as u32 % ow) as f32 + 0.5) / ow as f32,
+            ((index as u32 / ow) as f32 + 0.5) / oh as f32,
+        ]);
+        let inside = uv.iter().all(|v| (0.02..=0.98).contains(v));
+        if !inside {
+            continue;
+        }
+        compared += 1;
+        if a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 1) {
+            wrong += 1;
+        }
+    }
+    assert!(compared > 500, "{compared}");
+    // 최근접 표본 경계의 반올림 차이만 허용한다.
+    assert!(wrong * 20 < compared, "원근 표시 불일치 {wrong}/{compared}");
+}

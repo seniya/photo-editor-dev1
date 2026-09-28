@@ -157,6 +157,10 @@ fn row(
                 let wx = right.min((sx + 1) * u64::from(w)) - left.max(sx * u64::from(w));
                 let uv = geometry
                     .inverse([(sx as f32 + 0.5) / gw as f32, (sy as f32 + 0.5) / gh as f32]);
+                // 원근 변형이 원본 밖을 가리키는 표본은 검정(0)으로 센다.
+                if !(0.0..=1.0).contains(&uv[0]) || !(0.0..=1.0).contains(&uv[1]) {
+                    continue;
+                }
                 let ox = (uv[0] * ow as f32).floor().clamp(0.0, (ow - 1) as f32) as u32;
                 let oy = (uv[1] * oh as f32).floor().clamp(0.0, (oh - 1) as f32) as u32;
                 let (px, py) = orientation.source_coords(ox, oy, pixels.width, pixels.height);

@@ -13,6 +13,7 @@ pub enum Group {
     Color,
     Hsl,
     Effects,
+    Transform,
 }
 impl Group {
     /// 기존 탭과 검색어를 같은 보정 그룹에 연결한다.
@@ -31,6 +32,7 @@ impl Group {
             }
             Self::Hsl => "색상 믹서 color mixer HSL 색조 채도 광도",
             Self::Effects => "효과 effects 비네팅 vignette 그레인 grain 자르기 후",
+            Self::Transform => "변형 transform upright 원근 perspective 수직 수평 가로세로비 배율",
         }
     }
 
@@ -60,6 +62,7 @@ impl Group {
                     || spec.extension().values()[6..13] != [0.0; 7]
             }
             Self::Hsl => spec.hsl() != neutral.hsl() || spec.extension().has_hsl(),
+            Self::Transform => spec.extension().has_transform(),
             Self::Effects => photo_core::basic::Effect::ALL
                 .iter()
                 .any(|e| spec.basic().effect(*e) != e.range().0),

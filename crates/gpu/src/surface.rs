@@ -178,9 +178,9 @@ impl BlitPipeline {
                 compilation_options: Default::default(),
                 // 정점 버퍼가 없다. 정점 좌표를 셰이더가 인덱스로부터 만든다.
                 buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 16,
+                    array_stride: 20,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32],
                 }],
             },
             fragment: Some(wgpu::FragmentState {
@@ -328,7 +328,7 @@ impl BlitPipeline {
         let geometry = photo_core::geometry::Geometry::new(ow, oh, spec);
         let mut slots = Vec::new();
         for ((texture, w, h), &(x, y)) in targets.outputs().zip(placements) {
-            let mut vertices: Vec<[f32; 4]> = Vec::with_capacity(6);
+            let mut vertices: Vec<[f32; 5]> = Vec::with_capacity(6);
             for [u, v] in [
                 [0.0, 0.0],
                 [1.0, 0.0],
@@ -350,12 +350,13 @@ impl BlitPipeline {
                 if orientation.swap_xy {
                     point.swap(0, 1);
                 }
-                let point = geometry.forward(point);
+                let (point, w) = geometry.forward_homogeneous(point);
                 vertices.push([
-                    (rx + point[0] * rw) * 2.0 / size.0 as f32 - 1.0,
-                    1.0 - (ry + point[1] * rh) * 2.0 / size.1 as f32,
+                    ((rx + point[0] * rw) * 2.0 / size.0 as f32 - 1.0) * w,
+                    (1.0 - (ry + point[1] * rh) * 2.0 / size.1 as f32) * w,
                     u,
                     v,
+                    w,
                 ]);
             }
             let buffer = ctx

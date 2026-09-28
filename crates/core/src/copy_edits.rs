@@ -149,7 +149,12 @@ impl CopyGroups {
         let mut extension = result.extension();
         for slot in crate::extension::Slot::ALL {
             let color = (slot as usize) < 6;
-            if (color && self.hsl) || (!color && self.tone) {
+            // 원근 변형(13~16)은 구도 그룹을 따른다.
+            let transform = (13..17).contains(&(slot as usize));
+            if (transform && self.crop)
+                || (!transform && color && self.hsl)
+                || (!transform && !color && self.tone)
+            {
                 extension.set(slot, source.extension().get(slot));
             }
         }

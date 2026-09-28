@@ -115,7 +115,8 @@ pub fn transform(
     let (ow, oh) = orientation.output_size(pixels.width, pixels.height);
     let geometry = photo_core::geometry::Geometry::new(ow, oh, spec);
     let (w, h) = geometry.output_size();
-    let neutral = spec.adjustments()[2..] == [0.0, 0.0, 1.0, 1.0, 0.0];
+    let neutral =
+        spec.adjustments()[2..] == [0.0, 0.0, 1.0, 1.0, 0.0] && !geometry.has_perspective();
     if neutral && orientation.is_identity() {
         return resize(pixels, edge, cancel);
     }
@@ -124,6 +125,10 @@ pub fn transform(
             (x, y)
         } else {
             let uv = geometry.inverse([(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32]);
+            // 원근 변형이 원본 밖을 가리키면 검정이다(표시·썸네일과 같다).
+            if !(0.0..=1.0).contains(&uv[0]) || !(0.0..=1.0).contains(&uv[1]) {
+                return [0, 0, 0, 255];
+            }
             (
                 (uv[0] * ow as f32).floor().clamp(0.0, (ow - 1) as f32) as u32,
                 (uv[1] * oh as f32).floor().clamp(0.0, (oh - 1) as f32) as u32,
@@ -826,6 +831,35 @@ pub fn plan(
 #[cfg(test)]
 mod plan_tests {
     use super::*;
+    /// 원근 변형은 출력에도 들어가고 원본 밖은 검정이다(E8).
+    #[test]
+    fn perspective_reaches_export_with_black_outside() {
+        use photo_core::extension::{Extension, Slot};
+        let pixels = Pixels {
+            width: 40,
+            height: 20,
+            rgba: vec![200; 40 * 20 * 4],
+        };
+        let mut spec = photo_core::edit::EditSpec::neutral();
+        let mut ext = Extension::default();
+        ext.set(Slot::TransformVertical, 1.0);
+        spec.set_extension(ext);
+        let out = transform(
+            pixels,
+            photo_core::orientation::Orientation::NORMAL,
+            &spec,
+            0,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let at = |x: u32, y: u32| out.rgba[((y * out.width + x) * 4) as usize];
+        assert!(
+            at(0, out.height - 1) < 20,
+            "아래 왼쪽 모서리는 원본 밖(검정)"
+        );
+        assert!(at(out.width / 2, out.height / 2) > 150, "가운데는 원본");
+    }
+
     /// 가상 사본 출력 이름은 마스터와 겹치지 않는다.
     #[test]
     fn virtual_copy_exports_do_not_collide_with_master() {

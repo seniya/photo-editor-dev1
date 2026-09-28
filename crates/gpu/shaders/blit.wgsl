@@ -53,10 +53,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 }
 
 // CPU의 공통 구도 변환이 만든 위치와 원본 타일 UV를 그대로 전달한다.
+// `w`는 원근 변형(E8)의 동차 좌표다. 위치에 w를 곱해 두었으므로 하드웨어의 원근 보정 보간이
+// 타일 안을 호모그래피대로 정확히 채운다. 원근이 없으면 1이다.
 @vertex
-fn vs_edit(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>) -> VsOut {
+fn vs_edit(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) w: f32) -> VsOut {
     var out: VsOut;
-    out.pos = vec4<f32>(position, 0.0, 1.0);
+    out.pos = vec4<f32>(position, 0.0, w);
     out.uv = uv;
     return out;
 }

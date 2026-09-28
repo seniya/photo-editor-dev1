@@ -5584,6 +5584,16 @@ fn ui(
                                 },
                             );
                         }
+                        if tools.shows(Group::Transform, spec) {
+                            develop_tools::section(
+                                ui,
+                                "변형",
+                                spec.extension().has_transform(),
+                                |ui| {
+                                    changed |= transform_panel(ui, spec);
+                                },
+                            );
+                        }
                         if tools.shows(Group::Effects, spec) {
                             develop_tools::section(ui, "효과", spec.basic().has_effects(), |ui| {
                                 changed |= effects_panel(ui, spec);
@@ -6327,6 +6337,37 @@ fn parametric_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
             theme::Scale::Percent,
         ) {
             ext.set(slot, value - base);
+            changed = true;
+        }
+    }
+    if changed {
+        spec.set_extension(ext);
+    }
+    changed
+}
+
+/// Lightroom Transform(Upright 수동): 수직·수평 원근, 가로세로비, 배율. 원본 밖은 검정이다.
+fn transform_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
+    use photo_core::extension::Slot;
+    let mut ext = spec.extension();
+    let mut changed = false;
+    ui.weak("세로선이 위로 모이면 수직을 올린다 · 원본 밖은 검정이다");
+    for slot in [
+        Slot::TransformVertical,
+        Slot::TransformHorizontal,
+        Slot::TransformAspect,
+        Slot::TransformScale,
+    ] {
+        let mut value = ext.get(slot);
+        if theme::scaled(
+            ui,
+            slot.label(),
+            &mut value,
+            -1.0..=1.0,
+            0.0,
+            theme::Scale::Percent,
+        ) {
+            ext.set(slot, value);
             changed = true;
         }
     }

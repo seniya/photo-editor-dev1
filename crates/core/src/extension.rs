@@ -11,7 +11,7 @@
 /// 저장 슬롯 수.
 pub const VALUE_COUNT: usize = 32;
 /// 사용 중인 슬롯 수. 나머지는 예약(0)이다.
-pub const USED: usize = 13;
+pub const USED: usize = 17;
 /// 분할점 차이의 허용 폭(기본값 ±).
 pub const SPLIT_RANGE: f32 = 0.2;
 
@@ -44,6 +44,14 @@ pub enum Slot {
     SplitMidtones = 11,
     /// 밝은 분할점(기본 0.75에서의 차이).
     SplitHighlights = 12,
+    /// 변형: 수직 원근(+는 위쪽을 넓혀 모이는 세로선을 세운다).
+    TransformVertical = 13,
+    /// 변형: 수평 원근(+는 오른쪽을 넓힌다).
+    TransformHorizontal = 14,
+    /// 변형: 가로세로비(+는 가로로 늘린다).
+    TransformAspect = 15,
+    /// 변형: 배율(−1~1 → 50~150%).
+    TransformScale = 16,
 }
 
 impl Slot {
@@ -62,6 +70,10 @@ impl Slot {
         Slot::SplitShadows,
         Slot::SplitMidtones,
         Slot::SplitHighlights,
+        Slot::TransformVertical,
+        Slot::TransformHorizontal,
+        Slot::TransformAspect,
+        Slot::TransformScale,
     ];
 
     /// 허용 범위(저장 값).
@@ -93,6 +105,10 @@ impl Slot {
             Slot::SplitShadows => "어두운 분할점",
             Slot::SplitMidtones => "가운데 분할점",
             Slot::SplitHighlights => "밝은 분할점",
+            Slot::TransformVertical => "수직",
+            Slot::TransformHorizontal => "수평",
+            Slot::TransformAspect => "가로세로비",
+            Slot::TransformScale => "배율",
         }
     }
 }
@@ -146,6 +162,11 @@ impl Extension {
     /// 파라메트릭 곡선 구간 조절이 있는가(분할점만 옮긴 것은 결과가 같으므로 거짓이다).
     pub fn has_curve(&self) -> bool {
         self.values[6..10].iter().any(|v| *v != 0.0)
+    }
+
+    /// 원근 변형(Upright 수동) 값이 있는가.
+    pub fn has_transform(&self) -> bool {
+        self.values[13..17].iter().any(|v| *v != 0.0)
     }
 
     /// 세 분할점(0~1, 오름차순이 되도록 앞 값보다 작지 않게 맞춘다).
