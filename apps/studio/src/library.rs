@@ -1585,6 +1585,18 @@ fn run(
                     directory,
                     options,
                 } => {
+                    // 목록 사진에는 정보(제목·저작권 등)가 없다. 메타데이터를 넣을 때만 다시 읽는다(F4).
+                    let photos = if options.metadata == super::export::MetadataScope::None {
+                        photos
+                    } else {
+                        photos
+                            .into_iter()
+                            .map(|mut p| {
+                                p.info = catalog.load(&p.id).ok().and_then(|live| live.info);
+                                p
+                            })
+                            .collect()
+                    };
                     output.send(Event::ExportPlan {
                         generation,
                         result: super::export::plan(photos, &directory, &options),
@@ -3527,7 +3539,14 @@ fn export_snapshot(
     drop(frame); // 인코딩 전에 출력 디코더 센서 버퍼를 해제한다.
     verify()?;
     measure(telemetry, Phase::Write, || {
-        super::export::write(&item.destination, pixels, &item.options, cancel)
+        let xmp = super::export::metadata_packet(&item.photo, item.options.metadata);
+        super::export::write_with(
+            &item.destination,
+            pixels,
+            &item.options,
+            xmp.as_deref(),
+            cancel,
+        )
     })?;
     Ok(())
 }

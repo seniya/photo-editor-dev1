@@ -435,6 +435,12 @@ pub fn export_dialog(
             export_size_ui(ui, &mut options.long_edge);
             if options.format != export::Format::Tiff16 {
                 ui.horizontal_wrapped(|ui| {
+                    ui.label("메타데이터").on_hover_text("원본 EXIF·GPS는 넣지 않습니다. 전체는 제목·설명·저작권·키워드·카메라·촬영일입니다.");
+                    for (value, label) in [(export::MetadataScope::None,"없음"),(export::MetadataScope::Copyright,"저작권만"),(export::MetadataScope::All,"전체")] {
+                        ui.selectable_value(&mut options.metadata, value, label);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
                     ui.label("출력 선명화");
                     for (value, label) in [(export::SharpenFor::None,"없음"),(export::SharpenFor::Screen,"화면"),(export::SharpenFor::Matte,"무광 인쇄"),(export::SharpenFor::Glossy,"유광 인쇄")] {
                         ui.selectable_value(&mut options.sharpen_for, value, label);

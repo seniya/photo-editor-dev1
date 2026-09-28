@@ -27,6 +27,84 @@ pub struct Options {
     pub sharpen_for: SharpenFor,
     /// 출력 선명화 양.
     pub sharpen_amount: SharpenAmount,
+    /// 출력 파일에 넣을 메타데이터 범위(roadmap_131 F4).
+    pub metadata: MetadataScope,
+}
+
+/// 출력 메타데이터 범위(Lightroom Include: Copyright Only / All). 원본 EXIF·GPS는 어느 쪽에도 넣지 않는다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MetadataScope {
+    /// 넣지 않는다(sRGB 표시만).
+    #[default]
+    None,
+    /// 저작권만.
+    Copyright,
+    /// 제목·설명·저작권·키워드와 카메라·촬영일.
+    All,
+}
+
+/// XML 문자 데이터를 인코딩한다.
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// 출력 파일에 넣을 XMP 패킷. 넣을 값이 없으면 `None`이다.
+pub fn metadata_packet(photo: &photo_catalog::Photo, scope: MetadataScope) -> Option<String> {
+    let info = photo.info.clone().unwrap_or_default();
+    let mut body = String::new();
+    let alt = |name: &str, value: &str| {
+        format!(
+            "<dc:{name}><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:{name}>",
+            xml_escape(value)
+        )
+    };
+    if scope == MetadataScope::None {
+        return None;
+    }
+    if !info.copyright.is_empty() {
+        body.push_str(&alt("rights", &info.copyright));
+    }
+    if scope == MetadataScope::All {
+        if !info.title.is_empty() {
+            body.push_str(&alt("title", &info.title));
+        }
+        if !info.caption.is_empty() {
+            body.push_str(&alt("description", &info.caption));
+        }
+        if !info.keywords.is_empty() {
+            body.push_str("<dc:subject><rdf:Bag>");
+            for k in &info.keywords {
+                body.push_str(&format!("<rdf:li>{}</rdf:li>", xml_escape(k)));
+            }
+            body.push_str("</rdf:Bag></dc:subject>");
+        }
+        let m = &photo.metadata;
+        if !m.make.is_empty() {
+            body.push_str(&format!("<tiff:Make>{}</tiff:Make>", xml_escape(&m.make)));
+        }
+        if !m.model.is_empty() {
+            body.push_str(&format!(
+                "<tiff:Model>{}</tiff:Model>",
+                xml_escape(&m.model)
+            ));
+        }
+        if let Some(local) = m.capture.as_ref().and_then(|c| c.time.local.as_deref()) {
+            body.push_str(&format!(
+                "<exif:DateTimeOriginal>{}</exif:DateTimeOriginal>",
+                xml_escape(local)
+            ));
+        }
+    }
+    if body.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" xmlns:exif=\"http://ns.adobe.com/exif/1.0/\">{body}</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+    ))
 }
 
 /// 출력 선명화 대상(Lightroom Output Sharpening). 인쇄는 화면보다 반경과 양이 크다.
@@ -184,6 +262,7 @@ impl Default for Options {
             name_template: "{name}".into(),
             sharpen_for: SharpenFor::None,
             sharpen_amount: SharpenAmount::Standard,
+            metadata: MetadataScope::None,
         }
     }
 }
@@ -387,10 +466,22 @@ fn srgb_exif() -> Vec<u8> {
 }
 
 /// 완성한 임시 파일만 공개하며 목적지 존재·취소·오류에서 기존 파일을 보존한다.
+#[cfg(test)]
 pub fn write(
     destination: &Path,
     pixels: impl Into<super::work_budget::Retained<Pixels>>,
     options: &Options,
+    cancel: &AtomicBool,
+) -> Result<(u32, u32), String> {
+    write_with(destination, pixels, options, None, cancel)
+}
+
+/// [`write`]에 XMP 메타데이터 패킷(`metadata_packet`)을 더한다. JPEG는 APP1, PNG는 iTXt에 넣는다.
+pub fn write_with(
+    destination: &Path,
+    pixels: impl Into<super::work_budget::Retained<Pixels>>,
+    options: &Options,
+    xmp: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<(u32, u32), String> {
     let super::work_budget::Retained {
@@ -424,6 +515,7 @@ pub fn write(
             },
             &pixels,
             options,
+            xmp,
         )
     })?;
     Ok((pixels.width, pixels.height))
@@ -473,7 +565,12 @@ impl<W: Write> Write for CancelWriter<'_, W> {
 }
 
 /// 인코딩과 flush 오류를 호출자에게 전달해 불완전한 파일의 공개를 막는다.
-fn encode(destination: impl Write, pixels: &Pixels, options: &Options) -> Result<(), String> {
+fn encode(
+    destination: impl Write,
+    pixels: &Pixels,
+    options: &Options,
+    xmp: Option<&str>,
+) -> Result<(), String> {
     let mut writer = std::io::BufWriter::new(destination);
     match options.format {
         Format::Tiff16 => return Err("TIFF는 고정밀 현상 경로가 필요합니다.".into()),
@@ -482,6 +579,11 @@ fn encode(destination: impl Write, pixels: &Pixels, options: &Options) -> Result
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
             encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+            if let Some(xmp) = xmp {
+                encoder
+                    .add_itxt_chunk("XML:com.adobe.xmp".into(), xmp.into())
+                    .map_err(|e| e.to_string())?;
+            }
             let mut png = encoder.write_header().map_err(|e| e.to_string())?;
             let mut stream = png.stream_writer().map_err(|e| e.to_string())?;
             for row in pixels.rgba.chunks(pixels.width as usize * 4) {
@@ -500,6 +602,13 @@ fn encode(destination: impl Write, pixels: &Pixels, options: &Options) -> Result
             encoder
                 .add_exif_metadata(&srgb_exif())
                 .map_err(|e| e.to_string())?;
+            if let Some(xmp) = xmp {
+                let mut segment = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
+                segment.extend_from_slice(xmp.as_bytes());
+                encoder
+                    .add_app_segment(1, segment)
+                    .map_err(|e| e.to_string())?;
+            }
             encoder
                 .encode(&pixels.rgba, w, h, jpeg_encoder::ColorType::Rgba)
                 .map_err(|e| e.to_string())?;
@@ -716,6 +825,7 @@ mod tests {
                     format,
                     ..Default::default()
                 },
+                None,
             )
             .unwrap_err();
             assert!(error.contains("disk full probe"), "{error}");
@@ -920,6 +1030,7 @@ mod fused_tests {
                     format,
                     ..Default::default()
                 },
+                None,
             );
             assert!(result.err().unwrap().contains("취소"));
         }
@@ -1075,6 +1186,65 @@ mod plan_tests {
         );
         assert_eq!(at(&sharp, 0), 60, "평탄한 면은 그대로");
         assert_eq!(sharp.rgba[3], 255);
+    }
+
+    /// 메타데이터 범위: 없음은 패킷이 없고, 저작권만은 dc:rights만, 전체는 제목·키워드·카메라를 넣는다.
+    /// JPEG APP1·PNG iTXt에 들어가고 파일은 그대로 해독된다(F4).
+    #[test]
+    fn metadata_scope_embeds_xmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("a.arw");
+        std::fs::write(&raw, b"raw").unwrap();
+        let mut catalog = photo_catalog::Catalog::open(&dir.path().join("db")).unwrap();
+        let photo = catalog
+            .register(
+                &raw,
+                &photo_catalog::PhotoMetadata {
+                    make: "Sony".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let info = photo_catalog::Info {
+            title: "호수 & 마을".into(),
+            copyright: "© 오너".into(),
+            keywords: vec!["드론".into()],
+            ..Default::default()
+        };
+        let photo = catalog.set_info(&photo.id, &info).unwrap();
+        assert!(metadata_packet(&photo, MetadataScope::None).is_none());
+        let copyright = metadata_packet(&photo, MetadataScope::Copyright).unwrap();
+        assert!(copyright.contains("© 오너") && !copyright.contains("드론"));
+        let all = metadata_packet(&photo, MetadataScope::All).unwrap();
+        assert!(
+            all.contains("호수 &amp; 마을")
+                && all.contains("<rdf:li>드론</rdf:li>")
+                && all.contains("<tiff:Make>Sony")
+        );
+        for format in [Format::Jpeg, Format::Png] {
+            let path = dir.path().join(match format {
+                Format::Jpeg => "o.jpg",
+                _ => "o.png",
+            });
+            let pixels = Pixels {
+                width: 8,
+                height: 8,
+                rgba: vec![128; 8 * 8 * 4],
+            };
+            let options = Options {
+                format,
+                ..Default::default()
+            };
+            write_with(&path, pixels, &options, Some(&all), &AtomicBool::new(false)).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains("<rdf:li>드론</rdf:li>"), "{format:?}");
+            if format == Format::Jpeg {
+                jpeg_decoder::Decoder::new(bytes.as_slice())
+                    .decode()
+                    .unwrap();
+            }
+        }
     }
 
     /// 가상 사본 출력 이름은 마스터와 겹치지 않는다.
