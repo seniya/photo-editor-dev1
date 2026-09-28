@@ -73,6 +73,10 @@ pub struct DevelopParams {
     pub mask_locals: photo_core::mask_locals::MaskLocals,
     /// 점 제거. 업로드할 센서 영역 사본에 적용한다(셰이더는 모른다).
     pub spots: photo_core::spots::Spots,
+    /// 두 번째 마스크 묶음(5~8).
+    pub extra_masks: photo_core::masks::Masks,
+    /// 두 번째 묶음의 로컬 값.
+    pub extra_mask_locals: photo_core::mask_locals::MaskLocals,
     /// 원본 좌표의 국소 보정.
     pub masks: photo_core::masks::Masks,
     /// 렌더 v2 색 편집.
@@ -157,6 +161,8 @@ impl Default for DevelopParams {
             extension: Default::default(),
             mask_locals: Default::default(),
             spots: Default::default(),
+            extra_masks: Default::default(),
+            extra_mask_locals: Default::default(),
             masks: Default::default(),
             color_edit: Default::default(),
             lens: Default::default(),
@@ -190,6 +196,8 @@ impl DevelopParams {
             extension: spec.extension(),
             mask_locals: spec.mask_locals(),
             spots: spec.spots(),
+            extra_masks: spec.extra_masks(),
+            extra_mask_locals: spec.extra_mask_locals(),
             masks: spec.masks(),
             color_edit: spec.color_edit(),
             lens: spec.lens(),
@@ -232,7 +240,9 @@ impl DevelopParams {
     /// 단계를 건너뛰게 해 화소마다 여섯 밴드를 도는 비용을 없앤다.
     /// 안내 영상이 필요한가(전역 또는 마스크 로컬의 텍스처·부분 대비·안개 제거).
     pub fn needs_guide(&self) -> bool {
-        self.basic.needs_guide() || (!self.masks.is_empty() && self.mask_locals.needs_guide())
+        self.basic.needs_guide()
+            || (!self.masks.is_empty() && self.mask_locals.needs_guide())
+            || (!self.extra_masks.is_empty() && self.extra_mask_locals.needs_guide())
     }
 
     fn hsl_is_active(&self) -> bool {
@@ -394,6 +404,9 @@ struct ShaderParams {
     /// 마스크별 로컬 값. x: 켜짐(마스크가 있고 로컬 값이 하나라도 있을 때).
     mask_local: [u32; 4],
     mask_locals: [[f32; 4]; 16],
+    /// 두 번째 마스크 묶음(5~8).
+    mask_data2: [[f32; 4]; 144],
+    mask_locals2: [[f32; 4]; 16],
     _pad2: [u32; 0],
 }
 
@@ -933,7 +946,12 @@ fn build_shader_params(
             }
             None => [0.0; 4],
         }),
-        mask_active: [u32::from(!params.masks.is_empty()), 0, 0, 0],
+        mask_active: [
+            u32::from(!params.masks.is_empty() || !params.extra_masks.is_empty()),
+            u32::from(!params.extra_masks.is_empty()),
+            0,
+            0,
+        ],
         mask_data: params.masks.uniform(),
         color_active: [u32::from(!params.color_edit.is_identity()), 0, 0, 0],
         color_data: params.color_edit.uniform(),
@@ -953,12 +971,17 @@ fn build_shader_params(
         effects: effects_uniform(meta, &params),
         extension: extension_uniform(&params.extension),
         mask_local: [
-            u32::from(!params.masks.is_empty() && !params.mask_locals.is_identity()),
+            u32::from(
+                (!params.masks.is_empty() && !params.mask_locals.is_identity())
+                    || (!params.extra_masks.is_empty() && !params.extra_mask_locals.is_identity()),
+            ),
             0,
             0,
             0,
         ],
         mask_locals: params.mask_locals.uniform(),
+        mask_data2: params.extra_masks.uniform(),
+        mask_locals2: params.extra_mask_locals.uniform(),
         _pad2: [],
     }
 }
@@ -2375,7 +2398,7 @@ mod tests {
         // 렌즈 32바이트·활성 영역 16바이트·노이즈/선명화 각 16바이트를 더한다.
         // 배열 원소는 16바이트 경계에 놓여야 하므로 vec3가 아니라 vec4를 쓴다.
         assert_eq!(
-            size, 4064,
+            size, 6624,
             "필드 구성이 바뀌었다 — 셰이더의 `Params`와 함께 확인할 것"
         );
     }

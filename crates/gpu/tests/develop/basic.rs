@@ -855,3 +855,47 @@ fn spot_removal_clones_and_heals_across_tiles() {
     );
     assert_eq!(render(Spots::default(), left), plain);
 }
+
+/// 두 번째 마스크 묶음(5~8, G2): 첫 묶음이 비어 있어도 5번 마스크의 로컬 보정·국소 노출이 적용된다.
+#[test]
+fn second_mask_bank_applies() {
+    use photo_core::mask_locals::{Local, MaskLocals};
+    use photo_core::masks::{Mask, Masks};
+    let ctx = context().expect("GPU");
+    let (w, h) = (64u32, 8u32);
+    let mut meta = test_metadata(w, h, BlackLevel::uniform(0, [0; 4]), 60000);
+    meta.cfa = CfaPattern::NoCfa;
+    meta.colors = 3;
+    let f = RawFrame::new_interleaved(meta, vec![900u16; (w * h * 3) as usize], w * 3, 3).unwrap();
+    let render = |extra: Masks, locals: MaskLocals| {
+        pipeline(ctx)
+            .render_tile(
+                ctx,
+                &f,
+                DevelopParams {
+                    extra_masks: extra,
+                    extra_mask_locals: locals,
+                    ..Default::default()
+                },
+                Tile {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+            )
+            .unwrap()
+    };
+    let plain = render(Masks::default(), MaskLocals::default());
+    let mut extra = Masks::default();
+    extra.0[0] = Mask::new(1).unwrap();
+    let mut locals = MaskLocals::default();
+    locals.set(0, Local::Shadows, 1.0);
+    let lifted = render(extra, locals);
+    let px = |x: u32| ((4 * w + x) * 4) as usize;
+    assert_eq!(lifted[px(2)], plain[px(2)], "마스크 밖은 그대로");
+    assert!(
+        lifted[px(60)] > plain[px(60)] + 5,
+        "5번 마스크 쪽이 밝아진다"
+    );
+}

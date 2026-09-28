@@ -139,8 +139,40 @@ pub fn leave(ctx: &egui::Context, spec: &mut EditSpec, photo_id: Option<&str>) -
     before != *spec
 }
 
-/// 최대4슬롯의 설정/해제·좌표·강도·보정값을 편집한다.
+/// 고른 마스크 번호(0~7). 4 이상이면 두 번째 묶음(5~8)이다.
+fn selected_mask(ctx: &egui::Context) -> usize {
+    ctx.data(|d| d.get_temp::<usize>(egui::Id::new("mask-selected")))
+        .unwrap_or(0)
+        .min(7)
+}
+
+/// 최대 8슬롯의 설정/해제·좌표·강도·보정값을 편집한다. 5~8을 고르면 두 번째 묶음을 첫 자리로
+/// 바꿔 끼운 뒤 같은 편집 코드를 쓰고 되돌린다(G2).
 pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> bool {
+    let bank = selected_mask(ui.ctx()) / 4;
+    let other = if bank == 0 {
+        spec.extra_masks()
+    } else {
+        spec.masks()
+    };
+    if bank == 1 {
+        spec.swap_mask_bank();
+    }
+    let changed = controls_bank(ui, spec, allow_draw, other, bank);
+    if bank == 1 {
+        spec.swap_mask_bank();
+    }
+    changed
+}
+
+/// 묶음 하나(첫 자리에 끼운 묶음)를 편집한다. `other`는 다른 묶음(이름 표시용)이다.
+fn controls_bank(
+    ui: &mut egui::Ui,
+    spec: &mut EditSpec,
+    allow_draw: bool,
+    other: photo_core::masks::Masks,
+    bank: usize,
+) -> bool {
     let before = spec.masks();
     let mut masks = before;
     let locals_before = spec.mask_locals();
@@ -158,15 +190,18 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(egui::Id::new("mask-controls-visible"), true));
             }
-            ui.weak("최대 4개 마스크 · 사진 위에서 위치와 범위를 지정");
-            let mut selected = ui
-                .ctx()
-                .data(|d| d.get_temp::<usize>(egui::Id::new("mask-selected")))
-                .unwrap_or(0)
-                .min(3);
+            ui.weak(
+                "최대 8개 마스크 · 5~8은 칠하기 격자를 쓸 수 없음 · 사진 위에서 위치와 범위를 지정",
+            );
+            let mut full = selected_mask(ui.ctx());
             ui.horizontal_wrapped(|ui| {
-                for i in 0..4 {
-                    let values = masks.0[i].values();
+                for i in 0..8 {
+                    let values = if i / 4 == bank {
+                        masks.0[i % 4]
+                    } else {
+                        other.0[i % 4]
+                    }
+                    .values();
                     let name = match values[0] as u32 {
                         1 => "선형",
                         2 => "방사형",
@@ -179,11 +214,16 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
                     } else {
                         ""
                     };
-                    ui.selectable_value(&mut selected, i, format!("{} {name}{state}", i + 1));
+                    ui.selectable_value(&mut full, i, format!("{} {name}{state}", i + 1));
                 }
             });
             ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::new("mask-selected"), selected));
+                .data_mut(|d| d.insert_temp(egui::Id::new("mask-selected"), full));
+            // 다른 묶음을 골랐으면 이번 화면에서는 편집하지 않는다(다음 화면에서 그 묶음을 끼운다).
+            if full / 4 != bank {
+                return;
+            }
+            let selected = full % 4;
             let size = sensor_size(ui.ctx()).filter(|_| allow_draw);
             let mut error = None;
             ui.horizontal_wrapped(|ui| {
@@ -192,7 +232,7 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
                         masks.0[selected] = Mask::new(kind).unwrap();
                     }
                 }
-                if let Some(size) = size
+                if let Some(size) = size.filter(|_| bank == 0)
                     && ui
                         .button("칠하기")
                         .on_hover_text("선분 상한 없이 칠하는 격자 마스크")
@@ -339,7 +379,7 @@ pub fn controls(ui: &mut egui::Ui, spec: &mut EditSpec, allow_draw: bool) -> boo
                         v[16..].fill(0.);
                         masks.0[selected] = Mask::from_values(&v).unwrap();
                     }
-                    if let Some(size) = size
+                    if let Some(size) = size.filter(|_| bank == 0)
                         && ui
                             .button("칠하기로 변환")
                             .on_hover_text("현재 브러시를 격자로 옮겨 선분 상한 없이 이어 칠합니다")
@@ -423,6 +463,27 @@ pub fn canvas(
     orientation: Orientation,
     photo_id: &str,
 ) -> bool {
+    // 5~8번은 두 번째 묶음을 첫 자리로 바꿔 끼워 같은 그리기 코드를 쓴다(G2).
+    let bank = selected_mask(ctx) / 4;
+    if bank == 1 {
+        spec.swap_mask_bank();
+    }
+    let changed = canvas_bank(ctx, view, spec, size, orientation, photo_id);
+    if bank == 1 {
+        spec.swap_mask_bank();
+    }
+    changed
+}
+
+/// 첫 자리에 끼운 묶음의 사진 위 그리기.
+fn canvas_bank(
+    ctx: &egui::Context,
+    view: &crate::view::ViewState,
+    spec: &mut EditSpec,
+    size: (u32, u32),
+    orientation: Orientation,
+    photo_id: &str,
+) -> bool {
     let before = spec.masks();
     let identity = egui::Id::new("mask-photo");
     let previous_photo = ctx.data(|d| d.get_temp::<String>(identity));
@@ -454,10 +515,7 @@ pub fn canvas(
             if changed_photo {
                 return;
             }
-            let slot = ctx
-                .data(|d| d.get_temp::<usize>(egui::Id::new("mask-selected")))
-                .unwrap_or(0)
-                .min(3);
+            let slot = selected_mask(ctx) % 4;
             let stroke_id = egui::Id::new("mask-stroke");
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 if let Some((base, _)) = ctx
@@ -660,6 +718,60 @@ pub fn canvas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 5~8번을 고르면 두 번째 묶음을 편집한다: 5번에 선형 마스크를 더하면 첫 묶음은 그대로다(G2).
+    #[test]
+    fn second_bank_slots_edit_extra_masks() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-selected"), 4usize));
+        let mut spec = EditSpec::neutral();
+        let find = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+        };
+        let run = |events: Vec<egui::Event>, spec: &mut EditSpec| {
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("adjustment-category"), 5usize));
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        controls(ui, spec, true);
+                    });
+                },
+            )
+        };
+        run(vec![], &mut spec);
+        let out = run(vec![], &mut spec);
+        assert!(find(&out, "8 빈 슬롯").is_some(), "여덟 칸");
+        let button = find(&out, "선형").expect("선형 단추");
+        let click = [true, false]
+            .map(|pressed| egui::Event::PointerButton {
+                pos: button,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            })
+            .to_vec();
+        run(click, &mut spec);
+        assert!(spec.masks().is_empty(), "첫 묶음은 그대로");
+        assert_eq!(
+            spec.extra_masks().0[0].values()[0],
+            1.0,
+            "5번에 선형 마스크"
+        );
+        assert!(
+            find(&run(vec![], &mut spec), "칠하기").is_none(),
+            "두 번째 묶음은 격자 없음"
+        );
+    }
 
     /// 사용자 90° 회전 뒤에도 화면 점은 같은 센서 점을 가리킨다(마스크·스포이트 좌표, B8).
     #[test]

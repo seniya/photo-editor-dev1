@@ -1,0 +1,6 @@
+# 작업 공간 공통 cargo 설정.
+[env]
+# 편집 명세(EditSpec)가 마스크 8개·점 제거·확장 층으로 커져, 디버그 빌드의 테스트 스레드가 기본
+# 2MiB 스택을 넘었다(roadmap_132 G2). 테스트·실행 스레드의 최소 스택을 16MiB로 둔다.
+# 앱의 작업 스레드는 `crate::spawn`, Windows 주 스레드는 apps/studio/build.rs의 링크 설정이 정한다.
+RUST_MIN_STACK = "16777216"

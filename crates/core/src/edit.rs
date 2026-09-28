@@ -108,6 +108,10 @@ pub struct EditSpec {
     mask_locals: crate::mask_locals::MaskLocals,
     /// 점 제거. 비어 있으면 이전 형식 그대로다.
     spots: crate::spots::Spots,
+    /// 두 번째 마스크 묶음(마스크 5~8, roadmap_132 G2). 래스터 마스크는 쓰지 않는다.
+    extra_masks: crate::masks::Masks,
+    /// 두 번째 묶음의 로컬 Basic·범위 값.
+    extra_mask_locals: crate::mask_locals::MaskLocals,
     /// 원본 좌표의 제한 비파괴 마스크.
     masks: crate::masks::Masks,
     /// 후속 렌더 v2의 자유 곡선과 영역별 그레이딩.
@@ -171,7 +175,39 @@ impl EditSpec {
 
     /// 안내 영상(국소 대비·안개 제거)이 필요한가. 전역 값이나 마스크 로컬 값 어느 쪽이든 쓰면 참이다.
     pub fn needs_guide(&self) -> bool {
-        self.basic.needs_guide() || (!self.masks.is_empty() && self.mask_locals.needs_guide())
+        self.basic.needs_guide()
+            || (!self.masks.is_empty() && self.mask_locals.needs_guide())
+            || (!self.extra_masks.is_empty() && self.extra_mask_locals.needs_guide())
+    }
+
+    /// 두 번째 마스크 묶음(5~8).
+    pub fn extra_masks(&self) -> crate::masks::Masks {
+        self.extra_masks
+    }
+
+    /// 두 번째 묶음의 로컬 값.
+    pub fn extra_mask_locals(&self) -> crate::mask_locals::MaskLocals {
+        self.extra_mask_locals
+    }
+
+    /// 두 번째 묶음을 교체한다. 래스터 마스크가 있으면 거부하고 거짓을 돌려준다.
+    pub fn set_extra_masks(
+        &mut self,
+        masks: crate::masks::Masks,
+        locals: crate::mask_locals::MaskLocals,
+    ) -> bool {
+        if masks.has_raster() {
+            return false;
+        }
+        self.extra_masks = masks;
+        self.extra_mask_locals = locals;
+        true
+    }
+
+    /// 첫 묶음(1~4)과 두 번째 묶음(5~8)을 맞바꾼다. 편집기는 묶음을 바꿔 끼운 뒤 같은 코드로 고친다.
+    pub fn swap_mask_bank(&mut self) {
+        std::mem::swap(&mut self.masks, &mut self.extra_masks);
+        std::mem::swap(&mut self.mask_locals, &mut self.extra_mask_locals);
     }
 
     /// 점 제거 목록.
@@ -276,6 +312,8 @@ impl EditSpec {
             extension: Default::default(),
             mask_locals: Default::default(),
             spots: Default::default(),
+            extra_masks: Default::default(),
+            extra_mask_locals: Default::default(),
             masks: Default::default(),
             color_edit: Default::default(),
             lens: crate::lens::Lens::default(),
@@ -510,6 +548,8 @@ impl EditSpec {
             && self.extension.is_identity()
             && self.mask_locals.is_identity()
             && self.spots.is_empty()
+            && self.extra_masks.is_empty()
+            && self.extra_mask_locals.is_identity()
             && self.masks.is_empty()
             && self.color_edit.is_identity()
             && self.sharpen == crate::sharpen::Sharpen::default()

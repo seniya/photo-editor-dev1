@@ -4,6 +4,24 @@ use photo_core::edit::EditSpec;
 
 /// 확장 보정이 없으면 PED1/PED2를 유지하고 WB·구도가 있으면 PED3로 감싼다.
 pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
+    // PED14(태그 `PEDE`)는 가장 바깥층이다. 두 번째 마스크 묶음(5~8)과 그 로컬 값이 없으면 붙이지 않는다.
+    if !spec.extra_masks().is_empty() || !spec.extra_mask_locals().is_identity() {
+        let mut base = *spec;
+        base.set_extra_masks(Default::default(), Default::default());
+        let legacy = encode(&base);
+        let mut bytes = b"PEDE".to_vec();
+        bytes.extend_from_slice(&(legacy.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&legacy);
+        for value in spec
+            .extra_masks()
+            .values()
+            .into_iter()
+            .chain(spec.extra_mask_locals().values())
+        {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        return bytes;
+    }
     // PED13(태그 `PEDD`)는 가장 바깥층이다. 점 제거가 없으면 붙이지 않는다.
     if !spec.spots().is_empty() {
         let mut base = *spec;
@@ -161,6 +179,43 @@ pub(crate) fn encode(spec: &EditSpec) -> Vec<u8> {
 
 /// 길이·버전·유한 값·허용 범위를 확인하고 잘못된 DB 값을 조용히 클램프하지 않는다.
 pub(crate) fn decode(bytes: &[u8]) -> Result<EditSpec> {
+    if bytes.starts_with(b"PEDE") {
+        let masks = photo_core::masks::VALUE_COUNT;
+        let extra = (masks + photo_core::mask_locals::VALUE_COUNT) * 4;
+        if bytes.len() < 8 + 104 + extra {
+            return Err(CatalogError::InvalidData("잘린 PED14".into()));
+        }
+        let size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        if size.checked_add(8 + extra) != Some(bytes.len())
+            || ![
+                b"PED1", b"PED2", b"PED3", b"PED4", b"PED5", b"PED6", b"PED7", b"PED8", b"PED9",
+                b"PEDA", b"PEDB", b"PEDC", b"PEDD",
+            ]
+            .contains(&bytes[8..12].try_into().unwrap())
+        {
+            return Err(CatalogError::InvalidData("잘못된 PED14 기반".into()));
+        }
+        let mut spec = decode(&bytes[8..8 + size])?;
+        let values: Vec<_> = bytes[8 + size..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| f32::from_le_bytes(*v))
+            .collect();
+        let extra_masks = photo_core::masks::Masks::from_values(&values[..masks])
+            .ok_or_else(|| CatalogError::InvalidData("잘못된 두 번째 마스크".into()))?;
+        let locals = photo_core::mask_locals::MaskLocals::from_values(&values[masks..])
+            .ok_or_else(|| CatalogError::InvalidData("잘못된 두 번째 마스크 로컬 값".into()))?;
+        if !spec.set_extra_masks(extra_masks, locals) {
+            return Err(CatalogError::InvalidData(
+                "두 번째 마스크 묶음에는 격자를 쓸 수 없습니다".into(),
+            ));
+        }
+        if encode(&spec) != bytes {
+            return Err(CatalogError::InvalidData("비정규 PED14".into()));
+        }
+        return Ok(spec);
+    }
     if bytes.starts_with(b"PEDD") {
         let extra = photo_core::spots::VALUE_COUNT * 4;
         if bytes.len() < 8 + 104 + extra {
@@ -841,5 +896,32 @@ mod color_tests {
             photo_core::xmp::from_xmp(&xmp).unwrap().mask_locals(),
             locals
         );
+    }
+
+    /// PED14(`PEDE`)는 두 번째 마스크 묶음이 있을 때만 붙고, 그 묶음의 격자 마스크는 거부한다.
+    #[test]
+    fn ped14_wraps_second_mask_bank() {
+        use photo_core::mask_locals::{Local, MaskLocals};
+        use photo_core::masks::{Mask, Masks};
+        let mut spec = EditSpec::neutral();
+        let mut extra = Masks::default();
+        extra.0[1] = Mask::new(2).unwrap();
+        let mut locals = MaskLocals::default();
+        locals.set(1, Local::Dehaze, 0.4);
+        assert!(spec.set_extra_masks(extra, locals));
+        let bytes = encode(&spec);
+        assert!(bytes.starts_with(b"PEDE"));
+        assert_eq!(decode(&bytes).unwrap(), spec);
+        let mut raster = Masks::default();
+        raster.0[0] = Mask::raster([7; 32]);
+        assert!(
+            !spec.set_extra_masks(raster, MaskLocals::default()),
+            "격자 거부"
+        );
+        let xmp = photo_core::xmp::to_xmp(&spec);
+        assert!(xmp.contains("MasksExtraV1"));
+        let back = photo_core::xmp::from_xmp(&xmp).unwrap();
+        assert_eq!(back.extra_masks(), extra);
+        assert_eq!(back.extra_mask_locals(), locals);
     }
 }

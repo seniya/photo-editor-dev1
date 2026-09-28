@@ -141,6 +141,9 @@ struct Params {
     // 마스크별 로컬 Basic 세트(E5, PED12). x: 켜짐. 값은 마스크마다 vec4 넷(16슬롯).
     mask_local: vec4<u32>,
     mask_locals: array<vec4<f32>, 16>,
+    // 두 번째 마스크 묶음(마스크 5~8, G2). 래스터는 쓰지 않는다. 켜짐은 `mask_active.y`다.
+    mask_data2: array<vec4<f32>, 144>,
+    mask_locals2: array<vec4<f32>, 16>,
 }
 
 /// 화소 하나의 톤 조절 값. 전역 슬라이더에 마스크 가중치 × 로컬 값을 더한 결과다.
@@ -1582,7 +1585,12 @@ fn mask_raster_sample(slot:u32,p:vec2<f32>)->f32 {
 }
 
 // 마스크의 정규 고정 payload를 읽는다.
-fn mask_value(i:u32)->f32 {return params.mask_data[i/4u][i%4u];}
+// 0~575는 첫 묶음(마스크 1~4), 576~1151은 두 번째 묶음(마스크 5~8, G2)이다.
+fn mask_value(i:u32)->f32 {
+    if i < 576u {return params.mask_data[i/4u][i%4u];}
+    let j = i - 576u;
+    return params.mask_data2[j/4u][j%4u];
+}
 // CPU와 같은 연속 페더를 계산한다.
 fn mask_feather(distance:f32,hardness:f32)->f32 {
     let t=clamp((1.0-distance)/max(1.0-hardness,0.0001),0.0,1.0);return t*t*(3.0-2.0*t);
@@ -1640,29 +1648,35 @@ fn range_weight(mask: u32, rgb: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(width * 0.5, width, abs(d));
 }
 
-/// 네 마스크의 이 화소 가중치. 마스크가 없으면 0이다. 톤 단계와 끝의 국소 노출이 함께 쓴다.
-/// 범위 마스크가 있으면 그 가중치를 곱한다(교차).
-fn mask_weights(p: vec2<f32>, rgb: vec3<f32>) -> vec4<f32> {
-    var w = vec4<f32>(0.0);
+/// 여덟 마스크의 이 화소 가중치. 마스크가 없으면 0이다. 톤 단계와 끝의 국소 노출이 함께 쓴다.
+/// 범위 마스크가 있으면 그 가중치를 곱한다(교차). 지역 벡터의 동적 색인 대신 배열을 쓴다
+/// (D3D12 FXC가 벡터 동적 색인을 거부한 적이 있다).
+fn mask_weights(p: vec2<f32>, rgb: vec3<f32>) -> array<f32, 8> {
+    var w: array<f32, 8>;
     if params.mask_active.x == 0u {
         return w;
     }
-    for (var i = 0u; i < 4u; i++) {
-        w[i] = mask_weight(p, i * 144u);
-        if params.mask_local.x != 0u && w[i] > 0.0 {
-            w[i] = w[i] * range_weight(i, rgb);
+    let count = select(4u, 8u, params.mask_active.y != 0u);
+    for (var i = 0u; i < count; i++) {
+        var v = mask_weight(p, i * 144u);
+        if params.mask_local.x != 0u && v > 0.0 {
+            v = v * range_weight(i, rgb);
         }
+        w[i] = v;
     }
     return w;
 }
 
-/// 마스크 `mask`의 로컬 슬롯 값.
+/// 마스크 `mask`(0~7)의 로컬 슬롯 값.
 fn local_value(mask: u32, slot: u32) -> f32 {
-    return params.mask_locals[mask * 4u + slot / 4u][slot % 4u];
+    if mask < 4u {
+        return params.mask_locals[mask * 4u + slot / 4u][slot % 4u];
+    }
+    return params.mask_locals2[(mask - 4u) * 4u + slot / 4u][slot % 4u];
 }
 
 /// 전역 슬라이더에 마스크 가중치 × 로컬 값을 더한 이 화소의 톤 값(Lightroom 로컬 보정과 같은 식).
-fn pixel_tone(weights: vec4<f32>) -> Tone {
+fn pixel_tone(weights: array<f32, 8>) -> Tone {
     var t = Tone(
         params.contrast,
         params.shadows,
@@ -1677,7 +1691,7 @@ fn pixel_tone(weights: vec4<f32>) -> Tone {
     if params.mask_local.x == 0u {
         return t;
     }
-    for (var i = 0u; i < 4u; i++) {
+    for (var i = 0u; i < 8u; i++) {
         let w = weights[i];
         if w <= 0.0 {
             continue;
@@ -1704,10 +1718,10 @@ fn pixel_tone(weights: vec4<f32>) -> Tone {
 }
 
 // 렌더 v3: 국소 노출과 적/청 EV를 색 보정 뒤에 적용한다.
-fn apply_masks(input:vec3<f32>,weights:vec4<f32>)->vec3<f32> {
+fn apply_masks(input:vec3<f32>,weights:array<f32, 8>)->vec3<f32> {
     if params.mask_active.x==0u {return input;}
     var rgb=input;
-    for(var i=0u;i<4u;i++) {
+    for(var i=0u;i<8u;i++) {
         let start=i*144u;let w=weights[i];let ev=mask_value(start+9u);
         rgb*=exp2(vec3<f32>(ev+mask_value(start+10u),ev,ev+mask_value(start+11u))*w);
     }
@@ -1811,16 +1825,18 @@ fn parametric_curve(x: f32) -> f32 {
     return clamp(y, 0.0, 1.0);
 }
 
+/// 한 채널에 파라메트릭 곡선을 건다. 0 이하·1 이상은 그대로 둔다.
+fn parametric_channel(v: f32) -> f32 {
+    if v > 0.0 && v < 1.0 {
+        return pow(parametric_curve(pow(v, 1.0 / 2.2)), 2.2);
+    }
+    return v;
+}
+
 /// 채널마다 지각(감마 2.2) 공간에서 파라메트릭 곡선을 건다. 1을 넘는 값은 그대로 둔다.
 fn apply_parametric(rgb: vec3<f32>) -> vec3<f32> {
-    var out = rgb;
-    for (var c = 0u; c < 3u; c = c + 1u) {
-        let v = rgb[c];
-        if v > 0.0 && v < 1.0 {
-            out[c] = pow(parametric_curve(pow(v, 1.0 / 2.2)), 2.2);
-        }
-    }
-    return out;
+    // 채널을 풀어 쓴다(지역 벡터 동적 색인 회피).
+    return vec3<f32>(parametric_channel(rgb.r), parametric_channel(rgb.g), parametric_channel(rgb.b));
 }
 
 /// 자르기 후 비네팅과 그레인(Lightroom Effects). 좌표는 최종 자르기 사진 기준이다.

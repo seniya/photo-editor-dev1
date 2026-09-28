@@ -2,6 +2,15 @@ use std::{path::PathBuf, process::Command};
 
 /// 실행본에 소스 커밋을 넣고 존재하는 Git 경로만 추적해 불필요한 반복 빌드를 피한다.
 fn main() {
+    // Windows 주 스레드 기본 스택은 1MiB다. 편집 명세가 커져 UI 함수의 스택 사용이 늘었으므로
+    // Linux 기본(8MiB)보다 넉넉한 16MiB로 링크한다(roadmap_132 G2).
+    match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+        Ok("msvc") => println!("cargo:rustc-link-arg-bin=studio=/STACK:16777216"),
+        Ok("gnu") if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") => {
+            println!("cargo:rustc-link-arg-bin=studio=-Wl,--stack,16777216")
+        }
+        _ => {}
+    }
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=../../assets/icon/studio.ico");

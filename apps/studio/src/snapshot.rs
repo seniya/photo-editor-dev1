@@ -1048,8 +1048,9 @@ mod tests {
     /// 명세 하나와 고정 길이 ID만 보관하며 RAW/GPU 버퍼를 추가하지 않는다.
     #[test]
     fn bounded_snapshot_and_replacement() {
-        // 두 개의 고정 마스크 포함 명세를 보존하는 후속 계약은8KiB다(ADR0103).
-        assert!(std::mem::size_of::<State>() + 32 <= 8192);
+        // 두 개의 고정 마스크 포함 명세를 보존하는 후속 계약(ADR0103)은 명세 크기에 따라 늘어난다.
+        // 마스크 두 번째 묶음·점 제거·확장 층(roadmap_131·132)으로 명세가 약 6.4KiB가 되어 16KiB로 둔다.
+        assert!(std::mem::size_of::<State>() + 32 <= 16384);
         let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
         let mut app = App::new(None);
         let mut state = State::default();

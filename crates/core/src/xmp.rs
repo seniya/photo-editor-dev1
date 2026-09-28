@@ -151,6 +151,19 @@ pub fn to_xmp(spec: &EditSpec) -> String {
             "   <{NS_PREFIX}:BasicV1>{values}</{NS_PREFIX}:BasicV1>\n"
         ));
     }
+    if !spec.extra_masks().is_empty() || !spec.extra_mask_locals().is_identity() {
+        let values = spec
+            .extra_masks()
+            .values()
+            .into_iter()
+            .chain(spec.extra_mask_locals().values())
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        hsl.push_str(&format!(
+            "   <{NS_PREFIX}:MasksExtraV1>{values}</{NS_PREFIX}:MasksExtraV1>\n"
+        ));
+    }
     if !spec.spots().is_empty() {
         let values = spec
             .spots()
@@ -651,6 +664,31 @@ pub fn from_xmp(text: &str) -> Result<EditSpec, XmpError> {
         })?;
         spec.set_basic(basic);
         found = true;
+    }
+    let tag = format!("{NS_PREFIX}:MasksExtraV1");
+    if let Some(raw) = find_property(text, &tag) {
+        let values = raw
+            .split_whitespace()
+            .map(|v| parse_number(&tag, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let masks = crate::masks::VALUE_COUNT;
+        let parsed = (values.len() == masks + crate::mask_locals::VALUE_COUNT)
+            .then(|| {
+                Some((
+                    crate::masks::Masks::from_values(&values[..masks])?,
+                    crate::mask_locals::MaskLocals::from_values(&values[masks..])?,
+                ))
+            })
+            .flatten();
+        match parsed {
+            Some((extra, locals)) if spec.set_extra_masks(extra, locals) => found = true,
+            _ => {
+                return Err(XmpError::InvalidValue {
+                    property: tag,
+                    value: raw,
+                });
+            }
+        }
     }
     let tag = format!("{NS_PREFIX}:SpotsV1");
     if let Some(raw) = find_property(text, &tag) {
