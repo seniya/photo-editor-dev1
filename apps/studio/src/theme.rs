@@ -433,6 +433,23 @@ pub fn export_dialog(
             if options.format==export::Format::Tiff16 { ui.label("보정 결과를 16-bit TIFF로 저장합니다.").on_hover_text("RAW 원본·카탈로그·보정 이력 백업은 포함하지 않습니다. RGB 16-bit · sRGB ICC · 무압축 약 6바이트/픽셀"); }
             if options.format==export::Format::Jpeg { ui.add(egui::Slider::new(&mut options.quality,1..=100).text("품질")); }
             export_size_ui(ui, &mut options.long_edge);
+            if options.format != export::Format::Tiff16 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("출력 선명화");
+                    for (value, label) in [(export::SharpenFor::None,"없음"),(export::SharpenFor::Screen,"화면"),(export::SharpenFor::Matte,"무광 인쇄"),(export::SharpenFor::Glossy,"유광 인쇄")] {
+                        ui.selectable_value(&mut options.sharpen_for, value, label);
+                    }
+                    if options.sharpen_for != export::SharpenFor::None {
+                        egui::ComboBox::from_id_salt("export-sharpen-amount")
+                            .selected_text(match options.sharpen_amount {export::SharpenAmount::Low=>"약",export::SharpenAmount::Standard=>"표준",export::SharpenAmount::High=>"강"})
+                            .show_ui(ui, |ui| {
+                                for (value,label) in [(export::SharpenAmount::Low,"약"),(export::SharpenAmount::Standard,"표준"),(export::SharpenAmount::High,"강")] {
+                                    ui.selectable_value(&mut options.sharpen_amount, value, label);
+                                }
+                            });
+                    }
+                });
+            }
             ui.horizontal(|ui| {
                 ui.label("파일 이름");
                 ui.add(egui::TextEdit::singleline(&mut options.name_template).desired_width(150.0))

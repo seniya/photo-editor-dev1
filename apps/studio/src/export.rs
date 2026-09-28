@@ -23,6 +23,88 @@ pub struct Options {
     /// 파일 이름 템플릿(roadmap_131 F1). `{name}` 원본 이름, `{seq}` 순번(001~), `{date}` 촬영일
     /// (YYYYMMDD, 없으면 비움), `{copy}` 가상 사본 이름. 뒤에 접미사가 붙는다.
     pub name_template: String,
+    /// 출력 선명화 대상(roadmap_131 F3). 없음이면 끈다.
+    pub sharpen_for: SharpenFor,
+    /// 출력 선명화 양.
+    pub sharpen_amount: SharpenAmount,
+}
+
+/// 출력 선명화 대상(Lightroom Output Sharpening). 인쇄는 화면보다 반경과 양이 크다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SharpenFor {
+    #[default]
+    None,
+    Screen,
+    Matte,
+    Glossy,
+}
+
+/// 출력 선명화 양.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SharpenAmount {
+    Low,
+    #[default]
+    Standard,
+    High,
+}
+
+/// 축소가 끝난 sRGB 8비트 출력에 휘도 언샤프 마스크를 건다(가우스 흐림과의 차이를 더한다).
+///
+/// 반경(σ)은 화면 0.6·유광 0.9·무광 1.2px, 양은 약 0.35·표준 0.6·강 0.9(인쇄는 1.3배)다.
+/// 휘도 차이만 더해 색 번짐을 만들지 않는다. 알파는 그대로다.
+pub fn sharpen_output(pixels: &mut Pixels, target: SharpenFor, amount: SharpenAmount) {
+    let (sigma, print) = match target {
+        SharpenFor::None => return,
+        SharpenFor::Screen => (0.6f32, 1.0f32),
+        SharpenFor::Glossy => (0.9, 1.3),
+        SharpenFor::Matte => (1.2, 1.3),
+    };
+    let strength = print
+        * match amount {
+            SharpenAmount::Low => 0.35,
+            SharpenAmount::Standard => 0.6,
+            SharpenAmount::High => 0.9,
+        };
+    let (w, h) = (pixels.width as usize, pixels.height as usize);
+    if w < 3 || h < 3 {
+        return;
+    }
+    let radius = (sigma * 3.0).ceil() as isize;
+    let kernel: Vec<f32> = (-radius..=radius)
+        .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
+        .collect();
+    let norm: f32 = kernel.iter().sum();
+    let luma: Vec<f32> = pixels
+        .rgba
+        .chunks_exact(4)
+        .map(|p| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]))
+        .collect();
+    let blur = |data: &[f32], horizontal: bool| -> Vec<f32> {
+        let mut out = vec![0.0; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = 0.0;
+                for (k, weight) in kernel.iter().enumerate() {
+                    let d = k as isize - radius;
+                    let (sx, sy) = if horizontal {
+                        ((x as isize + d).clamp(0, w as isize - 1) as usize, y)
+                    } else {
+                        (x, (y as isize + d).clamp(0, h as isize - 1) as usize)
+                    };
+                    sum += weight * data[sy * w + sx];
+                }
+                out[y * w + x] = sum / norm;
+            }
+        }
+        out
+    };
+    let blurred = blur(&blur(&luma, true), false);
+    for (i, p) in pixels.rgba.chunks_exact_mut(4).enumerate() {
+        let detail = strength * (luma[i] - blurred[i]);
+        for c in p.iter_mut().take(3) {
+            *c = (f32::from(*c) + detail).round().clamp(0.0, 255.0) as u8;
+        }
+    }
 }
 
 /// 이름 붙인 출력 설정(Lightroom 사용자 내보내기 사전 설정, roadmap_131 F2).
@@ -98,6 +180,8 @@ impl Default for Options {
             long_edge: 0,
             suffix: "_edited".into(),
             name_template: "{name}".into(),
+            sharpen_for: SharpenFor::None,
+            sharpen_amount: SharpenAmount::Standard,
         }
     }
 }
@@ -328,7 +412,8 @@ pub fn write(
         .saturating_add(64 * 1024 * 1024);
     let _scratch =
         super::work_budget::global().acquire(scratch_bytes, &|| cancel.load(Ordering::Relaxed))?;
-    let pixels = resize(pixels, options.long_edge, cancel)?;
+    let mut pixels = resize(pixels, options.long_edge, cancel)?;
+    sharpen_output(&mut pixels, options.sharpen_for, options.sharpen_amount);
     publish(destination, cancel, |file| {
         encode(
             CancelWriter {
@@ -956,6 +1041,38 @@ mod plan_tests {
             out[1].destination.file_name().unwrap(),
             "002-사본1_edited.jpg"
         );
+    }
+
+    /// 출력 선명화: 없음은 그대로, 켜면 경계 대비가 커지고 평탄한 면은 그대로다(F3).
+    #[test]
+    fn output_sharpening_raises_edge_contrast_only() {
+        let (w, h) = (16u32, 8u32);
+        let rgba: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                if i % w < 8 {
+                    [60u8, 60, 60, 255]
+                } else {
+                    [180, 180, 180, 255]
+                }
+            })
+            .collect();
+        let make = || Pixels {
+            width: w,
+            height: h,
+            rgba: rgba.clone(),
+        };
+        let mut none = make();
+        sharpen_output(&mut none, SharpenFor::None, SharpenAmount::High);
+        assert_eq!(none.rgba, rgba);
+        let mut sharp = make();
+        sharpen_output(&mut sharp, SharpenFor::Matte, SharpenAmount::High);
+        let at = |p: &Pixels, x: u32| p.rgba[((4 * w + x) * 4) as usize];
+        assert!(
+            at(&sharp, 7) < 60 && at(&sharp, 8) > 180,
+            "경계 양쪽이 벌어진다"
+        );
+        assert_eq!(at(&sharp, 0), 60, "평탄한 면은 그대로");
+        assert_eq!(sharp.rgba[3], 255);
     }
 
     /// 가상 사본 출력 이름은 마스터와 겹치지 않는다.
