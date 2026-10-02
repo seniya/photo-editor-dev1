@@ -51,6 +51,7 @@ G4a JPEG·TIFF EXIF 촬영 정보(제조사·모델·ISO·셔터·조리개·초
 G3 출력 색공간 sRGB·Display P3·Adobe RGB(1998) — 셰이더가 색역 맞춤 앞에서 목표 원색으로 옮기고 파일에 생성한 ICC v2를 넣는다. 화면은 항상 sRGB([ADR-0148](adr/ADR-0148-출력-색공간과-ICC-생성.md)).
 G3 뒤 워크스페이스 기본 1,086·LibRaw/Vulkan 1,164개 통과. [Windows 4.20](guides/followup-owner-validation.md#420-roadmap_132-g3g4-출력-색공간-jpegtiff-exif내장-icc).
 G6(2026-10-02) 변형 패널 Upright 자동·수평·수직·전체·끄기(직선 검출 + 실제 구도 변환 평가, 자르기 유지)와 점 제거 도구의 먼지 찾기(A, 화면 전용, [ADR-0149](adr/ADR-0149-자동-Upright는-실제-구도-변환을-평가해-탐색.md)). 편집 형식 변경 없음. 워크스페이스 기본 1,090개 통과. [Windows 4.21](guides/followup-owner-validation.md#421-roadmap_132-g6-자동-upright-먼지-찾기).
+G9(2026-10-02) 사이드카 Lightroom 사본에 원근·점 제거(`RetouchInfo`)·선형/방사 마스크(레거시 형식)를 쓰고, `pdev:`가 없는 Lightroom 사이드카에서 읽는다. 병합기는 이 구조형 태그를 구조째 소유한다([ADR-0150](adr/ADR-0150-Lightroom-구조형-XMP-사본.md)). `tiff:Orientation`·브러시·Lightroom 최신 마스크 형식은 미룸. 워크스페이스 기본 1,093개 통과. [Lightroom 확인 4.22](guides/followup-owner-validation.md#422-roadmap_132-g9-lightroom-호환-xmp점-제거마스크변형).
 렌즈 프로필(E9)은 자료 라이선스 결정 대기([OWNER-ACTIONS J](OWNER-ACTIONS.md#j-렌즈-프로필-데이터-라이선스-결정-roadmap_131-e9)). 작업 스레드 스택은 16MiB다. 워크스페이스 기본 1,066·LibRaw/Vulkan 1,144개 통과. [기록](state/20260928_100000.md), [Windows 4.17](guides/followup-owner-validation.md#417-lightroom-도구-확장-e5e8-마스크-로컬범위점-제거upright-roadmap_131-e5e8).
 
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.

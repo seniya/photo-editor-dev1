@@ -506,3 +506,12 @@ GPU 현상은 끝에서 sRGB 색역으로 맞춘(`fit_to_gamut`) 뒤 전달 함�
 **해결(roadmap_132 G3, [ADR-0148](../adr/ADR-0148-출력-색공간과-ICC-생성.md)):** 위 세 가지를 구현했다. 남은 것:
 - **ProPhoto RGB**: 8비트 계조와 가시 영역 밖 원색에서의 색역 맞춤 의미를 따로 검토해야 한다. 16비트 TIFF 전용 후보.
 - **축소·출력 선명화의 전달 함수**: 8비트 코드 값을 sRGB 곡선으로 풀어 면적 평균·선명화한다. Adobe RGB(감마 2.2)에서는 경계 화소가 1~2 코드 값 달라질 수 있다. 오너가 차이를 보고하면 `sample_resize`·`sharpen_output`에 공간을 넘긴다.
+
+## Lightroom 구조형 XMP에서 미룬 것 (roadmap_132 G9, 2026-10-02)
+
+[ADR-0150](../adr/ADR-0150-Lightroom-구조형-XMP-사본.md)으로 레거시 점 제거·선형/방사 보정과 원근 사본을 쓰고 읽는다. 남은 것:
+- **`tiff:Orientation`**: 사이드카 값은 파일 방향 ∘ 사용자 방향이어야 한다. 카탈로그 병합(`merge_with`)에 파일 방향이 없다. **재개 조건:** 카탈로그가 사진 방향을 저장하거나 병합 호출이 프레임 메타데이터를 받을 때.
+- **최신 형식 `crs:RetouchAreas`·`crs:MaskGroupBasedCorrections`**: 공개 규격·샘플이 없다. 오너가 Lightroom Classic 사이드카 샘플을 주면 읽기부터 한다.
+- **요소 형태(`rdf:parseType="Resource"`) 보정 항목 읽기**: 지금은 속성 형태만 읽는다.
+- **브러시(`PaintBasedCorrections`, Dabs)·래스터 마스크·빨강/파랑 EV**: 옮기지 않는다.
+- **확인 못 한 가정**: 원근 수직 부호, `Flipped`, 점 반지름 단위, 좌표 공간(우리 자르기 사본은 방향 적용 뒤 좌표인데 Lightroom 자르기는 방향 적용 전일 수 있다). 오너 확인 4.22 결과로 고친다.

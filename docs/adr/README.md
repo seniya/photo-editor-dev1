@@ -155,3 +155,4 @@
 | [0147](ADR-0147-마스크-두-번째-묶음과-스택-크기.md) | 마스크 8개 | 두 번째 묶음(격자 없음) `PEDE`, 편집기 묶음 맞바꾸기, 셰이더 8칸 배열, 스택 16MiB(`RUST_MIN_STACK`, Windows `/STACK`) |
 | [0148](ADR-0148-출력-색공간과-ICC-생성.md) | 출력 색공간 | sRGB·Display P3·Adobe RGB, 색역 맞춤 앞 원색 변환, 생성 ICC v2, 화면은 sRGB 유지 |
 | [0149](ADR-0149-자동-Upright는-실제-구도-변환을-평가해-탐색.md) | 자동 Upright·먼지 찾기 | 선 지지 영역 직선 검출, 실제 `Geometry` 평가로 각도·원근 탐색(자동·수평·수직·전체), 먼지 찾기는 표시 블릿 전용 |
+| [0150](ADR-0150-Lightroom-구조형-XMP-사본.md) | Lightroom 구조형 XMP | 원근 `Perspective*`, 레거시 `RetouchInfo`·`GradientBasedCorrections`·`CircularGradientBasedCorrections` 쓰기·읽기, 병합기가 구조째 소유 |

@@ -554,6 +554,23 @@ cargo build -p studio --features libraw --release
 2. **기울어진 수평선:** 바다·지평선 사진에서 `수평`이 수평선을 바로 세우는지 본다. 직선이 거의 없는 사진(하늘만)은 "쓸 만한 직선을 찾지 못했습니다"가 나와야 한다.
 3. **먼지 찾기:** 하늘에 먼지가 있는 사진에서 Q로 점 제거 도구를 켜고 A(또는 `먼지 찾기 · A` 체크)를 누른다. 사진이 검은 바탕 흰 윤곽으로 바뀌고 먼지가 흰 점으로 보이는지, `감도`를 올리면 더 많이 보이는지 본다. A를 다시 누르거나 Q로 도구를 끄면 평소 화면이고, 내보낸 파일은 영향이 없어야 한다. 100% 확대(명령 팔레트 `사진 100% 보기`)에서 가장 잘 보인다.
 
+### 4.22 roadmap_132 G9: Lightroom 호환 XMP(점 제거·마스크·변형)
+
+편집 형식·DB 변경은 없다. 사이드카(`.xmp`)에 Lightroom 태그가 더해진다. Lightroom Classic이 있는 PC에서 확인한다(렌더가 같다고 약속하지 않는다).
+
+```powershell
+git switch dev
+git pull --ff-only origin dev
+cargo build -p studio --features libraw --release
+```
+
+1. **우리 → Lightroom:** RAW 한 장에 점 제거 2~3개(Q), 선형·방사 마스크 하나씩(노출을 눈에 띄게), 변형 수직 +40을 주고 저장한다. 같은 폴더의 `사진.xmp`를 Lightroom Classic에서 `메타데이터 ▸ 파일에서 메타데이터 읽기`로 읽는다.
+   점 위치·복제/힐링, 마스크 위치와 노출 방향, 방사 마스크가 **안쪽**에 적용되는지, 수직 원근이 **같은 방향**으로 세워지는지, 세로 사진에서도 위치가 맞는지 본다. 다르면 어느 항목이 반대·어긋났는지 적는다.
+2. **Lightroom → 우리:** Lightroom에서 점 제거·선형·방사 필터를 쓴 사진의 사이드카를 쓰고(`Ctrl+S`), 우리 앱에서 그 폴더를 가져와 점·마스크가 보이는지 본다. 최신 Lightroom이 `RetouchAreas`·`MaskGroupBasedCorrections`로 쓰면 가져오지 못하는 것이 현재 한계다. 그 사이드카 파일을 개발 세션에 주면 읽기를 더한다.
+   ```powershell
+   Select-String -Path .\사진.xmp -Pattern 'RetouchInfo|RetouchAreas|GradientBasedCorrections|MaskGroupBasedCorrections|Perspective'
+   ```
+
 ## 5. 결과 기록
 
 - [결과 양식](release-owner-results.md)의 항목(커밋·환경·단계·기대/실제)을 쓰고 제목에 절 번호(예: `4.4 래스터`)를 붙인다.

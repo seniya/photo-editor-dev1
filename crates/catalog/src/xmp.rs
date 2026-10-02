@@ -60,6 +60,8 @@ pub struct State {
 struct Parsed<'a> {
     text: &'a str,
     values: BTreeMap<String, String>,
+    /// 우리가 옮길 수 없는 모양(다른 네임스페이스가 섞인)이라 소유하지 않고 남긴 구조형 crs 태그.
+    kept_structured: Vec<String>,
     remove: Vec<Range<usize>>,
     insertion: usize,
     close_empty: Option<String>,
@@ -161,6 +163,7 @@ fn parse_document(bytes: &[u8], own_dc: bool) -> Result<Parsed<'_>, String> {
     let mut parsed = Parsed {
         text,
         values: BTreeMap::new(),
+        kept_structured: Vec::new(),
         remove: Vec::new(),
         insertion: 0,
         close_empty: None,
@@ -174,7 +177,15 @@ fn parse_document(bytes: &[u8], own_dc: bool) -> Result<Parsed<'_>, String> {
         }
         for node in description.children().filter(|node| node.is_element()) {
             if let Some(key) = owned(node.tag_name().namespace(), node.tag_name().name(), own_dc) {
-                let value = if key.starts_with("dc:") {
+                let value = if structured(&key) {
+                    match canonical(node, false) {
+                        Some(value) => value,
+                        None => {
+                            parsed.kept_structured.push(key);
+                            continue;
+                        }
+                    }
+                } else if key.starts_with("dc:") {
                     dc_value(node, &key)?
                 } else if node.attributes().len() > 0
                     || node.children().any(|child| !child.is_text())
@@ -211,6 +222,49 @@ fn parse_document(bytes: &[u8], own_dc: bool) -> Result<Parsed<'_>, String> {
         parsed.insertion = range.start + raw.rfind("</").ok_or("XMP 닫는 태그가 없습니다.")?;
     }
     Ok(parsed)
+}
+
+/// 점 제거·마스크처럼 원문 구조째 소유하는 crs 태그인지(G9).
+fn structured(key: &str) -> bool {
+    key.strip_prefix("crs:")
+        .is_some_and(|name| photo_core::xmp::crs_structured_names().contains(&name))
+}
+
+/// crs·rdf 네임스페이스만 쓰는 구조를 고정 접두사(`crs:`·`rdf:`)로 다시 쓴다. 다른 네임스페이스가
+/// 섞이면 `None`이다. `declare`면 맨 바깥 요소에 두 네임스페이스를 선언한다(병합 삽입용).
+fn canonical(node: roxmltree::Node<'_, '_>, declare: bool) -> Option<String> {
+    let prefix = |namespace: Option<&str>| match namespace {
+        Some(CRS) => Some("crs"),
+        Some(RDF) => Some("rdf"),
+        _ => None,
+    };
+    let name = format!(
+        "{}:{}",
+        prefix(node.tag_name().namespace())?,
+        node.tag_name().name()
+    );
+    let mut out = format!("<{name}");
+    if declare {
+        out.push_str(&format!(" xmlns:crs=\"{CRS}\" xmlns:rdf=\"{RDF}\""));
+    }
+    for attribute in node.attributes() {
+        out.push_str(&format!(
+            "\n {}:{}=\"{}\"",
+            prefix(attribute.namespace())?,
+            attribute.name(),
+            escape(attribute.value())
+        ));
+    }
+    out.push('>');
+    for child in node.children() {
+        if child.is_element() {
+            out.push_str(&canonical(child, false)?);
+        } else if let Some(text) = child.text() {
+            out.push_str(&escape(text));
+        }
+    }
+    out.push_str(&format!("</{name}>"));
+    Some(out)
 }
 
 /// `dc:` 구조 값을 읽는다. Alt는 `x-default`(없으면 첫) 항목, Bag·Seq는 항목을 줄바꿈으로 잇는다.
@@ -278,6 +332,11 @@ fn read_state(parsed: &Parsed<'_>) -> Result<State, String> {
     let mut canonical = String::from("<rdf:RDF>");
     let mut known_edit = false;
     for (key, value) in &parsed.values {
+        if structured(key) {
+            canonical.push_str(value);
+            known_edit = true;
+            continue;
+        }
         if CRS_FLAGS.contains(&key.as_str()) {
             if !matches!(value.as_str(), "True" | "False" | "true" | "false") {
                 return Err(format!("XMP 값 오류: {key}"));
@@ -482,8 +541,23 @@ pub fn merge_with(
     read_state(&parsed)?;
     let own_document = photo_core::xmp::to_xmp(spec);
     let own = parse_document(own_document.as_bytes(), false)?;
+    let own_root = roxmltree::Document::parse(&own_document).map_err(|e| e.to_string())?;
     let mut new = String::new();
     for (key, value) in own.values {
+        if structured(&key) {
+            // 다른 도구의 모양을 지키느라 소유하지 않은 같은 태그가 있으면 중복을 만들지 않는다.
+            if parsed.kept_structured.contains(&key) {
+                continue;
+            }
+            let name = key.trim_start_matches("crs:");
+            let node = own_root
+                .descendants()
+                .find(|n| n.has_tag_name((CRS, name)))
+                .ok_or("XMP 구조 속성 생성 오류")?;
+            new.push_str("\n   ");
+            new.push_str(&canonical(node, true).ok_or("XMP 구조 속성 생성 오류")?);
+            continue;
+        }
         let (prefix, name) = key.split_once(':').expect("canonical owned name");
         property(
             &mut new,
@@ -590,6 +664,41 @@ mod tests {
             "a:Exposure2012='-0.5'",
         );
         assert_eq!(parse(fake.as_bytes()).unwrap().spec.exposure_ev(), -0.5);
+    }
+
+    /// Lightroom 점 제거(`RetouchInfo`)를 다른 접두사로 써도 읽고, 병합하면 우리 점으로 한 번만
+    /// 교체한다. 다른 네임스페이스가 섞인 구조는 소유하지 않고 그대로 둔다(G9).
+    #[test]
+    fn structured_crs_is_read_replaced_once_and_foreign_shape_kept() {
+        let retouch = "<a:RetouchInfo><r:Seq><r:li>centerX = 0.2, centerY = 0.3, radius = 0.01, sourceState = sourceSetExplicitly, sourceX = 0.25, sourceY = 0.3, spotType = clone</r:li></r:Seq></a:RetouchInfo>";
+        let input = external(retouch, "");
+        let state = parse(input.as_bytes()).unwrap();
+        let spots = state.spec.spots().list();
+        assert_eq!(spots.len(), 1);
+        assert_eq!(spots[0].target, [0.2, 0.3]);
+        assert!(!spots[0].heal);
+
+        let mut spec = state.spec;
+        let mut list = spots.clone();
+        list.push(photo_core::spots::Spot::new([0.6, 0.6], 0.02, 1.0));
+        spec.set_spots(photo_core::spots::Spots::from_list(&list).unwrap());
+        let merged = merge(Some(input.as_bytes()), &spec, &Selection::default()).unwrap();
+        let text = String::from_utf8(merged.clone()).unwrap();
+        assert_eq!(text.matches(":RetouchInfo").count(), 2, "여닫는 태그 한 쌍");
+        assert_eq!(parse(&merged).unwrap().spec, spec);
+        // 다시 병합해도 같은 바이트다.
+        assert_eq!(
+            merge(Some(&merged), &spec, &Selection::default()).unwrap(),
+            merged
+        );
+
+        let foreign = external(
+            "<a:RetouchInfo><r:Seq><r:li><o:x xmlns:o='urn:other'>1</o:x></r:li></r:Seq></a:RetouchInfo>",
+            "",
+        );
+        let kept = merge(Some(foreign.as_bytes()), &spec, &Selection::default()).unwrap();
+        let text = String::from_utf8(kept).unwrap();
+        assert!(text.contains("urn:other") && !text.contains("centerX"));
     }
 
     /// Lightroom `dc:` 제목·키워드를 읽고, 정보를 줄 때만 소유해 바꾼다. 다른 dc 태그는 보존한다.

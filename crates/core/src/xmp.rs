@@ -16,6 +16,7 @@
 //! `Whites2012`, `Blacks2012`, `Texture`, `Clarity2012`, `Dehaze`, `Vibrance`, `Saturation`,
 //! `ConvertToGrayscale`, HSL 6색, 자르기)를 **Lightroom 이름과 척도로** 같은 사이드카에 함께
 //! 쓴다. 렌더 결과가 같다는 뜻은 아니다 — 이름·척도 호환이다.
+//! 원근·점 제거·선형/방사 마스크는 [`lightroom_local`]이 레거시 구조형 태그로 함께 쓴다(G9, ADR-0150).
 //!
 //! 읽을 때는 `pdev:` 값을 우선한다. `pdev:` 값이 없는 Lightroom 사이드카만 `crs:` 값을 가져온다.
 //! WB 켈빈은 카메라 캘리브레이션이 필요해 이 모듈(편집 명세만 안다)에서는 쓰지 않는다.
@@ -33,6 +34,8 @@
 //! 감추지 않기 위해 여기에 적는다.
 
 use crate::edit::EditSpec;
+
+mod lightroom_local;
 
 /// 우리 파라미터를 담는 XMP 네임스페이스 URI.
 ///
@@ -315,7 +318,7 @@ const CRS_EFFECTS: [(&str, crate::basic::Effect); 7] = [
 ];
 
 /// Lightroom 태그와 확장 층 슬롯. 값은 저장 값 × 배율이고 분할점은 기본값을 더한 백분율이다.
-const CRS_EXTENSION: [(&str, crate::extension::Slot, f32, f32); 13] = {
+const CRS_EXTENSION: [(&str, crate::extension::Slot, f32, f32); 17] = {
     use crate::extension::Slot as E;
     [
         ("HueAdjustmentOrange", E::OrangeHue, 400.0, 0.0),
@@ -341,6 +344,11 @@ const CRS_EXTENSION: [(&str, crate::extension::Slot, f32, f32); 13] = {
         ("ParametricShadowSplit", E::SplitShadows, 100.0, 25.0),
         ("ParametricMidtoneSplit", E::SplitMidtones, 100.0, 50.0),
         ("ParametricHighlightSplit", E::SplitHighlights, 100.0, 75.0),
+        // 변형(G9). 우리 +수직은 위를 넓히고 Lightroom은 −가 위를 넓힌다(가정, ADR-0150).
+        ("PerspectiveVertical", E::TransformVertical, -100.0, 0.0),
+        ("PerspectiveHorizontal", E::TransformHorizontal, 100.0, 0.0),
+        ("PerspectiveAspect", E::TransformAspect, 100.0, 0.0),
+        ("PerspectiveScale", E::TransformScale, 50.0, 100.0),
     ]
 };
 
@@ -377,9 +385,15 @@ fn crs_elements(spec: &EditSpec) -> String {
     ];
     let extension = spec.extension();
     for (name, slot, scale, offset) in CRS_EXTENSION {
+        // 배율만 50~150%이고 나머지는 −100~100이다.
+        let (low, high) = if name == "PerspectiveScale" {
+            (50.0, 150.0)
+        } else {
+            (-100.0, 100.0)
+        };
         let value = (extension.get(slot) * scale + offset)
             .round()
-            .clamp(-100.0, 100.0) as i32;
+            .clamp(low, high) as i32;
         rows.push((
             name,
             if offset == 0.0 {
@@ -442,7 +456,13 @@ fn crs_elements(spec: &EditSpec) -> String {
             out.push_str(&format!("   <crs:{name}>{}</crs:{name}>\n", exact(value)));
         }
     }
+    out.push_str(&lightroom_local::elements(spec));
     out
+}
+
+/// 병합기가 원문 구조째 소유하는 Lightroom 태그(점 제거·선형·방사 마스크, G9).
+pub fn crs_structured_names() -> &'static [&'static str] {
+    &lightroom_local::STRUCTURED
 }
 
 /// 우리가 쓰고 읽는 모든 Lightroom 태그 이름(병합기가 소유 범위로 교체한다).
@@ -488,6 +508,11 @@ pub fn crs_names() -> Vec<String> {
         }
     }
     names.extend(CRS_EXTENSION.iter().map(|(name, ..)| name.to_string()));
+    names.extend(
+        lightroom_local::STRUCTURED
+            .iter()
+            .map(|name| name.to_string()),
+    );
     names
 }
 
@@ -907,6 +932,21 @@ fn read_lightroom(text: &str, spec: &mut EditSpec) -> Result<bool, XmpError> {
             }
         }
         spec.set_extension(extension);
+    }
+    if !own("SpotsV1")
+        && let Some(spots) = lightroom_local::read_spots(text)?
+    {
+        spec.set_spots(spots);
+        found = true;
+    }
+    let own_masks = ["MasksV1", "MasksV2", "MasksExtraV1", "MaskLocalsV1"]
+        .iter()
+        .any(|name| own(name));
+    if !own_masks && let Some([first, second]) = lightroom_local::read_masks(text)? {
+        spec.set_masks(first.0);
+        spec.set_mask_locals(first.1);
+        spec.set_extra_masks(second.0, second.1);
+        found = true;
     }
     let own_hsl = HSL_BAND_TAGS.iter().any(|name| own(&format!("Hsl{name}")));
     if !own_hsl {
