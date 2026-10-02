@@ -16,7 +16,7 @@
 //! `Whites2012`, `Blacks2012`, `Texture`, `Clarity2012`, `Dehaze`, `Vibrance`, `Saturation`,
 //! `ConvertToGrayscale`, HSL 6색, 자르기)를 **Lightroom 이름과 척도로** 같은 사이드카에 함께
 //! 쓴다. 렌더 결과가 같다는 뜻은 아니다 — 이름·척도 호환이다.
-//! 원근·점 제거·선형/방사 마스크는 [`lightroom_local`]이 레거시 구조형 태그로 함께 쓴다(G9, ADR-0150).
+//! 원근·점 제거·선형/방사 마스크는 `lightroom_local` 하위 모듈이 레거시 구조형 태그로 함께 쓴다(G9, ADR-0150).
 //!
 //! 읽을 때는 `pdev:` 값을 우선한다. `pdev:` 값이 없는 Lightroom 사이드카만 `crs:` 값을 가져온다.
 //! WB 켈빈은 카메라 캘리브레이션이 필요해 이 모듈(편집 명세만 안다)에서는 쓰지 않는다.

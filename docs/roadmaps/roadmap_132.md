@@ -33,4 +33,4 @@
 | G4b | `0d94dc3` | 내장 ICC(행렬·TRC: curv·para) 해석. 화소는 선형 프로파일 RGB, 색 행렬이 sRGB(D65, Bradford)로 옮긴다. LUT·CMYK 프로파일은 sRGB로 가정 |
 | G3 | `433720e` | 출력 색공간 sRGB·Display P3·Adobe RGB(1998). 셰이더가 색역 맞춤 앞에서 목표 원색으로 옮기고 목표 전달 함수로 부호화한다. JPEG·PNG·TIFF에 그 공간의 ICC v2(생성)를 넣고, sRGB가 아니면 EXIF ColorSpace=Uncalibrated·PNG sRGB 청크 없음 ([ADR-0148](../adr/ADR-0148-출력-색공간과-ICC-생성.md)) |
 | G6 | `63791f7` | 변형 패널 Upright 자동·수평·수직·전체·끄기: 안내 영상 직선(선 지지 영역)을 실제 구도 변환으로 평가해 각도·원근을 찾는다. 자르기는 그대로. 점 제거 도구의 먼지 찾기(A, 감도)는 화면 블릿 전용 고주파 표시 ([ADR-0149](../adr/ADR-0149-자동-Upright는-실제-구도-변환을-평가해-탐색.md)) |
-| G9 | (이 커밋) | 사이드카 Lightroom 사본에 원근(`Perspective*`), 점 제거(`RetouchInfo`), 선형·방사 마스크(레거시 `Gradient`·`CircularGradientBasedCorrections`, 노출·로컬 Basic)를 쓰고 `pdev:`가 없으면 읽는다. 병합기는 구조형 태그를 구조째 소유한다. `tiff:Orientation`·브러시·최신 형식은 미룸 ([ADR-0150](../adr/ADR-0150-Lightroom-구조형-XMP-사본.md)) |
+| G9 | `acbee1f` | 사이드카 Lightroom 사본에 원근(`Perspective*`), 점 제거(`RetouchInfo`), 선형·방사 마스크(레거시 `Gradient`·`CircularGradientBasedCorrections`, 노출·로컬 Basic)를 쓰고 `pdev:`가 없으면 읽는다. 병합기는 구조형 태그를 구조째 소유한다. `tiff:Orientation`·브러시·최신 형식은 미룸 ([ADR-0150](../adr/ADR-0150-Lightroom-구조형-XMP-사본.md)) |
