@@ -55,6 +55,8 @@ G9(2026-10-02) 사이드카 Lightroom 사본에 원근·점 제거(`RetouchInfo`
 G5·G7·G8(2026-10-02, 오너 요청): Auto Sync(패널 `자동`, 바뀐 값만 저장, 일괄 되돌리기 한 번, [ADR-0151](adr/ADR-0151-Auto-Sync는-바뀐-값만-저장하고-한-번에-되돌린다.md)), 디스크에서 삭제(OS 휴지통)·HEIC 가져오기(Windows WIC·그 밖 시스템 libheif, 코덱 배포 없음, [ADR-0152](adr/ADR-0152-HEIC는-OS-해독기로-열고-삭제는-휴지통으로.md)), 렌즈 `프로필 보정`(DNG OpcodeList3·사용자 lensfun 폴더 → 수동 렌즈 값, 자료 번들 없음, [ADR-0153](adr/ADR-0153-렌즈-프로필은-DNG-내장-보정과-사용자-lensfun-자료로.md)). roadmap_132 전 항목 Linux 완료. 편집 형식 변경 없음. 워크스페이스 기본 1,103개 통과, libraw 구성 검사 통과, WIC는 Windows 대상 타입 검사만. [Windows 4.23](guides/followup-owner-validation.md#423-roadmap_132-g5g7g8-auto-syncheic휴지통렌즈-프로필).
 렌즈 프로필(E9)은 G8에서 번들 없이 구현했다(자료 기본 포함만 [OWNER-ACTIONS J](OWNER-ACTIONS.md#j-렌즈-프로필-데이터-라이선스-결정-roadmap_131-e9) 대기). 작업 스레드 스택은 16MiB다. 워크스페이스 기본 1,066·LibRaw/Vulkan 1,144개 통과. [기록](state/20260928_100000.md), [Windows 4.17](guides/followup-owner-validation.md#417-lightroom-도구-확장-e5e8-마스크-로컬범위점-제거upright-roadmap_131-e5e8).
 
+**UI 정리(2026-10-03, roadmap_133 U1~U6, Linux 검증·Windows 미확인):** 컨트롤 크기 통일(30px)·패널 360, 상시 `일괄 도구` 줄과 보정 전후 막대 숨김(카탈로그 메뉴·도구 막대 `보정 전후`로 열기), `더보기`→`도움말`, 현상 도구 막대 선별 막대, 필름스트립·라이브러리 카드 확대, 라이브러리 버튼 한 줄. 저장 형식 변경 없음. studio 605개 통과. [Windows 4.24](guides/followup-owner-validation.md#424-roadmap_133-ui-정리).
+
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.
 
 오너 사용 카메라는 **Sony α7 IV(ILCE-7M4)**다(2026-09-12 오너 확인).
