@@ -157,7 +157,7 @@ pub fn help(ctx: &Context, library: bool) {
         ui.label("F1: 이 안내 · Ctrl+K: 명령 검색 · Ctrl+Shift+L: 라이브러리");
         ui.label("Ctrl+F6 / Ctrl+Shift+F6: 다음 / 이전 작업 영역 (숨김 영역 제외)");
         if library {
-            ui.label("검색 결과로 이동: 검색을 유지하고 목록 탐색에 진입");
+            ui.label("검색 칸에서 Enter: 검색을 유지하고 목록 탐색에 진입");
             ui.label("목록: 화살표 이동 · Home/End 처음/끝 · PageUp/PageDown 페이지");
             ui.label("Enter: 현상 열기 · 화살표: 한 장 선택 · Space: 선택에 추가/해제");
             ui.label("Shift+화살표/Home/End: 범위 선택 · 클릭/Ctrl+클릭/Shift+클릭");

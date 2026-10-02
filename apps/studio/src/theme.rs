@@ -15,8 +15,12 @@ pub const SELECTED: Color32 = Color32::from_gray(62);
 pub const PRIMARY: Color32 = Color32::from_rgb(63, 88, 108);
 pub const WINDOW: Color32 = Color32::from_gray(38);
 pub const RADIUS: u8 = 3;
-pub const ROW_HEIGHT: f32 = 24.0;
-pub const PANEL_WIDTH: f32 = 320.0;
+pub const ROW_HEIGHT: f32 = 26.0;
+pub const PANEL_WIDTH: f32 = 360.0;
+/// 모든 버튼·입력·메뉴 단추가 공유하는 높이. 줄마다 컨트롤 크기가 달라 보이지 않게 한다.
+pub const CONTROL_HEIGHT: f32 = 30.0;
+/// 슬라이더 막대 색. 패널 배경과 충분히 구분되어야 막대 위치가 읽힌다.
+pub const RAIL: Color32 = Color32::from_gray(78);
 
 /// 컨텍스트마다 공통 기준을 한 번 설치하고 사용자의 입력·패널 상태를 보존한다.
 pub fn install(ctx: &egui::Context) {
@@ -30,7 +34,7 @@ pub fn install(ctx: &egui::Context) {
         .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
     style
         .text_styles
-        .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
     style
         .text_styles
         .insert(egui::TextStyle::Small, egui::FontId::proportional(12.0));
@@ -38,10 +42,11 @@ pub fn install(ctx: &egui::Context) {
         .text_styles
         .insert(egui::TextStyle::Heading, egui::FontId::proportional(20.0));
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.spacing.interact_size = egui::vec2(28.0, 28.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.interact_size = egui::vec2(30.0, CONTROL_HEIGHT);
+    style.spacing.combo_height = 320.0;
     style.spacing.slider_width = 175.0;
-    style.spacing.slider_rail_height = 3.0;
+    style.spacing.slider_rail_height = 4.0;
     style.spacing.scroll = egui::style::ScrollStyle::solid();
     style.visuals = egui::Visuals::dark();
     style.visuals.handle_shape = egui::style::HandleShape::Circle;
@@ -54,7 +59,8 @@ pub fn install(ctx: &egui::Context) {
     style.visuals.weak_text_color = Some(MUTED);
     style.visuals.selection.bg_fill = SELECTED;
     style.visuals.selection.stroke = egui::Stroke::new(1.5_f32, ACCENT);
-    style.visuals.widgets.inactive.bg_fill = CARD;
+    // bg_fill은 슬라이더 막대·체크 상자에 쓰인다. 버튼 배경(weak_bg_fill)보다 밝게 두어 막대가 보이게 한다.
+    style.visuals.widgets.inactive.bg_fill = RAIL;
     style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.hovered.bg_fill = HOVER;
@@ -87,7 +93,18 @@ pub fn install(ctx: &egui::Context) {
 
 /// 네이티브 버튼의 키보드·비활성 처리를 유지하며 현재 작업을 밑줄로 표시한다.
 pub fn tab(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> egui::Response {
-    let width = ui
+    tab_sized(ui, label, selected, enabled, 0.0)
+}
+
+/// `tab`과 같지만 최소 폭을 받아 한 줄의 탭들이 같은 크기로 보이게 한다.
+pub fn tab_sized(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+    min_width: f32,
+) -> egui::Response {
+    let width = (ui
         .painter()
         .layout_no_wrap(
             label.to_owned(),
@@ -96,12 +113,14 @@ pub fn tab(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> egu
         )
         .size()
         .x
-        + 16.0;
+        // 같은 폭으로 나눈 탭은 좁은 패널에서도 한 줄에 들도록 여백을 줄인다.
+        + if min_width > 0.0 { 8.0 } else { 16.0 })
+    .max(min_width);
     let response = ui.add_enabled(
         enabled,
         egui::Button::new(RichText::new(label).color(if selected { TEXT } else { MUTED }))
             .frame(false)
-            .min_size(egui::vec2(width, 30.0)),
+            .min_size(egui::vec2(width, CONTROL_HEIGHT)),
     );
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -148,7 +167,7 @@ pub fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response 
         } else {
             CARD
         })
-        .min_size(egui::vec2(0.0, 30.0)),
+        .min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
     )
 }
 
@@ -258,7 +277,8 @@ pub fn scaled(
         ui.spacing_mut().interact_size.y = ROW_HEIGHT;
         ui.horizontal(|ui| {
             // 이름 칸을 고정 폭으로 잡아 모든 막대가 같은 x에서 시작하게 한다.
-            let label_width = (ui.available_width() * 0.30).clamp(56.0, 104.0);
+            // 이름 칸은 패널의 1/4 정도로 줄여 막대가 패널 폭 대부분을 쓰게 한다.
+            let label_width = (ui.available_width() * 0.26).clamp(56.0, 92.0);
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(label_width, ROW_HEIGHT), egui::Sense::click());
             // 이름은 할당한 칸 안에 직접 그린다. 하위 Ui를 쓰면 칸을 한 번 더 차지해 막대 위치가 어긋난다.
@@ -280,7 +300,7 @@ pub fn scaled(
                     (ui.available_width() - number_width - ui.spacing().item_spacing.x).max(40.0);
                 ui.spacing_mut().interact_size.y = 18.0;
                 let visuals = &mut ui.style_mut().visuals;
-                visuals.widgets.inactive.bg_fill = BORDER;
+                visuals.widgets.inactive.bg_fill = RAIL;
                 visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, MUTED);
                 visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5_f32, TEXT);
                 visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5_f32, ACCENT);
@@ -384,8 +404,9 @@ pub fn export_dialog(
     egui::Window::new("사진 내보내기").id(egui::Id::new("export-dialog"))
         .default_width(430.0).resizable(false).collapsible(false).vscroll(false)
         .anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO).show(ctx,|ui| {
+            // 위·아래 작업 막대를 뺀 영역에서 제목·여백·실행 단추 줄(약 140)을 남겨 단추가 잘리지 않게 한다.
             egui::ScrollArea::vertical().id_salt("export-options")
-                .max_height((ctx.content_rect().height()-150.0).max(180.0)).show(ui,|ui| {
+                .max_height((ctx.available_rect().height()-140.0).max(180.0)).show(ui,|ui| {
             ui.spacing_mut().item_spacing.y=6.0;
             section(ui, &format!("{} · {}장 내보내기", if context.from_checks {"선택한 사진"} else {"현재 사진"}, photos.len()), "저장된 현재 보정 · 새 파일");
             ui.label("sRGB · 원본 EXIF/GPS 제외 · 같은 이름 덮어쓰기 안 함");
@@ -441,7 +462,13 @@ pub fn export_dialog(
                     .on_hover_text("출력 색공간. sRGB는 웹·일반 화면용입니다. Display P3·Adobe RGB는 더 넓은 색을 담고 파일에 ICC를 넣으며, 색 관리가 없는 프로그램에서는 색이 옅어 보일 수 있습니다.");
             });
             if options.format==export::Format::Tiff16 { ui.label("보정 결과를 16-bit TIFF로 저장합니다.").on_hover_text("RAW 원본·카탈로그·보정 이력 백업은 포함하지 않습니다. RGB 16-bit · 선택한 색공간 ICC · 무압축 약 6바이트/픽셀"); }
-            if options.format==export::Format::Jpeg { ui.add(egui::Slider::new(&mut options.quality,1..=100).text("품질")); }
+            if options.format==export::Format::Jpeg {
+                ui.horizontal(|ui| {
+                    ui.label("품질");
+                    ui.spacing_mut().slider_width = (ui.available_width() - 70.0).clamp(120.0, 280.0);
+                    ui.add(egui::Slider::new(&mut options.quality,1..=100));
+                });
+            }
             export_size_ui(ui, &mut options.long_edge);
             if options.format != export::Format::Tiff16 {
                 ui.horizontal_wrapped(|ui| {

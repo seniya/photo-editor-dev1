@@ -86,9 +86,10 @@ fn histogram_channel_statistics_handle_empty_and_colored_samples() {
     assert_eq!(histogram_summary(&empty, 3), [0.; 3]);
 }
 
-/// 히스토그램의 채널 선택은 편집을 바꾸지 않고 톤 숫자 입력은 같은 EditSpec을 변경한다.
+/// 히스토그램의 채널 선택은 편집을 바꾸지 않는다. 중복이던 `히스토그램에서 톤 조절` 접이는 없다
+/// (노출은 기본 패널, 블랙/화이트 포인트는 `톤 범위 · 고급`이 담당한다, roadmap_133 U3).
 #[test]
-fn histogram_controls_accept_numeric_edit_and_channel_selection() {
+fn histogram_channel_selection_keeps_edit() {
     let ctx = egui::Context::default();
     theme::install(&ctx);
     ctx.style_mut(|s| s.animation_time = 0.);
@@ -101,25 +102,9 @@ fn histogram_controls_accept_numeric_edit_and_channel_selection() {
         Some(1)
     );
     assert_eq!(spec, before);
-    click(&ctx, &mut spec, "히스토그램에서 톤 조절");
-    click(&ctx, &mut spec, "1.25");
-    frame(&ctx, &mut spec, vec![]);
-    let (_, typed) = frame(&ctx, &mut spec, vec![egui::Event::Text("2.5".into())]);
-    let (_, changed) = frame(
-        &ctx,
-        &mut spec,
-        vec![egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        }],
-    );
-    assert!(changed || typed);
-    assert_eq!(spec.exposure_ev(), 2.5);
-    assert_eq!(spec.adjustments(), before.adjustments());
-    assert_eq!(spec.black_point(), before.black_point());
+    let (output, _) = frame(&ctx, &mut spec, vec![]);
+    assert!(!output.shapes.iter().any(|s| matches!(&s.shape,
+        egui::Shape::Text(t) if t.galley.text() == "히스토그램에서 톤 조절")));
 }
 
 /// 실제 히스토그램·톤 패널을 렌더하고 변경 여부를 수집한다.
@@ -128,7 +113,7 @@ fn frame(
     spec: &mut EditSpec,
     events: Vec<egui::Event>,
 ) -> (egui::FullOutput, bool) {
-    let mut changed = false;
+    let changed = false;
     let output = ctx.run(
         egui::RawInput {
             events,
@@ -138,7 +123,7 @@ fn frame(
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(280.);
                 histogram_ui(ui, None);
-                changed = histogram_controls(ui, spec);
+                let _ = spec;
             });
         },
     );
@@ -214,7 +199,7 @@ fn right_panel_preset_entry_routes_and_respects_busy_state() {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == "사전 설정…" => {
+                egui::Shape::Text(t) if t.galley.text() == "사전 설정" => {
                     Some(t.pos + t.galley.size() * 0.5)
                 }
                 _ => None,

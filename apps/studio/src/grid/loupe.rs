@@ -109,36 +109,7 @@ impl Grid {
                 };
                 ui.strong("선별");
                 let mut selection = photo.selection.clone();
-                ui.horizontal(|ui| {
-                    for rating in 0..=5u8 {
-                        let label = if rating == 0 {
-                            "☆".to_owned()
-                        } else {
-                            "★".repeat(rating as usize)
-                        };
-                        if ui
-                            .selectable_label(selection.rating == rating, label)
-                            .on_hover_text(format!("별점 {rating} · {rating} 키"))
-                            .clicked()
-                        {
-                            selection.rating = rating;
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    for (flag, label, key) in
-                        [(1, "채택", "P"), (0, "미지정", "U"), (-1, "거부", "X")]
-                    {
-                        if ui
-                            .selectable_label(selection.flag == flag, label)
-                            .on_hover_text(format!("{key} · Shift+{key}: 판정 후 다음 사진"))
-                            .clicked()
-                        {
-                            selection.flag = flag;
-                        }
-                    }
-                });
-                crate::color_label_ui(ui, &mut selection.label);
+                crate::selection_bar(ui, &mut selection);
                 if selection != photo.selection && !busy {
                     action = Action::Select(Box::new(crate::library::Save {
                         journal: None,

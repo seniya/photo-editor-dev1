@@ -387,7 +387,7 @@ mod tests {
         state.layout.category = 4;
         store.save(&state).unwrap();
         let before = fs::read(&store.path).unwrap();
-        for width in [f32::NAN, f32::INFINITY, 0.0, 279.0, 421.0] {
+        for width in [f32::NAN, f32::INFINITY, 0.0, 279.0, 481.0] {
             let mut invalid = state.clone();
             invalid.layout.panel_width = width;
             assert!(store.save(&invalid).is_err());

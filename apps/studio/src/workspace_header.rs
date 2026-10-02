@@ -49,11 +49,11 @@ pub fn show(
                             .unwrap_or(false)
                     });
                     window_chrome::controls(ui, maximized);
-                    let next = catalog_menu(ui, busy);
+                    let next = catalog_menu(ui, busy, path_input);
                     if !matches!(next, Action::None) {
                         action = next;
                     }
-                    ui.menu_button("더보기", |ui| {
+                    ui.menu_button("도움말", |ui| {
                         if ui
                             .add_enabled(
                                 crate::keyboard_tools_enabled(ctx),
@@ -82,25 +82,6 @@ pub fn show(
                         {
                             action = Action::Support;
                         }
-                        ui.add_enabled_ui(!busy, |ui| {
-                            if ui.button("RAW 열기…").clicked() {
-                                action = Action::Browse;
-                                ui.close();
-                            }
-                            ui.label("RAW 경로");
-                            let edit = ui.add(
-                                egui::TextEdit::singleline(path_input)
-                                    .desired_width(260.0)
-                                    .hint_text("파일 경로"),
-                            );
-                            if ui.button("경로 열기").clicked()
-                                || (edit.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                            {
-                                action = Action::Open;
-                                ui.close();
-                            }
-                        });
                     });
                     if developing
                         && theme::primary(
@@ -135,7 +116,7 @@ pub fn show(
 /// 일상 흐름 밖의 관리·복구 작업을 한 메뉴에 모은다(Lightroom의 카탈로그/파일 메뉴에 해당).
 ///
 /// 가져오기·썸네일 준비 중에는 `library-working` 표시로 막는다.
-fn catalog_menu(ui: &mut egui::Ui, busy: bool) -> Action {
+fn catalog_menu(ui: &mut egui::Ui, busy: bool, path_input: &mut String) -> Action {
     let working = ui.ctx().data(|d| {
         d.get_temp::<bool>(egui::Id::new("library-working"))
             .unwrap_or(false)
@@ -143,6 +124,36 @@ fn catalog_menu(ui: &mut egui::Ui, busy: bool) -> Action {
     let idle = !busy && !working;
     let mut action = Action::None;
     ui.menu_button("카탈로그", |ui| {
+        let id = egui::Id::new("batch-tools-expanded");
+        let mut batch = ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+        if ui
+            .toggle_value(&mut batch, "일괄 도구")
+            .on_hover_text("복사한 보정을 선택한 사진에 적용 · 일괄 결과·이력 · 선택 출력")
+            .clicked()
+        {
+            ui.ctx().data_mut(|d| d.insert_temp(id, batch));
+            ui.close();
+        }
+        ui.add_enabled_ui(!busy, |ui| {
+            if ui.button("RAW 파일 열기…").clicked() {
+                action = Action::Browse;
+                ui.close();
+            }
+            ui.menu_button("경로로 열기", |ui| {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(path_input)
+                        .desired_width(260.0)
+                        .hint_text("파일 경로"),
+                );
+                if ui.button("경로 열기").clicked()
+                    || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    action = Action::Open;
+                    ui.close();
+                }
+            });
+        });
+        ui.separator();
         for (label, next) in [
             ("원본 연결 확인", Action::VerifySources),
             ("원본 루트 일괄 재연결…", Action::BatchRelinkOpen),
@@ -215,7 +226,7 @@ mod tests {
 
     /// 작은 창에서도 창 버튼과 작업이 겹치지 않고 실제 포인터는 현재 사진 출력만 요청한다.
     #[test]
-    fn compact_header_keeps_export_and_more_reachable() {
+    fn compact_header_keeps_export_and_help_reachable() {
         for width in [800.0, 1440.0] {
             for ppp in [1.0, 1.5, 2.0] {
                 let ctx = egui::Context::default();
@@ -234,7 +245,7 @@ mod tests {
                     "현상",
                     "＋ 가져오기",
                     label,
-                    "더보기",
+                    "도움말",
                     "─",
                     "□",
                     "×",
@@ -301,7 +312,7 @@ mod tests {
                     );
                 }
                 let (output, _) = frame(&ctx, width, false, vec![]);
-                for label in ["정보", "키보드", "명령", "RAW 열기…"] {
+                for label in ["정보", "키보드", "명령"] {
                     assert!(
                         output
                             .shapes

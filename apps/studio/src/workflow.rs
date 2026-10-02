@@ -33,18 +33,25 @@ pub fn bar(
         busy,
     } = context;
     let mut action = Action::None;
+    // 평소에는 줄을 그리지 않는다. 카탈로그 메뉴의 `일괄 도구`로 열고 닫기 단추로 접는다.
+    let id = egui::Id::new("batch-tools-expanded");
+    if !ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
+        return action;
+    }
     egui::TopBottomPanel::top("copy-context").show(ctx, |ui| {
-        let id = egui::Id::new("batch-tools-expanded");
-        let mut expanded = ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
         ui.horizontal(|ui| {
-            ui.toggle_value(&mut expanded, "일괄 도구")
-                .on_hover_text("선택한 사진 보정 적용·출력·이력");
+            ui.strong("일괄 도구");
             ui.weak(format!("선택 {selected}장"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("닫기")
+                    .on_hover_text("일괄 도구 접기 · 카탈로그 메뉴에서 다시 엽니다")
+                    .clicked()
+                {
+                    ui.ctx().data_mut(|d| d.insert_temp(id, false));
+                }
+            });
         });
-        ctx.data_mut(|d| d.insert_temp(id, expanded));
-        if !expanded {
-            return;
-        }
         egui::ScrollArea::vertical()
             .id_salt("batch-tools-scroll")
             .max_height(160.0)
@@ -158,81 +165,67 @@ mod tests {
             .unwrap_or_else(|| panic!("라벨 없음: {label}"))
     }
 
-    /// 최소 창에서 접힌 도구가 한 줄만 차지하고 펼쳐도 사진 공간을 제한적으로 사용한다.
+    /// 접힌 도구는 줄을 차지하지 않고, 펼친 뒤 닫기 단추로 다시 접어도 그룹 선택은 그대로다.
     #[test]
     fn collapsed_batch_toolbar_preserves_canvas_and_groups() {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let mut groups = photo_core::copy_edits::CopyGroups::default();
         let original = groups;
-        let mut height = 0.0;
+        let screen = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let run = |ctx: &egui::Context, input: egui::RawInput, groups: &mut _| {
+            let mut height = 0.0;
+            let output = ctx.run(input, |ctx| {
+                bar(
+                    ctx,
+                    "소니 사진.ARW",
+                    groups,
+                    BarContext {
+                        selected: 2,
+                        can_paste: true,
+                        undo_count: 0,
+                        has_result: false,
+                        has_history: false,
+                        busy: false,
+                    },
+                );
+                height = ctx.available_rect().height();
+            });
+            (output, height)
+        };
+        let (_, height) = run(&ctx, screen.clone(), &mut groups);
+        assert_eq!(height, 600.0, "접힌 일괄 도구는 줄을 차지하지 않는다");
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("batch-tools-expanded"), true));
         let mut output = None;
-        for _ in 0..3 {
-            output = Some(ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(800.0, 600.0),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    bar(
-                        ctx,
-                        "소니 사진.ARW",
-                        &mut groups,
-                        BarContext {
-                            selected: 2,
-                            can_paste: true,
-                            undo_count: 0,
-                            has_result: false,
-                            has_history: false,
-                            busy: false,
-                        },
-                    );
-                    height = ctx.available_rect().height();
-                },
-            ));
+        for _ in 0..2 {
+            let (next, height) = run(&ctx, screen.clone(), &mut groups);
+            assert!(height > 380.0, "펼친 높이 제한: {height}");
+            output = Some(next);
         }
-        assert!(height > 550.0, "접힌 도구 높이: {}", 600.0 - height);
-        let pos = position(output.as_ref().unwrap(), "일괄 도구");
+        let pos = position(output.as_ref().unwrap(), "닫기");
         for pressed in [true, false] {
-            let _ = ctx.run(
-                egui::RawInput {
-                    events: vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
+            let mut input = screen.clone();
+            input.events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
                 },
-                |ctx| {
-                    bar(
-                        ctx,
-                        "소니 사진.ARW",
-                        &mut groups,
-                        BarContext {
-                            selected: 2,
-                            can_paste: true,
-                            undo_count: 0,
-                            has_result: false,
-                            has_history: false,
-                            busy: false,
-                        },
-                    );
-                    height = ctx.available_rect().height();
-                },
-            );
+            ];
+            run(&ctx, input, &mut groups);
         }
-        assert!(ctx.data(|d| {
+        assert!(!ctx.data(|d| {
             d.get_temp::<bool>(egui::Id::new("batch-tools-expanded"))
                 .unwrap()
         }));
-        assert!(height > 380.0);
         assert_eq!(groups, original);
     }
 

@@ -81,7 +81,7 @@ impl Grid {
                         self.survey = false;
                     }
                     ui.strong(format!("선택 보기 · {}장", photos.len()));
-                    ui.weak("← → 이동 · P/X/U·0~5 판정 · / 또는 ✕로 빼기 · C 비교");
+                    ui.weak("← → 이동 · P/X/U·0~5 판정 · / 또는 × 표시로 빼기 · C 비교");
                 });
                 let area = ui.available_rect_before_wrap();
                 let columns = Self::survey_columns(photos.len(), area.size());
@@ -142,10 +142,15 @@ impl Grid {
                             }
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .small_button("✕")
-                                .on_hover_text("선택 보기에서 빼기 · /")
-                                .clicked()
+                            if crate::badges::cross_button(
+                                ui,
+                                egui::vec2(20.0, 20.0),
+                                crate::theme::MUTED,
+                                true,
+                                "선택 보기에서 빼기",
+                            )
+                            .on_hover_text("선택 보기에서 빼기 · /")
+                            .clicked()
                             {
                                 remove = Some(photo.id.clone());
                             }

@@ -1279,11 +1279,12 @@ fn capture_analysis_review() {
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
                             ui.heading("분석 중에도 편집·저장 가능");
-                            histogram_ui(ui, None);
+                            let (plot, _) = histogram_ui(ui, None);
                             histogram_status_ui(
                                 ui,
                                 (mode == "failed")
                                     .then_some("히스토그램 계산 실패 · 다시 계산할 수 있습니다."),
+                                plot.rect,
                             );
                             ui.label("노출 · 현재 편집값은 유지됩니다.");
                         });

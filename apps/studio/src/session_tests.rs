@@ -158,7 +158,7 @@ fn selection_controls_handle_real_pointer_input() {
     for _ in 0..2 {
         output = Some(ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                selection_ui(ui, &mut selection);
+                selection_bar(ui, &mut selection);
             });
         }));
     }
@@ -167,12 +167,12 @@ fn selection_controls_handle_real_pointer_input() {
         .shapes
         .iter()
         .find_map(|shape| match &shape.shape {
-            egui::epaint::Shape::Text(text) if text.galley.text() == "채택" => {
+            egui::epaint::Shape::Text(text) if text.galley.text() == "⚑" => {
                 Some(text.pos + text.galley.size() * 0.5)
             }
             _ => None,
         })
-        .expect("채택 버튼 텍스트");
+        .expect("채택 깃발");
     for pressed in [true, false] {
         let _ = ctx.run(
             egui::RawInput {
@@ -189,7 +189,7 @@ fn selection_controls_handle_real_pointer_input() {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    selection_ui(ui, &mut selection);
+                    selection_bar(ui, &mut selection);
                 });
             },
         );
@@ -523,6 +523,18 @@ fn canvas_layout_and_panel_toggle_at_three_dpi_scales() {
     for ppp in [1.0, 1.5, 2.0] {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(ppp);
+        // 실제 창은 첫 프레임부터 창 크기를 알린다. 시험 컨텍스트도 배율을 바꾼 뒤 창 크기를 먼저 받게 한다
+        // (패널 기본 폭이 창 폭에 맞춰 정해지므로, roadmap_133 U1).
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 600.),
+                )),
+                ..Default::default()
+            },
+            |_| {},
+        );
         let mut app = App::new(None);
         let mut out = workspace_layout_frame(&ctx, &mut app, vec![]);
         for _ in 0..5 {
@@ -647,7 +659,7 @@ fn merged_header_controls_fit_minimum_window_at_three_dpi_scales() {
                 "studio",
                 "라이브러리",
                 "현상",
-                "더보기",
+                "도움말",
                 "＋ 가져오기",
                 "─",
                 "□",
@@ -1289,7 +1301,10 @@ fn histogram_error_row_has_stable_height() {
     ] {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                histogram_status_ui(ui, error);
+                let plot = ui
+                    .allocate_exact_size(egui::vec2(200.0, 64.0), egui::Sense::hover())
+                    .0;
+                histogram_status_ui(ui, error, plot);
                 positions.push(ui.button("next adjustment").rect);
             });
         });

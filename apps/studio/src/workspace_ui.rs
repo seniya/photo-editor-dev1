@@ -14,7 +14,7 @@ pub struct Preferences {
     pub solo: bool,
 }
 impl Default for Preferences {
-    /// 첫 실행은 사진 목록·기본 분류·320폭, 접힌 일괄 도구로 시작한다.
+    /// 첫 실행은 사진 목록·기본 분류·360폭, 접힌 일괄 도구로 시작한다.
     fn default() -> Self {
         Self {
             panel_width: crate::theme::PANEL_WIDTH,
@@ -31,7 +31,7 @@ impl Preferences {
     /// 손상 설정은 조용히 보정하지 않고 저장소가 원문을 보존하도록 거부한다.
     pub fn valid(&self) -> bool {
         self.panel_width.is_finite()
-            && (280.0..=420.0).contains(&self.panel_width)
+            && (280.0..=480.0).contains(&self.panel_width)
             && self.category < 6
             && self.grid_density < 3
     }
@@ -40,7 +40,7 @@ impl Preferences {
     pub fn capture(ctx: &Context) -> Self {
         Self {
             panel_width: egui::containers::panel::PanelState::load(ctx, Id::new("develop-panel"))
-                .map(|p| p.rect.width().clamp(280.0, 420.0))
+                .map(|p| p.rect.width().clamp(280.0, 480.0))
                 .unwrap_or(crate::theme::PANEL_WIDTH),
             filmstrip: filmstrip_visible(ctx),
             category: ctx.data(|d| {
@@ -67,22 +67,27 @@ impl Preferences {
             d.insert_temp(Id::new("develop-solo"), self.solo);
             d.insert_temp(Id::new("adjustment-category"), self.category);
             d.insert_temp(Id::new("batch-tools-expanded"), self.batch_tools);
-            d.insert_persisted(
-                Id::new("develop-panel"),
-                egui::containers::panel::PanelState {
-                    rect: egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(self.panel_width, 100.0),
-                    ),
-                },
-            );
+            // 기본 폭은 저장하지 않고 패널이 창 크기에 맞춰 고르게 둔다(최소 창은 사진 폭 우선).
+            if self.panel_width == crate::theme::PANEL_WIDTH {
+                d.remove::<egui::containers::panel::PanelState>(Id::new("develop-panel"));
+            } else {
+                d.insert_persisted(
+                    Id::new("develop-panel"),
+                    egui::containers::panel::PanelState {
+                        rect: egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(self.panel_width, 100.0),
+                        ),
+                    },
+                );
+            }
         });
     }
 }
 
 /// 작은 창에서도 사진 폭을 남기고 저장된 폭은 지원 범위 안에서 표시한다.
 pub fn panel_max_width(ctx: &Context) -> f32 {
-    (ctx.content_rect().width() - 320.0).clamp(280.0, 420.0)
+    (ctx.content_rect().width() - 320.0).clamp(280.0, 480.0)
 }
 
 /// 배치만 기본값으로 돌리고 사진 편집과 선택·배율은 유지한다.
@@ -111,7 +116,8 @@ pub fn filmstrip_toggle(ui: &mut egui::Ui) {
 /// Lightroom 도구 줄: 자르기(R)·마스크. 누르면 도구 서랍을 열고 다시 누르면 닫는다.
 ///
 /// 반환값은 3(자르기)·4(보정 전체)·5(마스크)다. 이전 작업 공간의 탭 번호(0~2)는 4로 읽는다.
-pub fn tool_strip(ui: &mut egui::Ui, enabled: bool) -> usize {
+/// `width`는 탭 하나의 최소 폭으로, 같은 줄의 다른 도구와 크기를 맞춘다.
+pub fn tool_strip(ui: &mut egui::Ui, enabled: bool, width: f32) -> usize {
     crate::workspace_keyboard::region(ui, "develop-controls", ui.max_rect());
     let id = Id::new("adjustment-category");
     let mut category = ui.ctx().data(|d| d.get_temp::<usize>(id).unwrap_or(4));
@@ -123,8 +129,8 @@ pub fn tool_strip(ui: &mut egui::Ui, enabled: bool) -> usize {
             ("자르기", 3usize, "자르기·수평 · R"),
             ("마스크", 5, "국소 마스크: 선형·방사형·브러시"),
         ] {
-            let response =
-                crate::theme::tab(ui, label, category == index, enabled).on_hover_text(hint);
+            let response = crate::theme::tab_sized(ui, label, category == index, enabled, width)
+                .on_hover_text(hint);
             if response.clicked() {
                 if category == index {
                     category = 4;
@@ -188,11 +194,12 @@ pub fn status_bar(ctx: &Context, status: &str, error: bool) {
                     crate::theme::MUTED
                 };
                 crate::theme::status_badge(ui, if error { "확인 필요" } else { &activity }, error);
-                ui.separator();
-                ui.weak(format!(
-                    "{} · Ctrl+F6",
-                    crate::workspace_keyboard::region_label(ctx)
-                ));
+                // 키보드로 영역을 옮겼을 때만 현재 영역을 알린다. 평소에는 비워 둔다.
+                let region = crate::workspace_keyboard::region_label(ctx);
+                if region != "작업 영역" {
+                    ui.separator();
+                    ui.weak(region);
+                }
                 if ctx.data(|data| {
                     data.get_temp::<bool>(Id::new("source-preparing"))
                         .unwrap_or(false)
@@ -523,7 +530,8 @@ mod tests {
         let hidden = layout_frame(&ctx, &mut app, vec![]);
         assert!(hidden.height() > resized.height() + 100.0);
         let captured = Preferences::capture(&ctx);
-        assert!(captured.panel_width > crate::theme::PANEL_WIDTH + 30.0);
+        // 최소 창의 기본 폭은 320(사진 폭 480 우선)이고 드래그한 70만큼 넓어진 값을 저장한다.
+        assert!(captured.panel_width > 320.0 + 30.0);
         let restored = Context::default();
         captured.apply(&restored);
         assert_eq!(Preferences::capture(&restored), captured);
@@ -558,7 +566,7 @@ mod tests {
                     status_bar(ctx, &message, true);
                     egui::CentralPanel::default().show(ctx, |ui| {
                         filmstrip_toggle(ui);
-                        selected = tool_strip(ui, true);
+                        selected = tool_strip(ui, true, 0.0);
                     });
                 }));
             }
@@ -580,7 +588,7 @@ mod tests {
                     status_bar(ctx, &message, true);
                     egui::CentralPanel::default().show(ctx, |ui| {
                         filmstrip_toggle(ui);
-                        selected = tool_strip(ui, true);
+                        selected = tool_strip(ui, true, 0.0);
                     });
                 }));
             }

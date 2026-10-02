@@ -2778,8 +2778,8 @@ impl App {
             }
             let next = presets.precision_ui(ui_ctx,*busy);
             if !matches!(next,Action::None) {action=next;}
-            // 한 장 선택은 평소 상태라 일괄 도구 줄을 띄우지 않는다(두 장 이상·복사한 보정·결과가 있을 때만).
-            if clipboard.is_some() || grid.selected.len() > 1 || batch_review.report.is_some() || !batch_history.entries.is_empty() {
+            // 일괄 도구 줄은 카탈로그 메뉴로 펼쳤을 때만 그린다(workflow::bar).
+            {
                 let next = workflow::bar(ui_ctx,clipboard_source,copy_groups,workflow::BarContext {
                     selected: grid.selected.len(), can_paste: clipboard.is_some(), undo_count: batch_undo.len(),
                     has_result: batch_review.report.is_some(), has_history: !batch_history.entries.is_empty(), busy: *busy || dialog_open,
@@ -5716,7 +5716,7 @@ fn ui(
                     ui.separator();
                     if ui
                         .button("보정 전후")
-                        .on_hover_text("기준과 현재 보정 비교 · \\")
+                        .on_hover_text("비교 기준 막대 열기/닫기 · 보정 전 보기는 \\ · 좌우 Y")
                         .clicked()
                     {
                         ctx.data_mut(|d| {
@@ -5771,15 +5771,30 @@ fn ui(
                     ui.toggle_value(&mut panel_open, "보정 패널 · F8");
                     workspace_ui::filmstrip_toggle(ui);
                 });
+                // 선별은 Lightroom 도구 막대처럼 오른쪽 끝에 두고, 파일명은 남은 폭에서 줄인다.
+                // 선별 막대 폭은 지난 프레임에서 잰 값을 쓴다(왼쪽→오른쪽 순서를 지키려고).
+                let width_id = egui::Id::new("develop-selection-bar-width");
+                let bar_width = ctx.data(|d| d.get_temp::<f32>(width_id)).unwrap_or(300.0);
                 if let Some(photo) = photo {
-                    ui.add(
-                        egui::Label::new(
-                            photo.path.file_name().unwrap_or_default().to_string_lossy(),
+                    let room = (ui.available_width() - bar_width - 16.0).max(40.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(room);
+                        ui.add(
+                            egui::Label::new(
+                                photo.path.file_name().unwrap_or_default().to_string_lossy(),
+                            )
+                            .truncate(),
                         )
-                        .truncate(),
-                    )
-                    .on_hover_text(photo.path.display().to_string());
+                        .on_hover_text(photo.path.display().to_string());
+                    });
                 }
+                ui.add_space((ui.available_width() - bar_width).max(0.0));
+                let bar = ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
+                    if selection_bar(ui, selection) {
+                        action = Action::Changed;
+                    }
+                });
+                ctx.data_mut(|d| d.insert_temp(width_id, bar.response.rect.width()));
             });
         });
     ctx.data_mut(|d| d.insert_temp(panel_id, panel_open));
@@ -5793,7 +5808,8 @@ fn ui(
         return action;
     }
     egui::SidePanel::right("develop-panel")
-        .default_width(theme::PANEL_WIDTH)
+        // 최소 창(800)에서는 사진 폭 480을 먼저 지키고, 넓은 창에서만 기본 폭을 다 쓴다.
+        .default_width((ctx.content_rect().width() - 480.0).clamp(280.0, theme::PANEL_WIDTH))
         .width_range(280.0..=workspace_ui::panel_max_width(ctx))
         .resizable(true)
         .frame(
@@ -5821,34 +5837,38 @@ fn ui(
                 .ctx()
                 .data(|data| data.get_temp::<Option<String>>(egui::Id::new("histogram-error")))
                 .flatten();
-            if histogram_status_ui(ui, error.as_deref()) {
+            if histogram_status_ui(ui, error.as_deref(), plot_response.rect) {
                 action = Action::RetryHistogram;
             }
             // 도구 줄 한 줄: 자르기·마스크 서랍과 사전 설정·도구 찾기.
             let mut category = 4;
             let mut tools = develop_tools::Filter::current(ctx);
             ui.horizontal(|ui| {
-                category = workspace_ui::tool_strip(ui, !busy && photo.is_some());
-                ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
-                    if ui
-                        .button("사전 설정…")
-                        .on_hover_text("기본·사용자 사전 설정을 미리 보고 적용합니다.")
-                        .clicked()
-                    {
-                        action = Action::Presets;
-                    }
-                });
-                ui.menu_button(
-                    if tools.active() {
-                        "찾기 · 적용 중"
+                // 네 도구를 같은 폭으로 나눠 한 줄의 크기를 맞춘다.
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let gap = ui.spacing().item_spacing.x;
+                let width = ((ui.available_width() - gap * 3.0) / 4.0).floor().max(40.0);
+                category = workspace_ui::tool_strip(ui, !busy && photo.is_some(), width);
+                if theme::tab_sized(ui, "사전 설정", false, !busy && photo.is_some(), width)
+                    .on_hover_text("기본·사용자 사전 설정을 미리 보고 적용합니다.")
+                    .clicked()
+                {
+                    action = Action::Presets;
+                }
+                let label = if tools.active() { "찾기 ●" } else { "찾기" };
+                egui::containers::menu::MenuButton::from_button(
+                    egui::Button::new(egui::RichText::new(label).color(if tools.active() {
+                        theme::TEXT
                     } else {
-                        "찾기"
-                    },
-                    |ui| {
-                        tools = develop_tools::search(ui);
-                    },
+                        theme::MUTED
+                    }))
+                    .frame(false)
+                    .min_size(egui::vec2(width, theme::CONTROL_HEIGHT)),
                 )
-                .response
+                .ui(ui, |ui| {
+                    tools = develop_tools::search(ui);
+                })
+                .0
                 .on_hover_text("보정 도구 찾기 · 변경 보정만 보기");
             });
             ui.separator();
@@ -5959,13 +5979,14 @@ fn ui(
                                 changed |= range_panel(ui, spec);
                             });
                         }
-                        egui::CollapsingHeader::new("선별").show(ui, |ui| {
-                            changed |= selection_ui(ui, selection);
-                        });
-                        if changed {
-                            action = Action::Changed;
-                        }
-                        ui.collapsing("사진 정보 · 관리", |ui| {
+                        ui.collapsing("사진 정보", |ui| {
+                            changed |= ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut selection.label)
+                                        .hint_text("라벨 (최대 256문자)")
+                                        .char_limit(256),
+                                )
+                                .changed();
                             if let Some(p) = photo {
                                 let m = &p.frame.metadata;
                                 ui.label(format!("{} {}", m.make, m.model));
@@ -5986,19 +6007,25 @@ fn ui(
                                 action = Action::Sync;
                             }
                         });
-                        ui.collapsing("히스토그램에서 톤 조절", |ui| {
-                            if histogram_controls(ui, spec) {
-                                action = Action::Changed;
-                            }
-                        });
+                        if changed {
+                            action = Action::Changed;
+                        }
                     });
                 });
             // Lightroom처럼 패널 맨 아래에 초기화를 고정한다.
             ui.separator();
             ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
                 ui.horizontal(|ui| {
+                    // 네 단추를 같은 폭으로 패널 너비에 맞춘다. 좁은 패널에서도 한 줄에 들게 여백을 줄인다.
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().button_padding.x = 4.0;
+                    let gap = ui.spacing().item_spacing.x;
+                    let size = egui::vec2(
+                        ((ui.available_width() - gap * 3.0) / 4.0).floor().max(40.0),
+                        0.0,
+                    );
                     if ui
-                        .button("이전")
+                        .add(egui::Button::new("이전").min_size(size))
                         .on_hover_text("직전에 연 사진의 보정 적용 · Ctrl+Alt+V")
                         .clicked()
                     {
@@ -6015,7 +6042,7 @@ fn ui(
                     } else {
                         egui::RichText::new("자동")
                     };
-                    let mut toggle = egui::Button::new(label).selected(auto);
+                    let mut toggle = egui::Button::new(label).selected(auto).min_size(size);
                     if auto {
                         toggle = toggle.fill(egui::Color32::from_rgb(255, 196, 0));
                     }
@@ -6027,7 +6054,7 @@ fn ui(
                         action = Action::ToggleAutoSync;
                     }
                     if ui
-                        .button("동기화…")
+                        .add(egui::Button::new("동기화…").min_size(size))
                         .on_hover_text(
                             "바뀐 보정을 선택한 다른 사진에 맞춤(적용 전 검토) · Ctrl+Shift+S",
                         )
@@ -6036,7 +6063,7 @@ fn ui(
                         action = Action::SyncSettings;
                     }
                     if ui
-                        .button("초기화")
+                        .add(egui::Button::new("초기화").min_size(size))
                         .on_hover_text("모든 보정을 기본값으로 되돌립니다 · Ctrl+Z로 취소")
                         .clicked()
                     {
@@ -6934,28 +6961,69 @@ fn range_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
     changed
 }
 
-/// 별점·플래그·자유 라벨을 조작한다. 파일 접근 없이 변경 여부만 반환한다.
-fn selection_ui(ui: &mut egui::Ui, selection: &mut photo_catalog::Selection) -> bool {
-    ui.label(egui::RichText::new("선별").strong());
-    let mut changed = ui
-        .add(egui::Slider::new(&mut selection.rating, 0..=5).text("별점"))
-        .changed();
+/// 한 줄 선별 막대: 별 다섯 칸 · 채택/거부 깃발 · 색 라벨. 파일 접근 없이 변경 여부만 반환한다.
+///
+/// 같은 별·깃발을 다시 누르면 해제한다(Lightroom과 같다). 현상 도구 막대와 한 장 보기가 함께 쓴다.
+pub(crate) fn selection_bar(ui: &mut egui::Ui, selection: &mut photo_catalog::Selection) -> bool {
+    let before = selection.clone();
     ui.horizontal(|ui| {
-        for (flag, label) in [(0, "미지정"), (1, "채택"), (-1, "거부")] {
-            changed |= ui
-                .selectable_value(&mut selection.flag, flag, label)
-                .changed();
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for star in 1..=5u8 {
+            let lit = star <= selection.rating;
+            // 빈 별도 같은 모양을 흐리게 그려 다섯 칸의 폭과 위치가 값에 따라 바뀌지 않게 한다.
+            let text = egui::RichText::new("★").size(17.0).color(if lit {
+                theme::TEXT
+            } else {
+                theme::BORDER.gamma_multiply(1.6)
+            });
+            if ui
+                .add(
+                    egui::Button::new(text)
+                        .frame(false)
+                        .min_size(egui::vec2(20.0, 0.0)),
+                )
+                .on_hover_text(format!("별점 {star} · {star} 키 · 다시 누르면 해제"))
+                .clicked()
+            {
+                selection.rating = if selection.rating == star { 0 } else { star };
+            }
         }
-    });
-    changed |= color_label_ui(ui, &mut selection.label);
-    changed |= ui
-        .add(
-            egui::TextEdit::singleline(&mut selection.label)
-                .hint_text("라벨 (최대 256문자)")
-                .char_limit(256),
+        ui.add_space(8.0);
+        let pick = selection.flag == 1;
+        let text = egui::RichText::new("⚑").size(16.0).color(if pick {
+            theme::TEXT
+        } else {
+            theme::MUTED
+        });
+        if ui
+            .add(
+                egui::Button::new(text)
+                    .selected(pick)
+                    .frame(pick)
+                    .min_size(egui::vec2(26.0, 0.0)),
+            )
+            .on_hover_text("채택 · P · 다시 누르면 미지정 (U)")
+            .clicked()
+        {
+            selection.flag = if pick { 0 } else { 1 };
+        }
+        let reject = selection.flag == -1;
+        if badges::cross_button(
+            ui,
+            egui::vec2(26.0, 22.0),
+            if reject { theme::ERROR } else { theme::MUTED },
+            ui.is_enabled(),
+            "거부",
         )
-        .changed();
-    changed
+        .on_hover_text("거부 · X · 다시 누르면 미지정 (U)")
+        .clicked()
+        {
+            selection.flag = if reject { 0 } else { -1 };
+        }
+        ui.add_space(8.0);
+        color_label_ui(ui, &mut selection.label);
+    });
+    *selection != before
 }
 
 /// 색 라벨 다섯 칸. 누르면 그 색, 같은 색을 다시 누르면 해제한다(6~9 키와 같다).
@@ -7031,17 +7099,22 @@ fn capture_text(capture: Option<&photo_core::capture::CaptureMetadata>) -> Strin
 }
 
 /// 오류 유무와 무관하게 한 줄 높이를 예약해 아래 보정 도구가 이동하지 않게 한다.
-fn histogram_status_ui(ui: &mut egui::Ui, error: Option<&str>) -> bool {
-    // 오류가 생겨도 아래 슬라이더가 움직이지 않도록 같은 높이의 한 줄을 늘 확보한다.
+fn histogram_status_ui(ui: &mut egui::Ui, error: Option<&str>, plot: egui::Rect) -> bool {
+    // 오류는 그래프 아래쪽에 겹쳐 그리고 자리를 따로 잡지 않는다. 오류가 생기거나 사라져도
+    // 아래 슬라이더가 움직이지 않고, 평소에는 빈 줄이 남지 않는다.
     let mut retry = false;
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.), egui::Sense::hover());
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
     if let Some(error) = error {
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(plot.left(), (plot.bottom() - 24.0).max(plot.top())),
+            plot.right_bottom(),
+        );
+        ui.painter()
+            .rect_filled(rect, 2.0, theme::CANVAS.gamma_multiply(0.92));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(egui::vec2(4.0, 0.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
         retry = child.small_button("다시 계산").clicked();
         child
             .add(egui::Label::new(error).truncate())
@@ -7059,13 +7132,20 @@ fn histogram_ui(
     let mut channel = ui.ctx().data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
     ui.horizontal(|ui| {
         ui.strong("히스토그램");
+        // 채널 단추는 글자 폭만 차지하게 해 좁은 패널(최소 창)에서도 한 줄에 든다.
+        ui.spacing_mut().interact_size.x = 22.0;
+        ui.spacing_mut().button_padding.x = 6.0;
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.add_space(4.0);
         for (index, label) in ["RGB", "R", "G", "B", "휘도"].iter().enumerate() {
             ui.selectable_value(&mut channel, index, *label);
         }
     });
     ui.ctx().data_mut(|d| d.insert_temp(id, channel));
+    // 최소 창(600)에서는 보정 슬라이더 자리를 지키고, 창이 높을수록 그래프를 키운다(최대 110).
+    let height = ((ui.ctx().content_rect().height() - 600.0) * 0.25 + 64.0).clamp(64.0, 110.0);
     let (plot, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 64.0),
+        egui::vec2(ui.available_width(), height),
         egui::Sense::click_and_drag(),
     );
     ui.painter().rect_filled(plot, 2.0, theme::CANVAS);
@@ -7292,38 +7372,6 @@ fn histogram_summary(h: &photo_core::histogram::Histogram, channel: usize) -> [f
         f64::from(bins[0]) * 100.0 / count,
         f64::from(bins[255]) * 100.0 / count,
     ]
-}
-
-/// 히스토그램 바로 아래에서 동일한 EditSpec의 노출과 레벨을 정밀 조절한다.
-fn histogram_controls(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
-    let before = *spec;
-    ui.collapsing("히스토그램에서 톤 조절", |ui| {
-        let mut ev = spec.exposure_ev();
-        if theme::adjustment(
-            ui,
-            "노출 · EV",
-            &mut ev,
-            -EXPOSURE_EV_MAX..=EXPOSURE_EV_MAX,
-            0.0,
-        ) {
-            spec.set_exposure_ev(ev);
-        }
-        let mut black = spec.black_point();
-        if theme::adjustment(ui, "블랙 포인트", &mut black, 0.0..=BLACK_POINT_MAX, 0.0) {
-            spec.set_black_point(black);
-        }
-        let mut white = spec.white_point();
-        if theme::adjustment(
-            ui,
-            "화이트 포인트",
-            &mut white,
-            WHITE_POINT_MIN..=WHITE_POINT_MAX,
-            1.0,
-        ) {
-            spec.set_white_point(white);
-        }
-    });
-    before != *spec
 }
 
 #[cfg(test)]

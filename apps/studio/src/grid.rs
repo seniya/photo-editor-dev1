@@ -50,17 +50,21 @@ fn centered_thumbnail(
     response
 }
 
+/// 현상 아래 사진 목록 높이. 썸네일이 대부분을 쓰도록 머리줄은 한 줄만 둔다.
+pub const FILMSTRIP_HEIGHT: f32 = 148.0;
+
 /// 현상 하단 목록의 고정 크기 버튼 안에 사진 비율을 유지한 프리뷰를 중앙 배치한다.
 fn filmstrip_thumbnail(
     ui: &mut egui::Ui,
     texture: &egui::TextureHandle,
     enabled: bool,
     selected: bool,
+    size: egui::Vec2,
 ) -> egui::Response {
     let response = ui.add_enabled(
         enabled,
         egui::Button::new("")
-            .min_size(egui::vec2(112.0, 50.0))
+            .min_size(size)
             .selected(selected)
             .fill(crate::theme::CANVAS)
             .corner_radius(2)
@@ -74,7 +78,9 @@ fn filmstrip_thumbnail(
             )),
     );
     let source = texture.size_vec2();
-    let scale = (104.0 / source.x).min(44.0 / source.y).min(1.0);
+    let scale = ((size.x - 6.0) / source.x)
+        .min((size.y - 6.0) / source.y)
+        .min(1.0);
     let image = egui::Rect::from_center_size(response.rect.center(), source * scale);
     egui::Image::from_texture(texture).paint_at(ui, image);
     response
@@ -465,7 +471,7 @@ impl Grid {
                         )
                         .on_hover_text(&title);
                     });
-                    ui.weak(format!("검색 결과 {}장", self.total));
+                    ui.weak(format!("{}장", self.total));
                     if self.query_pending {
                         ui.spinner();
                         ui.weak("목록 조회 중 · 입력 가능");
@@ -499,24 +505,47 @@ impl Grid {
                 ui.horizontal_wrapped(|ui| {
                     let input = ui.add(
                         egui::TextEdit::singleline(&mut self.query.text)
-                            .desired_width(220.0)
+                            .desired_width(240.0)
                             .hint_text("이름 · 카메라 · 라벨 검색"),
-                    );
+                    )
+                    .on_hover_text("Enter: 검색을 유지하고 사진 목록으로 이동");
                     crate::workspace_keyboard::apply(&input, "library-search");
-                    if ui
-                        .add_enabled(
-                            !busy && !self.query_pending && !self.photos.is_empty(),
-                            egui::Button::new("검색 결과로 이동"),
-                        )
-                        .clicked()
+                    // Enter는 검색 조건을 그대로 두고 목록 탐색으로 넘어간다(따로 단추를 두지 않는다).
+                    if input.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && !busy
+                        && !self.query_pending
+                        && !self.photos.is_empty()
                     {
                         crate::workspace_keyboard::request(ctx, "library-list");
                         self.keyboard.reveal = true;
                     }
+                    // 별점 필터: n번째 별을 누르면 n개 이상, 같은 별을 다시 누르면 해제한다.
+                    ui.add_space(6.0);
                     ui.scope(|ui| {
-                        ui.spacing_mut().slider_width = 70.0;
-                        ui.add(egui::Slider::new(&mut self.query.rating_min, 0..=5).text("★ 이상"));
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for star in 1..=5u8 {
+                            let lit = star <= self.query.rating_min;
+                            let text = egui::RichText::new("★").size(16.0).color(if lit {
+                                crate::theme::TEXT
+                            } else {
+                                crate::theme::BORDER.gamma_multiply(1.6)
+                            });
+                            if ui
+                                .add(
+                                    egui::Button::new(text)
+                                        .frame(false)
+                                        .min_size(egui::vec2(20.0, 0.0)),
+                                )
+                                .on_hover_text(format!("별 {star}개 이상 · 다시 누르면 해제"))
+                                .clicked()
+                            {
+                                self.query.rating_min =
+                                    if self.query.rating_min == star { 0 } else { star };
+                            }
+                        }
                     });
+                    ui.add_space(6.0);
                     egui::ComboBox::from_id_salt("flag-filter")
                         .width(110.0)
                         .selected_text(match self.query.flag {
@@ -554,6 +583,38 @@ impl Grid {
                             self.query.label = if on { None } else { Some(name.to_owned()) };
                         }
                     }
+                    ui.add_space(6.0);
+                    let previous = (self.query.sort, self.query.descending);
+                    egui::ComboBox::from_id_salt("library-sort")
+                        .width(110.0)
+                        .selected_text(self.query.sort.label())
+                        .show_ui(ui, |ui| {
+                            for key in [
+                                SortKey::Path,
+                                SortKey::FileName,
+                                SortKey::Captured,
+                                SortKey::Imported,
+                                SortKey::Rating,
+                            ] {
+                                ui.selectable_value(&mut self.query.sort, key, key.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text("정렬 기준 · 미기록 값은 마지막");
+                    if ui
+                        .button(if self.query.descending { "↓" } else { "↑" })
+                        .on_hover_text(if self.query.descending {
+                            "내림차순 · 눌러서 오름차순"
+                        } else {
+                            "오름차순 · 눌러서 내림차순"
+                        })
+                        .clicked()
+                    {
+                        self.query.descending = !self.query.descending;
+                    }
+                    if previous != (self.query.sort, self.query.descending) {
+                        action = Action::Search(self.query.clone());
+                    }
                 });
                 }
                 // 조회가 끝난 뒤 바뀐 조건을 곧바로 적용한다. 조회 중 입력은 끝나면 이어서 반영된다.
@@ -568,7 +629,7 @@ impl Grid {
                     self.query = filter.clone();
                     action = Action::Search(filter);
                 }
-                ui.collapsing("촬영 조건 · 정렬", |ui| {
+                ui.collapsing("촬영 조건", |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("촬영일");
                         ui.add(
@@ -603,45 +664,43 @@ impl Grid {
                             self.query.label = (!label.is_empty()).then_some(label);
                         }
                     });
-                    ui.horizontal_wrapped(|ui| {
-                        let previous = (self.query.sort, self.query.descending);
-                        egui::ComboBox::from_id_salt("library-sort")
-                            .selected_text(self.query.sort.label())
-                            .show_ui(ui, |ui| {
-                                for key in [
-                                    SortKey::Path,
-                                    SortKey::FileName,
-                                    SortKey::Captured,
-                                    SortKey::Imported,
-                                    SortKey::Rating,
-                                ] {
-                                    ui.selectable_value(&mut self.query.sort, key, key.label());
-                                }
-                            });
-                        ui.checkbox(&mut self.query.descending, "내림차순");
-                        ui.weak("ISO 0: 제한 없음 · 미기록 마지막");
-                        if previous != (self.query.sort, self.query.descending) {
-                            action = Action::Search(self.query.clone());
-                        }
-                    });
+                    ui.weak("ISO 0: 제한 없음");
                 });
                 ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.set_min_height(30.0);
+                let layout = GridLayout::with_preferences(
+                    ui.available_width() - ui.spacing().scroll.allocated_width(),
+                    ui.spacing().item_spacing.x,
+                    density,
+                    details,
+                );
+                let columns = layout.columns;
+                crate::workspace_keyboard::region(
+                    ui,
+                    "library-search",
+                    egui::Rect::from_min_max(
+                        ui.min_rect().min,
+                        egui::pos2(ui.max_rect().right(), ui.cursor().top()),
+                    ),
+                );
+                crate::workspace_keyboard::region(
+                    ui,
+                    "library-list",
+                    egui::Rect::from_min_max(ui.cursor().min, ui.max_rect().max),
+                );
+                // 선택 작업 한 줄: 선택 수 · 현상 열기 · 비교 · 선택 메뉴 · 내보내기 | 목록 위치 · 페이지.
+                let next = ui
+                    .horizontal(|ui| {
                     ui.label(format!("선택 {}장", self.selected.len()))
                         .on_hover_text("선택한 사진이 일괄 보정·출력 대상입니다. 채택/거부 평가와 별개입니다. 클릭: 한 장 · Ctrl+클릭: 추가/해제 · Shift+클릭: 범위");
-                    if self.selected.is_empty() {
-                        ui.weak("클릭: 선택 · Ctrl+클릭: 추가 · Shift+클릭: 범위");
-                    }
-                    if !self.selected.is_empty() {
                     let first = self.photos.iter().find(|p| self.selected.contains(&p.id));
+                    if !self.selected.is_empty() {
                     if ui
                         .add_enabled(
                             !busy && first.is_some(),
-                            egui::Button::new("선택 보정 시작"),
+                            egui::Button::new("현상 열기"),
                         )
                         .on_hover_text(
-                            "목록 순서의 첫 선택 사진을 엽니다. 보정 값은 바꾸지 않습니다.",
+                            "목록 순서의 첫 선택 사진을 현상에서 엽니다 · Enter/D",
                         )
                         .clicked()
                     {
@@ -650,7 +709,7 @@ impl Grid {
                     if ui
                         .add_enabled(
                             !busy && worker.is_some() && self.photos.len() >= 2,
-                            egui::Button::new("비교 C"),
+                            egui::Button::new("비교"),
                         )
                         .on_hover_text(
                             "선택한 두 장, 또는 현재 사진과 다음 사진을 나란히 비교합니다 · C",
@@ -659,7 +718,21 @@ impl Grid {
                     {
                         open_compare = true;
                     }
+                    }
                     ui.menu_button("선택 작업", |ui| {
+                    for (mode, label) in [(0, "모두 선택 · Ctrl+A"), (1, "선택 해제 · Ctrl+D"), (2, "선택 반전 · Ctrl+I")] {
+                        if ui
+                            .add_enabled(
+                                !busy && !self.query_pending && !self.photos.is_empty(),
+                                egui::Button::new(label),
+                            )
+                            .clicked()
+                        {
+                            self.select_page(mode);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
                     let collections = self.sources.collections();
                     ui.add_enabled_ui(!busy && !selected.is_empty(), |ui| {
                         ui.menu_button("컬렉션에 추가", |ui| {
@@ -713,17 +786,51 @@ impl Grid {
                         self.remove_pending = Some(selected.clone());
                     }
                     });
-                    if crate::theme::primary(
-                        ui,
-                        &format!("선택 {}장 내보내기…", self.selected.len()),
-                        !busy && !self.selected.is_empty(),
-                    )
-                    .clicked()
+                    if !self.selected.is_empty()
+                        && crate::theme::primary(
+                            ui,
+                            &format!("선택 {}장 내보내기…", self.selected.len()),
+                            !busy,
+                        )
+                        .clicked()
                     {
                         action = Action::ExportBatch;
                     }
-                    }
-                });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // 결과가 목록 창 하나보다 많을 때만 창 이동을 보인다.
+                        if self.total > u64::from(PAGE_SIZE) {
+                            if ui
+                                .add_enabled(
+                                    u64::from(self.offset + PAGE_SIZE) < self.total,
+                                    egui::Button::new(format!("다음 {PAGE_SIZE}장")),
+                                )
+                                .clicked()
+                            {
+                                action = Action::Page(self.offset.saturating_add(PAGE_SIZE));
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.offset > 0,
+                                    egui::Button::new(format!("이전 {PAGE_SIZE}장")),
+                                )
+                                .clicked()
+                            {
+                                action = Action::Page(self.offset.saturating_sub(PAGE_SIZE));
+                            }
+                        }
+                        // 앞쪽 단추가 선택 수에 따라 나타나고 사라져도 초점 대상의 id가 바뀌지 않게 고정한다.
+                        ui.scope_builder(
+                            egui::UiBuilder::new().id("library-keyboard-control"),
+                            |ui| self.keyboard_control(ui, busy, columns),
+                        )
+                        .inner
+                    })
+                    .inner
+                    })
+                    .inner;
+                if !matches!(next, Action::None) {
+                    action = next;
+                }
                 if self.importing || self.preparing {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -779,58 +886,7 @@ impl Grid {
                         }
                     });
                 }
-                ui.add_space(8.0);
-                let layout = GridLayout::with_preferences(
-                    ui.available_width() - ui.spacing().scroll.allocated_width(),
-                    ui.spacing().item_spacing.x,
-                    density,
-                    details,
-                );
-                let columns = layout.columns;
-                crate::workspace_keyboard::region(
-                    ui,
-                    "library-search",
-                    egui::Rect::from_min_max(
-                        ui.min_rect().min,
-                        egui::pos2(ui.max_rect().right(), ui.cursor().top()),
-                    ),
-                );
-                crate::workspace_keyboard::region(
-                    ui,
-                    "library-list",
-                    egui::Rect::from_min_max(ui.cursor().min, ui.max_rect().max),
-                );
-                let next = ui
-                    .horizontal_wrapped(|ui| {
-                        self.selection_tools(ui, busy);
-                        let next = self.keyboard_control(ui, busy, columns);
-                        // 결과가 목록 창 하나보다 많을 때만 창 이동을 보인다.
-                        if self.total > u64::from(PAGE_SIZE) {
-                            if ui
-                                .add_enabled(
-                                    self.offset > 0,
-                                    egui::Button::new(format!("이전 {PAGE_SIZE}장")),
-                                )
-                                .clicked()
-                            {
-                                action = Action::Page(self.offset.saturating_sub(PAGE_SIZE));
-                            }
-                            if ui
-                                .add_enabled(
-                                    u64::from(self.offset + PAGE_SIZE) < self.total,
-                                    egui::Button::new(format!("다음 {PAGE_SIZE}장")),
-                                )
-                                .clicked()
-                            {
-                                action = Action::Page(self.offset.saturating_add(PAGE_SIZE));
-                            }
-                        }
-                        next
-                    })
-                    .inner;
-                if !matches!(next, Action::None) {
-                    action = next;
-                }
+                ui.add_space(4.0);
                 let mut scroll = egui::ScrollArea::vertical()
                     .id_salt("library-grid")
                     .auto_shrink([false, false])
@@ -880,10 +936,10 @@ impl Grid {
                                                         },
                                                     ))
                                                     .corner_radius(crate::theme::RADIUS)
-                                                    .inner_margin(8)
+                                                    .inner_margin(CARD_MARGIN)
                                                     .show(ui, |ui| {
                                                         ui.set_width(layout.inner_width);
-                                                        ui.set_min_height(layout.row_height - 18.0);
+                                                        ui.set_min_height(layout.row_height - CARD_CHROME);
                                                         ui.horizontal(|ui| {
                                                             if current.as_ref() == Some(&photo.id) {
                                                                 ui.colored_label(crate::theme::ACCENT, "현재");
@@ -980,7 +1036,11 @@ impl Grid {
                                                                     egui::Align::Center,
                                                                 ),
                                                                 |ui| {
-                                                            ui.menu_button("···", |ui| {
+                                                            // 작은 테두리 없는 메뉴로 두어 배지 줄 높이(18)를 늘리지 않는다.
+                                                            let _ = egui::containers::menu::MenuButton::from_button(
+                                                                egui::Button::new("···").frame(false).small(),
+                                                            )
+                                                            .ui(ui, |ui| {
                                                                 ui.label(super::capture_text(
                                                                     photo.metadata.capture.as_ref(),
                                                                 ));
@@ -1037,24 +1097,27 @@ impl Grid {
                                                                 },
                                                             );
                                                         });
+                                                        // 경고는 썸네일 아래쪽에 겹쳐 그려 카드 높이를 늘리지 않는다.
                                                         if !photo.online {
-                                                            ui.colored_label(
-                                                                crate::theme::ERROR,
+                                                            card_warning(
+                                                                ui,
+                                                                response.rect,
                                                                 "원본 미연결/변경",
+                                                                None,
                                                             );
                                                         } else if let Some(warning) =
                                                             crate::theme::xmp_save_warning(
                                                                 &photo.sync_state,
                                                             )
                                                         {
-                                                            ui.colored_label(
-                                                                crate::theme::ERROR,
+                                                            card_warning(
+                                                                ui,
+                                                                response.rect,
                                                                 warning,
-                                                            )
-                                                            .on_hover_text(
-                                                                crate::theme::xmp_save_help(photo),
+                                                                Some(crate::theme::xmp_save_help(photo)),
                                                             );
-                                                        } else if details {
+                                                        }
+                                                        if details {
                                                             let camera = self
                                                                 .textures
                                                                 .get(&photo.id)
@@ -1315,22 +1378,6 @@ impl Grid {
         }
     }
 
-    /// 현재 페이지 순서의 이전/다음 선택 사진만 찾고 페이지 끝에서 순환하지 않는다.
-    pub fn adjacent_selected_id(&self, id: &PhotoId, delta: i32) -> Option<PhotoId> {
-        let index = self.photos.iter().position(|p| &p.id == id)?;
-        let photo = match delta {
-            -1 => self.photos[..index]
-                .iter()
-                .rev()
-                .find(|p| self.selected.contains(&p.id)),
-            1 => self.photos[index + 1..]
-                .iter()
-                .find(|p| self.selected.contains(&p.id)),
-            _ => None,
-        }?;
-        Some(photo.id.clone())
-    }
-
     /// 현재 페이지 순서로만 이동한다. 목록 밖 사진/페이지 경계에서 임의 사진을 열지 않는다.
     pub fn adjacent_id(&self, id: &PhotoId, delta: i32) -> Option<PhotoId> {
         let index = self.photos.iter().position(|p| &p.id == id)?;
@@ -1356,7 +1403,7 @@ impl Grid {
         let focus = current.map(|p| p.as_str().to_owned());
         let changed = ctx.data(|d| d.get_temp::<Option<String>>(focus_id).flatten()) != focus;
         egui::TopBottomPanel::bottom("filmstrip")
-            .exact_height(140.0)
+            .exact_height(FILMSTRIP_HEIGHT)
             .frame(crate::theme::toolbar_frame())
             .show(ctx, |ui| {
                 crate::workspace_keyboard::region(ui, "filmstrip-list", ui.max_rect());
@@ -1385,32 +1432,31 @@ impl Grid {
                             }
                         }
                     }
-                    let control = ui.add_enabled(
-                        navigating && current.is_some(),
-                        egui::Button::new(format!("목록 탐색 · {}장", self.photos.len())),
-                    );
+                    // 장수 표시는 키보드 영역(Ctrl+F6)의 초점 대상도 겸한다. 테두리 없이 작게 둔다.
+                    let count = if self.selected.len() > 1 {
+                        format!("{}장 · 선택 {}장", self.photos.len(), self.selected.len())
+                    } else {
+                        format!("{}장", self.photos.len())
+                    };
+                    let control = ui
+                        .add_enabled(
+                            navigating && current.is_some(),
+                            egui::Button::new(
+                                egui::RichText::new(count).color(crate::theme::MUTED),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("사진 목록 · 눌러서 ←/→로 이동 · 사진 전환 전 자동 저장");
                     crate::workspace_keyboard::apply(&control, "filmstrip-list");
                     crate::workspace_keyboard::lock_arrows(&control);
                     if control.clicked() {
                         control.request_focus();
                     }
-
-                    for (delta, label) in [(-1, "이전 선택"), (1, "다음 선택")] {
-                        let path = current.and_then(|id| self.adjacent_selected_id(id, delta));
-                        if ui
-                            .add_enabled(navigating && path.is_some(), egui::Button::new(label))
-                            .on_hover_text("선택한 다른 사진으로 이동 · 전환 전 변경 저장")
-                            .clicked()
-                        {
-                            action = Action::OpenPhoto(path.unwrap());
-                        }
-                    }
-                    ui.weak("전환 전 저장");
                 });
                 // 필름스트립 위에서는 일반 세로 휠도 사진 목록의 가로 이동에 쓴다.
                 ui.style_mut().always_scroll_the_only_direction = true;
                 // 보이는 칸만 그린다(가상화). 칸 폭이 고정이라 스크롤 위치로 범위를 바로 구한다.
-                const CELL: f32 = 112.0;
+                const CELL: f32 = 128.0;
                 let step = CELL + ui.spacing().item_spacing.x;
                 let count = self.photos.len();
                 let view_width = ui.available_width();
@@ -1429,6 +1475,8 @@ impl Grid {
                     let height = ui.available_height();
                     ui.set_width((count as f32 * step - ui.spacing().item_spacing.x).max(0.0));
                     ui.set_height(height);
+                    // 별 줄(18)과 간격을 뺀 높이를 모두 썸네일에 준다. 파일명은 툴팁으로 본다.
+                    let thumb = egui::vec2(CELL, (height - 22.0).clamp(40.0, 110.0));
                     let origin = ui.min_rect().min;
                     let first = ((viewport.min.x / step).floor().max(0.0)) as usize;
                     let last = ((viewport.max.x / step).ceil() as usize + 1).min(count);
@@ -1441,7 +1489,7 @@ impl Grid {
                             .scope_builder(egui::UiBuilder::new().max_rect(cell), |ui| {
                                 ui.push_id(&photo.id, |ui| {
                                     ui.vertical(|ui| {
-                                        ui.set_width(112.0);
+                                        ui.set_width(CELL);
                                         ui.spacing_mut().item_spacing.y = 3.0;
                                         ui.spacing_mut().interact_size.y = 18.0;
                                         ui.horizontal(|ui| {
@@ -1465,7 +1513,7 @@ impl Grid {
                                         let response =
                                             match self.textures.get(&photo.id).map(|t| &t.pixels) {
                                                 Some(Ok((texture, _))) => filmstrip_thumbnail(
-                                                    ui, texture, navigating, current,
+                                                    ui, texture, navigating, current, thumb,
                                                 ),
                                                 other => ui.add_enabled(
                                                     navigating,
@@ -1474,7 +1522,7 @@ impl Grid {
                                                     } else {
                                                         "준비 중"
                                                     })
-                                                    .min_size(egui::vec2(112.0, 50.0))
+                                                    .min_size(thumb)
                                                     .selected(current)
                                                     .fill(crate::theme::CANVAS)
                                                     .corner_radius(2)
@@ -1488,17 +1536,16 @@ impl Grid {
                                                     )),
                                                 ),
                                             }
-                                            .on_hover_text(photo.path.display().to_string());
+                                            .on_hover_text(format!(
+                                                "{}\n{}",
+                                                crate::grid::display_name(photo),
+                                                photo.path.display()
+                                            ));
                                         crate::badges::dim_rejected(
                                             ui,
                                             response.rect,
                                             &photo.selection,
                                         );
-                                        ui.add(
-                                            egui::Label::new(crate::grid::display_name(photo))
-                                                .truncate(),
-                                        )
-                                        .on_hover_text(photo.path.display().to_string());
                                         response
                                     })
                                     .inner
@@ -1714,6 +1761,41 @@ impl Grid {
     }
 }
 
+/// 카드 안쪽 여백.
+const CARD_MARGIN: i8 = 6;
+/// 카드 테두리(1)와 안쪽 여백의 양쪽 합.
+const CARD_CHROME: f32 = CARD_MARGIN as f32 * 2.0 + 2.0;
+
+/// 썸네일 밖 카드 높이: 이름 줄 · 배지 줄 · 여백. 자세히 보기는 한 줄을 더한다.
+fn card_extra(details: bool) -> f32 {
+    if details { 86.0 } else { 66.0 }
+}
+
+/// 썸네일 아래쪽에 경고 띠를 겹쳐 그린다. 도움말이 있으면 마우스를 올려 읽는다.
+fn card_warning(ui: &mut egui::Ui, image: egui::Rect, text: &str, help: Option<String>) {
+    let band = egui::Rect::from_min_max(
+        egui::pos2(image.left(), (image.bottom() - 22.0).max(image.top())),
+        image.right_bottom(),
+    );
+    ui.painter()
+        .rect_filled(band, 0.0, crate::theme::CANVAS.gamma_multiply(0.85));
+    let galley = ui.painter().layout(
+        text.to_owned(),
+        egui::FontId::proportional(12.0),
+        crate::theme::ERROR,
+        band.width() - 8.0,
+    );
+    ui.painter().galley(
+        egui::pos2(band.left() + 4.0, band.center().y - galley.size().y / 2.0),
+        galley,
+        crate::theme::ERROR,
+    );
+    if let Some(help) = help {
+        ui.interact(band, ui.id().with("card-warning"), egui::Sense::hover())
+            .on_hover_text(help);
+    }
+}
+
 /// 스크롤 트랙을 제외한 폭을 카드에 균등 배분하고 가상화 높이를 함께 계산한다.
 struct GridLayout {
     columns: usize,
@@ -1743,13 +1825,15 @@ impl GridLayout {
     fn with_preferences(width: f32, gap: f32, density: u8, details: bool) -> Self {
         let minimum = [180.0, 216.0, 300.0][density.min(2) as usize];
         let columns = ((width + gap) / (minimum + gap)).floor().max(1.0) as usize;
-        let inner_width = ((width - gap * (columns - 1) as f32) / columns as f32 - 18.0).max(1.0);
-        let image_height = inner_width * 146.0 / 198.0;
+        let inner_width =
+            ((width - gap * (columns - 1) as f32) / columns as f32 - CARD_CHROME).max(1.0);
+        // 3:2 사진이 칸을 거의 채우는 비율. 이름 줄·배지 줄만 남겨 빈 공간을 줄인다.
+        let image_height = inner_width * 2.0 / 3.0;
         Self {
             columns,
             inner_width,
             image_height,
-            row_height: image_height + if details { 118.0 } else { 98.0 },
+            row_height: image_height + card_extra(details),
         }
     }
 }
@@ -2143,7 +2227,14 @@ mod navigation_tests {
                 let mut button_rect = egui::Rect::NOTHING;
                 let output = ctx.run(Default::default(), |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        button_rect = filmstrip_thumbnail(ui, &texture, true, selected).rect;
+                        button_rect = filmstrip_thumbnail(
+                            ui,
+                            &texture,
+                            true,
+                            selected,
+                            egui::vec2(128.0, 88.0),
+                        )
+                        .rect;
                     });
                 });
                 let image = output
@@ -2158,8 +2249,8 @@ mod navigation_tests {
                     .expect("하단 목록 프리뷰 텍스처가 그려져야 한다");
                 assert!((image.center() - button_rect.center()).length() < 0.1);
                 assert!(image.width() > 0.0 && image.height() > 0.0);
-                assert!(image.width() <= 104.0 && image.height() <= 44.0);
-                assert_eq!(button_rect.size(), egui::vec2(112.0, 50.0));
+                assert!(image.width() <= 122.0 && image.height() <= 82.0);
+                assert_eq!(button_rect.size(), egui::vec2(128.0, 88.0));
             }
         }
     }
@@ -2278,7 +2369,7 @@ mod navigation_tests {
                     .collect();
             }
             assert_eq!(positions.len(), 6);
-            assert!(positions.windows(2).all(|p| (p[1].x - p[0].x - 120.0).abs() < 2.0 && (p[1].y-p[0].y).abs() < 1.0), "{positions:?}");
+            assert!(positions.windows(2).all(|p| (p[1].x - p[0].x - 136.0).abs() < 2.0 && (p[1].y-p[0].y).abs() < 1.0), "{positions:?}");
             assert!(positions.iter().all(|p| p.y > 460.0 && p.y < 580.0));
             for pressed in [true, false] {
                 let mut action = Action::None;
@@ -2380,11 +2471,12 @@ mod navigation_tests {
                     grid.filmstrip(ctx, None, false, Some(&target));
                 },
             );
+            // 파일명은 툴팁으로 옮겼으므로 그려진 칸 수와 가시 요청 목록으로 확인한다.
             names = out
                 .shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
-                    egui::epaint::Shape::Text(t) if t.galley.text().ends_with(".raw") => {
+                    egui::epaint::Shape::Text(t) if t.galley.text() == "준비 중" => {
                         Some(t.galley.text().to_owned())
                     }
                     _ => None,
@@ -2393,8 +2485,8 @@ mod navigation_tests {
         }
         assert!(names.len() < 20, "보이는 칸만: {}", names.len());
         assert!(
-            names.iter().any(|n| n == "250.raw"),
-            "현재 사진으로 스크롤: {names:?}"
+            grid.visible.iter().any(|(id, _)| id == &target),
+            "현재 사진으로 스크롤"
         );
         assert_eq!(grid.photos.len(), 300, "그리기 뒤 목록을 되돌린다");
     }
@@ -2469,11 +2561,11 @@ mod card_layout_tests {
     fn responsive_cards_fill_available_width() {
         for width in 216..2200 {
             let layout = GridLayout::new(width as f32, 8.0);
-            let used = (layout.inner_width + 18.0) * layout.columns as f32
+            let used = (layout.inner_width + CARD_CHROME) * layout.columns as f32
                 + 8.0 * (layout.columns - 1) as f32;
             assert!((used - width as f32).abs() < 0.001);
-            assert!(layout.inner_width >= 198.0 - 0.001);
-            assert_eq!(layout.row_height, layout.image_height + 118.0);
+            assert!(layout.inner_width >= 216.0 - CARD_CHROME - 0.001);
+            assert_eq!(layout.row_height, layout.image_height + card_extra(true));
         }
         assert!(GridLayout::new(790.0, 8.0).inner_width > GridLayout::new(760.0, 8.0).inner_width);
     }
@@ -3055,58 +3147,25 @@ mod workflow_tests {
         assert!(grid.remove_pending.is_none() && !grid.trash_confirm);
     }
 
-    /// 체크 순서 대신 페이지 순서를 사용하며 중간 미선택·경계·페이지 변경을 처리한다.
-    #[test]
-    fn workflow_selected_navigation_respects_order_and_boundaries() {
-        let (_dir, mut grid) = fixture();
-        let p = grid.photos.clone();
-        assert_eq!(
-            grid.adjacent_selected_id(&p[0].id, 1),
-            Some(p[2].id.clone())
-        );
-        assert_eq!(
-            grid.adjacent_selected_id(&p[1].id, -1),
-            Some(p[0].id.clone())
-        );
-        assert!(grid.adjacent_selected_id(&p[0].id, -1).is_none());
-        assert!(grid.adjacent_selected_id(&p[2].id, 1).is_none());
-        assert!(grid.adjacent_selected_id(&p[0].id, 0).is_none());
-        grid.photos.reverse();
-        assert_eq!(
-            grid.adjacent_selected_id(&p[2].id, 1),
-            Some(p[0].id.clone())
-        );
-        grid.page(100, 101, vec![p[3].clone()]);
-        assert!(grid.selected.is_empty());
-        assert!(grid.adjacent_selected_id(&p[0].id, 1).is_none());
-    }
-
-    /// 선택 보정 시작/다음 선택은 원래 OpenPath 동작만 내며 잠금 중에는 열지 않는다.
+    /// 현상 열기는 원래 OpenPhoto 동작만 내며 잠금 중에는 열지 않는다. 선택이 없으면 숨는다.
     #[test]
     fn workflow_selection_buttons_use_real_pointer_and_modal_guard() {
         for ppp in [1.0, 1.5, 2.0] {
             let (_dir, mut grid) = fixture();
-            for (label, strip, index) in [("선택 보정 시작", false, 0), ("다음 선택", true, 2)]
-            {
-                assert!(matches!(
-                    click(&mut grid, label, strip, true, ppp),
-                    Action::None
-                ));
-                let action = click(&mut grid, label, strip, false, ppp);
-                assert!(matches!(action, Action::OpenPhoto(id) if id == grid.photos[index].id));
-                assert_eq!(grid.selected.len(), 2);
-            }
+            assert!(matches!(
+                click(&mut grid, "현상 열기", false, true, ppp),
+                Action::None
+            ));
+            let action = click(&mut grid, "현상 열기", false, false, ppp);
+            assert!(matches!(action, Action::OpenPhoto(id) if id == grid.photos[0].id));
+            assert_eq!(grid.selected.len(), 2);
             grid.selected.clear();
             let ctx = egui::Context::default();
             let output = ctx.run(Default::default(), |ctx| {
                 grid.ui(ctx, None, false);
             });
             assert!(!output.shapes.iter().any(|s| matches!(&s.shape,
-                egui::Shape::Text(t) if t.galley.text() == "선택 보정 시작")));
-            assert!(matches!(
-                click(&mut grid, "다음 선택", true, false, ppp),
-                Action::None
-            ));
+                egui::Shape::Text(t) if t.galley.text() == "현상 열기")));
         }
     }
 
@@ -3217,13 +3276,10 @@ mod workflow_tests {
         for density in 0..3 {
             for details in [false, true] {
                 let layout = GridLayout::with_preferences(1100.0, 8.0, density, details);
-                let used = (layout.inner_width + 18.0) * layout.columns as f32
+                let used = (layout.inner_width + CARD_CHROME) * layout.columns as f32
                     + 8.0 * (layout.columns - 1) as f32;
                 assert!((used - 1100.0).abs() < 0.001);
-                assert_eq!(
-                    layout.row_height,
-                    layout.image_height + if details { 118.0 } else { 98.0 }
-                );
+                assert_eq!(layout.row_height, layout.image_height + card_extra(details));
             }
         }
         assert!(

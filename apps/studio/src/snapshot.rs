@@ -150,14 +150,23 @@ impl State {
                 .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("snapshot-tools-open-request")))
                 .unwrap_or(false)
         {
-            self.tools_open = true;
+            // 도구 막대 `보정 전후`는 열기/닫기를 번갈아 한다.
+            self.tools_open = !self.tools_open;
         }
         let before = self.visible(id, current);
         let mut action = Action::None;
         let baseline = self.baseline(id);
         let showing = self.viewing_from == Some(current);
         let ready = rendered == Some(self.visible(id, current));
-        egui::TopBottomPanel::top("snapshot-bar").show(ctx, |ui| {
+        // 평소 현상 화면에는 막대를 그리지 않는다. 도구 막대의 `보정 전후`로 열었거나,
+        // 기준/후보를 보이는 중이거나, 복원·차이 검토 중일 때만 상태와 단추를 보인다.
+        let shown = self.tools_open
+            || showing
+            || self.candidate_view
+            || self.preview_candidate(id, current).is_some()
+            || self.restore.is_some();
+        if shown {
+            egui::TopBottomPanel::top("snapshot-bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(if self.preview_candidate(id, current).is_some() {
                     if ready {
@@ -178,7 +187,9 @@ impl State {
                 // 한 줄의 직접 자식으로 배치해 좁은 창에서도 중첩 줄바꿈의 빈 높이가 생기지 않게 한다.
                 if blocked { ui.disable(); }
                     crate::workspace_keyboard::region(ui, "snapshot-tools", ui.max_rect());
-                    let tools = ui.selectable_label(self.tools_open, "비교 설정");
+                    let tools = ui
+                        .selectable_label(self.tools_open, "비교 설정")
+                        .on_hover_text("비교 도구 펼치기/접기 · 접으면 막대를 숨깁니다(도구 막대 ‘보정 전후’로 다시 엽니다)");
                     crate::workspace_keyboard::apply(&tools, "snapshot-tools");
                     if tools.clicked() {
                         self.tools_open = !self.tools_open;
@@ -216,15 +227,17 @@ impl State {
                         action = Action::SnapshotReview;
                 }
             });
+            if self.tools_open {
             ui.add(egui::Label::new(egui::RichText::new(if baseline.is_some() {
                 "B: 기준/현재 전환 · 저장·출력은 현재 보정"
             } else {
                 "비교 기준 저장 → 보정 → 기준/현재 전환"
             }).small()).truncate()).on_hover_text("기준은 이 사진을 연 동안만 유지됩니다. 저장한 기준은 사용자가 기억한 보정이며 초기 현상이 아닙니다. 저장과 출력에는 현재 편집이 사용됩니다.");
+            }
             if self.tools_open {
                 egui::ScrollArea::vertical()
                     .id_salt("snapshot-tools-body")
-                    .max_height(100.)
+                    .max_height(140.)
                     .show(ui, |ui| {
                         ui.add_enabled_ui(!blocked, |ui| {
                             ui.horizontal_wrapped(|ui| {
@@ -283,6 +296,7 @@ impl State {
                 }
             }
         });
+        }
         // 차이 보고서는 독립된 창에서 확인해 사진 캔버스 높이를 줄이지 않는다.
         if self.restore.is_none()
             && self.review_open
@@ -2127,8 +2141,13 @@ mod tests {
                 ui.frame(vec![]);
             }
             let compact = ui.canvas.height();
-            assert!(compact > 380., "compact={compact}");
-            assert!(matches!(ui.click("비교 설정"), Action::None));
+            assert!(
+                compact > 420.,
+                "숨긴 막대는 사진 높이를 쓰지 않는다: {compact}"
+            );
+            ui.ctx
+                .data_mut(|d| d.insert_temp(egui::Id::new("snapshot-tools-open-request"), true));
+            ui.frame(vec![]);
             ui.frame(vec![]);
             assert!(ui.state.tools_open);
             assert!(ui.canvas.height() < compact - 30.);
@@ -2270,6 +2289,8 @@ mod tests {
     #[test]
     fn snapshot_compact_keyboard_resume_and_return() {
         let mut ui = CompactUi::new(1.);
+        // 막대는 기준을 보이는 중(B)일 때 나타나 키보드 영역에 들어간다.
+        ui.state.viewing_from = Some(ui.current);
         for _ in 0..3 {
             ui.frame(vec![]);
         }
@@ -2339,6 +2360,11 @@ mod tests {
             crate::workspace_keyboard::target(&ui.ctx, "snapshot-tools")
         );
         assert!(!ui.state.tools_open);
+        // 기준 보기를 끝내면 막대가 사라진다.
+        ui.state.viewing_from = None;
+        let (output, _) = ui.frame(vec![]);
+        assert!(!output.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text() == "비교 설정")));
     }
 
     /// 메뉴/배경 입력의 Escape가 비모달 복원 검토를 취소하지 않게 한다.
@@ -2462,11 +2488,18 @@ mod guided_tests {
         let id = PhotoId::parse("11111111111111111111111111111111").unwrap();
         let mut state = State::default();
         let current = EditSpec::neutral();
+        // 평소에는 막대가 없다. 도구 막대 `보정 전후`가 보내는 요청으로 연다(roadmap_133 U3).
+        let output = ctx.run(Default::default(), |ctx| {
+            state.bar(ctx, Some(&id), current, Some(current), false);
+        });
+        assert!(!output.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text() == "비교 기준 저장")));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("snapshot-tools-open-request"), true));
         assert!(matches!(
             click(&ctx, &mut state, &id, current, "비교 기준 저장"),
             Action::SnapshotCapture
         ));
-        assert!(!state.tools_open);
+        assert!(state.tools_open);
         state.baseline = Some((id.clone(), current));
         let mut changed = current;
         changed.set_exposure_ev(1.0);

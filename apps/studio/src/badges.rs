@@ -100,12 +100,11 @@ pub fn row(
                 }
             }
             if reject || hovered {
-                let text = RichText::new("✕").size(12.0).color(if reject {
-                    crate::theme::ERROR
-                } else {
-                    dim
-                });
-                if badge(ui, text, enabled).on_hover_text("거부 · X").clicked() {
+                let color = if reject { crate::theme::ERROR } else { dim };
+                if cross_button(ui, egui::vec2(14.0, 16.0), color, enabled, "거부")
+                    .on_hover_text("거부 · X")
+                    .clicked()
+                {
                     click = Some(Click::Reject);
                 }
             }
@@ -130,6 +129,40 @@ pub fn row(
         },
     );
     click
+}
+
+/// 그린 × 표시 단추. 글꼴(특히 Windows 맑은 고딕)에 없는 기호 대신 선 두 개로 그린다.
+pub fn cross_button(
+    ui: &mut Ui,
+    size: egui::Vec2,
+    color: Color32,
+    enabled: bool,
+    label: &str,
+) -> Response {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let color = if response.hovered() && enabled {
+        crate::theme::TEXT
+    } else {
+        color
+    };
+    let half = size.min_elem() * 0.24;
+    let c = rect.center();
+    let stroke = egui::Stroke::new(1.6_f32, color);
+    ui.painter().line_segment(
+        [c + egui::vec2(-half, -half), c + egui::vec2(half, half)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [c + egui::vec2(-half, half), c + egui::vec2(half, -half)],
+        stroke,
+    );
+    response
 }
 
 /// 테두리 없는 작은 누름 영역.
@@ -202,17 +235,23 @@ mod tests {
                     height = ui.cursor().top() - top;
                 });
             });
+            // 거부 표시는 글자 대신 선 두 개로 그리므로 글자와 선분을 함께 센다.
             let count = out
                 .shapes
                 .iter()
-                .filter(|s| matches!(&s.shape, egui::Shape::Text(_)))
+                .filter(|s| {
+                    matches!(
+                        &s.shape,
+                        egui::Shape::Text(_) | egui::Shape::LineSegment { .. }
+                    )
+                })
                 .count();
             (count, height)
         };
         let (quiet, h1) = texts(false);
         let (shown, h2) = texts(true);
         assert_eq!(quiet, 0);
-        assert!(shown >= 7, "빈 별 5개와 깃발 2개");
+        assert!(shown >= 8, "빈 별 5개 · 채택 깃발 · 거부 × 선 두 개");
         assert!((h1 - h2).abs() < 0.5);
     }
 }

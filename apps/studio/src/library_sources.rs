@@ -352,30 +352,51 @@ impl Panel {
                         }
                     });
                 }
-                ui.horizontal_wrapped(|ui| {
-                    let input = ui.add(
-                        egui::TextEdit::singleline(&mut self.new_name)
-                            .desired_width(120.0)
-                            .char_limit(photo_catalog::COLLECTION_NAME_LIMIT)
-                            .hint_text("새 컬렉션 이름"),
-                    );
-                    crate::workspace_keyboard::apply(&input, "collection-name");
-                    let label = if selected.is_empty() {
-                        "만들기".to_string()
-                    } else {
-                        format!("만들기 · 선택 {}장", selected.len())
-                    };
-                    if ui
-                        .add_enabled(!self.new_name.trim().is_empty(), egui::Button::new(label))
+                // 만들기 입력은 `＋ 새 컬렉션`을 눌렀거나 이름을 입력 중일 때만 펼친다.
+                let open_id = egui::Id::new("collection-create-open");
+                let mut open = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false))
+                    || !self.new_name.is_empty();
+                if !open
+                    && ui
+                        .add(egui::Button::new("＋ 새 컬렉션").frame(false))
+                        .on_hover_text("컬렉션 우클릭: 이름 바꾸기 · 지우기")
                         .clicked()
-                    {
-                        action = Some(SourceAction::Collection(CollectionChange::Create {
-                            name: std::mem::take(&mut self.new_name),
-                            photos: selected.to_vec(),
-                        }));
-                    }
-                });
-                ui.weak("우클릭: 이름 바꾸기 · 지우기");
+                {
+                    open = true;
+                    ui.ctx().data_mut(|d| d.insert_temp(open_id, true));
+                }
+                if open {
+                    ui.horizontal_wrapped(|ui| {
+                        let input = ui.add(
+                            egui::TextEdit::singleline(&mut self.new_name)
+                                .desired_width(120.0)
+                                .char_limit(photo_catalog::COLLECTION_NAME_LIMIT)
+                                .hint_text("새 컬렉션 이름"),
+                        );
+                        crate::workspace_keyboard::apply(&input, "collection-name");
+                        let label = if selected.is_empty() {
+                            "만들기".to_string()
+                        } else {
+                            format!("만들기 · 선택 {}장", selected.len())
+                        };
+                        if ui
+                            .add_enabled(!self.new_name.trim().is_empty(), egui::Button::new(label))
+                            .clicked()
+                        {
+                            action = Some(SourceAction::Collection(CollectionChange::Create {
+                                name: std::mem::take(&mut self.new_name),
+                                photos: selected.to_vec(),
+                            }));
+                            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+                        }
+                        if ui.small_button("취소").clicked() {
+                            self.new_name.clear();
+                            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+                        }
+                    });
+                }
             });
             if let Some(next) = self.smart_ui(ui, filter) {
                 action = Some(next);
@@ -426,28 +447,52 @@ impl Panel {
                         }
                     });
                 }
-                ui.horizontal_wrapped(|ui| {
-                    let input = ui.add(
-                        egui::TextEdit::singleline(&mut self.smart_name)
-                            .desired_width(120.0)
-                            .char_limit(photo_catalog::COLLECTION_NAME_LIMIT)
-                            .hint_text("현재 검색 이름"),
-                    );
-                    crate::workspace_keyboard::apply(&input, "smart-name");
-                    if ui
-                        .add_enabled(
-                            !self.smart_name.trim().is_empty(),
-                            egui::Button::new("저장"),
-                        )
+                let open_id = egui::Id::new("smart-create-open");
+                let mut open = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false))
+                    || !self.smart_name.is_empty();
+                if !open
+                    && ui
+                        .add(egui::Button::new("＋ 현재 검색 저장").frame(false))
                         .on_hover_text("지금 적용된 범위·검색·정렬 조건을 이름 붙여 저장합니다.")
                         .clicked()
-                    {
-                        action = Some(SourceAction::Collection(CollectionChange::CreateSmart {
-                            name: std::mem::take(&mut self.smart_name),
-                            filter: crate::workspace::encode_smart_filter(filter),
-                        }));
-                    }
-                });
+                {
+                    open = true;
+                    ui.ctx().data_mut(|d| d.insert_temp(open_id, true));
+                }
+                if open {
+                    ui.horizontal_wrapped(|ui| {
+                        let input = ui.add(
+                            egui::TextEdit::singleline(&mut self.smart_name)
+                                .desired_width(120.0)
+                                .char_limit(photo_catalog::COLLECTION_NAME_LIMIT)
+                                .hint_text("현재 검색 이름"),
+                        );
+                        crate::workspace_keyboard::apply(&input, "smart-name");
+                        if ui
+                            .add_enabled(
+                                !self.smart_name.trim().is_empty(),
+                                egui::Button::new("저장"),
+                            )
+                            .on_hover_text(
+                                "지금 적용된 범위·검색·정렬 조건을 이름 붙여 저장합니다.",
+                            )
+                            .clicked()
+                        {
+                            action =
+                                Some(SourceAction::Collection(CollectionChange::CreateSmart {
+                                    name: std::mem::take(&mut self.smart_name),
+                                    filter: crate::workspace::encode_smart_filter(filter),
+                                }));
+                            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+                        }
+                        if ui.small_button("취소").clicked() {
+                            self.smart_name.clear();
+                            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+                        }
+                    });
+                }
             });
         action
     }

@@ -242,7 +242,7 @@ impl Grid {
     }
 
     /// 전체 카탈로그를 읽지 않고 현재 페이지 체크만 전체/해제/반전한다.
-    fn select_page(&mut self, mode: u8) {
+    pub(crate) fn select_page(&mut self, mode: u8) {
         self.keyboard.range_base = None;
         self.keyboard.anchor = self.keyboard.id.clone();
         for photo in &self.photos {
@@ -260,32 +260,6 @@ impl Grid {
                 }
             }
         }
-    }
-
-    /// 키보드와 같은 범위를 사용하는 마우스 체크 도구와 현재 기준점을 보여준다.
-    pub(crate) fn selection_tools(&mut self, ui: &mut egui::Ui, busy: bool) {
-        ui.horizontal_wrapped(|ui| {
-            for (mode, label) in [(0, "모두 선택"), (1, "선택 해제"), (2, "선택 반전")]
-            {
-                if ui
-                    .add_enabled(
-                        !busy && !self.query_pending && !self.photos.is_empty(),
-                        egui::Button::new(label),
-                    )
-                    .clicked()
-                {
-                    self.select_page(mode);
-                }
-            }
-            if let Some(index) = self
-                .keyboard
-                .anchor
-                .as_ref()
-                .and_then(|id| self.photos.iter().position(|p| &p.id == id))
-            {
-                ui.weak(format!("범위 기준 {}번째 · Shift+화살표", index + 1));
-            }
-        });
     }
 
     /// 포커스를 가진 목록만 키를 소비하고 현재 절대 위치를 사용자에게 표시한다.
@@ -307,18 +281,16 @@ impl Grid {
             .iter()
             .position(|p| Some(&p.id) == self.keyboard.id.as_ref());
         let label = index
-            .map(|i| {
-                format!(
-                    "목록 키보드 탐색 · {} / {}",
-                    u64::from(self.offset) + i as u64 + 1,
-                    self.total
-                )
-            })
-            .unwrap_or_else(|| "목록 키보드 탐색 · 결과 없음".into());
-        let response = ui.add_enabled(
-            !busy && !self.query_pending && index.is_some(),
-            egui::Button::new(label),
-        );
+            .map(|i| format!("{} / {}", u64::from(self.offset) + i as u64 + 1, self.total))
+            .unwrap_or_else(|| "– / 0".into());
+        // 현재 위치 표시가 목록 키보드 탐색의 초점 대상도 겸한다. 테두리 없이 작게 둔다.
+        let response = ui
+            .add_enabled(
+                !busy && !self.query_pending && index.is_some(),
+                egui::Button::new(egui::RichText::new(label).color(crate::theme::MUTED))
+                    .frame(false),
+            )
+            .on_hover_text("눌러서 화살표로 사진 목록 탐색 · Home/End · Shift+화살표 범위");
         keys::apply(&response, "library-list");
         keys::lock_arrows(&response);
         if response.clicked() {

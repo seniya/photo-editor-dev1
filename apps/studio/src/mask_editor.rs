@@ -190,10 +190,19 @@ fn controls_bank(
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(egui::Id::new("mask-controls-visible"), true));
             }
-            ui.weak(
-                "최대 8개 마스크 · 5~8은 칠하기 격자를 쓸 수 없음 · 사진 위에서 위치와 범위를 지정",
-            );
             let mut full = selected_mask(ui.ctx());
+            // 쓰는 마스크와 지금 고른 칸만 보인다. 빈 칸은 `＋ 새 마스크`가 다음 빈 칸을 고른다.
+            let kinds: [f32; 8] = std::array::from_fn(|i| {
+                if i / 4 == bank {
+                    masks.0[i % 4]
+                } else {
+                    other.0[i % 4]
+                }
+                .values()[0]
+            });
+            if kinds.iter().all(|k| *k == 0.) {
+                ui.weak("새 마스크의 종류를 고른 뒤 사진 위에서 위치와 범위를 지정합니다.");
+            }
             ui.horizontal_wrapped(|ui| {
                 for i in 0..8 {
                     let values = if i / 4 == bank {
@@ -202,12 +211,15 @@ fn controls_bank(
                         other.0[i % 4]
                     }
                     .values();
+                    if values[0] == 0. && i != full {
+                        continue;
+                    }
                     let name = match values[0] as u32 {
                         1 => "선형",
                         2 => "방사형",
                         3 => "선분",
                         4 => "칠하기",
-                        _ => "빈 슬롯",
+                        _ => "새 마스크",
                     };
                     let state = if values[0] != 0. && values[1] == 0. {
                         " · 꺼짐"
@@ -215,6 +227,16 @@ fn controls_bank(
                         ""
                     };
                     ui.selectable_value(&mut full, i, format!("{} {name}{state}", i + 1));
+                }
+                let next = (0..8).find(|i| kinds[*i] == 0. && *i != full);
+                if kinds[full] != 0.
+                    && let Some(next) = next
+                    && ui
+                        .button("＋ 새 마스크")
+                        .on_hover_text("최대 8개 · 5~8번은 칠하기 격자를 쓸 수 없습니다")
+                        .clicked()
+                {
+                    full = next;
                 }
             });
             ui.ctx()
@@ -244,7 +266,7 @@ fn controls_bank(
                         error = Some(e);
                     }
                 }
-                if ui.button("삭제").clicked() {
+                if masks.0[selected].values()[0] != 0. && ui.button("삭제").clicked() {
                     masks.0[selected] = Mask::default();
                     locals.clear(selected);
                 }
@@ -254,8 +276,10 @@ fn controls_bank(
             if v[0] != 0. {
                 let mut enabled = v[1] != 0.;
                 let mut invert = v[2] != 0.;
-                ui.checkbox(&mut enabled, "활성");
-                ui.checkbox(&mut invert, "반전");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut enabled, "활성");
+                    ui.checkbox(&mut invert, "반전");
+                });
                 v[1] = u32::from(enabled) as f32;
                 v[2] = u32::from(invert) as f32;
                 crate::theme::adjustment(ui, "강도", &mut v[3], 0.0..=1.0, 1.);
@@ -750,7 +774,11 @@ mod tests {
         };
         run(vec![], &mut spec);
         let out = run(vec![], &mut spec);
-        assert!(find(&out, "8 빈 슬롯").is_some(), "여덟 칸");
+        assert!(find(&out, "5 새 마스크").is_some(), "고른 빈 칸만 보인다");
+        assert!(
+            find(&out, "8 새 마스크").is_none(),
+            "고르지 않은 빈 칸은 숨긴다"
+        );
         let button = find(&out, "선형").expect("선형 단추");
         let click = [true, false]
             .map(|pressed| egui::Event::PointerButton {
