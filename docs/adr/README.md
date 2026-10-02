@@ -157,3 +157,4 @@
 | [0149](ADR-0149-자동-Upright는-실제-구도-변환을-평가해-탐색.md) | 자동 Upright·먼지 찾기 | 선 지지 영역 직선 검출, 실제 `Geometry` 평가로 각도·원근 탐색(자동·수평·수직·전체), 먼지 찾기는 표시 블릿 전용 |
 | [0150](ADR-0150-Lightroom-구조형-XMP-사본.md) | Lightroom 구조형 XMP | 원근 `Perspective*`, 레거시 `RetouchInfo`·`GradientBasedCorrections`·`CircularGradientBasedCorrections` 쓰기·읽기, 병합기가 구조째 소유 |
 | [0151](ADR-0151-Auto-Sync는-바뀐-값만-저장하고-한-번에-되돌린다.md) | Auto Sync | 값 단위 차이(`sync_changes`), 조작이 멈추면 저장, 되돌리기 누적해 일괄 되돌리기 한 번 |
+| [0152](ADR-0152-HEIC는-OS-해독기로-열고-삭제는-휴지통으로.md) | HEIC·휴지통 | 컨테이너 직접 해석, 화소는 WIC/시스템 libheif(배포 안 함), 디스크 삭제는 `trash`로 휴지통 |
