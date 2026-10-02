@@ -6854,7 +6854,10 @@ fn transform_panel(
         }
     });
     let mut ext = spec.extension();
-    ui.weak("세로선이 위로 모이면 수직을 올린다 · 원본 밖은 검정이다");
+    theme::help(
+        ui,
+        "세로선이 위로 모이면 수직을 올린다 · 원본 밖은 검정이다",
+    );
     for slot in [
         Slot::TransformVertical,
         Slot::TransformHorizontal,
@@ -6941,7 +6944,10 @@ fn range_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
         spec.set_highlight_headroom(headroom);
         changed = true;
     }
-    ui.weak("1.0은 끔. 올리면 화이트를 넘는 밝은 영역의 계조를 담습니다.");
+    theme::help(
+        ui,
+        "하이라이트 여유 1.0은 끔. 올리면 화이트를 넘는 밝은 영역의 계조를 담습니다.",
+    );
     let mut black = spec.black_point();
     if theme::adjustment(ui, "블랙 포인트", &mut black, 0.0..=BLACK_POINT_MAX, 0.0) {
         spec.set_black_point(black);

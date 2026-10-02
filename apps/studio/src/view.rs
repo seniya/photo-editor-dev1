@@ -82,6 +82,7 @@ pub fn crop_ui(ui: &mut egui::Ui, spec: &mut EditSpec, size: (u32, u32)) -> bool
             } else {
                 "사진 위에서 자르기 조절"
             })
+            .on_hover_text("사진 위 모서리: 자르기 · 안쪽: 이동 · Esc: 드래그 취소")
             .clicked()
         {
             enabled = !enabled;
@@ -90,7 +91,6 @@ pub fn crop_ui(ui: &mut egui::Ui, spec: &mut EditSpec, size: (u32, u32)) -> bool
             d.insert_temp(id, enabled);
             d.insert_temp(egui::Id::new("crop-active"), enabled);
         });
-        ui.weak("모서리: 자르기 · 안쪽: 이동 · Esc: 드래그 취소");
         crate::composition::ui(ui, spec, size);
         let mut a = spec.adjustments();
         let aspect_id = egui::Id::new("crop-aspect");
@@ -153,8 +153,7 @@ pub fn crop_ui(ui: &mut egui::Ui, spec: &mut EditSpec, size: (u32, u32)) -> bool
         if !spec.set_adjustments(a) {
             ui.label("자르기 폭과 높이는 각각 1% 이상이어야 합니다.");
         }
-        let (w, h) = Geometry::new(size.0, size.1, spec).output_size();
-        ui.label(format!("출력 영역 {w} × {h}"));
+        // 출력 크기는 구도 결과 미리보기 아래에 이미 보인다.
     });
     before != *spec
 }

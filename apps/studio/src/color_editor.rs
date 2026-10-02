@@ -10,8 +10,11 @@ pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
     let mut curves = before.curves();
     let mut grading = before.grading();
     crate::develop_tools::section(ui, "자유 곡선 · RGB 그레이딩", false, |ui| {
-        ui.weak("선형 sRGB · 마스터 → RGB → 영역별 색 보정");
-        if ui.button("자유 곡선·그레이딩 초기화").clicked() {
+        if ui
+            .button("자유 곡선·그레이딩 초기화")
+            .on_hover_text("선형 sRGB · 마스터 → RGB → 영역별 색 보정")
+            .clicked()
+        {
             curves = [Curve::default(); 4];
             grading = [[0.; 3]; 3];
         }

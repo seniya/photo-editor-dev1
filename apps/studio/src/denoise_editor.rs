@@ -8,7 +8,8 @@ use photo_core::{
 pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
     let before = spec.denoise();
     let mut values = before.values();
-    ui.weak(
+    crate::theme::help(
+        ui,
         "100% 보기에서 전후를 비교하세요. 강도를 높이면 미세 질감과 색 경계가 흐려질 수 있습니다.",
     );
     for i in 0..3 {

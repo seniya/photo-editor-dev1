@@ -8,7 +8,8 @@ use photo_core::{
 pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
     let before = spec.sharpen();
     let mut values = before.values();
-    ui.weak(
+    crate::theme::help(
+        ui,
         "100% 보기에서 전후를 비교하세요. 강도를 높이면 노이즈와 밝은 테두리가 늘 수 있습니다. 반경은 원본의 정수 픽셀입니다.",
     );
     for i in 0..3 {

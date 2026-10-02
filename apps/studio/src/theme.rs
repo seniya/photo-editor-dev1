@@ -153,6 +153,12 @@ pub fn toolbar_frame() -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(12, 4))
 }
 
+/// 긴 설명을 패널에 늘어놓지 않고 작은 `?` 표시에 담는다. 마우스를 올리면 전문이 보인다.
+pub fn help(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new("?").small().color(MUTED)).sense(egui::Sense::hover()))
+        .on_hover_text(text);
+}
+
 /// 목적을 드러내는 라벨과 동일한 높이로 주 동작을 표시한다.
 pub fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
     ui.add_enabled(

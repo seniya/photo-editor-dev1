@@ -37,13 +37,22 @@ pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec, request: &mut Option<Request>)
     let folder = ui
         .ctx()
         .data(|d| d.get_temp::<String>(egui::Id::new("lensfun-folder")));
-    match folder {
-        Some(folder) if !folder.is_empty() => ui.weak(format!("lensfun: {folder}")),
-        _ => ui.weak("lensfun 폴더 없음 · DNG 내장 보정만 씁니다"),
-    };
-    ui.weak("프로필 값을 수동 렌즈 값(왜곡 1항·비네팅)에 맞춥니다. 색수차는 옮기지 않습니다.");
-    ui.weak("화면 맞춤은 축소 표본이며 출력은 원본 해상도에서 계산합니다.");
-    ui.weak("양의 왜곡은 바깥 표본, 음의 왜곡은 중심 표본을 사용합니다. 빈 가장자리는 검정이며 자르기로 제외할 수 있습니다.");
+    ui.horizontal(|ui| {
+        match folder {
+            Some(folder) if !folder.is_empty() => {
+                ui.add(egui::Label::new(egui::RichText::new(format!("lensfun: {folder}")).weak()).truncate());
+            }
+            _ => {
+                ui.weak("lensfun 폴더 없음 · DNG 내장 보정만");
+            }
+        };
+        crate::theme::help(
+            ui,
+            "프로필 값을 수동 렌즈 값(왜곡 1항·비네팅)에 맞춥니다. 색수차는 옮기지 않습니다.\n\
+             화면 맞춤은 축소 표본이며 출력은 원본 해상도에서 계산합니다.\n\
+             양의 왜곡은 바깥 표본, 음의 왜곡은 중심 표본을 사용합니다. 빈 가장자리는 검정이며 자르기로 제외할 수 있습니다.",
+        );
+    });
     if before != Lens::default() {
         ui.label("렌즈 설정 변경됨");
     }
