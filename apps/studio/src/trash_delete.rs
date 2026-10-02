@@ -115,7 +115,7 @@ mod tests {
         let copy = catalog
             .create_virtual_copy(&photo.id, &photo_core::edit::EditSpec::neutral())
             .unwrap();
-        let report = trash(&mut catalog, &[photo.id.clone()]).unwrap();
+        let report = trash(&mut catalog, std::slice::from_ref(&photo.id)).unwrap();
         assert_eq!(report.trashed, 2);
         assert!(report.failed.is_empty());
         assert_eq!(report.removed, 2, "마스터와 가상 사본");
