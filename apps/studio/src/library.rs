@@ -95,6 +95,8 @@ pub enum Command {
     Collection(CollectionChange),
     /// 사진을 카탈로그에서만 제거한다(원본·XMP 유지).
     RemovePhotos(Vec<PhotoId>),
+    /// 원본·사이드카를 휴지통으로 보내고 카탈로그에서 뺀다(G7).
+    TrashPhotos(Vec<PhotoId>),
     /// 사진 정보(제목·설명·저작권·키워드)를 읽는다.
     LoadInfo(PhotoId),
     /// 사진 정보를 저장하고 XMP 대기로 둔다.
@@ -283,6 +285,8 @@ pub enum Event {
     CollectionChanged(Result<String, String>),
     /// 카탈로그에서 제거한 사진 수.
     PhotosRemoved(Result<u64, String>),
+    /// 디스크에서 삭제 결과.
+    PhotosTrashed(Result<super::trash_delete::Report, String>),
     /// 이름 바꾸기 결과. 성공이면 새 위치의 사진이다.
     PhotoRenamed(Result<Photo, String>),
     /// 읽은 사진 정보(행이 없으면 `None`).
@@ -1095,6 +1099,26 @@ fn run(
                         &epochs.pages,
                         output,
                     )
+                }
+                Command::TrashPhotos(ids) => {
+                    if scan.is_some() {
+                        output.send(Event::PhotosTrashed(Err(
+                            "가져오기가 끝난 뒤 삭제하세요.".into()
+                        )));
+                        Ok(())
+                    } else {
+                        let result = super::trash_delete::trash(&mut catalog, &ids);
+                        output.send(Event::PhotosTrashed(result));
+                        publish_sources(&catalog, output);
+                        publish_page(
+                            &catalog,
+                            offset,
+                            &filter,
+                            page_generation,
+                            &epochs.pages,
+                            output,
+                        )
+                    }
                 }
                 Command::RemovePhotos(ids) => {
                     // 썸네일 준비는 없어진 사진을 실패로 세고 이어 가므로 막지 않는다.

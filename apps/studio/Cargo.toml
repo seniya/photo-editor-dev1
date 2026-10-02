@@ -29,6 +29,9 @@ jpeg-decoder = "0.3"
 # GTK 개발 패키지를 요구하지 않는 구성이어야 우리 빌드 규율에 맞는다. MIT.
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 jpeg-encoder = "0.7.1"
+# 디스크 삭제를 OS 휴지통으로 보낸다(G7). Windows IFileOperation, Linux freedesktop 휴지통. MIT.
+# COM은 WIC(HEIC)와 같은 다중 스레드 방식으로 초기화한다.
+trash = { version = "5.2", default-features = false, features = ["coinit_multithreaded"] }
 tempfile = "3"
 
 # UI 상태만 직렬화하며 편집 DB 형식과 분리한다.

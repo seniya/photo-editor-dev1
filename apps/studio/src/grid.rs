@@ -112,6 +112,8 @@ pub struct Grid {
     pub sources_open: Option<bool>,
     /// 확인을 기다리는 카탈로그 제거 대상(현재 페이지 순서).
     pub remove_pending: Option<Vec<PhotoId>>,
+    /// 디스크에서 삭제 확인 창(G7).
+    pub trash_confirm: bool,
     query: Filter,
     textures: HashMap<PhotoId, CachedThumb>,
     requested: HashMap<PhotoId, i64>,
@@ -164,6 +166,7 @@ impl Default for Grid {
             sources: Default::default(),
             sources_open: None,
             remove_pending: None,
+            trash_confirm: false,
             query: Filter::default(),
         }
     }
@@ -1195,7 +1198,9 @@ impl Grid {
 
     fn remove_confirm_ui(&mut self, ctx: &egui::Context, busy: bool) -> Option<Action> {
         let count = self.remove_pending.as_ref()?.len();
+        // 참: 카탈로그에서만 제거, 거짓: 취소. 휴지통은 따로 고른다.
         let mut decision = None;
+        let mut to_trash = false;
         egui::Window::new("카탈로그에서 제거")
             .collapsible(false)
             .resizable(false)
@@ -1213,15 +1218,67 @@ impl Grid {
                     {
                         decision = Some(true);
                     }
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("디스크에서 삭제…"))
+                        .on_hover_text("원본과 XMP sidecar를 휴지통으로 보내고 카탈로그에서 제거합니다. 휴지통에서 복원할 수 있습니다")
+                        .clicked()
+                    {
+                        to_trash = true;
+                    }
                     if ui.button("취소").clicked() {
                         decision = Some(false);
                     }
                 });
             });
+        if to_trash {
+            self.trash_confirm = true;
+        }
+        if self.trash_confirm {
+            let mut answer = None;
+            egui::Window::new("디스크에서 삭제")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 40.0))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "선택한 {count}장의 원본 파일과 XMP sidecar를 휴지통으로 보냅니다."
+                    ));
+                    ui.label("카탈로그의 보정·선별·편집 이력·컬렉션 구성도 함께 사라집니다.");
+                    ui.label("가상 사본은 카탈로그에서만 제거합니다(원본은 마스터의 것).");
+                    ui.weak("휴지통에서 파일을 복원한 뒤 다시 가져오면 XMP에 동기화된 보정은 되살아납니다.");
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !busy,
+                                egui::Button::new(
+                                    egui::RichText::new(format!("{count}장 휴지통으로"))
+                                        .color(egui::Color32::from_rgb(255, 120, 100)),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            answer = Some(true);
+                        }
+                        if ui.button("돌아가기").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            match answer {
+                Some(true) => {
+                    self.trash_confirm = false;
+                    return self.remove_pending.take().map(Action::TrashPhotos);
+                }
+                Some(false) => self.trash_confirm = false,
+                None => {}
+            }
+        }
         match decision {
             Some(true) => self.remove_pending.take().map(Action::RemovePhotos),
             Some(false) => {
                 self.remove_pending = None;
+                self.trash_confirm = false;
                 None
             }
             None => None,
@@ -2984,6 +3041,18 @@ mod workflow_tests {
             Action::RemovePhotos(ids) if ids == checked
         ));
         assert!(grid.remove_pending.is_none());
+        // 디스크에서 삭제는 두 번째 확인을 거치고, 돌아가기는 첫 창으로 돌아간다.
+        click(&mut grid, "카탈로그에서 제거…", false, false, 1.0);
+        click(&mut grid, "디스크에서 삭제…", false, false, 1.0);
+        assert!(grid.trash_confirm);
+        click(&mut grid, "돌아가기", false, false, 1.0);
+        assert!(!grid.trash_confirm && grid.remove_pending.is_some());
+        click(&mut grid, "디스크에서 삭제…", false, false, 1.0);
+        assert!(matches!(
+            click(&mut grid, "2장 휴지통으로", false, false, 1.0),
+            Action::TrashPhotos(ids) if ids == checked
+        ));
+        assert!(grid.remove_pending.is_none() && !grid.trash_confirm);
     }
 
     /// 체크 순서 대신 페이지 순서를 사용하며 중간 미선택·경계·페이지 변경을 처리한다.

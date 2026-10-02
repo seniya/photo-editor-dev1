@@ -114,6 +114,7 @@ mod theme;
 mod tiff_export;
 #[cfg(test)]
 mod tiff_tests;
+mod trash_delete;
 #[cfg(test)]
 mod usability_tests;
 mod user_preset_browser;
@@ -933,6 +934,34 @@ impl App {
                         self.grid.saved(&photo);
                     }
                     Err(error) => self.fail(format!("이름 바꾸기 실패: {error}")),
+                }
+            }
+            library::Event::PhotosTrashed(result) => {
+                self.busy = false;
+                match result {
+                    Ok(report) => {
+                        self.diagnostics.record(
+                            "디스크에서 삭제",
+                            &format!(
+                                "카탈로그 {}장 · 휴지통 파일 {}개 · 실패 {}",
+                                report.removed,
+                                report.trashed,
+                                report.failed.len()
+                            ),
+                        );
+                        if let Some(first) = report.failed.first() {
+                            self.fail(format!(
+                                "휴지통으로 보내지 못한 {}장은 카탈로그에 남겼습니다 — {first}",
+                                report.failed.len()
+                            ));
+                        } else {
+                            self.info(format!(
+                                "{}장을 카탈로그에서 빼고 파일 {}개를 휴지통으로 보냈습니다.",
+                                report.removed, report.trashed
+                            ));
+                        }
+                    }
+                    Err(error) => self.fail(format!("디스크에서 삭제 실패: {error}")),
                 }
             }
             library::Event::PhotosRemoved(result) => {
@@ -3077,6 +3106,7 @@ impl App {
                     | Action::ResumeImport(_)
                     | Action::ImportFolder(_)
                     | Action::RemovePhotos(_)
+                    | Action::TrashPhotos(_)
                     | Action::Prepare
                     | Action::VerifySources
                     | Action::Relink(_)
@@ -4017,6 +4047,17 @@ impl App {
                 if self.current.as_ref().is_some_and(|p| p.id == id) && self.photo.is_some() {
                     self.fail("현상에 열린 사진은 이름을 바꿀 수 없습니다. 다른 사진을 연 뒤 다시 시도하세요.".into());
                 } else if self.request(library::Command::RenamePhoto { id, path, name }) {
+                    self.busy = true;
+                }
+            }
+            Action::TrashPhotos(ids) => {
+                if self
+                    .current
+                    .as_ref()
+                    .is_some_and(|photo| ids.contains(&photo.id))
+                {
+                    self.fail("현상 화면에 열린 사진은 삭제할 수 없습니다. 다른 사진을 열거나 닫은 뒤 다시 시도하세요.".into());
+                } else if self.request(library::Command::TrashPhotos(ids)) {
                     self.busy = true;
                 }
             }
@@ -5315,6 +5356,8 @@ enum Action {
     ImportFolder(PathBuf),
     /// 확인 창을 거친 카탈로그 제거(원본·XMP 파일은 남는다).
     RemovePhotos(Vec<photo_catalog::PhotoId>),
+    /// 원본·사이드카를 휴지통으로 보내고 카탈로그에서 뺀다(G7).
+    TrashPhotos(Vec<photo_catalog::PhotoId>),
     HistoryOpen,
     HistoryRestore,
     GlobalHistoryOpen,
