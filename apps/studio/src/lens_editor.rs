@@ -5,11 +5,43 @@ use photo_core::{
     preset::Field,
 };
 
+/// 렌즈 패널이 앱에 요청하는 일(G8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// 프로필(DNG 내장 보정 → lensfun)로 값을 채운다.
+    Profile,
+    /// lensfun 자료 폴더를 고른다.
+    ChooseFolder,
+}
+
 /// 렌즈 여섯 필드와 전체 그룹 초기화를 표시하고 실제 명세 변경만 반환한다.
-pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
+pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec, request: &mut Option<Request>) -> bool {
     let before = spec.lens();
     let mut values = before.values();
-    ui.weak("수동 보정 · 자동 렌즈 프로파일 아님");
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button("프로필 보정")
+            .on_hover_text("DNG 내장 렌즈 보정 또는 lensfun 렌즈 프로필로 왜곡·비네팅 값을 채웁니다. 값은 아래 슬라이더로 고칠 수 있습니다")
+            .clicked()
+        {
+            *request = Some(Request::Profile);
+        }
+        if ui
+            .button("lensfun 폴더…")
+            .on_hover_text("lensfun 자료(data/db 폴더의 XML)를 고릅니다. 앱은 렌즈 자료를 포함하지 않습니다")
+            .clicked()
+        {
+            *request = Some(Request::ChooseFolder);
+        }
+    });
+    let folder = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(egui::Id::new("lensfun-folder")));
+    match folder {
+        Some(folder) if !folder.is_empty() => ui.weak(format!("lensfun: {folder}")),
+        _ => ui.weak("lensfun 폴더 없음 · DNG 내장 보정만 씁니다"),
+    };
+    ui.weak("프로필 값을 수동 렌즈 값(왜곡 1항·비네팅)에 맞춥니다. 색수차는 옮기지 않습니다.");
     ui.weak("화면 맞춤은 축소 표본이며 출력은 원본 해상도에서 계산합니다.");
     ui.weak("양의 왜곡은 바깥 표본, 음의 왜곡은 중심 표본을 사용합니다. 빈 가장자리는 검정이며 자르기로 제외할 수 있습니다.");
     if before != Lens::default() {
@@ -67,7 +99,7 @@ mod tests {
                     .exact_width(312.0)
                     .show(ctx, |ui| {
                         egui::ScrollArea::vertical().show(ui, |ui| {
-                            super::ui(ui, spec);
+                            super::ui(ui, spec, &mut None);
                         });
                     });
             },

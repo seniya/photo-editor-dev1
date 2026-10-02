@@ -71,6 +71,7 @@ mod icon;
 mod import_plan;
 mod integrity;
 mod lens_editor;
+mod lens_profiles;
 #[cfg(test)]
 mod lens_tests;
 mod library;
@@ -288,6 +289,10 @@ struct App {
     presets: presets::State,
     replay: replay::State,
     batch_undo: Vec<library::Save>,
+    /// lensfun 자료 폴더(G8, 작업 공간 저장).
+    lensfun_folder: Option<std::path::PathBuf>,
+    /// 읽어 둔 lensfun 자료.
+    lensfun: Option<(std::path::PathBuf, std::sync::Arc<lens_profiles::Database>)>,
     /// Auto Sync(G5).
     auto_sync: auto_sync::State,
     batch_history: batch_history::State,
@@ -424,6 +429,8 @@ impl App {
             presets: Default::default(),
             replay: Default::default(),
             batch_undo: Vec::new(),
+            lensfun_folder: None,
+            lensfun: None,
             auto_sync: Default::default(),
             batch_history: Default::default(),
             batch_review: Default::default(),
@@ -2542,6 +2549,16 @@ impl App {
         }
         self.autosave_tick(std::time::Instant::now());
         self.auto_sync_tick(std::time::Instant::now());
+        if let Some(live) = &self.live {
+            // 렌즈 패널이 lensfun 폴더를 보이도록 알린다.
+            let folder = self
+                .lensfun_folder
+                .as_ref()
+                .map(|f| f.display().to_string())
+                .unwrap_or_default();
+            live.egui_ctx
+                .data_mut(|d| d.insert_temp(egui::Id::new("lensfun-folder"), folder));
+        }
         self.rebuild_if_window_changed();
         if self
             .live
@@ -3927,6 +3944,26 @@ impl App {
             Action::DevelopFocused => self.develop_focused(),
             Action::AutoTone => self.auto_tone(),
             Action::Upright(mode) => self.upright(mode),
+            Action::LensProfile => self.lens_profile(),
+            Action::ChooseLensfun => {
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title("lensfun 자료 폴더(data/db) 선택")
+                    .pick_folder()
+                {
+                    match lens_profiles::Database::load(&folder) {
+                        Ok(db) => {
+                            self.info(format!(
+                                "lensfun 자료: 렌즈 {}개 · {}",
+                                db.lens_count(),
+                                folder.display()
+                            ));
+                            self.lensfun = Some((folder.clone(), std::sync::Arc::new(db)));
+                            self.lensfun_folder = Some(folder);
+                        }
+                        Err(error) => self.fail(error),
+                    }
+                }
+            }
             Action::ClipOverlayChanged => self.dirty = true,
             Action::ToggleMonochrome => {
                 if self.photo.is_some() {
@@ -4598,6 +4635,44 @@ impl App {
             self.grid.progress = "가져오기 준비 중…".into();
         } else {
             self.grid.importing = false;
+        }
+    }
+
+    /// 렌즈 프로필(DNG 내장 보정 → lensfun)로 렌즈 값을 채운다(G8).
+    fn lens_profile(&mut self) {
+        let (Some(current), Some(photo)) = (self.current.clone(), self.photo.as_ref()) else {
+            return;
+        };
+        let orientation = self.spec.oriented(photo.frame.metadata.orientation);
+        let area = photo.frame.metadata.active_area;
+        // lensfun 자료는 처음 쓸 때 한 번 읽어 둔다.
+        if let Some(folder) = self.lensfun_folder.clone()
+            && self.lensfun.as_ref().is_none_or(|(f, _)| *f != folder)
+        {
+            match lens_profiles::Database::load(&folder) {
+                Ok(db) => self.lensfun = Some((folder, std::sync::Arc::new(db))),
+                Err(error) => {
+                    self.fail(error);
+                    return;
+                }
+            }
+        }
+        let database = self.lensfun.as_ref().map(|(_, db)| db.clone());
+        match lens_profiles::find(
+            &current,
+            database.as_deref(),
+            orientation,
+            (area.width, area.height),
+        ) {
+            Ok(found) => {
+                self.spec.set_lens(found.lens);
+                self.dirty = true;
+                self.info(format!(
+                    "렌즈 프로필 보정: {} · Ctrl+Z로 되돌립니다.",
+                    found.source
+                ));
+            }
+            Err(error) => self.fail(error),
         }
     }
 
@@ -5531,6 +5606,10 @@ enum Action {
     SpotTool,
     /// 자동 Upright(G6): 직선을 찾아 수평·원근 값을 정한다.
     Upright(photo_core::upright::Mode),
+    /// 렌즈 프로필 보정(G8).
+    LensProfile,
+    /// lensfun 자료 폴더 고르기(G8).
+    ChooseLensfun,
     /// 90° 회전·뒤집기(Ctrl+[ / Ctrl+]). 현상 중이면 열린 사진, 라이브러리면 커서 사진.
     Rotate(photo_core::orientation::Orientation),
     /// 사진 정보를 저장한다.
@@ -5584,6 +5663,7 @@ fn ui(
     }
     let mut action = Action::None;
     let mut upright = None;
+    let mut lens_request = None;
     let panel_id = egui::Id::new("develop-panel-visible");
     let mut panel_open = ctx.data(|d| d.get_temp::<bool>(panel_id).unwrap_or(true));
     let header_action = workspace_header::show(ctx, path_input, photo.is_some(), busy, developing);
@@ -5845,7 +5925,7 @@ fn ui(
                                 "렌즈 교정",
                                 spec.lens() != Default::default(),
                                 |ui| {
-                                    changed |= lens_editor::ui(ui, spec);
+                                    changed |= lens_editor::ui(ui, spec, &mut lens_request);
                                 },
                             );
                         }
@@ -5974,6 +6054,11 @@ fn ui(
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("develop-controls-scope"), false));
     if let Some(mode) = upright {
         action = Action::Upright(mode);
+    }
+    match lens_request {
+        Some(lens_editor::Request::Profile) => action = Action::LensProfile,
+        Some(lens_editor::Request::ChooseFolder) => action = Action::ChooseLensfun,
+        None => {}
     }
     action
 }

@@ -39,6 +39,7 @@ impl App {
             native: self.view.native,
             export: self.export_options.clone(),
             export_presets: self.export_presets.clone(),
+            lensfun_folder: self.lensfun_folder.clone(),
             recent_directory: self.recent_directory.clone(),
             copy_groups: [
                 self.copy_groups.wb,
@@ -82,6 +83,7 @@ impl App {
         self.presets.users.preferences = state.user_preset_browser.clone();
         self.export_options = state.export.clone();
         self.export_presets = state.export_presets.clone();
+        self.lensfun_folder = state.lensfun_folder.clone();
         self.recent_directory = state.recent_directory.clone();
         [
             self.copy_groups.wb,

@@ -122,6 +122,9 @@ pub struct State {
     /// 사용자 출력 프리셋(F2). 이전 작업 공간에는 없어 빈 목록이다.
     #[serde(default)]
     pub export_presets: Vec<export::ExportPreset>,
+    /// lensfun 자료 폴더(G8). 이전 작업 공간에는 없다.
+    #[serde(default)]
+    pub lensfun_folder: Option<PathBuf>,
 }
 /// 버전 표시가 빠진 과거/수동 설정은 현재 버전으로 간주하지 않는다.
 fn unsupported_version() -> u32 {
@@ -155,6 +158,7 @@ impl Default for State {
             preset_browser: Default::default(),
             user_preset_browser: Default::default(),
             export_presets: Vec::new(),
+            lensfun_folder: None,
         }
     }
 }

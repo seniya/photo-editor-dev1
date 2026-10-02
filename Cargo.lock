@@ -2737,6 +2737,7 @@ dependencies = [
  "photo-raw",
  "png",
  "rfd",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",
