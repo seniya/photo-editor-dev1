@@ -27,6 +27,7 @@
 //! 48MB이므로 슬라이더를 움직일 때마다 그 왕복이 일어나 16ms 예산을 지킬 수 없다.
 //! 그래서 egui 버전을 고를 때 **wgpu 버전이 우리와 같은 것**을 조건으로 삼았다.
 
+mod auto_sync;
 #[cfg(test)]
 mod background_tests;
 mod badges;
@@ -285,6 +286,8 @@ struct App {
     presets: presets::State,
     replay: replay::State,
     batch_undo: Vec<library::Save>,
+    /// Auto Sync(G5).
+    auto_sync: auto_sync::State,
     batch_history: batch_history::State,
     batch_review: batch_review::State,
     batch_relink: batch_relink::State,
@@ -419,6 +422,7 @@ impl App {
             presets: Default::default(),
             replay: Default::default(),
             batch_undo: Vec::new(),
+            auto_sync: Default::default(),
             batch_history: Default::default(),
             batch_review: Default::default(),
             batch_relink: Default::default(),
@@ -1470,6 +1474,11 @@ impl App {
             library::Event::BatchReview { generation, result } => {
                 self.receive_batch_review(generation, result)
             }
+            library::Event::AutoSynced {
+                photos,
+                failed,
+                undo,
+            } => self.receive_auto_sync(photos, failed, undo),
             library::Event::Batch {
                 photos,
                 failed,
@@ -1477,6 +1486,7 @@ impl App {
             } => {
                 self.busy = false;
                 self.batch_undo = undo;
+                self.auto_sync.forget_undo();
                 self.batch_review.completed(&photos, &failed);
                 if let Some((choice, strength)) = self.presets.pending_batch.take()
                     && !photos.is_empty()
@@ -1575,6 +1585,7 @@ impl App {
                 self.snapshot = Default::default();
                 self.history_review = Default::default();
                 self.batch_undo.clear();
+                self.auto_sync = Default::default();
                 self.batch_history = Default::default();
                 self.batch_review = Default::default();
                 self.batch_xmp.reset();
@@ -2500,6 +2511,7 @@ impl App {
             self.history.observe(&photo.id, self.spec, dragging);
         }
         self.autosave_tick(std::time::Instant::now());
+        self.auto_sync_tick(std::time::Instant::now());
         self.rebuild_if_window_changed();
         if self
             .live
@@ -3975,6 +3987,7 @@ impl App {
                 }
                 _ => self.info("직전에 연 사진이 없습니다.".into()),
             },
+            Action::ToggleAutoSync => self.toggle_auto_sync(),
             Action::SyncSettings => {
                 if self.grid.selected.len() < 2 {
                     self.info(
@@ -5276,6 +5289,8 @@ enum Action {
     DevelopLeft(develop_left::Event),
     /// 현재 보정의 바뀐 그룹을 선택한 다른 사진에 맞춘다(Sync, 검토 뒤 적용).
     SyncSettings,
+    /// Auto Sync 켜기/끄기(G5).
+    ToggleAutoSync,
     /// 파일 이름 바꾸기(F2).
     RenamePhoto {
         id: photo_catalog::PhotoId,
@@ -5864,6 +5879,28 @@ fn ui(
                         .clicked()
                     {
                         action = Action::PastePrevious;
+                    }
+                    let auto = ctx.data(|d| {
+                        d.get_temp::<bool>(egui::Id::new("auto-sync-on"))
+                            .unwrap_or(false)
+                    });
+                    let label = if auto {
+                        egui::RichText::new("자동 켜짐")
+                            .strong()
+                            .color(egui::Color32::BLACK)
+                    } else {
+                        egui::RichText::new("자동")
+                    };
+                    let mut toggle = egui::Button::new(label).selected(auto);
+                    if auto {
+                        toggle = toggle.fill(egui::Color32::from_rgb(255, 196, 0));
+                    }
+                    if ui
+                        .add(toggle)
+                        .on_hover_text("자동 동기화: 켜져 있는 동안 바꾸는 값이 선택한 다른 사진에 바로 저장됩니다. 일괄 되돌리기로 켜기 전 값으로 되돌립니다")
+                        .clicked()
+                    {
+                        action = Action::ToggleAutoSync;
                     }
                     if ui
                         .button("동기화…")

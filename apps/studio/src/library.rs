@@ -159,6 +159,12 @@ pub enum Command {
     BatchHistoryLocate(Vec<String>),
     ReviewBatch(super::batch_review::Job),
     ReviewedBatch(super::batch_review::Review),
+    /// Auto Sync(G5): 바뀐 값만 대상 사진에 저장한다.
+    AutoSync {
+        ids: Vec<PhotoId>,
+        before: Box<EditSpec>,
+        after: Box<EditSpec>,
+    },
     PresetTransfer(super::preset_transfer::Task),
     UserPresets(super::user_presets::Change),
     Replay(Box<super::replay::Job>),
@@ -364,6 +370,12 @@ pub enum Event {
     Batch {
         photos: Vec<Photo>,
         failed: Vec<super::batch_review::Failure>,
+        undo: Vec<Save>,
+    },
+    /// Auto Sync 저장 결과(저장한 수, 실패 문구, 되돌리기 항목).
+    AutoSynced {
+        photos: usize,
+        failed: Vec<String>,
         undo: Vec<Save>,
     },
     Histogram {
@@ -1690,6 +1702,24 @@ fn run(
                     let result = super::batch_review::prepare(&catalog, job);
                     output.send(Event::BatchReview { generation, result });
                     Ok(())
+                }
+                Command::AutoSync { ids, before, after } => {
+                    let (photos, failed, undo) =
+                        super::auto_sync::save(&mut catalog, ids, &before, &after);
+                    resume_sync = true;
+                    output.send(Event::AutoSynced {
+                        photos: photos.len(),
+                        failed,
+                        undo,
+                    });
+                    publish_page(
+                        &catalog,
+                        offset,
+                        &filter,
+                        page_generation,
+                        &epochs.pages,
+                        output,
+                    )
                 }
                 Command::ReviewedBatch(review) if review.saves.len() > 100 => {
                     Err("한 번에 최대 100사진만 적용할 수 있습니다.".into())

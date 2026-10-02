@@ -183,9 +183,151 @@ impl CopyGroups {
     }
 }
 
+/// Auto Sync(G5): 활성 사진이 `before`에서 `after`로 바뀐 값만 `target`에 옮긴다.
+///
+/// 값마다 비교하므로 노출만 바꾸면 대상의 대비·WB는 그대로다. 자르기(사각형·각도)는 함께
+/// 움직이는 한 덩어리, 색 곡선·렌즈·노이즈·선명화·카메라 외관·마스크 묶음·점 제거는 각각
+/// 한 덩어리로 옮긴다. 사용자 방향(90° 회전)은 사진마다 다르므로 옮기지 않는다.
+pub fn sync_changes(before: &EditSpec, after: &EditSpec, target: &EditSpec) -> EditSpec {
+    let mut result = *target;
+    // 원소별로 바뀐 것만 고른다.
+    fn pick<const N: usize>(before: [f32; N], after: [f32; N], target: [f32; N]) -> [f32; N] {
+        std::array::from_fn(|i| {
+            if before[i] != after[i] {
+                after[i]
+            } else {
+                target[i]
+            }
+        })
+    }
+    let (b, a, t) = (
+        before.adjustments(),
+        after.adjustments(),
+        target.adjustments(),
+    );
+    let mut adjustments = t;
+    adjustments[..2].copy_from_slice(&pick([b[0], b[1]], [a[0], a[1]], [t[0], t[1]]));
+    if b[2..] != a[2..] {
+        adjustments[2..].copy_from_slice(&a[2..]);
+    }
+    result.set_adjustments(adjustments);
+    if before.exposure_ev() != after.exposure_ev() {
+        result.set_exposure_ev(after.exposure_ev());
+    }
+    if before.contrast() != after.contrast() {
+        result.set_contrast(after.contrast());
+    }
+    if before.shadows() != after.shadows() {
+        result.set_shadows(after.shadows());
+    }
+    if before.highlights() != after.highlights() {
+        result.set_highlights(after.highlights());
+    }
+    if before.highlight_headroom() != after.highlight_headroom() {
+        result.set_highlight_headroom(after.highlight_headroom());
+    }
+    let black_changed = before.black_point() != after.black_point();
+    let white_changed = before.white_point() != after.white_point();
+    if black_changed || white_changed {
+        // 검정 < 흰색 검증을 지나도록 검정을 먼저 내린다(CopyGroups와 같은 순서).
+        let black = if black_changed { after } else { target }.black_point();
+        let white = if white_changed { after } else { target }.white_point();
+        result.set_black_point(0.0);
+        result.set_white_point(white);
+        result.set_black_point(black);
+    }
+    for (band, ((bv, av), tv)) in before
+        .hsl()
+        .iter()
+        .zip(after.hsl().iter())
+        .zip(target.hsl().iter())
+        .enumerate()
+    {
+        let v = pick(*bv, *av, *tv);
+        if v != *tv {
+            result.set_hsl_band(band, v[0], v[1], v[2]);
+        }
+    }
+    let orientation = target.basic().orientation_code();
+    if let Some(mut basic) = crate::basic::Basic::from_values(&pick(
+        before.basic().values(),
+        after.basic().values(),
+        target.basic().values(),
+    )) {
+        basic.set_orientation_code(orientation);
+        result.set_basic(basic);
+    }
+    if let Some(extension) = crate::extension::Extension::from_values(&pick(
+        before.extension().values(),
+        after.extension().values(),
+        target.extension().values(),
+    )) {
+        result.set_extension(extension);
+    }
+    if before.color_edit() != after.color_edit() {
+        result.set_color_edit(after.color_edit());
+    }
+    if before.lens() != after.lens() {
+        result.set_lens(after.lens());
+    }
+    if before.denoise() != after.denoise() {
+        result.set_denoise(after.denoise());
+    }
+    if before.sharpen() != after.sharpen() {
+        result.set_sharpen(after.sharpen());
+    }
+    if before.camera_look() != after.camera_look() {
+        result.set_camera_look(after.camera_look());
+    }
+    if before.masks() != after.masks() || before.mask_locals() != after.mask_locals() {
+        result.set_masks(after.masks());
+        result.set_mask_locals(after.mask_locals());
+    }
+    if before.extra_masks() != after.extra_masks()
+        || before.extra_mask_locals() != after.extra_mask_locals()
+    {
+        result.set_extra_masks(after.extra_masks(), after.extra_mask_locals());
+    }
+    if before.spots() != after.spots() {
+        result.set_spots(after.spots());
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Auto Sync는 바뀐 값만 옮기고 대상의 다른 값·방향은 지킨다.
+    #[test]
+    fn sync_changes_moves_only_changed_values() {
+        let before = EditSpec::neutral();
+        let mut after = before;
+        after.set_exposure_ev(0.7);
+        after.set_hsl_band(2, 0.0, 0.3, 0.0);
+        let mut target = EditSpec::neutral();
+        target.set_contrast(1.4);
+        target.set_wb(0.2, 0.1);
+        target.set_hsl_band(2, 0.1, 0.0, -0.2);
+        target.reorient(crate::orientation::Orientation::ROTATE_CW);
+        let synced = sync_changes(&before, &after, &target);
+        assert_eq!(synced.exposure_ev(), 0.7);
+        assert_eq!(synced.contrast(), 1.4);
+        assert_eq!(&synced.adjustments()[..2], &target.adjustments()[..2]);
+        assert_eq!(synced.hsl()[2], [0.1, 0.3, -0.2], "밴드 안에서도 바뀐 값만");
+        assert_eq!(
+            synced.basic().orientation_code(),
+            target.basic().orientation_code()
+        );
+        assert_eq!(sync_changes(&before, &before, &target), target);
+        // 자르기는 한 덩어리로 옮긴다.
+        let mut cropped = before;
+        cropped.set_adjustments([0.0, 0.0, 0.1, 0.0, 1.0, 1.0, 0.0]);
+        assert_eq!(
+            &sync_changes(&before, &cropped, &target).adjustments()[2..],
+            &cropped.adjustments()[2..]
+        );
+    }
     /// 기본 복사는 대상 구도를 보존하고 명시한 구도 복사만 이를 변경한다.
     #[test]
     fn selected_groups_preserve_geometry() {
