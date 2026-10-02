@@ -36,3 +36,4 @@
 | G9 | `acbee1f` | 사이드카 Lightroom 사본에 원근(`Perspective*`), 점 제거(`RetouchInfo`), 선형·방사 마스크(레거시 `Gradient`·`CircularGradientBasedCorrections`, 노출·로컬 Basic)를 쓰고 `pdev:`가 없으면 읽는다. 병합기는 구조형 태그를 구조째 소유한다. `tiff:Orientation`·브러시·최신 형식은 미룸 ([ADR-0150](../adr/ADR-0150-Lightroom-구조형-XMP-사본.md)) |
 | G5 | `e781d8a` | Auto Sync: 패널 `자동` 단추(켜지면 노란 `자동 켜짐`). 조작이 멈추면 바뀐 값만 선택한 다른 사진에 저장, 켠 뒤 바뀐 사진은 일괄 되돌리기 한 번으로 복원 ([ADR-0151](../adr/ADR-0151-Auto-Sync는-바뀐-값만-저장하고-한-번에-되돌린다.md)) |
 | G7 | `a7458f1`·`cbc9bc2` | 디스크에서 삭제(휴지통, 사이드카·가상 사본 처리), HEIC·HEIF 가져오기(컨테이너 직접 해석, Windows WIC·그 밖 시스템 libheif, 앱은 코덱을 배포하지 않음) ([ADR-0152](../adr/ADR-0152-HEIC는-OS-해독기로-열고-삭제는-휴지통으로.md)) |
+| G8 | `5f4bfec` | 렌즈 패널 `프로필 보정`: DNG 내장 보정(OpcodeList3) 또는 사용자가 지정한 lensfun 폴더로 왜곡·비네팅을 수동 렌즈 값에 맞춘다. 자료 번들은 J 결정 대기 ([ADR-0153](../adr/ADR-0153-렌즈-프로필은-DNG-내장-보정과-사용자-lensfun-자료로.md)) |

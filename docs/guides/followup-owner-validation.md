@@ -571,6 +571,25 @@ cargo build -p studio --features libraw --release
    Select-String -Path .\사진.xmp -Pattern 'RetouchInfo|RetouchAreas|GradientBasedCorrections|MaskGroupBasedCorrections|Perspective'
    ```
 
+### 4.23 roadmap_132 G5·G7·G8: Auto Sync·HEIC·휴지통·렌즈 프로필
+
+편집 형식·DB 변경은 없다. 작업 공간 JSON에 `lensfun_folder`가 더해진다(이전 빌드는 무시).
+
+```powershell
+git switch dev
+git pull --ff-only origin dev
+cargo build -p studio --features libraw --release
+```
+
+1. **Auto Sync(G5):** 필름스트립에서 사진 3장을 Ctrl+클릭으로 함께 고르고 하나를 현상한다. 오른쪽 패널 `이전 · 자동 · 동기화…` 줄의 `자동`을 누르면 노란 `자동 켜짐`이 된다.
+   노출만 바꾸고 손을 떼면 0.5초 안에 상태 줄에 "자동 동기화: 2장에 저장"이 나오고, 다른 두 장의 썸네일 노출만 바뀌며 각자의 대비·WB는 그대로인지 본다. 몇 번 더 바꾼 뒤 `자동`을 끄고 상단 `카탈로그 ▸ 마지막 일괄 적용 되돌리기`를 한 번 누르면 두 장이 켜기 전 값으로 돌아오는지 본다.
+2. **HEIC(G7):** 먼저 Microsoft Store에서 **HEIF 이미지 확장**과 **HEVC 비디오 확장**을 설치한다(사진 앱에서 HEIC가 열리면 이미 설치됨). iPhone HEIC(가로·세로 각각)가 든 폴더를 가져와 썸네일·현상 화면의 방향과 색이 사진 앱과 같은지 본다. 확장이 없으면 설치 안내 문구가 나와야 한다.
+   ```powershell
+   Get-AppxPackage *HEIF*; Get-AppxPackage *HEVC*
+   ```
+3. **디스크에서 삭제(G7):** 시험용 복사본 폴더에서 사진 하나를 Delete → `디스크에서 삭제…` → `1장 휴지통으로`. 원본과 같은 이름 `.xmp`가 휴지통에 있고 카탈로그에서 빠졌는지, 휴지통에서 복원 후 다시 가져오면 보정이 되살아나는지 본다. 가상 사본만 지우면 원본 파일은 남아야 한다.
+4. **렌즈 프로필(G8):** 렌즈 그룹의 `프로필 보정`을 누른다. DNG(휴대폰·Adobe DNG Converter)는 "DNG 내장 렌즈 보정"이 나오고 가장자리 직선이 펴지는지 본다. lensfun을 쓰려면 <https://github.com/lensfun/lensfun>의 `data/db` 폴더를 받아 `lensfun 폴더…`로 고른 뒤, 일반 RAW에서 상태 줄에 렌즈 이름과 초점거리가 나오고 모서리 어두움·술통형 왜곡이 줄어드는지 본다. 앱을 다시 켜도 폴더가 남아야 한다.
+
 ## 5. 결과 기록
 
 - [결과 양식](release-owner-results.md)의 항목(커밋·환경·단계·기대/실제)을 쓰고 제목에 절 번호(예: `4.4 래스터`)를 붙인다.

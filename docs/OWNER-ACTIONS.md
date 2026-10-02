@@ -28,7 +28,7 @@
 | 3 | [G. 통합 dev 추가 기능 Windows 확인](#followup-windows) (기존 #73~#77, #72의 110~114 판정) | 통합 `dev` 추가 기능의 Windows 판정 |
 | 3 | [H. 실제 표본·장치 자료](#h-실제-표본장치-자료-기존-72-3) (기존 #72, #3, #10의 Sony 밝은 표본) | 108 Sony 수정, 109/113 확대 지원, 114 AI 평가 |
 | 1 | [I. Lightroom 격차 보고서 기반 방향 결정](#i-lightroom-격차-보고서-기반-방향-결정) | 보고서 A~F 단계 착수, 편집 형식 확장 |
-| 2 | [J. 렌즈 프로필 데이터 라이선스 결정](#j-렌즈-프로필-데이터-라이선스-결정-roadmap_131-e9) | roadmap_131 E9 렌즈 프로필 자동 보정 |
+| 3 | [J. 렌즈 프로필 데이터 라이선스 결정](#j-렌즈-프로필-데이터-라이선스-결정-roadmap_131-e9) | lensfun 자료 기본 포함(번들) 여부만. 사용자 지정 폴더 방식은 구현됨(G8) |
 | 보류 | [#8 Tauri 전제 패키지와 디스플레이 세션](#8-tauri-전제-패키지와-디스플레이-세션-보류) | 없음 — Tauri 도입 결정 시에만 재개 |
 
 v1 기능은 로드맵100 기준으로 고정했다. 손실 DNG·내장 GPU·Tauri·5만 장 전체 성능은 v1 지원 확대에서
@@ -294,6 +294,7 @@ B는 ADR-0003의 정적 링크 결론이 그대로 적용되지 않으므로 라
 - [ ] **roadmap_132 G3·G4 Windows 확인(출력 색공간·EXIF·내장 ICC)** — [안내 4.20](guides/followup-owner-validation.md#420-roadmap_132-g3g4-출력-색공간-jpegtiff-exif내장-icc)의 Display P3 JPEG·Adobe RGB TIFF를 색 관리 앱에서 sRGB 출력과 비교, JPEG 촬영 정보·날짜 폴더, Adobe RGB JPEG 가져오기 채도. 저장 형식 변경 없음. Linux 통과, Windows 미확인
 - [ ] **roadmap_132 G6 Windows 확인(자동 Upright·먼지 찾기)** — [안내 4.21](guides/followup-owner-validation.md#421-roadmap_132-g6-자동-upright-먼지-찾기)의 변형 패널 Upright 자동·수평·수직·전체·끄기(건물 세로선, 수평선, 자르기 유지), 점 제거 도구에서 A 먼지 찾기와 감도. 저장 형식 변경 없음. Linux 통과, Windows 미확인
 - [ ] **roadmap_132 G9 Lightroom 호환 XMP 확인** — [안내 4.22](guides/followup-owner-validation.md#422-roadmap_132-g9-lightroom-호환-xmp점-제거마스크변형)의 우리 사이드카를 Lightroom Classic에서 읽기(점 위치·방사 안쪽·원근 부호·세로 사진 좌표), Lightroom 사이드카 가져오기. 최신 형식(`RetouchAreas`·`MaskGroupBasedCorrections`) 사이드카 샘플을 주면 읽기를 더한다. 저장 형식 변경 없음. Linux 통과, Lightroom 미확인
+- [ ] **roadmap_132 G5·G7·G8 Windows 확인(Auto Sync·HEIC·휴지통·렌즈 프로필)** — [안내 4.23](guides/followup-owner-validation.md#423-roadmap_132-g5g7g8-auto-syncheic휴지통렌즈-프로필)의 자동 동기화(노란 `자동 켜짐`, 바뀐 값만, 일괄 되돌리기 한 번), HEIC 가져오기(Microsoft Store 'HEIF 이미지 확장'·'HEVC 비디오 확장' 필요, 세로 사진 방향), 디스크에서 삭제(휴지통 복원), 렌즈 `프로필 보정`(DNG 또는 lensfun 폴더). 저장 형식 변경 없음. Linux 통과(WIC는 타입 검사만), Windows 미확인
 - [ ] **E1~E4 도구 확장 Windows 확인(PED11)** — [안내 4.16](guides/followup-owner-validation.md#416-lightroom-도구-확장-e1e4-효과8밴드파라메트릭-곡선대상-조정-roadmap_131-e1e4)의 비네팅(잘린 흰색이 회색으로 어두워짐, 자르기 중심)·그레인(출력 포함)·8밴드 순서와 주황 밴드 분리·기존 HSL 편집 불변·파라메트릭 곡선·대상 조정(끌어도 이동 안 함, Esc)·XMP crs. 새 조절을 쓴 사진은 이전 빌드에서 열리지 않는다. Linux 통과, Windows 미확인
 
 ---
@@ -305,7 +306,8 @@ Lightroom의 "Enable Profile Corrections"처럼 카메라·렌즈 EXIF로 왜곡
 - [ ] lensfun 자료(CC BY-SA 3.0)를 앱에 번들해도 되는지(저작자 표시·동일 조건 변경 허락이 배포 패키지와 상용 판매에 주는 영향) 결정한다. [E. 변호사 검토](#e-상용-배포-전-변호사-검토-기존-6)와 함께 판단해도 된다.
 - [ ] 허용하지 않으면 제조사 내장 보정 정보(DNG `OpcodeList`, 메이커노트)만 쓰는 범위로 한정할지 결정한다.
 
-결정 전까지 개발은 수동 렌즈 보정(왜곡·비네팅·중심)만 유지하고 E9는 착수하지 않는다.
+2026-10-02 오너 요청으로 **번들 없이** G8을 구현했다([ADR-0153](adr/ADR-0153-렌즈-프로필은-DNG-내장-보정과-사용자-lensfun-자료로.md)): DNG 내장 보정(OpcodeList3)과 사용자가 직접 받은 lensfun 폴더를 읽는다.
+위 두 결정은 **앱에 lensfun 자료를 기본 포함할지**에만 남는다. 포함하기로 하면 기본 폴더만 정하면 된다.
 
 ## #8 Tauri 전제 패키지와 디스플레이 세션 (보류)
 

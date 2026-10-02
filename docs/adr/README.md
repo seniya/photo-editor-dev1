@@ -158,3 +158,4 @@
 | [0150](ADR-0150-Lightroom-구조형-XMP-사본.md) | Lightroom 구조형 XMP | 원근 `Perspective*`, 레거시 `RetouchInfo`·`GradientBasedCorrections`·`CircularGradientBasedCorrections` 쓰기·읽기, 병합기가 구조째 소유 |
 | [0151](ADR-0151-Auto-Sync는-바뀐-값만-저장하고-한-번에-되돌린다.md) | Auto Sync | 값 단위 차이(`sync_changes`), 조작이 멈추면 저장, 되돌리기 누적해 일괄 되돌리기 한 번 |
 | [0152](ADR-0152-HEIC는-OS-해독기로-열고-삭제는-휴지통으로.md) | HEIC·휴지통 | 컨테이너 직접 해석, 화소는 WIC/시스템 libheif(배포 안 함), 디스크 삭제는 `trash`로 휴지통 |
+| [0153](ADR-0153-렌즈-프로필은-DNG-내장-보정과-사용자-lensfun-자료로.md) | 렌즈 프로필 | DNG OpcodeList3 우선, 사용자가 지정한 lensfun 폴더(번들 안 함), 기존 수동 렌즈 6값에 맞춤 |

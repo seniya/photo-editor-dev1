@@ -36,7 +36,7 @@ JPEG/TIFF 등록(C7a)과 IPTC(C8)는 미뤘다. 워크스페이스 기본 1,004�
 
 **미룬 B·C 항목 완료(2026-09-28, Linux 검증·Windows 미확인):** 메타데이터 패널(한 장 보기 E: 제목·설명·저작권·키워드, XMP `dc:`, 검색 포함, **DB v12**, [ADR-0141](adr/ADR-0141-사진-정보와-XMP-dc-소유-DB-v12.md)),
 JPEG·TIFF 가져오기와 현상(16비트 선형 sRGB, RAW+JPEG 쌍은 RAW만), 90° 회전·뒤집기(Ctrl+[ / Ctrl+], [ADR-0142](adr/ADR-0142-사용자-방향을-Basic-예약-슬롯에-저장.md)).
-HEIC·휴지통 삭제(C7b)와 JPEG 촬영 정보(EXIF ISO·렌즈)는 아직 없다. 워크스페이스 기본 1,041·LibRaw/Vulkan 1,116개, 두 구성 clippy·fmt·wasm 통과. [기록](state/20260928_060000.md), [Windows 4.15](guides/followup-owner-validation.md#415-미룬-bc-항목-메타데이터jpegtiff90-회전-roadmap_131-c8c7ab8).
+HEIC·휴지통 삭제(C7b)와 JPEG 촬영 정보는 roadmap_132(G7·G4)에서 더했다. 워크스페이스 기본 1,041·LibRaw/Vulkan 1,116개, 두 구성 clippy·fmt·wasm 통과. [기록](state/20260928_060000.md), [Windows 4.15](guides/followup-owner-validation.md#415-미룬-bc-항목-메타데이터jpegtiff90-회전-roadmap_131-c8c7ab8).
 
 **E1~E4 도구 확장 진행(2026-09-28, Linux 검증·Windows 미확인):** 효과 패널(자르기 후 비네팅·그레인, [ADR-0143](adr/ADR-0143-자르기-후-효과의-저장과-좌표.md)),
 **편집 형식 PED11**(`PEDB` 확장 층, [ADR-0144](adr/ADR-0144-PED11-편집-확장-층.md))에 담은 8밴드 색상 믹서(주황·보라)와 파라메트릭 톤 곡선, 사진 위를 끄는 대상 조정 도구(◎)를 제공한다.
@@ -52,7 +52,8 @@ G3 출력 색공간 sRGB·Display P3·Adobe RGB(1998) — 셰이더가 색역 �
 G3 뒤 워크스페이스 기본 1,086·LibRaw/Vulkan 1,164개 통과. [Windows 4.20](guides/followup-owner-validation.md#420-roadmap_132-g3g4-출력-색공간-jpegtiff-exif내장-icc).
 G6(2026-10-02) 변형 패널 Upright 자동·수평·수직·전체·끄기(직선 검출 + 실제 구도 변환 평가, 자르기 유지)와 점 제거 도구의 먼지 찾기(A, 화면 전용, [ADR-0149](adr/ADR-0149-자동-Upright는-실제-구도-변환을-평가해-탐색.md)). 편집 형식 변경 없음. 워크스페이스 기본 1,090개 통과. [Windows 4.21](guides/followup-owner-validation.md#421-roadmap_132-g6-자동-upright-먼지-찾기).
 G9(2026-10-02) 사이드카 Lightroom 사본에 원근·점 제거(`RetouchInfo`)·선형/방사 마스크(레거시 형식)를 쓰고, `pdev:`가 없는 Lightroom 사이드카에서 읽는다. 병합기는 이 구조형 태그를 구조째 소유한다([ADR-0150](adr/ADR-0150-Lightroom-구조형-XMP-사본.md)). `tiff:Orientation`·브러시·Lightroom 최신 마스크 형식은 미룸. 워크스페이스 기본 1,093개 통과. [Lightroom 확인 4.22](guides/followup-owner-validation.md#422-roadmap_132-g9-lightroom-호환-xmp점-제거마스크변형).
-렌즈 프로필(E9)은 자료 라이선스 결정 대기([OWNER-ACTIONS J](OWNER-ACTIONS.md#j-렌즈-프로필-데이터-라이선스-결정-roadmap_131-e9)). 작업 스레드 스택은 16MiB다. 워크스페이스 기본 1,066·LibRaw/Vulkan 1,144개 통과. [기록](state/20260928_100000.md), [Windows 4.17](guides/followup-owner-validation.md#417-lightroom-도구-확장-e5e8-마스크-로컬범위점-제거upright-roadmap_131-e5e8).
+G5·G7·G8(2026-10-02, 오너 요청): Auto Sync(패널 `자동`, 바뀐 값만 저장, 일괄 되돌리기 한 번, [ADR-0151](adr/ADR-0151-Auto-Sync는-바뀐-값만-저장하고-한-번에-되돌린다.md)), 디스크에서 삭제(OS 휴지통)·HEIC 가져오기(Windows WIC·그 밖 시스템 libheif, 코덱 배포 없음, [ADR-0152](adr/ADR-0152-HEIC는-OS-해독기로-열고-삭제는-휴지통으로.md)), 렌즈 `프로필 보정`(DNG OpcodeList3·사용자 lensfun 폴더 → 수동 렌즈 값, 자료 번들 없음, [ADR-0153](adr/ADR-0153-렌즈-프로필은-DNG-내장-보정과-사용자-lensfun-자료로.md)). roadmap_132 전 항목 Linux 완료. 편집 형식 변경 없음. 워크스페이스 기본 1,103개 통과, libraw 구성 검사 통과, WIC는 Windows 대상 타입 검사만. [Windows 4.23](guides/followup-owner-validation.md#423-roadmap_132-g5g7g8-auto-syncheic휴지통렌즈-프로필).
+렌즈 프로필(E9)은 G8에서 번들 없이 구현했다(자료 기본 포함만 [OWNER-ACTIONS J](OWNER-ACTIONS.md#j-렌즈-프로필-데이터-라이선스-결정-roadmap_131-e9) 대기). 작업 스레드 스택은 16MiB다. 워크스페이스 기본 1,066·LibRaw/Vulkan 1,144개 통과. [기록](state/20260928_100000.md), [Windows 4.17](guides/followup-owner-validation.md#417-lightroom-도구-확장-e5e8-마스크-로컬범위점-제거upright-roadmap_131-e5e8).
 
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.
 

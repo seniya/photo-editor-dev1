@@ -6021,7 +6021,7 @@ fn ui(
                     }
                     if ui
                         .add(toggle)
-                        .on_hover_text("자동 동기화: 켜져 있는 동안 바꾸는 값이 선택한 다른 사진에 바로 저장됩니다. 일괄 되돌리기로 켜기 전 값으로 되돌립니다")
+                        .on_hover_text("자동 동기화: 켜져 있는 동안 바꾸는 값이 선택한 다른 사진에 바로 저장됩니다. 카탈로그 ▸ 마지막 일괄 적용 되돌리기로 켜기 전 값으로 되돌립니다")
                         .clicked()
                     {
                         action = Action::ToggleAutoSync;
