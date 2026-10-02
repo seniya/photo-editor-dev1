@@ -111,6 +111,11 @@ fn lightroom_keys(ctx: &egui::Context, developing: bool) -> Option<Action> {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("clip-overlay"), !on));
             return Some(Action::ClipOverlayChanged);
         }
+        if pressed(ctx, Key::A, Modifiers::NONE) && crate::spot_tool::active(ctx) {
+            // A: 점 제거 도구가 켜져 있으면 먼지 찾기(Visualize Spots) 켜기/끄기. 화면 전용이다.
+            crate::spot_tool::toggle_visualize(ctx);
+            return Some(Action::None);
+        }
         if pressed(ctx, Key::W, Modifiers::NONE) {
             // W: WB 스포이트 켜기/끄기(Lightroom). 동작은 사진 클릭에서 일어난다.
             let on = ctx.data(|d| {

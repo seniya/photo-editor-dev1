@@ -79,3 +79,5 @@ pub mod masks;
 /// 출력 색공간(sRGB·Display P3·Adobe RGB)과 ICC 생성(G3).
 pub mod output_space;
 pub mod raster_mask;
+/// 자동 Upright: 직선 검출과 수평·원근 값 탐색(G6).
+pub mod upright;

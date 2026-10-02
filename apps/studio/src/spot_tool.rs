@@ -17,6 +17,31 @@ pub fn set_active(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("spot-tool"), on));
 }
 
+/// 먼지 찾기(Visualize Spots) 문턱값. 도구가 꺼져 있거나 표시를 끄면 0이다.
+pub fn visualize(ctx: &egui::Context) -> f32 {
+    let (on, level) = ctx.data(|d| {
+        (
+            d.get_temp::<bool>(egui::Id::new("spot-visualize"))
+                .unwrap_or(false),
+            d.get_temp::<f32>(egui::Id::new("spot-visualize-level"))
+                .unwrap_or(0.5),
+        )
+    });
+    if on && active(ctx) {
+        // 단계가 높을수록 작은 차이도 드러난다(문턱 0.12 → 0.01).
+        0.12 - 0.11 * level.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// 먼지 찾기 표시를 켜거나 끈다(A).
+pub fn toggle_visualize(ctx: &egui::Context) {
+    let id = egui::Id::new("spot-visualize");
+    let on = ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    ctx.data_mut(|d| d.insert_temp(id, !on));
+}
+
 /// 고른 점 번호.
 fn selected(ctx: &egui::Context) -> usize {
     ctx.data(|d| d.get_temp::<usize>(egui::Id::new("spot-selected")))
@@ -55,6 +80,34 @@ pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
         .changed()
     {
         set_active(ui.ctx(), on);
+    }
+    if on {
+        let mut visualize = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(egui::Id::new("spot-visualize")))
+            .unwrap_or(false);
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut visualize, "먼지 찾기 · A")
+                .on_hover_text(
+                    "사진을 흑백 윤곽으로 보여 먼지·잡티를 흰 점으로 드러냅니다. 화면 전용입니다",
+                )
+                .changed()
+            {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(egui::Id::new("spot-visualize"), visualize));
+            }
+        });
+        if visualize {
+            let mut level = ui
+                .ctx()
+                .data(|d| d.get_temp::<f32>(egui::Id::new("spot-visualize-level")))
+                .unwrap_or(0.5);
+            if crate::theme::adjustment(ui, "감도", &mut level, 0.0..=1.0, 0.5) {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(egui::Id::new("spot-visualize-level"), level));
+            }
+        }
     }
     let mut radius = brush(ui.ctx());
     if crate::theme::adjustment(ui, "새 점 크기", &mut radius, 0.002..=0.2, 0.02) {
@@ -171,5 +224,19 @@ mod tests {
                 .iter()
                 .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "힐링"))
         );
+    }
+
+    /// 먼지 찾기는 도구가 켜져 있을 때만 문턱값을 내고, 감도가 높을수록 문턱이 낮다.
+    #[test]
+    fn visualize_threshold_follows_tool_and_level() {
+        let ctx = egui::Context::default();
+        toggle_visualize(&ctx);
+        assert_eq!(visualize(&ctx), 0.0, "도구가 꺼져 있으면 표시하지 않는다");
+        set_active(&ctx, true);
+        assert!((visualize(&ctx) - 0.065).abs() < 1e-6);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("spot-visualize-level"), 1.0f32));
+        assert!((visualize(&ctx) - 0.01).abs() < 1e-6);
+        toggle_visualize(&ctx);
+        assert_eq!(visualize(&ctx), 0.0);
     }
 }

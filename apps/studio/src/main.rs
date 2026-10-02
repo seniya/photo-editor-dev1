@@ -3883,6 +3883,7 @@ impl App {
             }
             Action::DevelopFocused => self.develop_focused(),
             Action::AutoTone => self.auto_tone(),
+            Action::Upright(mode) => self.upright(mode),
             Action::ClipOverlayChanged => self.dirty = true,
             Action::ToggleMonochrome => {
                 if self.photo.is_some() {
@@ -4545,6 +4546,44 @@ impl App {
         }
     }
 
+    /// 안내 영상(촘촘한 층)의 직선으로 수평 각도와 원근 값을 정한다(G6). 자르기는 그대로다.
+    fn upright(&mut self, mode: photo_core::upright::Mode) {
+        let Some(photo) = self.photo.as_mut() else {
+            return;
+        };
+        let guide = photo.guide();
+        let layer = &guide.fine;
+        let luma: Vec<f32> = layer
+            .cells
+            .iter()
+            .map(|c| (c[0] + c[1] + c[2]) / 3.0)
+            .collect();
+        let orientation = self.spec.oriented(photo.frame.metadata.orientation);
+        let segments: Vec<_> = photo_core::upright::detect(&luma, layer.width, layer.height)
+            .into_iter()
+            .map(|s| photo_core::upright::Segment {
+                a: orientation.forward(s.a),
+                b: orientation.forward(s.b),
+            })
+            .collect();
+        let area = photo.frame.metadata.active_area;
+        let size = orientation.output_size(area.width, area.height);
+        match photo_core::upright::solve(&segments, size, &self.spec, mode) {
+            Some(correction) => {
+                correction.apply(&mut self.spec);
+                self.dirty = true;
+                self.info(format!(
+                    "Upright: 각도 {:+.1}° · 수직 {:+.0} · 수평 {:+.0} (직선 {}개). Ctrl+Z로 되돌립니다.",
+                    correction.angle,
+                    correction.vertical * 100.0,
+                    correction.horizontal * 100.0,
+                    segments.len()
+                ));
+            }
+            None => self.fail("Upright: 쓸 만한 직선을 찾지 못했습니다.".into()),
+        }
+    }
+
     /// 안내 영상으로 노출·밝은/어두운 영역·흰색/검정 계열을 정한다. 대비·색·구도는 그대로다.
     fn auto_tone(&mut self) {
         let Some(photo) = self.photo.as_mut() else {
@@ -5055,7 +5094,7 @@ impl App {
                 .map(|r| egui::Rect::from_min_max(r.min * ppp, r.max * ppp))
                 .unwrap_or_else(|| shown_view.rect(area, dimensions, ppp));
             let rect = (r.left(), r.top(), r.width(), r.height());
-            let result = live.blit.draw_edited(
+            let result = live.blit.draw_edited_with(
                 ctx,
                 &photo.targets,
                 &view,
@@ -5071,6 +5110,7 @@ impl App {
                     (area.height() as u32)
                         .min(live.config.height.saturating_sub(area.top() as u32)),
                 ),
+                spot_tool::visualize(&live.egui_ctx),
             );
             displayed = result.is_ok();
             if let Err(error) = result {
@@ -5430,6 +5470,8 @@ enum Action {
     AddSpot([f32; 2]),
     /// 점 제거 도구 켜기/끄기(Q).
     SpotTool,
+    /// 자동 Upright(G6): 직선을 찾아 수평·원근 값을 정한다.
+    Upright(photo_core::upright::Mode),
     /// 90° 회전·뒤집기(Ctrl+[ / Ctrl+]). 현상 중이면 열린 사진, 라이브러리면 커서 사진.
     Rotate(photo_core::orientation::Orientation),
     /// 사진 정보를 저장한다.
@@ -5482,6 +5524,7 @@ fn ui(
         workspace_ui::reset_layout(ctx);
     }
     let mut action = Action::None;
+    let mut upright = None;
     let panel_id = egui::Id::new("develop-panel-visible");
     let mut panel_open = ctx.data(|d| d.get_temp::<bool>(panel_id).unwrap_or(true));
     let header_action = workspace_header::show(ctx, path_input, photo.is_some(), busy, developing);
@@ -5763,7 +5806,7 @@ fn ui(
                                 "변형",
                                 spec.extension().has_transform(),
                                 |ui| {
-                                    changed |= transform_panel(ui, spec);
+                                    changed |= transform_panel(ui, spec, &mut upright);
                                 },
                             );
                         }
@@ -5848,6 +5891,9 @@ fn ui(
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("mask-draw"), false));
     }
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("develop-controls-scope"), false));
+    if let Some(mode) = upright {
+        action = Action::Upright(mode);
+    }
     action
 }
 
@@ -6570,10 +6616,51 @@ fn parametric_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
 }
 
 /// Lightroom Transform(Upright 수동): 수직·수평 원근, 가로세로비, 배율. 원본 밖은 검정이다.
-fn transform_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
+fn transform_panel(
+    ui: &mut egui::Ui,
+    spec: &mut EditSpec,
+    upright: &mut Option<photo_core::upright::Mode>,
+) -> bool {
     use photo_core::extension::Slot;
-    let mut ext = spec.extension();
+    use photo_core::upright::Mode;
     let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Upright").on_hover_text(
+            "사진의 직선을 찾아 수평과 원근을 자동으로 맞춥니다. 자르기는 그대로입니다",
+        );
+        for (mode, label, tip) in [
+            (Mode::Auto, "자동", "균형 있게 수평·원근을 맞춥니다"),
+            (Mode::Level, "수평", "기울기만 바로잡습니다"),
+            (
+                Mode::Vertical,
+                "수직",
+                "기울기와 세로선 수렴을 바로잡습니다",
+            ),
+            (
+                Mode::Full,
+                "전체",
+                "기울기와 세로·가로 원근을 모두 바로잡습니다",
+            ),
+        ] {
+            if ui.button(label).on_hover_text(tip).clicked() {
+                *upright = Some(mode);
+            }
+        }
+        if ui
+            .button("끄기")
+            .on_hover_text("수평 각도와 수직·수평 원근을 0으로 되돌립니다")
+            .clicked()
+        {
+            photo_core::upright::Correction {
+                angle: 0.0,
+                vertical: 0.0,
+                horizontal: 0.0,
+            }
+            .apply(spec);
+            changed = true;
+        }
+    });
+    let mut ext = spec.extension();
     ui.weak("세로선이 위로 모이면 수직을 올린다 · 원본 밖은 검정이다");
     for slot in [
         Slot::TransformVertical,

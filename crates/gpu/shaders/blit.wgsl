@@ -56,9 +56,46 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 // `w`는 원근 변형(E8)의 동차 좌표다. 위치에 w를 곱해 두었으므로 하드웨어의 원근 보정 보간이
 // 타일 안을 호모그래피대로 정확히 채운다. 원근이 없으면 1이다.
 @vertex
-fn vs_edit(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) w: f32) -> VsOut {
-    var out: VsOut;
+fn vs_edit(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) w: f32, @location(3) spots: f32) -> EditOut {
+    var out: EditOut;
     out.pos = vec4<f32>(position, 0.0, w);
     out.uv = uv;
+    out.spots = spots;
     return out;
+}
+
+struct EditOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    // 먼지 찾기(Visualize Spots, G6) 문턱값. 0이면 끈다. 정점마다 같은 값이다.
+    @location(1) @interpolate(flat) spots: f32,
+};
+
+/// 표시 텍스처 한 점의 밝기(부호화 값).
+fn spot_luma(p: vec2<i32>, size: vec2<i32>) -> f32 {
+    let q = clamp(p, vec2<i32>(0), size - vec2<i32>(1));
+    return dot(textureLoad(src, q, 0).rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+/// 편집 표시. 먼지 찾기가 켜지면 둘레 평균과의 차이(고주파)를 흰색으로 보여 준다(Lightroom Visualize Spots).
+@fragment
+fn fs_edit(in: EditOut) -> @location(0) vec4<f32> {
+    if in.spots <= 0.0 {
+        return textureSample(src, samp, in.uv);
+    }
+    let size = vec2<i32>(textureDimensions(src));
+    let p = vec2<i32>(in.uv * vec2<f32>(size));
+    // 반경 2 둘레 8점의 평균. 먼지처럼 작고 둥근 얼룩과 가장자리가 튄다.
+    var ring = 0.0;
+    ring += spot_luma(p + vec2<i32>(-2, 0), size);
+    ring += spot_luma(p + vec2<i32>(2, 0), size);
+    ring += spot_luma(p + vec2<i32>(0, -2), size);
+    ring += spot_luma(p + vec2<i32>(0, 2), size);
+    ring += spot_luma(p + vec2<i32>(-2, -2), size);
+    ring += spot_luma(p + vec2<i32>(2, -2), size);
+    ring += spot_luma(p + vec2<i32>(-2, 2), size);
+    ring += spot_luma(p + vec2<i32>(2, 2), size);
+    let high = abs(spot_luma(p, size) - ring / 8.0);
+    let v = smoothstep(in.spots * 0.5, in.spots, high);
+    return vec4<f32>(vec3<f32>(v), 1.0);
 }

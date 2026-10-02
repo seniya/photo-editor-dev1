@@ -686,3 +686,63 @@ fn edited_blit_matches_perspective_export() {
     // 최근접 표본 경계의 반올림 차이만 허용한다.
     assert!(wrong * 20 < compared, "원근 표시 불일치 {wrong}/{compared}");
 }
+
+/// 먼지 찾기(G6): 평평한 곳은 검정, 작은 어두운 점 둘레는 흰색으로 표시된다. 끄면 평소 표시다.
+#[test]
+fn visualize_spots_highlights_small_blemish() {
+    let Some(ctx) = context() else { return };
+    let ctx = &ctx;
+    let pipeline = DevelopPipeline::new(ctx);
+    let (w, h) = (32, 32);
+    let data = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            if (15..17).contains(&x) && (15..17).contains(&y) {
+                100
+            } else {
+                500
+            }
+        })
+        .collect();
+    let frame = frame(w, h, data);
+    let tile = Tile {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
+    let upload = pipeline.upload(ctx, &frame, tile, 1).unwrap();
+    let targets = pipeline
+        .create_targets(ctx, &frame.metadata, &[tile], &[upload])
+        .unwrap();
+    pipeline
+        .render_frame(ctx, &frame.metadata, DevelopParams::default(), &targets)
+        .unwrap();
+    let blit = BlitPipeline::new(ctx, wgpu::TextureFormat::Rgba8Unorm);
+    let spec = photo_core::edit::EditSpec::neutral();
+    let draw = |spots: f32| {
+        let dest = render_target(ctx, w, h, wgpu::TextureFormat::Rgba8Unorm);
+        let view = dest.create_view(&Default::default());
+        blit.draw_edited_with(
+            ctx,
+            &targets,
+            &view,
+            (w, h),
+            &[(0, 0)],
+            ((w, h), (0.0, 0.0, w as f32, h as f32)),
+            photo_core::orientation::Orientation::NORMAL,
+            &spec,
+            (0, 0, w, h),
+            spots,
+        )
+        .unwrap();
+        read_texture(ctx, &dest)
+    };
+    let at = |pixels: &[u8], x: u32, y: u32| pixels[((y * w + x) * 4) as usize];
+    let spots = draw(0.05);
+    assert_eq!(at(&spots, 4, 4), 0, "평평한 곳");
+    assert_eq!(at(&spots, 28, 28), 0, "평평한 곳");
+    assert!(at(&spots, 15, 15) > 200, "점 {}", at(&spots, 15, 15));
+    let normal = draw(0.0);
+    assert!(at(&normal, 4, 4) > 60 && at(&normal, 15, 15) < at(&normal, 4, 4));
+}

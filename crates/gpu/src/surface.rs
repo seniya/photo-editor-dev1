@@ -178,14 +178,14 @@ impl BlitPipeline {
                 compilation_options: Default::default(),
                 // 정점 버퍼가 없다. 정점 좌표를 셰이더가 인덱스로부터 만든다.
                 buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 20,
+                    array_stride: 24,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Float32],
                 }],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs"),
+                entry_point: Some("fs_edit"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -319,6 +319,36 @@ impl BlitPipeline {
         spec: &photo_core::edit::EditSpec,
         clip: (u32, u32, u32, u32),
     ) -> Result<(), GpuError> {
+        self.draw_edited_with(
+            ctx,
+            targets,
+            dest,
+            size,
+            placements,
+            fit,
+            orientation,
+            spec,
+            clip,
+            0.0,
+        )
+    }
+
+    /// [`Self::draw_edited`]에 먼지 찾기 표시(G6)를 더한다. `spots`는 고주파 문턱값(부호화 밝기
+    /// 차이, 0이면 끔)이다. 편집·저장·출력에는 영향이 없다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_edited_with(
+        &self,
+        ctx: &GpuContext,
+        targets: &DevelopTargets,
+        dest: &wgpu::TextureView,
+        size: (u32, u32),
+        placements: &[(u32, u32)],
+        fit: BlitFit,
+        orientation: Orientation,
+        spec: &photo_core::edit::EditSpec,
+        clip: (u32, u32, u32, u32),
+        spots: f32,
+    ) -> Result<(), GpuError> {
         use wgpu::util::DeviceExt;
         if targets.tile_count() != placements.len() {
             return Err(GpuError::DeviceUnavailable("타일 수 오류".into()));
@@ -328,7 +358,7 @@ impl BlitPipeline {
         let geometry = photo_core::geometry::Geometry::new(ow, oh, spec);
         let mut slots = Vec::new();
         for ((texture, w, h), &(x, y)) in targets.outputs().zip(placements) {
-            let mut vertices: Vec<[f32; 5]> = Vec::with_capacity(6);
+            let mut vertices: Vec<[f32; 6]> = Vec::with_capacity(6);
             for [u, v] in [
                 [0.0, 0.0],
                 [1.0, 0.0],
@@ -357,6 +387,7 @@ impl BlitPipeline {
                     u,
                     v,
                     w,
+                    spots,
                 ]);
             }
             let buffer = ctx

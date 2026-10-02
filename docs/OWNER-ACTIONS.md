@@ -292,6 +292,7 @@ B는 ADR-0003의 정적 링크 결론이 그대로 적용되지 않으므로 라
 - [ ] **F 내보내기 Windows 확인** — [안내 4.18](guides/followup-owner-validation.md#418-lightroom-내보내기-f1f4-이름-템플릿프리셋이전-설정선명화메타데이터-roadmap_131-f1f4)의 이름 템플릿·내 프리셋(재시작 유지)·Ctrl+Alt+Shift+E·출력 선명화·메타데이터(탐색기 속성에 제목·저작권·태그). 저장 형식 변경 없음. Linux 통과, Windows 미확인
 - [ ] **roadmap_132 G1·G2 Windows 확인(PED14·스택 설정)** — [안내 4.19](guides/followup-owner-validation.md#419-roadmap_132-g1g2-보정-전-좌우분할마스크-8개)의 Y 좌우·Shift+Y 분할(같은 구도, 앱 중립 현상)·마스크 5~8(칠하기 없음, 재시작 유지)·studio.exe 스택 16MiB 확인(`dumpbin /headers`). Linux 통과, Windows 미확인
 - [ ] **roadmap_132 G3·G4 Windows 확인(출력 색공간·EXIF·내장 ICC)** — [안내 4.20](guides/followup-owner-validation.md#420-roadmap_132-g3g4-출력-색공간-jpegtiff-exif내장-icc)의 Display P3 JPEG·Adobe RGB TIFF를 색 관리 앱에서 sRGB 출력과 비교, JPEG 촬영 정보·날짜 폴더, Adobe RGB JPEG 가져오기 채도. 저장 형식 변경 없음. Linux 통과, Windows 미확인
+- [ ] **roadmap_132 G6 Windows 확인(자동 Upright·먼지 찾기)** — [안내 4.21](guides/followup-owner-validation.md#421-roadmap_132-g6-자동-upright-먼지-찾기)의 변형 패널 Upright 자동·수평·수직·전체·끄기(건물 세로선, 수평선, 자르기 유지), 점 제거 도구에서 A 먼지 찾기와 감도. 저장 형식 변경 없음. Linux 통과, Windows 미확인
 - [ ] **E1~E4 도구 확장 Windows 확인(PED11)** — [안내 4.16](guides/followup-owner-validation.md#416-lightroom-도구-확장-e1e4-효과8밴드파라메트릭-곡선대상-조정-roadmap_131-e1e4)의 비네팅(잘린 흰색이 회색으로 어두워짐, 자르기 중심)·그레인(출력 포함)·8밴드 순서와 주황 밴드 분리·기존 HSL 편집 불변·파라메트릭 곡선·대상 조정(끌어도 이동 안 함, Esc)·XMP crs. 새 조절을 쓴 사진은 이전 빌드에서 열리지 않는다. Linux 통과, Windows 미확인
 
 ---
