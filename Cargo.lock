@@ -2730,6 +2730,7 @@ dependencies = [
  "egui-winit",
  "jpeg-decoder",
  "jpeg-encoder",
+ "libloading",
  "photo-catalog",
  "photo-core",
  "photo-gpu",
@@ -2743,6 +2744,7 @@ dependencies = [
  "tiff",
  "trash",
  "wgpu",
+ "windows 0.62.2",
  "winit",
  "winresource",
 ]

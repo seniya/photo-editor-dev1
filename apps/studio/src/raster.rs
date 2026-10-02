@@ -11,8 +11,8 @@ use photo_core::{
 };
 use std::path::Path;
 
-/// 가져올 수 있는 그림 파일 확장자(소문자).
-pub const EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "tif", "tiff"];
+/// 가져올 수 있는 그림 파일 확장자(소문자). HEIC·HEIF는 OS 해독기로 연다(G7).
+pub const EXTENSIONS: [&str; 7] = ["jpg", "jpeg", "tif", "tiff", "heic", "heif", "hif"];
 
 /// 한 변 최대 화소 수. 해독 전 머리글로 검사해 비정상 파일이 메모리를 고갈시키지 않게 한다.
 const MAX_EDGE: u32 = 30_000;
@@ -86,6 +86,14 @@ pub fn metadata(path: &Path) -> Result<PhotoMetadata, String> {
 
 /// 치수·방향(LibRaw flip 표기)과 EXIF.
 fn header(path: &Path) -> Result<(u32, u32, Orientation, Option<crate::exif::Exif>), String> {
+    if crate::heif::is_heif(path) {
+        // 해독기가 HEIF 회전을 적용하므로 표시 크기를 쓰고 방향은 그대로다(EXIF 방향은 무시, HEIF 규격).
+        let container = crate::heif::read_container(path)?;
+        let (w, h) = container.display_size();
+        check_size(w, h)?;
+        let exif = container.exif.as_deref().and_then(crate::exif::parse_bytes);
+        return Ok((w, h, Orientation::NORMAL, exif));
+    }
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let reader = std::io::BufReader::new(file);
     if is_jpeg(path) {
@@ -142,13 +150,30 @@ fn linear_u16(v: f32) -> u16 {
 /// 그림을 해독해 16비트 선형 RGB 프레임으로 만든다.
 pub fn decode(path: &Path) -> Result<RawFrame, String> {
     let (width, height, orientation, _) = header(path)?;
-    let pixels = width as usize * height as usize;
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let reader = std::io::BufReader::new(file);
     // 먼저 부호화 값(16비트로 늘린 RGB)을 모으고, 끝에서 내장 ICC(없으면 sRGB) 곡선으로 선형화한다.
-    let mut encoded: Vec<u16> = Vec::with_capacity(pixels * 3);
+    let mut encoded: Vec<u16> = Vec::with_capacity(width as usize * height as usize * 3);
     let icc: Option<Vec<u8>>;
-    if is_jpeg(path) {
+    let mut orientation = orientation;
+    let (mut width, mut height) = (width, height);
+    if crate::heif::is_heif(path) {
+        let container = crate::heif::read_container(path)?;
+        let decoded = crate::heif::decode_pixels(path)?;
+        check_size(decoded.width, decoded.height)?;
+        if !decoded.rotated {
+            // 해독기가 회전을 적용하지 않았으면 표시 방향으로 돌린다(irot는 반시계).
+            orientation = Orientation::from_libraw_flip(match container.rotation {
+                90 => 5,
+                180 => 3,
+                270 => 6,
+                _ => 0,
+            });
+        }
+        (width, height) = (decoded.width, decoded.height);
+        icc = container.icc;
+        encoded = decoded.rgb;
+    } else if is_jpeg(path) {
         let mut decoder = jpeg_decoder::Decoder::new(reader);
         let bytes = decoder
             .decode()
@@ -239,7 +264,7 @@ pub fn decode(path: &Path) -> Result<RawFrame, String> {
         })
         .collect();
     let matrix = profile.as_ref().map(|p| p.to_srgb);
-    if data.len() != pixels * 3 {
+    if data.len() != width as usize * height as usize * 3 {
         return Err("그림 해독 결과 크기가 맞지 않습니다.".into());
     }
     let metadata = RawMetadata {

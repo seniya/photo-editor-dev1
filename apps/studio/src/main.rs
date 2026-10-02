@@ -63,6 +63,7 @@ mod global_history;
 mod gpu_check;
 mod grid;
 mod grid_keyboard;
+mod heif;
 mod history;
 mod history_review;
 mod icc;
@@ -4720,7 +4721,7 @@ impl App {
         let mut dialog = rfd::FileDialog::new()
             .set_title("사진 열기")
             .add_filter("RAW 파일", RAW_EXTENSIONS)
-            .add_filter("JPEG·TIFF", &raster::EXTENSIONS)
+            .add_filter("JPEG·TIFF·HEIC", &raster::EXTENSIONS)
             .add_filter("모든 파일", &["*"]);
         // 마지막으로 연 폴더에서 시작한다.
         if let Some(dir) = self
