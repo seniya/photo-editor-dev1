@@ -688,7 +688,7 @@ impl State {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .default_width((rect.width() - 40.0).min(680.0))
+            .default_width((rect.width() - 40.0).min(crate::theme::DIALOG_L))
             .show(ctx, |ui| {
                 if let Some(error) = &self.error {
                     ui.colored_label(egui::Color32::LIGHT_RED, error);

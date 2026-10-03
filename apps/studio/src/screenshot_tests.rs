@@ -130,6 +130,35 @@ fn save_screen(
     }
 }
 
+/// 캡처할 (논리 폭, 논리 높이, 배율) 목록. `PHOTO_UI_CAPTURE_SIZES=ref`는 기준 화면 행렬
+/// ([`theme::REFERENCE_SCREENS`], ADR-0154)을, `1920x1080@1.25,…`는 Windows식 물리 해상도·배율 목록을 쓴다.
+fn capture_sizes(default: &[(u32, u32, f32)]) -> Vec<(u32, u32, f32)> {
+    let Ok(sizes) = std::env::var("PHOTO_UI_CAPTURE_SIZES") else {
+        return default.to_vec();
+    };
+    if sizes.trim() == "ref" {
+        return theme::REFERENCE_SCREENS
+            .iter()
+            .map(|screen| screen.logical())
+            .collect();
+    }
+    sizes
+        .split(',')
+        .map(|item| {
+            let (size, scale) = item.trim().split_once('@').unwrap_or((item.trim(), "1"));
+            let (width, height) = size.split_once('x').expect("WxH@배율 형식");
+            let scale: f32 = scale.parse().expect("배율 숫자");
+            theme::Screen {
+                name: "",
+                width: width.parse().expect("폭 숫자"),
+                height: height.parse().expect("높이 숫자"),
+                scale,
+            }
+            .logical()
+        })
+        .collect()
+}
+
 /// 같은 DJI 사진·12장 fixture·화면 크기를 전후 비교한다. 경로가 지정된 명시 실행만 파일을 쓴다.
 #[test]
 #[ignore = "PHOTO_UI_CAPTURE_DIR를 지정해 Linux Vulkan 오프스크린 화면 기록"]
@@ -187,13 +216,13 @@ fn capture_workspaces() {
                 .unwrap()
         })
         .collect();
-    for (width, height, ppp) in [
+    for (width, height, ppp) in capture_sizes(&[
         (1920, 1080, 1.0),
         (1440, 900, 1.0),
         (800, 600, 1.0),
         (800, 600, 1.5),
         (800, 600, 2.0),
-    ] {
+    ]) {
         for workspace in [
             "library",
             "keyboard-help",
@@ -1681,6 +1710,58 @@ fn capture_snapshots() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// 컴포넌트 견본(ADR-0154)을 기준 화면 행렬로 기록한다. 사진·카탈로그 없이 부품만 그린다.
+#[test]
+#[ignore = "PHOTO_UI_CAPTURE_DIR 지정 컴포넌트 견본 기록"]
+fn capture_ui_kit() {
+    let directory =
+        PathBuf::from(std::env::var("PHOTO_UI_CAPTURE_DIR").expect("화면 출력 폴더 필요"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let gpu = GpuContext::for_tests().expect("실제 GPU 필요");
+    let screens: Vec<_> = theme::REFERENCE_SCREENS
+        .iter()
+        .map(|screen| screen.logical())
+        .collect();
+    for (width, height, ppp) in capture_sizes(&screens) {
+        let egui_ctx = egui::Context::default();
+        fonts::install_korean(&egui_ctx).expect("한글 폰트 필요");
+        egui_ctx.set_pixels_per_point(ppp);
+        let mut renderer = egui_wgpu::Renderer::new(
+            gpu.device(),
+            wgpu::TextureFormat::Rgba8Unorm,
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut state = theme::GalleryState::default();
+        let dir = tempfile::tempdir().unwrap();
+        for pass in 0..4 {
+            let output = egui_ctx.run(
+                egui::RawInput {
+                    time: Some(pass as f64 * 0.25),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width as f32, height as f32),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| theme::gallery(ctx, &mut state),
+            );
+            let path = if pass == 3 {
+                directory.join(format!("ui-kit-{width}x{height}-{ppp}.png"))
+            } else {
+                dir.path().join(format!("warm-{pass}.png"))
+            };
+            save_screen(
+                &gpu,
+                &egui_ctx,
+                &mut renderer,
+                output,
+                [(width as f32 * ppp) as u32, (height as f32 * ppp) as u32],
+                &path,
+            );
         }
     }
 }

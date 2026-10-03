@@ -1,26 +1,19 @@
 //! 사진 중심 공통 스타일과 보정/출력 컨트롤. 픽셀·저장 명세는 바꾸지 않는다.
 use crate::{Action, export};
-use egui::{Color32, RichText};
+use egui::Color32;
 
-pub const CANVAS: Color32 = Color32::from_gray(22);
-pub const PANEL: Color32 = Color32::from_gray(35);
-pub const CARD: Color32 = Color32::from_gray(42);
-pub const ACCENT: Color32 = Color32::from_rgb(151, 185, 210);
-pub const TEXT: Color32 = Color32::from_gray(224);
-pub const MUTED: Color32 = Color32::from_gray(159);
-pub const ERROR: Color32 = Color32::from_rgb(255, 157, 142);
-pub const BORDER: Color32 = Color32::from_gray(57);
-pub const HOVER: Color32 = Color32::from_gray(55);
-pub const SELECTED: Color32 = Color32::from_gray(62);
-pub const PRIMARY: Color32 = Color32::from_rgb(63, 88, 108);
-pub const WINDOW: Color32 = Color32::from_gray(38);
-pub const RADIUS: u8 = 3;
-pub const ROW_HEIGHT: f32 = 26.0;
-pub const PANEL_WIDTH: f32 = 360.0;
-/// 모든 버튼·입력·메뉴 단추가 공유하는 높이. 줄마다 컨트롤 크기가 달라 보이지 않게 한다.
-pub const CONTROL_HEIGHT: f32 = 30.0;
-/// 슬라이더 막대 색. 패널 배경과 충분히 구분되어야 막대 위치가 읽힌다.
-pub const RAIL: Color32 = Color32::from_gray(78);
+#[cfg(test)]
+mod design_tests;
+#[cfg(all(test, feature = "libraw"))]
+mod gallery;
+mod patterns;
+mod tokens;
+mod widgets;
+#[cfg(all(test, feature = "libraw"))]
+pub use gallery::{GalleryState, gallery};
+pub use patterns::*;
+pub use tokens::*;
+pub use widgets::*;
 
 /// 컨텍스트마다 공통 기준을 한 번 설치하고 사용자의 입력·패널 상태를 보존한다.
 pub fn install(ctx: &egui::Context) {
@@ -31,19 +24,22 @@ pub fn install(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     style
         .text_styles
-        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Small, egui::FontId::proportional(12.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Heading, egui::FontId::proportional(20.0));
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    style.spacing.interact_size = egui::vec2(30.0, CONTROL_HEIGHT);
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(FONT_BODY));
+    style.text_styles.insert(
+        egui::TextStyle::Button,
+        egui::FontId::proportional(FONT_BODY),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::proportional(FONT_CAPTION),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Heading,
+        egui::FontId::proportional(FONT_TITLE),
+    );
+    style.spacing.item_spacing = egui::vec2(SPACE_M, SPACE_S + SPACE_XS);
+    style.spacing.button_padding = egui::vec2(SPACE_L, SPACE_S);
+    style.spacing.interact_size = egui::vec2(CONTROL_HEIGHT, CONTROL_HEIGHT);
     style.spacing.combo_height = 320.0;
     style.spacing.slider_width = 175.0;
     style.spacing.slider_rail_height = 4.0;
@@ -53,7 +49,7 @@ pub fn install(ctx: &egui::Context) {
     style.visuals.panel_fill = PANEL;
     style.visuals.window_fill = WINDOW;
     style.visuals.extreme_bg_color = CANVAS;
-    style.visuals.text_edit_bg_color = Some(Color32::from_gray(29));
+    style.visuals.text_edit_bg_color = Some(FIELD);
     style.visuals.faint_bg_color = CARD;
     style.visuals.override_text_color = Some(TEXT);
     style.visuals.weak_text_color = Some(MUTED);
@@ -82,123 +78,13 @@ pub fn install(ctx: &egui::Context) {
     style.visuals.error_fg_color = ERROR;
     style.visuals.striped = true;
     style.animation_time = 0.0;
-    style.visuals.widgets.inactive.weak_bg_fill = CARD;
+    style.visuals.widgets.inactive.weak_bg_fill = BUTTON;
     style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
     style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, ACCENT);
-    style.visuals.window_corner_radius = egui::CornerRadius::same(6);
-    style.spacing.window_margin = egui::Margin::same(16);
+    style.visuals.window_corner_radius = egui::CornerRadius::same(WINDOW_RADIUS);
+    style.spacing.window_margin = egui::Margin::same(SPACE_XL as i8);
     ctx.set_style(style);
     ctx.data_mut(|d| d.insert_temp(id, true));
-}
-
-/// 네이티브 버튼의 키보드·비활성 처리를 유지하며 현재 작업을 밑줄로 표시한다.
-pub fn tab(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> egui::Response {
-    tab_sized(ui, label, selected, enabled, 0.0)
-}
-
-/// `tab`과 같지만 최소 폭을 받아 한 줄의 탭들이 같은 크기로 보이게 한다.
-pub fn tab_sized(
-    ui: &mut egui::Ui,
-    label: &str,
-    selected: bool,
-    enabled: bool,
-    min_width: f32,
-) -> egui::Response {
-    let width = (ui
-        .painter()
-        .layout_no_wrap(
-            label.to_owned(),
-            egui::TextStyle::Button.resolve(ui.style()),
-            TEXT,
-        )
-        .size()
-        .x
-        // 같은 폭으로 나눈 탭은 좁은 패널에서도 한 줄에 들도록 여백을 줄인다.
-        + if min_width > 0.0 { 8.0 } else { 16.0 })
-    .max(min_width);
-    let response = ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(label).color(if selected { TEXT } else { MUTED }))
-            .frame(false)
-            .min_size(egui::vec2(width, CONTROL_HEIGHT)),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            response.enabled(),
-            selected,
-            label,
-        )
-    });
-    if selected || response.has_focus() || response.hovered() {
-        ui.painter().line_segment(
-            [response.rect.left_bottom(), response.rect.right_bottom()],
-            egui::Stroke::new(
-                2.0_f32,
-                if response.enabled() && (selected || response.has_focus()) {
-                    ACCENT
-                } else {
-                    MUTED
-                },
-            ),
-        );
-    }
-    response
-}
-
-/// 작업 막대의 공통 여백과 중성 배경을 제공한다.
-pub fn toolbar_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(PANEL)
-        .inner_margin(egui::Margin::symmetric(12, 4))
-}
-
-/// 긴 설명을 패널에 늘어놓지 않고 작은 `?` 표시에 담는다. 마우스를 올리면 전문이 보인다.
-pub fn help(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new("?").small().color(MUTED)).sense(egui::Sense::hover()))
-        .on_hover_text(text);
-}
-
-/// 목적을 드러내는 라벨과 동일한 높이로 주 동작을 표시한다.
-pub fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(label).color(if enabled && ui.is_enabled() {
-            Color32::WHITE
-        } else {
-            MUTED
-        }))
-        .fill(if enabled && ui.is_enabled() {
-            PRIMARY
-        } else {
-            CARD
-        })
-        .min_size(egui::vec2(0.0, CONTROL_HEIGHT)),
-    )
-}
-
-/// 제목과 보조 설명을 같은 위계로 표시하며 창별 업무 상태는 호출자가 유지한다.
-pub fn section(ui: &mut egui::Ui, title: &str, detail: &str) {
-    ui.label(RichText::new(title).size(18.0).strong());
-    if !detail.is_empty() {
-        ui.add(egui::Label::new(RichText::new(detail).small().color(MUTED)).wrap());
-    }
-    ui.add_space(4.0);
-}
-
-/// 색상과 문구를 함께 제공하는 고정 높이 작업 상태 배지다.
-pub fn status_badge(ui: &mut egui::Ui, label: &str, error: bool) {
-    egui::Frame::new()
-        .fill(CARD)
-        .corner_radius(RADIUS)
-        .inner_margin(egui::Margin::symmetric(6, 2))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(label)
-                    .small()
-                    .color(if error { ERROR } else { MUTED }),
-            );
-        });
 }
 
 /// 슬라이더의 표시 척도. 저장 값은 그대로 두고 화면 숫자만 Lightroom 척도로 보인다(ADR-0136).
@@ -282,25 +168,13 @@ pub fn scaled(
         let mut reset = false;
         ui.spacing_mut().interact_size.y = ROW_HEIGHT;
         ui.horizontal(|ui| {
-            // 이름 칸을 고정 폭으로 잡아 모든 막대가 같은 x에서 시작하게 한다.
-            // 이름 칸은 패널의 1/4 정도로 줄여 막대가 패널 폭 대부분을 쓰게 한다.
-            let label_width = (ui.available_width() * 0.26).clamp(56.0, 92.0);
-            let (rect, response) =
-                ui.allocate_exact_size(egui::vec2(label_width, ROW_HEIGHT), egui::Sense::click());
-            // 이름은 할당한 칸 안에 직접 그린다. 하위 Ui를 쓰면 칸을 한 번 더 차지해 막대 위치가 어긋난다.
-            let galley = egui::WidgetText::from(RichText::new(label).size(13.0)).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Truncate),
-                label_width,
-                egui::TextStyle::Body,
-            );
-            let top = rect.center().y - galley.size().y / 2.0;
-            ui.painter()
-                .galley(egui::pos2(rect.left(), top), galley, TEXT);
+            // 이름 칸을 고정 폭으로 잡아 모든 막대가 같은 x에서 시작하게 한다(이름-값 줄과 같은 폭).
+            let label_width = label_width(ui);
+            let response = row_label(ui, label, label_width, ROW_HEIGHT);
             reset |= response
                 .on_hover_text(format!("{label} · 더블클릭: 초기화"))
                 .double_clicked();
-            let number_width = 52.0;
+            let number_width = VALUE_WIDTH;
             ui.scope(|ui| {
                 ui.spacing_mut().slider_width =
                     (ui.available_width() - number_width - ui.spacing().item_spacing.x).max(40.0);
@@ -407,12 +281,17 @@ pub fn export_dialog(
     exporting: bool,
 ) -> Action {
     let mut action = Action::None;
-    egui::Window::new("사진 내보내기").id(egui::Id::new("export-dialog"))
-        .default_width(430.0).resizable(false).collapsible(false).vscroll(false)
-        .anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO).show(ctx,|ui| {
-            // 위·아래 작업 막대를 뺀 영역에서 제목·여백·실행 단추 줄(약 140)을 남겨 단추가 잘리지 않게 한다.
+    // 창 높이를 작업 영역에 맞춰 고정한다. egui 창은 내용 크기를 한 프레임씩 따라 자라므로, 높이를 정하지 않으면
+    // 자라는 동안 바닥 실행 줄이 창 밖으로 잘린다. 본문은 남는 높이에서 스크롤한다.
+    // 화면 가운데가 아니라 작업 영역 가운데에 둔다(아래 필름스트립이 높으면 화면 가운데 기준으로는 아래가 먼저 막힌다).
+    let area = ctx.available_rect();
+    let room = (area.height() - 2.0 * SPACE_XL - DIALOG_TITLE_HEIGHT).max(DIALOG_S);
+    dialog("사진 내보내기", DIALOG_M).id(egui::Id::new("export-dialog"))
+        .resizable(false).vscroll(false).min_height(room).max_height(room)
+        .pivot(egui::Align2::CENTER_CENTER).fixed_pos(area.center()).show(ctx,|ui| {
+            // 작업 영역 높이에서 창 장식·바닥 실행 줄을 남겨 단추가 잘리지 않게 한다. 작은 창에서는 본문이 스크롤된다.
             egui::ScrollArea::vertical().id_salt("export-options")
-                .max_height((ctx.available_rect().height()-140.0).max(180.0)).show(ui,|ui| {
+                .max_height((ui.available_height()-FOOTER_HEIGHT).max(SECTION_HEIGHT * 4.0)).show(ui,|ui| {
             ui.spacing_mut().item_spacing.y=6.0;
             section(ui, &format!("{} · {}장 내보내기", if context.from_checks {"선택한 사진"} else {"현재 사진"}, photos.len()), "저장된 현재 보정 · 새 파일");
             ui.label("sRGB · 원본 EXIF/GPS 제외 · 같은 이름 덮어쓰기 안 함");
@@ -442,7 +321,7 @@ pub fn export_dialog(
                 ui.horizontal(|ui| {
                     let id = egui::Id::new("export-preset-name");
                     let mut name = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_default();
-                    ui.add(egui::TextEdit::singleline(&mut name).hint_text("프리셋 이름").char_limit(export::PRESET_NAME_LIMIT).desired_width(160.0));
+                    ui.add(crate::theme::field(egui::TextEdit::singleline(&mut name)).hint_text("프리셋 이름").char_limit(export::PRESET_NAME_LIMIT).desired_width(160.0));
                     let can = !name.trim().is_empty() && context.presets.len() < export::PRESET_LIMIT;
                     if ui.add_enabled(can, egui::Button::new("현재 설정 저장")).clicked() {
                         action = Action::ExportPresetSave(name.trim().to_owned());
@@ -501,7 +380,7 @@ pub fn export_dialog(
             }
             ui.horizontal(|ui| {
                 ui.label("파일 이름");
-                ui.add(egui::TextEdit::singleline(&mut options.name_template).desired_width(150.0))
+                ui.add(crate::theme::field(egui::TextEdit::singleline(&mut options.name_template)).desired_width(150.0))
                     .on_hover_text("{name} 원본 이름 · {seq} 순번 · {date} 촬영일 · {copy} 가상 사본");
                 ui.menu_button("토큰", |ui| {
                     for token in ["{name}", "{seq}", "{date}", "{copy}"] {
@@ -510,7 +389,7 @@ pub fn export_dialog(
                     if ui.button("기본으로").clicked() {options.name_template="{name}".into(); ui.close();}
                 });
             });
-            ui.horizontal(|ui| { ui.label("접미사");ui.add(egui::TextEdit::singleline(&mut options.suffix).desired_width(240.0)); });
+            ui.horizontal(|ui| { ui.label("접미사");ui.add(crate::theme::field(egui::TextEdit::singleline(&mut options.suffix)).desired_width(240.0)); });
             if !export::valid_template(&options.name_template) {
                 ui.colored_label(ERROR, "파일 이름에 쓸 수 없는 글자가 있거나 비어 있습니다.");
             } else if let Some(photo)=photos.first() {
@@ -546,10 +425,10 @@ pub fn export_dialog(
             }
             ui.collapsing("출력 안내",|ui| {ui.label("sRGB · 원본 EXIF/GPS 제외\n같은 이름은 덮어쓰지 않습니다.\n논리 출력 예산 768MiB · 실제 RAW 판독 후 검사합니다. 전체 RAM/VRAM 상한은 아닙니다.\n대형 사진에서 메모리가 부족하면 긴 변을 줄여 다시 시도하세요.");});
             });
-            ui.separator();
-            ui.horizontal(|ui| {
+            // 바닥 실행 줄: 오른쪽 끝이 주 동작, 그 왼쪽이 취소(Windows 순서).
+            footer(ui, |ui| {
                 if primary(ui,"내보내기",!exporting && !context.pending && matches!(context.plan,Some(Ok(plan)) if plan.conflicts.is_empty())).clicked() {action=Action::ExportStart;}
-                if ui.button("취소").clicked() {action=Action::ExportClose;}
+                if button(ui,"취소").clicked() {action=Action::ExportClose;}
             });
         });
     action
@@ -654,7 +533,8 @@ pub fn history_button(ui: &mut egui::Ui, redo: bool) -> egui::Response {
     } else {
         "되돌리기"
     };
-    let response = ui.add(egui::Button::new("").min_size(egui::vec2(30.0, 28.0)));
+    let response =
+        ui.add(egui::Button::new("").min_size(egui::vec2(CONTROL_HEIGHT, CONTROL_HEIGHT)));
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
@@ -881,6 +761,26 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("라벨 없음: {label}"))
     }
+
+    /// `label_position`과 같지만 글자가 클립에 잘리지 않고 다 보여야 한다(바닥 실행 줄 확인용).
+    fn visible_label_position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    assert!(
+                        s.clip_rect.contains_rect(rect),
+                        "라벨이 잘림: {label} {rect:?} / {:?}",
+                        s.clip_rect
+                    );
+                    Some(rect.center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("라벨 없음: {label}"))
+    }
     /// 실제 포인터의 누름/해제를 생성한다.
     fn pointer(pos: egui::Pos2, pressed: bool) -> egui::RawInput {
         egui::RawInput {
@@ -1087,7 +987,26 @@ mod tests {
             });
         }
         assert_eq!(options.long_edge, 1600);
-        let pos = label_position(output.as_ref().unwrap(), "폴더 선택…");
+        // 최소 창에서는 설정 본문이 스크롤된다. 실제 휠 입력으로 내려 폴더 단추에 닿는다.
+        for _ in 0..3 {
+            output = Some(ctx.run(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(tiff),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -400.0),
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    export_dialog(ctx, &photos, &mut options, ExportContext::default(), false);
+                },
+            ));
+        }
+        let pos = visible_label_position(output.as_ref().unwrap(), "폴더 선택…");
         assert!(pos.y < 600.0);
         let mut action = Action::None;
         for pressed in [true, false] {
@@ -1141,7 +1060,7 @@ mod tests {
                 },
             ));
         }
-        let pos = label_position(latest.as_ref().unwrap(), "내보내기");
+        let pos = visible_label_position(latest.as_ref().unwrap(), "내보내기");
         assert!(pos.y < 580.0 && pos.y > 0.0);
         let mut action = Action::None;
         for pressed in [true, false] {

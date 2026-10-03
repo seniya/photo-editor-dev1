@@ -269,7 +269,7 @@ pub fn ui(ctx: &Context, availability: Availability) -> Action {
         ui.set_width((ctx.content_rect().width() - 80.).clamp(260., 480.));
         ui.heading("작업 명령 검색");
         let input = ui.add(
-            egui::TextEdit::singleline(&mut state.query)
+            crate::theme::field(egui::TextEdit::singleline(&mut state.query))
                 .id(Id::new("command-search"))
                 .hint_text("명령 검색 · 예: 저장, XMP, 출력"),
         );

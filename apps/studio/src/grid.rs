@@ -366,13 +366,9 @@ impl Grid {
         let sources_open = self.sources_open.unwrap_or(screen >= SOURCES_AUTO_WIDTH);
         egui::SidePanel::left("library-sources")
             .resizable(true)
-            .default_width((screen * 0.24).clamp(150.0, 240.0))
+            .default_width((screen * 0.24).clamp(150.0, crate::theme::SIDE_WIDTH))
             .width_range(150.0..=(screen * 0.4).max(150.0))
-            .frame(
-                egui::Frame::new()
-                    .fill(crate::theme::CANVAS)
-                    .inner_margin(egui::Margin::same(12)),
-            )
+            .frame(crate::theme::side_frame())
             .show_animated(ctx, sources_open, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("library-sources-scroll")
@@ -451,10 +447,13 @@ impl Grid {
                     } else {
                         "▶ 라이브러리"
                     };
-                    if ui
-                        .button(toggle)
-                        .on_hover_text("가져오기·폴더·컬렉션 패널 열기/접기")
-                        .clicked()
+                    if crate::theme::icon_button(
+                        ui,
+                        toggle,
+                        "가져오기·폴더·컬렉션 패널 열기/접기",
+                        true,
+                    )
+                    .clicked()
                     {
                         self.sources_open = Some(!sources_open);
                     }
@@ -465,13 +464,9 @@ impl Grid {
                     let room = (ui.available_width() - 390.0).max(80.0);
                     ui.scope(|ui| {
                         ui.set_max_width(room);
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&title).size(18.0).strong())
-                                .truncate(),
-                        )
-                        .on_hover_text(&title);
+                        crate::theme::title(ui, &title);
                     });
-                    ui.weak(format!("{}장", self.total));
+                    crate::theme::caption(ui, format!("{}장", self.total));
                     if self.query_pending {
                         ui.spinner();
                         ui.weak("목록 조회 중 · 입력 가능");
@@ -484,12 +479,14 @@ impl Grid {
                             }
                             ui.checkbox(&mut details, "사진 정보 자세히");
                         });
-                        if ui
-                            .add_enabled(
-                                navigating && (has_search(&self.filter) || has_search(&self.query)),
-                                egui::Button::new("검색 조건 지우기"),
-                            )
-                            .clicked()
+                        if crate::theme::button_kind(
+                            ui,
+                            crate::theme::Kind::Quiet,
+                            "검색 조건 지우기",
+                            navigating && (has_search(&self.filter) || has_search(&self.query)),
+                            0.0,
+                        )
+                        .clicked()
                         {
                             self.query = cleared_search(&self.filter);
                             action = Action::Search(self.query.clone());
@@ -504,7 +501,7 @@ impl Grid {
                 if filter_bar {
                 ui.horizontal_wrapped(|ui| {
                     let input = ui.add(
-                        egui::TextEdit::singleline(&mut self.query.text)
+                        crate::theme::field(egui::TextEdit::singleline(&mut self.query.text))
                             .desired_width(240.0)
                             .hint_text("이름 · 카메라 · 라벨 검색"),
                     )
@@ -633,13 +630,13 @@ impl Grid {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("촬영일");
                         ui.add(
-                            egui::TextEdit::singleline(&mut self.query.date_from)
+                            crate::theme::field(egui::TextEdit::singleline(&mut self.query.date_from))
                                 .desired_width(100.0)
                                 .hint_text("YYYY-MM-DD"),
                         );
                         ui.label("~");
                         ui.add(
-                            egui::TextEdit::singleline(&mut self.query.date_to)
+                            crate::theme::field(egui::TextEdit::singleline(&mut self.query.date_to))
                                 .desired_width(100.0)
                                 .hint_text("YYYY-MM-DD"),
                         );
@@ -648,14 +645,14 @@ impl Grid {
                         ui.label("~");
                         ui.add(egui::DragValue::new(&mut self.query.iso_max).range(0..=u32::MAX));
                         ui.add(
-                            egui::TextEdit::singleline(&mut self.query.lens)
+                            crate::theme::field(egui::TextEdit::singleline(&mut self.query.lens))
                                 .desired_width(150.0)
                                 .hint_text("렌즈 이름"),
                         );
                         let mut label = self.query.label.clone().unwrap_or_default();
                         if ui
                             .add(
-                                egui::TextEdit::singleline(&mut label)
+                                crate::theme::field(egui::TextEdit::singleline(&mut label))
                                     .desired_width(110.0)
                                     .hint_text("라벨 정확히"),
                             )
@@ -870,14 +867,11 @@ impl Grid {
                     }
                 }
                 if let Some(error) = &self.preparation_error {
-                    ui.colored_label(crate::theme::ERROR, error);
+                    crate::theme::error_text(ui, error);
                 }
                 if self.photos.is_empty() {
-                    ui.add_space(48.0);
-                    ui.vertical_centered(|ui| {
-                        let (heading, hint) = self.empty_guidance();
-                        crate::theme::section(ui, heading, hint);
-                        ui.add_space(12.0);
+                    let (heading, hint) = self.empty_guidance();
+                    crate::theme::empty_state(ui, heading, hint, |ui| {
                         if !has_search(&self.filter)
                             && crate::theme::primary(ui, "폴더 가져오기…", !busy && !self.importing)
                                 .clicked()
@@ -944,9 +938,12 @@ impl Grid {
                                                             if current.as_ref() == Some(&photo.id) {
                                                                 ui.colored_label(crate::theme::ACCENT, "현재");
                                                             }
+                                                            // 파일 이름은 사진보다 눈에 덜 띄게 보조 글자로 둔다(Lightroom 격자 셀).
                                                             ui.add(
                                                                 egui::Label::new(
-                                                                    crate::grid::display_name(photo),
+                                                                    egui::RichText::new(crate::grid::display_name(photo))
+                                                                        .size(crate::theme::FONT_CAPTION)
+                                                                        .color(crate::theme::MUTED),
                                                                 )
                                                                 .truncate(),
                                                             )
@@ -1234,7 +1231,7 @@ impl Grid {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.weak(path.display().to_string());
-                let input = ui.add(egui::TextEdit::singleline(name).desired_width(320.0));
+                let input = ui.add(crate::theme::field(egui::TextEdit::singleline(name)).desired_width(320.0));
                 if !input.has_focus() && !input.lost_focus() {
                     input.request_focus();
                 }
@@ -1274,21 +1271,18 @@ impl Grid {
                 ui.label("사라지는 것: 카탈로그의 보정·별점·플래그·라벨, 편집 이력, 컬렉션 구성.");
                 ui.label("마스터 사진을 제거하면 그 가상 사본도 함께 제거합니다.");
                 ui.weak("같은 폴더를 다시 가져오면 XMP에 동기화된 보정·선별은 되살아나지만 편집 이력은 돌아오지 않습니다.");
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!busy, egui::Button::new(format!("{count}장 제거")))
-                        .clicked()
-                    {
+                // 되돌릴 수 없는 동작은 위험 단추로, 취소는 그 왼쪽에 둔다.
+                crate::theme::footer(ui, |ui| {
+                    if crate::theme::danger(ui, &format!("{count}장 제거"), !busy).clicked() {
                         decision = Some(true);
                     }
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("디스크에서 삭제…"))
+                    if crate::theme::danger(ui, "디스크에서 삭제…", !busy)
                         .on_hover_text("원본과 XMP sidecar를 휴지통으로 보내고 카탈로그에서 제거합니다. 휴지통에서 복원할 수 있습니다")
                         .clicked()
                     {
                         to_trash = true;
                     }
-                    if ui.button("취소").clicked() {
+                    if crate::theme::button(ui, "취소").clicked() {
                         decision = Some(false);
                     }
                 });

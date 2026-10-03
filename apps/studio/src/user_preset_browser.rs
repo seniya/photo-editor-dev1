@@ -156,7 +156,7 @@ impl Search {
             ui.selectable_value(&mut self.tab, Tab::Recent, "최근 적용");
         });
         ui.add(
-            egui::TextEdit::singleline(&mut self.text)
+            crate::theme::field(egui::TextEdit::singleline(&mut self.text))
                 .hint_text("이름 검색")
                 .char_limit(80),
         );

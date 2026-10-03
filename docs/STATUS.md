@@ -1,7 +1,7 @@
 # 기술 현황 (STATUS)
 
-> 기준일: 2026-09-28 · 통합 개발·오너 확인 브랜치: `dev` (DB v12 · 편집 PED14)
-> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_132](roadmaps/roadmap_132.md)(Lightroom 후속·Windows 판정 반영) · 완료: [roadmap_131](roadmaps/roadmap_131.md)(A~F) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
+> 기준일: 2026-10-03 · 통합 개발·오너 확인 브랜치: `dev` (DB v12 · 편집 PED14)
+> 상위: [project.md](product/project.md) · 남은 계획: [roadmap_134](roadmaps/roadmap_134.md)(디자인 시스템) · [roadmap_132](roadmaps/roadmap_132.md)(Lightroom 후속·Windows 판정 반영) · 완료: [roadmap_131](roadmaps/roadmap_131.md)(A~F) · [roadmap_121](roadmaps/roadmap_121.md)(출시 판정·자료 대기) ·
 > 결정: [ADR 색인](adr/README.md) · 오너 조치: [OWNER-ACTIONS.md](OWNER-ACTIONS.md)
 
 이 문서는 **지금의 사실**이다. 사실이 바뀌면 그 자리에서 고친다. 시점 기록은 `docs/state/`에 남긴다.
@@ -55,7 +55,11 @@ G9(2026-10-02) 사이드카 Lightroom 사본에 원근·점 제거(`RetouchInfo`
 G5·G7·G8(2026-10-02, 오너 요청): Auto Sync(패널 `자동`, 바뀐 값만 저장, 일괄 되돌리기 한 번, [ADR-0151](adr/ADR-0151-Auto-Sync는-바뀐-값만-저장하고-한-번에-되돌린다.md)), 디스크에서 삭제(OS 휴지통)·HEIC 가져오기(Windows WIC·그 밖 시스템 libheif, 코덱 배포 없음, [ADR-0152](adr/ADR-0152-HEIC는-OS-해독기로-열고-삭제는-휴지통으로.md)), 렌즈 `프로필 보정`(DNG OpcodeList3·사용자 lensfun 폴더 → 수동 렌즈 값, 자료 번들 없음, [ADR-0153](adr/ADR-0153-렌즈-프로필은-DNG-내장-보정과-사용자-lensfun-자료로.md)). roadmap_132 전 항목 Linux 완료. 편집 형식 변경 없음. 워크스페이스 기본 1,103개 통과, libraw 구성 검사 통과, WIC는 Windows 대상 타입 검사만. [Windows 4.23](guides/followup-owner-validation.md#423-roadmap_132-g5g7g8-auto-syncheic휴지통렌즈-프로필).
 렌즈 프로필(E9)은 G8에서 번들 없이 구현했다(자료 기본 포함만 [OWNER-ACTIONS J](OWNER-ACTIONS.md#j-렌즈-프로필-데이터-라이선스-결정-roadmap_131-e9) 대기). 작업 스레드 스택은 16MiB다. 워크스페이스 기본 1,066·LibRaw/Vulkan 1,144개 통과. [기록](state/20260928_100000.md), [Windows 4.17](guides/followup-owner-validation.md#417-lightroom-도구-확장-e5e8-마스크-로컬범위점-제거upright-roadmap_131-e5e8).
 
-**UI 정리(2026-10-03, roadmap_133 U1~U6, Linux 검증·Windows 미확인):** 컨트롤 크기 통일(30px)·패널 360, 상시 `일괄 도구` 줄과 보정 전후 막대 숨김(카탈로그 메뉴·도구 막대 `보정 전후`로 열기), `더보기`→`도움말`, 현상 도구 막대 선별 막대, 필름스트립·라이브러리 카드 확대, 라이브러리 버튼 한 줄. 저장 형식 변경 없음. studio 605개 통과. [Windows 4.24](guides/followup-owner-validation.md#424-roadmap_133-ui-정리).
+**UI 정리(2026-10-03, roadmap_133, Linux 검증·Windows 미확인):** 상시 `일괄 도구` 줄과 보정 전후 막대 숨김(카탈로그 메뉴·도구 막대 `보정 전후`로 열기), `더보기`→`도움말`, 현상 도구 막대 선별 막대, 필름스트립·라이브러리 카드 확대, 라이브러리 버튼 한 줄. [Windows 4.24](guides/followup-owner-validation.md#424-roadmap_133-ui-정리).
+
+**디자인 시스템 1차(2026-10-03, roadmap_134 D0~D7 일부, Linux 검증·Windows 미확인):** `apps/studio/src/theme/`이 토큰(`tokens.rs`)·기본 컴포넌트(`widgets.rs`)·패턴(`patterns.rs`) 세 층이고 화면은 이 부품으로 짠다([ADR-0154](adr/ADR-0154-디자인-시스템은-토큰-컴포넌트-패턴-화면-순으로.md), 원칙·부품 [studio-workspace §디자인 시스템](design/studio-workspace.md#디자인-시스템-roadmap_134)).
+컨트롤 28px·줄 24px·4px 격자·글자 5단계, 패널 묶음 머리 띠·이름-값 줄 세로선 통일, 입력 칸 27곳 높이 통일, 창 폭 4단계, 내보내기 창 작업 영역 가운데·실행 줄 고정, 위험 단추. 현상 기본 묶음·라이브러리 왼쪽·내보내기·제거 확인까지 옮겼고 나머지 보정 묶음·창 14개는 D4b·D5b·D6b.
+기준 화면 행렬 캡처(`PHOTO_UI_CAPTURE_SIZES=ref`)·컴포넌트 견본(`capture_ui_kit`)·계약 테스트(`theme::design_tests`, 원시 스타일 값 기준선 색 15·글자 크기 21·간격 17). 저장 형식 변경 없음. studio 기본 612·LibRaw 641개, 두 구성 clippy 통과. [Windows 4.25](guides/followup-owner-validation.md#425-roadmap_134-디자인-시스템-1차).
 
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.
 

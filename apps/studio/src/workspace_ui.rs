@@ -31,7 +31,7 @@ impl Preferences {
     /// 손상 설정은 조용히 보정하지 않고 저장소가 원문을 보존하도록 거부한다.
     pub fn valid(&self) -> bool {
         self.panel_width.is_finite()
-            && (280.0..=480.0).contains(&self.panel_width)
+            && (crate::theme::PANEL_MIN..=crate::theme::PANEL_MAX).contains(&self.panel_width)
             && self.category < 6
             && self.grid_density < 3
     }
@@ -40,7 +40,11 @@ impl Preferences {
     pub fn capture(ctx: &Context) -> Self {
         Self {
             panel_width: egui::containers::panel::PanelState::load(ctx, Id::new("develop-panel"))
-                .map(|p| p.rect.width().clamp(280.0, 480.0))
+                .map(|p| {
+                    p.rect
+                        .width()
+                        .clamp(crate::theme::PANEL_MIN, crate::theme::PANEL_MAX)
+                })
                 .unwrap_or(crate::theme::PANEL_WIDTH),
             filmstrip: filmstrip_visible(ctx),
             category: ctx.data(|d| {
@@ -87,7 +91,7 @@ impl Preferences {
 
 /// 작은 창에서도 사진 폭을 남기고 저장된 폭은 지원 범위 안에서 표시한다.
 pub fn panel_max_width(ctx: &Context) -> f32 {
-    (ctx.content_rect().width() - 320.0).clamp(280.0, 480.0)
+    (ctx.content_rect().width() - 320.0).clamp(crate::theme::PANEL_MIN, crate::theme::PANEL_MAX)
 }
 
 /// 배치만 기본값으로 돌리고 사진 편집과 선택·배율은 유지한다.
@@ -223,7 +227,7 @@ pub fn status_bar(ctx: &Context, status: &str, error: bool) {
     if details {
         egui::Window::new("작업 상태")
             .open(&mut details)
-            .default_width(420.0)
+            .default_width(crate::theme::DIALOG_M)
             .vscroll(true)
             .show(ctx, |ui| {
                 ui.label(&activity);

@@ -123,7 +123,7 @@ pub fn search(ui: &mut egui::Ui) -> Filter {
         .data(|d| d.get_temp::<bool>(Id::new("develop-solo")).unwrap_or(false));
     ui.horizontal(|ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut query)
+            crate::theme::field(egui::TextEdit::singleline(&mut query))
                 .hint_text("보정 도구 검색")
                 .desired_width((ui.available_width() - 76.0).max(100.0)),
         );
@@ -198,11 +198,8 @@ pub fn section<R>(
         ui.ctx()
             .data_mut(|d| d.insert_temp(Id::new("develop-solo-group"), title.to_owned()));
     }
-    let response = egui::CollapsingHeader::new(egui::RichText::new(title).strong())
-        .default_open(default_open)
-        .open(forced)
-        .show_unindented(ui, body);
-    if solo && search.trim().is_empty() && response.header_response.clicked() {
+    let header = crate::theme::panel_section(ui, title, default_open, forced, body);
+    if solo && search.trim().is_empty() && header.clicked() {
         ui.ctx().data_mut(|d| {
             d.insert_temp(
                 Id::new("develop-solo-group"),

@@ -178,7 +178,7 @@ impl Panel {
         let mut action = None;
         crate::theme::section(ui, "라이브러리", "");
         if let Some(error) = &self.error {
-            ui.colored_label(crate::theme::ERROR, error);
+            crate::theme::error_text(ui, error);
         }
         let Some(sources) = self.sources.clone() else {
             ui.horizontal(|ui| {
@@ -233,10 +233,13 @@ impl Panel {
                 });
             }
             ui.add_space(6.0);
-            egui::CollapsingHeader::new(format!("가져오기 기록 ({})", sources.imports.len()))
-                .id_salt("sources-imports")
-                .default_open(true)
-                .show(ui, |ui| {
+            crate::theme::panel_section_id(
+                ui,
+                "sources-imports",
+                &format!("가져오기 기록 ({})", sources.imports.len()),
+                true,
+                None,
+                |ui| {
                     if sources.imports.is_empty() {
                         ui.weak("아직 가져온 폴더가 없습니다.");
                     }
@@ -256,11 +259,15 @@ impl Panel {
                             });
                         }
                     }
-                });
-            egui::CollapsingHeader::new(format!("폴더 ({})", sources.folders.len()))
-                .id_salt("sources-folders")
-                .default_open(true)
-                .show(ui, |ui| {
+                },
+            );
+            crate::theme::panel_section_id(
+                ui,
+                "sources-folders",
+                &format!("폴더 ({})", sources.folders.len()),
+                true,
+                None,
+                |ui| {
                     let mut recursive = self.recursive;
                     if ui
                         .checkbox(&mut recursive, "하위 폴더 포함")
@@ -287,117 +294,126 @@ impl Panel {
                             action = Some(next);
                         }
                     }
-                });
-            egui::CollapsingHeader::new(format!(
-                "컬렉션 ({})",
-                sources.collections.iter().filter(|c| !c.quick).count()
-            ))
-            .id_salt("sources-collections")
-            .default_open(true)
-            .show(ui, |ui| {
-                for collection in sources.collections.iter().filter(|c| !c.quick) {
-                    if let Some((id, name)) = &mut self.renaming
-                        && *id == collection.id
-                    {
-                        let mut done = None;
-                        ui.horizontal(|ui| {
-                            let input = ui.add(
-                                egui::TextEdit::singleline(name)
-                                    .desired_width(120.0)
-                                    .char_limit(photo_catalog::COLLECTION_NAME_LIMIT),
-                            );
-                            crate::workspace_keyboard::apply(&input, "collection-rename");
-                            if ui.button("확인").clicked()
-                                || (input.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                            {
-                                done = Some(true);
+                },
+            );
+            crate::theme::panel_section_id(
+                ui,
+                "sources-collections",
+                &format!(
+                    "컬렉션 ({})",
+                    sources.collections.iter().filter(|c| !c.quick).count()
+                ),
+                true,
+                None,
+                |ui| {
+                    for collection in sources.collections.iter().filter(|c| !c.quick) {
+                        if let Some((id, name)) = &mut self.renaming
+                            && *id == collection.id
+                        {
+                            let mut done = None;
+                            ui.horizontal(|ui| {
+                                let input = ui.add(
+                                    crate::theme::field(egui::TextEdit::singleline(name))
+                                        .desired_width(120.0)
+                                        .char_limit(photo_catalog::COLLECTION_NAME_LIMIT),
+                                );
+                                crate::workspace_keyboard::apply(&input, "collection-rename");
+                                if ui.button("확인").clicked()
+                                    || (input.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                {
+                                    done = Some(true);
+                                }
+                                if ui.button("취소").clicked() {
+                                    done = Some(false);
+                                }
+                            });
+                            match done {
+                                Some(true) => {
+                                    action =
+                                        Some(SourceAction::Collection(CollectionChange::Rename {
+                                            id: *id,
+                                            name: name.clone(),
+                                        }));
+                                    self.renaming = None;
+                                }
+                                Some(false) => self.renaming = None,
+                                None => {}
                             }
-                            if ui.button("취소").clicked() {
-                                done = Some(false);
+                            continue;
+                        }
+                        let chosen = *current == Source::Collection(collection.id);
+                        let response = row(ui, chosen, &collection.name, collection.photos);
+                        if response.clicked() {
+                            action = Some(SourceAction::Select(Source::Collection(collection.id)));
+                        }
+                        response.context_menu(|ui| {
+                            if ui.button("이름 바꾸기").clicked() {
+                                self.renaming = Some((collection.id, collection.name.clone()));
+                                ui.close();
+                            }
+                            if ui
+                                .button("컬렉션 지우기")
+                                .on_hover_text("사진과 보정은 지우지 않습니다.")
+                                .clicked()
+                            {
+                                action = Some(SourceAction::Collection(CollectionChange::Delete(
+                                    collection.id,
+                                )));
+                                ui.close();
                             }
                         });
-                        match done {
-                            Some(true) => {
-                                action = Some(SourceAction::Collection(CollectionChange::Rename {
-                                    id: *id,
-                                    name: name.clone(),
+                    }
+                    // 만들기 입력은 `＋ 새 컬렉션`을 눌렀거나 이름을 입력 중일 때만 펼친다.
+                    let open_id = egui::Id::new("collection-create-open");
+                    let mut open = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false))
+                        || !self.new_name.is_empty();
+                    if !open
+                        && ui
+                            .add(egui::Button::new("＋ 새 컬렉션").frame(false))
+                            .on_hover_text("컬렉션 우클릭: 이름 바꾸기 · 지우기")
+                            .clicked()
+                    {
+                        open = true;
+                        ui.ctx().data_mut(|d| d.insert_temp(open_id, true));
+                    }
+                    if open {
+                        ui.horizontal_wrapped(|ui| {
+                            let input = ui.add(
+                                crate::theme::field(egui::TextEdit::singleline(&mut self.new_name))
+                                    .desired_width(120.0)
+                                    .char_limit(photo_catalog::COLLECTION_NAME_LIMIT)
+                                    .hint_text("새 컬렉션 이름"),
+                            );
+                            crate::workspace_keyboard::apply(&input, "collection-name");
+                            let label = if selected.is_empty() {
+                                "만들기".to_string()
+                            } else {
+                                format!("만들기 · 선택 {}장", selected.len())
+                            };
+                            if ui
+                                .add_enabled(
+                                    !self.new_name.trim().is_empty(),
+                                    egui::Button::new(label),
+                                )
+                                .clicked()
+                            {
+                                action = Some(SourceAction::Collection(CollectionChange::Create {
+                                    name: std::mem::take(&mut self.new_name),
+                                    photos: selected.to_vec(),
                                 }));
-                                self.renaming = None;
+                                ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
                             }
-                            Some(false) => self.renaming = None,
-                            None => {}
-                        }
-                        continue;
+                            if ui.small_button("취소").clicked() {
+                                self.new_name.clear();
+                                ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+                            }
+                        });
                     }
-                    let chosen = *current == Source::Collection(collection.id);
-                    let response = row(ui, chosen, &collection.name, collection.photos);
-                    if response.clicked() {
-                        action = Some(SourceAction::Select(Source::Collection(collection.id)));
-                    }
-                    response.context_menu(|ui| {
-                        if ui.button("이름 바꾸기").clicked() {
-                            self.renaming = Some((collection.id, collection.name.clone()));
-                            ui.close();
-                        }
-                        if ui
-                            .button("컬렉션 지우기")
-                            .on_hover_text("사진과 보정은 지우지 않습니다.")
-                            .clicked()
-                        {
-                            action = Some(SourceAction::Collection(CollectionChange::Delete(
-                                collection.id,
-                            )));
-                            ui.close();
-                        }
-                    });
-                }
-                // 만들기 입력은 `＋ 새 컬렉션`을 눌렀거나 이름을 입력 중일 때만 펼친다.
-                let open_id = egui::Id::new("collection-create-open");
-                let mut open = ui
-                    .ctx()
-                    .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false))
-                    || !self.new_name.is_empty();
-                if !open
-                    && ui
-                        .add(egui::Button::new("＋ 새 컬렉션").frame(false))
-                        .on_hover_text("컬렉션 우클릭: 이름 바꾸기 · 지우기")
-                        .clicked()
-                {
-                    open = true;
-                    ui.ctx().data_mut(|d| d.insert_temp(open_id, true));
-                }
-                if open {
-                    ui.horizontal_wrapped(|ui| {
-                        let input = ui.add(
-                            egui::TextEdit::singleline(&mut self.new_name)
-                                .desired_width(120.0)
-                                .char_limit(photo_catalog::COLLECTION_NAME_LIMIT)
-                                .hint_text("새 컬렉션 이름"),
-                        );
-                        crate::workspace_keyboard::apply(&input, "collection-name");
-                        let label = if selected.is_empty() {
-                            "만들기".to_string()
-                        } else {
-                            format!("만들기 · 선택 {}장", selected.len())
-                        };
-                        if ui
-                            .add_enabled(!self.new_name.trim().is_empty(), egui::Button::new(label))
-                            .clicked()
-                        {
-                            action = Some(SourceAction::Collection(CollectionChange::Create {
-                                name: std::mem::take(&mut self.new_name),
-                                photos: selected.to_vec(),
-                            }));
-                            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
-                        }
-                        if ui.small_button("취소").clicked() {
-                            self.new_name.clear();
-                            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
-                        }
-                    });
-                }
-            });
+                },
+            );
             if let Some(next) = self.smart_ui(ui, filter) {
                 action = Some(next);
             }
@@ -406,7 +422,7 @@ impl Panel {
                     ui.weak(text);
                 }
                 Some(Err(text)) => {
-                    ui.colored_label(crate::theme::ERROR, text);
+                    crate::theme::error_text(ui, text);
                 }
                 None => {}
             }
@@ -417,10 +433,13 @@ impl Panel {
     /// 스마트 컬렉션 절: 저장한 검색 조건 목록과 현재 조건 저장 입력.
     fn smart_ui(&mut self, ui: &mut egui::Ui, filter: &Filter) -> Option<SourceAction> {
         let mut action = None;
-        egui::CollapsingHeader::new(format!("스마트 컬렉션 ({})", self.smart.len()))
-            .id_salt("sources-smart")
-            .default_open(true)
-            .show(ui, |ui| {
+        crate::theme::panel_section_id(
+            ui,
+            "sources-smart",
+            &format!("스마트 컬렉션 ({})", self.smart.len()),
+            true,
+            None,
+            |ui| {
                 for (id, name, saved) in &self.smart {
                     let chosen = saved.as_ref() == Ok(filter);
                     let response = ui.add_enabled(
@@ -464,7 +483,7 @@ impl Panel {
                 if open {
                     ui.horizontal_wrapped(|ui| {
                         let input = ui.add(
-                            egui::TextEdit::singleline(&mut self.smart_name)
+                            crate::theme::field(egui::TextEdit::singleline(&mut self.smart_name))
                                 .desired_width(120.0)
                                 .char_limit(photo_catalog::COLLECTION_NAME_LIMIT)
                                 .hint_text("현재 검색 이름"),
@@ -493,7 +512,8 @@ impl Panel {
                         }
                     });
                 }
-            });
+            },
+        );
         action
     }
 
@@ -558,13 +578,7 @@ fn refresh_button(ui: &mut egui::Ui) -> bool {
 
 /// 이름은 왼쪽(넘치면 말줄임), 사진 수는 오른쪽에 둔 패널 폭 선택 항목.
 fn row(ui: &mut egui::Ui, chosen: bool, label: &str, count: u64) -> egui::Response {
-    let count = egui::RichText::new(count.to_string()).weak();
-    ui.add(
-        egui::Button::selectable(chosen, label)
-            .right_text(count)
-            .truncate()
-            .min_size(egui::vec2(ui.available_width(), 0.0)),
-    )
+    crate::theme::list_row(ui, chosen, label, &count.to_string())
 }
 
 /// 가져오기 한 번의 짧은 이름: 폴더 이름과 시작 시각(좁으면 시각부터 잘린다).

@@ -143,13 +143,9 @@ pub fn show(
         return (None, None);
     }
     egui::SidePanel::left("develop-left")
-        .default_width(220.0)
+        .default_width(crate::theme::SIDE_WIDTH)
         .resizable(true)
-        .frame(
-            egui::Frame::new()
-                .fill(crate::theme::PANEL)
-                .inner_margin(egui::Margin::same(10)),
-        )
+        .frame(crate::theme::side_frame())
         .show(ctx, |ui| {
             presets_ui(ui, presets, busy, &mut event, &mut hover);
             ui.add_space(8.0);
@@ -203,61 +199,58 @@ fn presets_ui(
     if state.amount.as_ref().is_some_and(|a| a.result != current) {
         state.amount = None;
     }
-    egui::CollapsingHeader::new(egui::RichText::new("사전 설정").strong())
-        .id_salt("develop-presets")
-        .default_open(true)
-        .show(ui, |ui| {
-            let sources: Vec<PresetSource> = (0..photo_core::preset::BUILT_INS.len())
-                .map(PresetSource::BuiltIn)
-                .chain(users.iter().cloned().map(PresetSource::User))
-                .collect();
-            egui::ScrollArea::vertical()
-                .id_salt("develop-preset-list")
-                .max_height(180.0)
-                .show(ui, |ui| {
-                    for (index, source) in sources.iter().enumerate() {
-                        if index == photo_core::preset::BUILT_INS.len() {
-                            ui.weak("사용자");
-                        }
-                        let applied = state.amount.as_ref().is_some_and(|a| a.source == *source);
-                        let response = ui.add_enabled(
-                            !busy,
-                            egui::Button::selectable(
-                                applied,
-                                egui::RichText::new(source.name()).size(12.0),
-                            )
-                            .truncate(),
-                        );
-                        // 미리 보기와 적용은 방금 적용한 사전 설정을 뺀 기준에 겹친다(바꿔 보기).
-                        let base = state.amount.as_ref().map_or(current, |a| a.base);
-                        if response.hovered() {
-                            *hover = source.apply(&base, 100);
-                        }
-                        if response.clicked()
-                            && let Some(result) = source.apply(&base, 100)
-                        {
-                            state.amount = Some(Amount {
-                                source: source.clone(),
-                                base,
-                                amount: 100,
-                                result,
-                            });
-                            *event = Some(Event::Preset(Box::new(result), source.name()));
-                        }
+    crate::theme::panel_section_id(ui, "develop-presets", "사전 설정", true, None, |ui| {
+        let sources: Vec<PresetSource> = (0..photo_core::preset::BUILT_INS.len())
+            .map(PresetSource::BuiltIn)
+            .chain(users.iter().cloned().map(PresetSource::User))
+            .collect();
+        egui::ScrollArea::vertical()
+            .id_salt("develop-preset-list")
+            .max_height(180.0)
+            .show(ui, |ui| {
+                for (index, source) in sources.iter().enumerate() {
+                    if index == photo_core::preset::BUILT_INS.len() {
+                        ui.weak("사용자");
                     }
-                });
-            if let Some(amount) = &mut state.amount {
-                let before = amount.amount;
-                ui.add(egui::Slider::new(&mut amount.amount, 0..=100).text("양 %"))
-                    .on_hover_text("방금 적용한 사전 설정의 세기");
-                if amount.amount != before
-                    && let Some(result) = amount.source.apply(&amount.base, amount.amount)
-                {
-                    amount.result = result;
-                    *event = Some(Event::Preset(Box::new(result), amount.source.name()));
+                    let applied = state.amount.as_ref().is_some_and(|a| a.source == *source);
+                    let response = ui.add_enabled(
+                        !busy,
+                        egui::Button::selectable(
+                            applied,
+                            egui::RichText::new(source.name()).size(12.0),
+                        )
+                        .truncate(),
+                    );
+                    // 미리 보기와 적용은 방금 적용한 사전 설정을 뺀 기준에 겹친다(바꿔 보기).
+                    let base = state.amount.as_ref().map_or(current, |a| a.base);
+                    if response.hovered() {
+                        *hover = source.apply(&base, 100);
+                    }
+                    if response.clicked()
+                        && let Some(result) = source.apply(&base, 100)
+                    {
+                        state.amount = Some(Amount {
+                            source: source.clone(),
+                            base,
+                            amount: 100,
+                            result,
+                        });
+                        *event = Some(Event::Preset(Box::new(result), source.name()));
+                    }
                 }
+            });
+        if let Some(amount) = &mut state.amount {
+            let before = amount.amount;
+            ui.add(egui::Slider::new(&mut amount.amount, 0..=100).text("양 %"))
+                .on_hover_text("방금 적용한 사전 설정의 세기");
+            if amount.amount != before
+                && let Some(result) = amount.source.apply(&amount.base, amount.amount)
+            {
+                amount.result = result;
+                *event = Some(Event::Preset(Box::new(result), amount.source.name()));
             }
-        });
+        }
+    });
 }
 
 /// 스냅샷 목록과 추가·이름 바꾸기 입력.
@@ -285,7 +278,7 @@ fn snapshots_ui(
     });
     if let Some(name) = &mut snapshots.naming {
         let response = ui.add(
-            egui::TextEdit::singleline(name)
+            crate::theme::field(egui::TextEdit::singleline(name))
                 .id(egui::Id::new("snapshot-name"))
                 .char_limit(photo_catalog::SNAPSHOT_NAME_LIMIT)
                 .desired_width(f32::INFINITY),
@@ -322,7 +315,7 @@ fn snapshots_ui(
                     && *id == row.id
                 {
                     let response = ui.add(
-                        egui::TextEdit::singleline(name)
+                        crate::theme::field(egui::TextEdit::singleline(name))
                             .id(egui::Id::new(("snapshot-rename", row.id)))
                             .char_limit(photo_catalog::SNAPSHOT_NAME_LIMIT)
                             .desired_width(f32::INFINITY),

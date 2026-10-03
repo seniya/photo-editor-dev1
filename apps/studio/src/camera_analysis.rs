@@ -108,7 +108,7 @@ impl State {
             return action;
         }
         egui::Window::new("카메라 색감 비교")
-            .default_width(360.)
+            .default_width(crate::theme::DIALOG_S)
             .collapsible(false)
             .show(ctx, |ui| {
                 if self.pending {

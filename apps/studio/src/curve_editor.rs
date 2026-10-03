@@ -113,7 +113,7 @@ impl CurveEditor {
             ui.label("입력 중에는 사진이 바뀌지 않습니다. 모든 활성 채널의 점을 함께 검증합니다.");
         });
         if let Err(error) = self.result() {
-            ui.colored_label(crate::theme::ERROR, error);
+            crate::theme::error_text(ui, error);
         }
         if !self.enabled {
             return;
@@ -135,9 +135,11 @@ impl CurveEditor {
                 ui.add_enabled_ui(i != 0 && i != 32, |ui| {
                     ui.add_sized(
                         [130.0, 28.0],
-                        egui::TextEdit::singleline(&mut self.values[i][self.channel])
-                            .id(egui::Id::new("curve-input").with((i, self.channel)))
-                            .char_limit(16),
+                        crate::theme::field(egui::TextEdit::singleline(
+                            &mut self.values[i][self.channel],
+                        ))
+                        .id(egui::Id::new("curve-input").with((i, self.channel)))
+                        .char_limit(16),
                     );
                 });
                 ui.end_row();

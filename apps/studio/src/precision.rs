@@ -327,7 +327,7 @@ impl Precision {
                             ui.add_enabled(self.preview, egui::Checkbox::new(&mut self.before, "적용 전 보기"));
                         });
                         ui.label(if self.preview && !self.before && self.result().is_ok() { "미반영 초안 · 숫자/곡선 수정 반영" } else { "현재 보정 · 검토 시작 시 기준" });
-                        if let Err(error) = self.result() { ui.colored_label(theme::ERROR, format!("{error} 현재 보정을 표시합니다.")); }
+                        if let Err(error) = self.result() { crate::theme::error_text(ui, format!("{error} 현재 보정을 표시합니다.")); }
                     }
                     let scroll_height = if replay { (ui.available_height()-195.0).max(60.0) } else { (ctx.content_rect().height()-225.0).max(100.0) };
                     egui::ScrollArea::vertical().id_salt("precision-values").max_height(scroll_height).show(ui,|ui| {
@@ -358,7 +358,7 @@ impl Precision {
                                     ui.label(field.label());
                                 });
                                 ui.weak(field.value(&self.base).unwrap().to_string());
-                                ui.add_sized([150.0,28.0],egui::TextEdit::singleline(&mut self.values[index]).id_salt(("precision",index)).char_limit(64));
+                                ui.add_sized([150.0,28.0],crate::theme::field(egui::TextEdit::singleline(&mut self.values[index])).id_salt(("precision",index)).char_limit(64));
                                 ui.end_row();
                             }
                         });
@@ -396,7 +396,7 @@ impl Precision {
             egui::Window::new("정밀 값")
                 .id(egui::Id::new("precision-dialog"))
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .default_width(510.0)
+                .default_width(crate::theme::DIALOG_M)
                 .resizable(false)
                 .collapsible(false)
                 .show(ctx, &mut contents);

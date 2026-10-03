@@ -20,7 +20,7 @@ Lightroom 기본 작업 기준 개발은 [roadmap_131](roadmaps/roadmap_131.md)(
 | 제품 목표 | [project](product/project.md) |
 | v1 포함/제외·출시 완료 조건·배포 정책 | [v1-scope](product/v1-scope.md), [v1-release-criteria](product/v1-release-criteria.md), [v1-distribution-policy](product/v1-distribution-policy.md) |
 | 지금의 기술 상태 | [STATUS](STATUS.md) |
-| 남은 개발·판정 순서 | [roadmap_131](roadmaps/roadmap_131.md)(Lightroom 기본 작업 A~F), [roadmap_121](roadmaps/roadmap_121.md)(출시·자료) |
+| 남은 개발·판정 순서 | [roadmap_134](roadmaps/roadmap_134.md)(디자인 시스템), [roadmap_131](roadmaps/roadmap_131.md)(Lightroom 기본 작업 A~F), [roadmap_121](roadmaps/roadmap_121.md)(출시·자료) |
 | 오너가 직접 할 일 | [OWNER-ACTIONS](OWNER-ACTIONS.md) |
 | 결정과 대안 | [ADR 색인](adr/README.md) |
 | 실패·보류·재개 조건 | [research-agenda](research/research-agenda.md) |

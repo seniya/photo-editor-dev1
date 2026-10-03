@@ -85,7 +85,7 @@ impl State {
                 let edit = if multiline {
                     egui::TextEdit::multiline(value).desired_rows(2)
                 } else {
-                    egui::TextEdit::singleline(value)
+                    crate::theme::field(egui::TextEdit::singleline(value))
                 };
                 let response = ui.add(
                     edit.id(egui::Id::new(("metadata", label)))
@@ -101,7 +101,7 @@ impl State {
         let draft = self.draft();
         if commit && draft != loaded {
             if let Err(error) = draft.validate() {
-                ui.colored_label(crate::theme::ERROR, error);
+                crate::theme::error_text(ui, error);
                 return None;
             }
             return Some(Action::SetInfo(photo.id.clone(), Box::new(draft)));

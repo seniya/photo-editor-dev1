@@ -368,7 +368,7 @@ fn controls_bank(
                 if let Some(mask) = Mask::from_values(&v) {
                     masks.0[selected] = mask;
                 } else {
-                    ui.colored_label(crate::theme::ERROR, "시작과 끝을 다르게 지정하세요.");
+                    crate::theme::error_text(ui, "시작과 끝을 다르게 지정하세요.");
                 }
                 if raster {
                     // 화면 갱신마다 카탈로그를 열지 않도록 등록부만 본다. 화면 현상이 격자를 찾으면
@@ -440,7 +440,7 @@ fn controls_bank(
                     .ctx()
                     .data_mut(|d| d.remove_temp::<String>(egui::Id::new("mask-canvas-error")));
                 if let Some(e) = error.as_ref().or(canvas_error.as_ref()) {
-                    ui.colored_label(crate::theme::ERROR, e);
+                    crate::theme::error_text(ui, e);
                 }
                 if allow_draw {
                     let mut drawing = active(ui.ctx());

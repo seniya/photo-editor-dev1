@@ -262,10 +262,10 @@ impl State {
         let rect = ctx.content_rect();
         egui::Window::new("일괄 보정 검토·결과").collapsible(false).resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .default_width((rect.width()-40.0).min(560.0)).max_width((rect.width()-40.0).min(560.0))
+            .default_width((rect.width()-40.0).min(crate::theme::DIALOG_L)).max_width((rect.width()-40.0).min(crate::theme::DIALOG_L))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().id_salt("batch-review-items").max_height((rect.height()-210.0).max(100.0)).show(ui, |ui| {
-                    if let Some(error) = &self.error { ui.colored_label(crate::theme::ERROR, error); }
+                    if let Some(error) = &self.error { crate::theme::error_text(ui, error); }
                     if self.pending { ui.label("선택한 사진의 최신 보정을 읽는 중…"); }
                     if let Some(review) = self.review.as_ref().or(self.active.as_ref()) {
                         crate::theme::section(ui, &review.source.label(), "");

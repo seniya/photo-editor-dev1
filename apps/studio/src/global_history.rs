@@ -68,7 +68,7 @@ impl State {
             return Action::None;
         }
         let mut action = Action::None;
-        egui::Window::new("사진 간 저장 작업 되돌리기").default_width(520.)
+        egui::Window::new("사진 간 저장 작업 되돌리기").default_width(crate::theme::DIALOG_M)
             .max_width((ctx.content_rect().width()-32.).max(240.)).collapsible(false)
             .constrain_to(ctx.content_rect().shrink(8.)).show(ctx, |ui| {
                 ui.weak("Ctrl+Z는 현재 사진만 되돌립니다. 여기서는 마지막 저장 작업의 체크한 사진을 되돌립니다. 선별 값은 유지합니다.");

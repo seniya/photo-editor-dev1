@@ -141,7 +141,7 @@ fn catalog_menu(ui: &mut egui::Ui, busy: bool, path_input: &mut String) -> Actio
             }
             ui.menu_button("경로로 열기", |ui| {
                 let edit = ui.add(
-                    egui::TextEdit::singleline(path_input)
+                    crate::theme::field(egui::TextEdit::singleline(path_input))
                         .desired_width(260.0)
                         .hint_text("파일 경로"),
                 );

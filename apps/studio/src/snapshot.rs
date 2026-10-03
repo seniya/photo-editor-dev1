@@ -237,7 +237,10 @@ impl State {
             if self.tools_open {
                 egui::ScrollArea::vertical()
                     .id_salt("snapshot-tools-body")
-                    .max_height(140.)
+                    // 위쪽 패널은 지금 높이만큼만 자리를 주므로, 최소 높이를 주지 않으면 스크롤 영역이
+                    // 첫 높이(약 100px)에 갇혀 펼친 이름 칸이 잘린다. 컨트롤 네 줄을 보장한다.
+                    .min_scrolled_height(4.0 * (crate::theme::CONTROL_HEIGHT + crate::theme::SPACE_S + 2.0))
+                    .max_height(5.0 * (crate::theme::CONTROL_HEIGHT + crate::theme::SPACE_S + 2.0))
                     .show(ui, |ui| {
                         ui.add_enabled_ui(!blocked, |ui| {
                             ui.horizontal_wrapped(|ui| {
@@ -269,7 +272,7 @@ impl State {
                             ui.add_enabled_ui(!blocked, |ui| {
                                 ui.collapsing("기준 이름 · 이 세션만", |ui| {
                                     ui.add(
-                                        egui::TextEdit::singleline(&mut self.name)
+                                        crate::theme::field(egui::TextEdit::singleline(&mut self.name))
                                             .char_limit(64)
                                             .hint_text("비교 의도 (최대 64자)")
                                             .desired_width(220.),
@@ -310,7 +313,7 @@ impl State {
                     (ctx.content_rect().right() - 340.).max(16.),
                     190.,
                 ))
-                .default_width(300.)
+                .default_width(crate::theme::DIALOG_S)
                 .default_height(240.)
                 .min_height(120.)
                 .max_width((ctx.content_rect().width() - 48.).max(240.))
@@ -566,7 +569,7 @@ impl State {
         ui.label("기준 → 현재 · 읽기 전용 · 곡선은 1항목으로 집계");
         ui.horizontal_wrapped(|ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut self.query)
+                crate::theme::field(egui::TextEdit::singleline(&mut self.query))
                     .char_limit(128)
                     .hint_text("변경 이름·값 검색")
                     .desired_width(170.),

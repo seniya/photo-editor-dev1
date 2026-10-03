@@ -238,11 +238,11 @@ impl State {
         egui::Window::new("카탈로그 무결성 점검")
             .collapsible(false)
             .resizable(true)
-            .default_width(720.0)
+            .default_width(crate::theme::DIALOG_XL)
             .max_height(ctx.content_rect().height() - 36.0)
             .show(ctx, |ui| {
                 if let Some(error) = &self.error {
-                    ui.colored_label(crate::theme::ERROR, error);
+                    crate::theme::error_text(ui, error);
                 }
                 if self.pending {
                     ui.spinner();

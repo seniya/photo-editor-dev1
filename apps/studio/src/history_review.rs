@@ -292,7 +292,7 @@ impl State {
     fn filters(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             let input = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
+                crate::theme::field(egui::TextEdit::singleline(&mut self.query))
                     .id_salt("history-query")
                     .char_limit(128)
                     .desired_width(200.)
@@ -531,7 +531,7 @@ impl State {
         egui::Window::new("현재 사진 보정 이력")
             .id(egui::Id::new("edit-history-window"))
             .default_pos(egui::pos2(24., 60.)).constrain_to(ctx.content_rect().shrink(8.))
-            .default_width(510.).max_width((ctx.content_rect().width()-40.).max(240.))
+            .default_width(crate::theme::DIALOG_M).max_width((ctx.content_rect().width()-40.).max(240.))
             .resizable(false).collapsible(false)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {

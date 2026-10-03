@@ -573,7 +573,7 @@ impl State {
             .collapsible(false)
             .resizable(false)
             .default_pos(egui::pos2(20.0, 70.0))
-            .default_width((rect.width() - 40.0).min(760.0))
+            .default_width((rect.width() - 40.0).min(crate::theme::DIALOG_XL))
             .show(ctx, |ui| {
                 self.batch_size = if self.batch_size == 0 { 100 } else { self.batch_size.clamp(1, 100) };
                 ui.add_enabled_ui(!self.pending, |ui| {
@@ -612,7 +612,7 @@ impl State {
                     .max_height(crate::xmp_review_view::body_height(ui, rect.height()))
                     .show(ui, |ui| {
                         if let Some(error) = &self.error {
-                            ui.colored_label(crate::theme::ERROR, error);
+                            crate::theme::error_text(ui, error);
                         }
                         if self.pending {
                             let progress = self.progress.as_ref().map(|p| p.label()).unwrap_or_else(|| "적용 요청을 준비하고 있습니다…".into());

@@ -48,7 +48,7 @@ impl State {
         };
         let mut dismiss = false;
         egui::Window::new("원본 열기 확인")
-            .default_width(380.)
+            .default_width(crate::theme::DIALOG_S)
             .resizable(true)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -73,7 +73,7 @@ impl State {
                 egui::ScrollArea::vertical()
                     .max_height(180.)
                     .show(ui, |ui| {
-                        ui.colored_label(crate::theme::ERROR, message);
+                        crate::theme::error_text(ui, message);
                     });
             });
         if dismiss {

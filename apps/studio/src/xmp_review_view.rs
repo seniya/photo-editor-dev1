@@ -40,7 +40,7 @@ impl View {
             ui.label("사진 검색");
             let mut changed = ui
                 .add(
-                    egui::TextEdit::singleline(&mut self.query)
+                    crate::theme::field(egui::TextEdit::singleline(&mut self.query))
                         .id(ui.make_persistent_id("review-search"))
                         .desired_width(160.0)
                         .hint_text("파일명 · 경로"),

@@ -2845,7 +2845,7 @@ impl App {
             }
             if !export_progress.is_empty() || *exporting {
                 egui::Window::new("출력 진행")
-                    .default_width(440.)
+                    .default_width(theme::DIALOG_M)
                     .max_width(520.)
                     .resizable(true)
                     .show(ui_ctx, |ui| {
@@ -2869,7 +2869,7 @@ impl App {
             }
             if let Some(review) = export_retry.as_mut() {
                 let mut close = false;
-                egui::Window::new("출력 재시도 검토").default_width(440.).show(ui_ctx, |ui| {
+                egui::Window::new("출력 재시도 검토").default_width(theme::DIALOG_M).show(ui_ctx, |ui| {
                     if ui.button("검토 닫기").clicked() { close = true; }
                     match review {
                         Ok(rows) => { if export_queue::review_ui(ui, rows) { action = Action::ExportRetryApply; } }
@@ -2930,7 +2930,7 @@ impl App {
             }
             if *support_open {
                 egui::Window::new("앱 정보 · 진단 기록")
-                    .open(support_open).default_width(560.0).vscroll(true)
+                    .open(support_open).default_width(theme::DIALOG_L).vscroll(true)
                     .show(ui_ctx, |ui| {
                         theme::section(ui, "앱 정보", &diagnostics::version());
                         ui.collapsing("실행 환경", |ui| { ui.label(environment.as_str()); });
@@ -5809,14 +5809,10 @@ fn ui(
     }
     egui::SidePanel::right("develop-panel")
         // 최소 창(800)에서는 사진 폭 480을 먼저 지키고, 넓은 창에서만 기본 폭을 다 쓴다.
-        .default_width((ctx.content_rect().width() - 480.0).clamp(280.0, theme::PANEL_WIDTH))
+        .default_width((ctx.content_rect().width() - 480.0).clamp(theme::PANEL_MIN, theme::PANEL_WIDTH))
         .width_range(280.0..=workspace_ui::panel_max_width(ctx))
         .resizable(true)
-        .frame(
-            egui::Frame::new()
-                .fill(theme::PANEL)
-                .inner_margin(egui::Margin::same(12)),
-        )
+        .frame(theme::side_frame())
         .show(ctx, |ui| {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("develop-controls-scope"), true));
             // Lightroom 오른쪽 패널 순서: 히스토그램 → 도구 줄 → Basic → 곡선 → 색 → 디테일 → 렌즈(ADR-0136).
@@ -5843,11 +5839,8 @@ fn ui(
             // 도구 줄 한 줄: 자르기·마스크 서랍과 사전 설정·도구 찾기.
             let mut category = 4;
             let mut tools = develop_tools::Filter::current(ctx);
-            ui.horizontal(|ui| {
-                // 네 도구를 같은 폭으로 나눠 한 줄의 크기를 맞춘다.
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let gap = ui.spacing().item_spacing.x;
-                let width = ((ui.available_width() - gap * 3.0) / 4.0).floor().max(40.0);
+            // 네 도구를 같은 폭으로 나눠 한 줄의 크기를 맞춘다.
+            theme::fill_row(ui, 4, |ui, width| {
                 category = workspace_ui::tool_strip(ui, !busy && photo.is_some(), width);
                 if theme::tab_sized(ui, "사전 설정", false, !busy && photo.is_some(), width)
                     .on_hover_text("기본·사용자 사전 설정을 미리 보고 적용합니다.")
@@ -5931,10 +5924,9 @@ fn ui(
                                 "디테일",
                                 !spec.denoise().is_identity() || !spec.sharpen().is_identity(),
                                 |ui| {
-                                    ui.label(egui::RichText::new("선명하게 하기").strong());
+                                    theme::group_label(ui, "선명하게 하기");
                                     changed |= sharpen_editor::ui(ui, spec);
-                                    ui.separator();
-                                    ui.label(egui::RichText::new("노이즈 감소").strong());
+                                    theme::group_label(ui, "노이즈 감소");
                                     changed |= denoise_editor::ui(ui, spec);
                                 },
                             );
@@ -5979,10 +5971,10 @@ fn ui(
                                 changed |= range_panel(ui, spec);
                             });
                         }
-                        ui.collapsing("사진 정보", |ui| {
+                        theme::panel_section(ui, "사진 정보", false, None, |ui| {
                             changed |= ui
                                 .add(
-                                    egui::TextEdit::singleline(&mut selection.label)
+                                    crate::theme::field(egui::TextEdit::singleline(&mut selection.label))
                                         .hint_text("라벨 (최대 256문자)")
                                         .char_limit(256),
                                 )
@@ -6015,17 +6007,9 @@ fn ui(
             // Lightroom처럼 패널 맨 아래에 초기화를 고정한다.
             ui.separator();
             ui.add_enabled_ui(!busy && photo.is_some(), |ui| {
-                ui.horizontal(|ui| {
-                    // 네 단추를 같은 폭으로 패널 너비에 맞춘다. 좁은 패널에서도 한 줄에 들게 여백을 줄인다.
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.spacing_mut().button_padding.x = 4.0;
-                    let gap = ui.spacing().item_spacing.x;
-                    let size = egui::vec2(
-                        ((ui.available_width() - gap * 3.0) / 4.0).floor().max(40.0),
-                        0.0,
-                    );
-                    if ui
-                        .add(egui::Button::new("이전").min_size(size))
+                // 네 단추를 같은 폭으로 패널 너비에 맞춘다.
+                theme::fill_row(ui, 4, |ui, width| {
+                    if theme::button_kind(ui, theme::Kind::Secondary, "이전", true, width)
                         .on_hover_text("직전에 연 사진의 보정 적용 · Ctrl+Alt+V")
                         .clicked()
                     {
@@ -6035,26 +6019,13 @@ fn ui(
                         d.get_temp::<bool>(egui::Id::new("auto-sync-on"))
                             .unwrap_or(false)
                     });
-                    let label = if auto {
-                        egui::RichText::new("자동 켜짐")
-                            .strong()
-                            .color(egui::Color32::BLACK)
-                    } else {
-                        egui::RichText::new("자동")
-                    };
-                    let mut toggle = egui::Button::new(label).selected(auto).min_size(size);
-                    if auto {
-                        toggle = toggle.fill(egui::Color32::from_rgb(255, 196, 0));
-                    }
-                    if ui
-                        .add(toggle)
+                    if theme::toggle_button(ui, if auto { "자동 켜짐" } else { "자동" }, auto, true, width)
                         .on_hover_text("자동 동기화: 켜져 있는 동안 바꾸는 값이 선택한 다른 사진에 바로 저장됩니다. 카탈로그 ▸ 마지막 일괄 적용 되돌리기로 켜기 전 값으로 되돌립니다")
                         .clicked()
                     {
                         action = Action::ToggleAutoSync;
                     }
-                    if ui
-                        .add(egui::Button::new("동기화…").min_size(size))
+                    if theme::button_kind(ui, theme::Kind::Secondary, "동기화…", true, width)
                         .on_hover_text(
                             "바뀐 보정을 선택한 다른 사진에 맞춤(적용 전 검토) · Ctrl+Shift+S",
                         )
@@ -6062,8 +6033,7 @@ fn ui(
                     {
                         action = Action::SyncSettings;
                     }
-                    if ui
-                        .add(egui::Button::new("초기화").min_size(size))
+                    if theme::button_kind(ui, theme::Kind::Secondary, "초기화", true, width)
                         .on_hover_text("모든 보정을 기본값으로 되돌립니다 · Ctrl+Z로 취소")
                         .clicked()
                     {
@@ -6101,65 +6071,61 @@ fn basic_panel(
 ) -> bool {
     use theme::Scale;
     let mut changed = false;
-    // 처리(컬러/흑백)와 프로필을 한 줄에 둔다. 최소창에서도 WB·노출이 첫 화면에 남는다.
-    ui.horizontal(|ui| {
-        let mono = spec.basic().monochrome();
-        for (label, value) in [("컬러", false), ("흑백", true)] {
-            if ui
-                .selectable_label(mono == value, label)
-                .on_hover_text("처리: 컬러/흑백 · V · 흑백에서는 색상 믹서 광도가 흑백 혼합이 된다")
-                .clicked()
-                && mono != value
-            {
-                let mut basic = spec.basic();
-                basic.set(
-                    photo_core::basic::Slot::Monochrome,
-                    if value { 1.0 } else { 0.0 },
-                );
-                spec.set_basic(basic);
-                changed = true;
-            }
-        }
-        ui.separator();
+    // 처리(컬러/흑백)와 프로필을 한 이름-값 줄에 둔다. 최소 창에서도 WB·노출이 첫 화면에 남는다.
+    let mut mode = usize::from(spec.basic().monochrome());
+    let mono_changed = theme::form_row(ui, "처리", |ui| {
+        let half = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).floor();
+        let switched = theme::segmented(ui, &mut mode, &["컬러", "흑백"], half);
         let look = spec.camera_look().is_some();
         let pending = ui.ctx().data(|data| {
             data.get_temp::<bool>(egui::Id::new("camera-analysis-pending"))
                 .unwrap_or(false)
         });
-        egui::ComboBox::from_id_salt("develop-profile")
-            .selected_text(if look {
+        theme::select(
+            "develop-profile",
+            if look {
                 "카메라 색감"
             } else {
                 "프로필: 기본"
-            })
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(!look, "기본(중립 RAW)").clicked() && look {
-                    spec.set_camera_look(None);
-                    changed = true;
-                }
-                if ui
-                    .add_enabled(
-                        !pending,
-                        egui::Button::selectable(look, "카메라 색감 맞추기…"),
-                    )
-                    .on_hover_text("카메라 프리뷰를 참고한 선택적 근사를 만듭니다")
-                    .clicked()
-                {
-                    *action = Action::MatchCamera;
-                }
-            });
+            },
+            ui.available_width(),
+        )
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(!look, "기본(중립 RAW)").clicked() && look {
+                spec.set_camera_look(None);
+                changed = true;
+            }
+            if ui
+                .add_enabled(
+                    !pending,
+                    egui::Button::selectable(look, "카메라 색감 맞추기…"),
+                )
+                .on_hover_text("카메라 프리뷰를 참고한 선택적 근사를 만듭니다")
+                .clicked()
+            {
+                *action = Action::MatchCamera;
+            }
+        });
+        switched
     });
+    if mono_changed {
+        let mut basic = spec.basic();
+        basic.set(
+            photo_core::basic::Slot::Monochrome,
+            if mode == 1 { 1.0 } else { 0.0 },
+        );
+        spec.set_basic(basic);
+        changed = true;
+    }
     changed |= white_balance_panel(ui, spec, action, color);
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("톤").weak());
-        if ui
-            .small_button("자동")
-            .on_hover_text("노출·밝은/어두운 영역·흰색/검정 계열 자동 · Ctrl+U")
-            .clicked()
-        {
-            *action = Action::AutoTone;
-        }
-    });
+    if theme::group_label_action(
+        ui,
+        "톤",
+        "자동",
+        "노출·밝은/어두운 영역·흰색/검정 계열 자동 · Ctrl+U",
+    ) {
+        *action = Action::AutoTone;
+    }
     let mut exposure = spec.exposure_ev();
     if theme::scaled(
         ui,
@@ -6224,7 +6190,7 @@ fn basic_panel(
             basic.set(slot, value);
         }
     }
-    ui.label(egui::RichText::new("외관").weak());
+    theme::group_label(ui, "외관");
     for slot in [
         Slot::Texture,
         Slot::Clarity,
@@ -6263,46 +6229,48 @@ fn white_balance_panel(
     let [warmth, tint, ..] = spec.adjustments();
     let kelvin = color.and_then(|c| wb::kelvin_tint(c, [warmth, tint]).map(|k| (c, k)));
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label("WB");
+    theme::form_row(ui, "흰색 균형", |ui| {
+        // 단추 폭은 글자 폭보다 좁으면 늘어나 패널을 매 프레임 밀어낸다. 글자 폭에서 구한다.
+        let picker_width = theme::text_width(ui, "스포이트") + 2.0 * theme::SPACE_L;
         let current = if warmth == 0.0 && tint == 0.0 {
             "촬영 설정"
         } else {
             "사용자 지정"
         };
-        egui::ComboBox::from_id_salt("wb-preset")
-            .selected_text(current)
-            .width(110.0)
-            .show_ui(ui, |ui| {
-                for preset in wb::PRESETS {
-                    let usable = preset.target.is_none() || kelvin.is_some();
-                    if ui
-                        .add_enabled(
-                            usable,
-                            egui::Button::selectable(current == preset.label, preset.label),
-                        )
-                        .clicked()
-                    {
-                        match (preset.label, preset.target, kelvin) {
-                            ("자동", _, _) => *action = Action::AutoWhiteBalance,
-                            (_, Some((k, t)), Some((c, _))) => {
-                                if let Some([w, t]) = wb::adjust_for(c, k, t) {
-                                    spec.set_wb(w, t);
-                                    changed = true;
-                                }
-                            }
-                            _ => {
-                                spec.set_wb(0.0, 0.0);
+        theme::select(
+            "wb-preset",
+            current,
+            ui.available_width() - picker_width - ui.spacing().item_spacing.x,
+        )
+        .show_ui(ui, |ui| {
+            for preset in wb::PRESETS {
+                let usable = preset.target.is_none() || kelvin.is_some();
+                if ui
+                    .add_enabled(
+                        usable,
+                        egui::Button::selectable(current == preset.label, preset.label),
+                    )
+                    .clicked()
+                {
+                    match (preset.label, preset.target, kelvin) {
+                        ("자동", _, _) => *action = Action::AutoWhiteBalance,
+                        (_, Some((k, t)), Some((c, _))) => {
+                            if let Some([w, t]) = wb::adjust_for(c, k, t) {
+                                spec.set_wb(w, t);
                                 changed = true;
                             }
                         }
-                        ui.close();
+                        _ => {
+                            spec.set_wb(0.0, 0.0);
+                            changed = true;
+                        }
                     }
+                    ui.close();
                 }
-            });
+            }
+        });
         let picking = wb_picker_active(ui.ctx());
-        if ui
-            .add(egui::Button::selectable(picking, "스포이트"))
+        if theme::toggle_button(ui, "스포이트", picking, false, picker_width)
             .on_hover_text("사진에서 회색이어야 할 곳을 클릭 · W · Esc 취소")
             .clicked()
         {
@@ -6371,7 +6339,7 @@ fn import_window(ctx: &egui::Context, options: &mut import_plan::Options, busy: 
         });
     egui::Window::new("가져오기")
         .collapsible(false)
-        .default_width(560.0)
+        .default_width(theme::DIALOG_L)
         .show(ctx, |ui| {
             ui.label(format!("원본: {}", options.source.display()));
             ui.weak(format!("RAW {}장(하위 폴더 포함)", files.len()));
@@ -6404,7 +6372,7 @@ fn import_window(ctx: &egui::Context, options: &mut import_plan::Options, busy: 
                             ui.label(path.display().to_string());
                         }
                         None => {
-                            ui.colored_label(theme::ERROR, "목적지를 고르세요");
+                            crate::theme::error_text(ui, "목적지를 고르세요");
                         }
                     }
                 });
@@ -6415,7 +6383,7 @@ fn import_window(ctx: &egui::Context, options: &mut import_plan::Options, busy: 
                 ui.horizontal(|ui| {
                     ui.label("파일 이름");
                     ui.add(
-                        egui::TextEdit::singleline(&mut options.rename)
+                        crate::theme::field(egui::TextEdit::singleline(&mut options.rename))
                             .hint_text("비우면 원본 이름 · {name} {date} {seq}")
                             .desired_width(260.0),
                     );
@@ -6439,7 +6407,7 @@ fn import_window(ctx: &egui::Context, options: &mut import_plan::Options, busy: 
                         }
                     }
                     Err(error) => {
-                        ui.colored_label(theme::ERROR, error);
+                        crate::theme::error_text(ui, error);
                     }
                 }
                 if options.mode == Mode::Move {
