@@ -123,6 +123,21 @@ pub fn rows(preferences: &Preferences, tab: Tab) -> Vec<(Reference, Option<u8>)>
     }
 }
 
+/// 전체·즐겨찾기·최근 적용 탭. 모듈 탭과 같은 밑줄 탭을 쓴다(사용자 사전 설정 목록도 함께 쓴다).
+pub fn tabs(ui: &mut egui::Ui, tab: &mut Tab) {
+    ui.horizontal(|ui| {
+        for (value, label) in [
+            (Tab::All, "전체"),
+            (Tab::Favorites, "즐겨찾기"),
+            (Tab::Recent, "최근 적용"),
+        ] {
+            if crate::theme::tab(ui, label, *tab == value, true).clicked() {
+                *tab = value;
+            }
+        }
+    });
+}
+
 /// 목록 탐색과 즐겨찾기는 사진 위 임시 후보만 바꾼다. 실제 확정은 기존 적용 버튼이 담당한다.
 pub fn ui(
     ui: &mut egui::Ui,
@@ -130,13 +145,9 @@ pub fn ui(
     tab: &mut Tab,
     draft: &mut crate::presets::Draft,
 ) {
-    ui.horizontal(|ui| {
-        ui.selectable_value(tab, Tab::All, "전체");
-        ui.selectable_value(tab, Tab::Favorites, "즐겨찾기");
-        ui.selectable_value(tab, Tab::Recent, "최근 적용");
-    });
+    tabs(ui, tab);
     if *tab == Tab::Recent {
-        ui.weak("최근에 적용한 강도로 미리 봅니다.");
+        crate::theme::caption(ui, "최근에 적용한 강도로 미리 봅니다.");
     }
     let list = rows(preferences, *tab);
     if list.is_empty() {
@@ -150,18 +161,27 @@ pub fn ui(
         ui.push_id(&reference.id, |ui| {
             if let Some(index) = reference.resolve() {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = crate::theme::SPACE_XS;
                     let favorite = preferences.favorites.contains(&reference);
-                    if ui
-                        .button(if favorite { "★" } else { "☆" })
-                        .on_hover_text("즐겨찾기 추가/해제")
-                        .clicked()
+                    if crate::theme::icon_button(
+                        ui,
+                        if favorite { "★" } else { "☆" },
+                        "즐겨찾기 추가/해제",
+                        true,
+                    )
+                    .clicked()
                     {
                         preferences.toggle(index);
                     }
-                    if ui
-                        .selectable_label(draft.choice == Some(index), BUILT_INS[index].name)
-                        .on_hover_text(BUILT_INS[index].description)
-                        .clicked()
+                    let amount = strength.map(|s| format!("{s}%")).unwrap_or_default();
+                    if crate::theme::list_row(
+                        ui,
+                        draft.choice == Some(index),
+                        BUILT_INS[index].name,
+                        &amount,
+                    )
+                    .on_hover_text(BUILT_INS[index].description)
+                    .clicked()
                     {
                         draft.choice = Some(index);
                         draft.user = None;
@@ -170,15 +190,12 @@ pub fn ui(
                             draft.strength = strength;
                         }
                     }
-                    if let Some(strength) = strength {
-                        ui.weak(format!("{strength}%"));
-                    }
                 });
             } else {
-                ui.weak(format!(
-                    "사용 불가: {} (정의 {})",
-                    reference.id, reference.revision
-                ));
+                crate::theme::caption(
+                    ui,
+                    format!("사용 불가: {} (정의 {})", reference.id, reference.revision),
+                );
             }
         });
     }

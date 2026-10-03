@@ -528,7 +528,7 @@ impl State {
                 .focus
                 .is_some_and(|id| ctx.memory(|m| m.had_focus_last_frame(id)));
         let mut owned_focus = false;
-        egui::Window::new("현재 사진 보정 이력")
+        crate::theme::dialog("현재 사진 보정 이력", crate::theme::DIALOG_M)
             .id(egui::Id::new("edit-history-window"))
             .default_pos(egui::pos2(24., 60.)).constrain_to(ctx.content_rect().shrink(8.))
             .default_width(crate::theme::DIALOG_M).max_width((ctx.content_rect().width()-40.).max(240.))

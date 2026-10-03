@@ -235,7 +235,7 @@ impl State {
             return Action::None;
         }
         let mut action = Action::None;
-        egui::Window::new("카탈로그 무결성 점검")
+        crate::theme::dialog("카탈로그 무결성 점검", crate::theme::DIALOG_M)
             .collapsible(false)
             .resizable(true)
             .default_width(crate::theme::DIALOG_XL)
@@ -290,7 +290,7 @@ impl State {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if self.pending {
-                        if ui.button("취소").clicked() {
+                        if crate::theme::button(ui, "취소").clicked() {
                             action = Action::IntegrityCancel;
                         }
                     } else if self.report.is_none() {
@@ -358,7 +358,7 @@ impl State {
                             action = Action::IntegrityXmpRebuild;
                         }
                     }
-                    if !self.pending && ui.button("닫기").clicked() {
+                    if !self.pending && crate::theme::button(ui, "닫기").clicked() {
                         action = Action::IntegrityClose;
                     }
                 });

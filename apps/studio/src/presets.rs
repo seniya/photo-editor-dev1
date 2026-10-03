@@ -103,15 +103,18 @@ impl State {
         let old = draft.visible();
         let mut action = Action::None;
         egui::SidePanel::right("preset-panel")
-            .exact_width(theme::PANEL_WIDTH).resizable(false).show(ctx,|ui| {
+            .exact_width(theme::PANEL_WIDTH).resizable(false).frame(theme::side_frame()).show(ctx,|ui| {
                 ui.add_enabled_ui(!busy,|ui| {
-                    let height=(ui.available_height()-168.0).max(80.0);
+                    // 아래 고정 줄(강도·적용 전 보기·선택 사진 적용 세 줄과 바닥 실행 줄)을 남기고 목록을 스크롤한다.
+                    let fixed = 3.0 * (theme::CONTROL_HEIGHT + theme::SPACE_S + theme::SPACE_XS) + theme::FOOTER_HEIGHT;
+                    let height=(ui.available_height()-fixed).max(80.0);
                     egui::ScrollArea::vertical().id_salt("preset-options").max_height(height).show(ui,|ui| {
-                        ui.heading("사전 설정");
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.users.open, false, "기본 제공");
-                            ui.selectable_value(&mut self.users.open, true, "사용자");
-                        });
+                        theme::panel_header(ui, "사전 설정", None);
+                        let mut source = usize::from(self.users.open);
+                        let width = ui.available_width();
+                        if theme::segmented(ui, &mut source, &["기본 제공", "사용자"], width) {
+                            self.users.open = source == 1;
+                        }
                         if self.users.open { action = self.users.ui(ui, draft); }
                         else { crate::preset_browser::ui(ui,&mut self.preferences,&mut self.tab,draft); }
                         if let Some(user) = &draft.user {
@@ -139,21 +142,31 @@ impl State {
                             });
                         }
                     });
-                    ui.separator();
-                    ui.add_enabled(draft.choice.is_some() || draft.user.is_some(),egui::Slider::new(&mut draft.strength,0..=100).text("강도 %"));
-                    ui.horizontal(|ui| {
-                        ui.add_enabled(draft.choice.is_some() || draft.user.is_some(),egui::Checkbox::new(&mut draft.before,"적용 전 보기"));
-                        if let Some(user) = &draft.user {
-                            ui.add(egui::Label::new(format!("선택: {}", user.name)).truncate()).on_hover_text(&user.name);
-                        } else { ui.weak(if draft.before {"기준 상태"} else {"미적용 후보"}); }
+                    theme::divider(ui);
+                    let chosen = draft.choice.is_some() || draft.user.is_some();
+                    theme::form_row(ui, "강도 %", |ui| {
+                        ui.spacing_mut().slider_width = (ui.available_width() - theme::VALUE_WIDTH - theme::SPACE_M).max(60.0);
+                        ui.add_enabled(chosen, egui::Slider::new(&mut draft.strength,0..=100));
                     });
-                    ui.horizontal(|ui| {
-                        if theme::primary(ui,"적용",draft.choice.is_some() || draft.user.is_some()).clicked() {action=Action::PresetApply;}
-                        let cancel = ui.button("취소");
+                    // 적용 전/후를 바꿔 보는 토글. 켜져 있으면 사진이 적용 전 기준 상태로 보인다.
+                    theme::fill_row(ui, 2, |ui, width| {
+                        if ui.add_enabled_ui(chosen, |ui| theme::toggle_button(ui, "적용 전 보기", draft.before, false, width)).inner.clicked() {
+                            draft.before = !draft.before;
+                        }
+                        let note = match &draft.user {
+                            Some(user) => format!("선택: {}", user.name),
+                            None => (if draft.before {"기준 상태"} else {"미적용 후보"}).to_owned(),
+                        };
+                        ui.add_sized(egui::vec2(width, theme::CONTROL_HEIGHT), egui::Label::new(egui::RichText::new(&note).size(theme::FONT_CAPTION).color(theme::MUTED)).truncate()).on_hover_text(note);
+                    });
+                    let batch = selected > 0;
+                    if theme::button_kind(ui, theme::Kind::Secondary, &format!("선택 {selected}장에 적용"), chosen && batch, ui.available_width()).clicked() {action=Action::PresetBatch;}
+                    theme::footer(ui, |ui| {
+                        if theme::primary(ui,"적용",chosen).clicked() {action=Action::PresetApply;}
+                        let cancel = crate::theme::button(ui, "취소");
                         crate::workspace_keyboard::entry(&cancel, "presets");
                         if cancel.clicked() {action=Action::PresetCancel;}
                     });
-                    if ui.add_enabled((draft.choice.is_some() || draft.user.is_some()) && selected>0,egui::Button::new(format!("선택 {selected}장에 적용"))).clicked() {action=Action::PresetBatch;}
                 });
             });
         if matches!(action, Action::None) && old != draft.visible() {

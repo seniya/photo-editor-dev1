@@ -684,7 +684,7 @@ impl State {
         }
         let mut action = Action::None;
         let rect = ctx.content_rect();
-        egui::Window::new("일괄 작업 이력")
+        crate::theme::dialog("일괄 작업 이력", crate::theme::DIALOG_M)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -756,7 +756,7 @@ impl State {
                     if ui.add_enabled(!busy && retry, egui::Button::new("선택 실패 새 기준 검토")).clicked() { action=Action::BatchHistoryRecheck; }
                     if ui.add_enabled(!busy && !self.entries.is_empty(), egui::Button::new("이 항목 삭제")).clicked() { action=Action::BatchHistoryDelete; }
                     if ui.add_enabled(!busy && !self.entries.is_empty(), egui::Button::new("전체 삭제")).clicked() { action=Action::BatchHistoryClear; }
-                    if ui.button("닫기").clicked() { action=Action::BatchHistoryClose; }
+                    if crate::theme::button(ui, "닫기").clicked() { action=Action::BatchHistoryClose; }
                 });
             });
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {

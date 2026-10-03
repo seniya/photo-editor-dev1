@@ -107,7 +107,7 @@ impl Grid {
                     ui.weak("사진이 없습니다");
                     return;
                 };
-                ui.strong("선별");
+                crate::theme::panel_header(ui, "선별", None);
                 let mut selection = photo.selection.clone();
                 crate::selection_bar(ui, &mut selection);
                 if selection != photo.selection && !busy {
@@ -119,8 +119,7 @@ impl Grid {
                         selection,
                     }));
                 }
-                ui.separator();
-                ui.strong("정보");
+                crate::theme::panel_header(ui, "정보", None);
                 ui.add(egui::Label::new(crate::grid::display_name(photo)).truncate())
                     .on_hover_text(photo.path.display().to_string());
                 let m = &photo.metadata;

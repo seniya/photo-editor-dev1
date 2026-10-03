@@ -536,7 +536,7 @@ impl State {
         }
         let mut action = Action::None;
         let rect = ctx.content_rect();
-        egui::Window::new("원본 루트 일괄 재연결")
+        crate::theme::dialog("원본 루트 일괄 재연결", crate::theme::DIALOG_M)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -599,7 +599,7 @@ impl State {
                                         ui.weak(format!("→ {}", candidate.display()));
                                     }
                                     ui.weak(&row.detail);
-                                    ui.add_space(4.0);
+                                    ui.add_space(crate::theme::SPACE_S);
                                 }
                                 ui.separator();
                                 ui.label("새 위치의 XMP 원문은 자동 병합하거나 이동하지 않습니다. 적용한 사진은 XMP 충돌 검토 상태가 됩니다.");
@@ -611,7 +611,7 @@ impl State {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if self.pending {
-                        if ui.button("취소").clicked() {
+                        if crate::theme::button(ui, "취소").clicked() {
                             action = Action::BatchRelinkCancel;
                         }
                     } else {
@@ -662,7 +662,7 @@ impl State {
                             }
                             None => {}
                         }
-                        if ui.button("닫기").clicked() {
+                        if crate::theme::button(ui, "닫기").clicked() {
                             action = Action::BatchRelinkClose;
                         }
                     }

@@ -71,6 +71,8 @@ pub const FONT_BODY: f32 = 14.0;
 pub const FONT_SECTION: f32 = 15.0;
 /// 창 제목.
 pub const FONT_TITLE: f32 = 17.0;
+/// 별점·깃발 같은 기호. 글자보다 조금 커야 눌러 볼 크기가 된다.
+pub const FONT_GLYPH: f32 = 17.0;
 /// 빈 화면의 큰 안내.
 pub const FONT_DISPLAY: f32 = 20.0;
 

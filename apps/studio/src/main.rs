@@ -2844,7 +2844,7 @@ impl App {
                 else if !matches!(next,Action::None) {action=next;}
             }
             if !export_progress.is_empty() || *exporting {
-                egui::Window::new("출력 진행")
+                theme::dialog("출력 진행", theme::DIALOG_M)
                     .default_width(theme::DIALOG_M)
                     .max_width(520.)
                     .resizable(true)
@@ -2869,7 +2869,7 @@ impl App {
             }
             if let Some(review) = export_retry.as_mut() {
                 let mut close = false;
-                egui::Window::new("출력 재시도 검토").default_width(theme::DIALOG_M).show(ui_ctx, |ui| {
+                theme::dialog("출력 재시도 검토", theme::DIALOG_M).default_width(theme::DIALOG_M).show(ui_ctx, |ui| {
                     if ui.button("검토 닫기").clicked() { close = true; }
                     match review {
                         Ok(rows) => { if export_queue::review_ui(ui, rows) { action = Action::ExportRetryApply; } }
@@ -2879,7 +2879,7 @@ impl App {
                 if close { *export_retry = None; }
             }
             if let Some((photo, bytes)) = xmp_review.as_ref() {
-                egui::Window::new("XMP 충돌 검토")
+                theme::dialog("XMP 충돌 검토", theme::DIALOG_M)
                     .collapsible(false)
                     .show(ui_ctx, |ui| {
                         ui.label(photo.path.display().to_string());
@@ -2923,13 +2923,13 @@ impl App {
                         {
                             action = Action::ResolveXmp(photo_catalog::XmpChoice::External);
                         }
-                        if ui.button("닫기").clicked() {
+                        if theme::button(ui, "닫기").clicked() {
                             action = Action::CloseReview;
                         }
                     });
             }
             if *support_open {
-                egui::Window::new("앱 정보 · 진단 기록")
+                theme::dialog("앱 정보 · 진단 기록", theme::DIALOG_M)
                     .open(support_open).default_width(theme::DIALOG_L).vscroll(true)
                     .show(ui_ctx, |ui| {
                         theme::section(ui, "앱 정보", &diagnostics::version());
@@ -6337,7 +6337,7 @@ fn import_window(ctx: &egui::Context, options: &mut import_plan::Options, busy: 
             ctx.data_mut(|d| d.insert_temp(key, (options.source.clone(), files.clone())));
             files
         });
-    egui::Window::new("가져오기")
+    theme::dialog("가져오기", theme::DIALOG_M)
         .collapsible(false)
         .default_width(theme::DIALOG_L)
         .show(ctx, |ui| {
@@ -6417,8 +6417,7 @@ fn import_window(ctx: &egui::Context, options: &mut import_plan::Options, busy: 
                     );
                 }
             }
-            ui.separator();
-            ui.horizontal(|ui| {
+            theme::footer(ui, |ui| {
                 let ready = !files.is_empty()
                     && (options.mode == Mode::Add
                         || import_plan::plan(options, &files, |_| None).is_ok());
@@ -6427,7 +6426,7 @@ fn import_window(ctx: &egui::Context, options: &mut import_plan::Options, busy: 
                 {
                     action = Action::ImportStart;
                 }
-                if ui.button("취소").clicked() {
+                if theme::button(ui, "취소").clicked() {
                     action = Action::ImportCancel;
                 }
             });
@@ -6455,10 +6454,9 @@ fn set_tat_target(ctx: &egui::Context, target: Option<photo_core::tat::Target>) 
 }
 
 /// TAT 켜고 끄기 단추. 같은 대상을 다시 누르면 끈다.
-fn tat_button(ui: &mut egui::Ui, target: photo_core::tat::Target, label: &str) {
+fn tat_button(ui: &mut egui::Ui, target: photo_core::tat::Target, label: &str, width: f32) {
     let on = tat_target(ui.ctx()) == Some(target);
-    if ui
-        .selectable_label(on, label)
+    if theme::toggle_button(ui, label, on, false, width)
         .on_hover_text("사진 위를 누른 채 위·아래로 끌어 그 색(또는 밝기)을 조절 · Esc 끄기")
         .clicked()
     {
@@ -6665,25 +6663,32 @@ fn click_point(
 
 /// 색상 밴드 선택과 색조·채도·광도 세 슬라이더.
 fn hsl_panel(ui: &mut egui::Ui, spec: &mut EditSpec, hsl_band: &mut usize) -> bool {
-    ui.horizontal_wrapped(|ui| {
-        for (i, name) in HSL_BAND_ORDER {
-            let label = if hsl_values(spec, i).iter().any(|v| *v != 0.0) {
-                format!("• {name}")
-            } else {
-                name.to_string()
-            };
-            ui.selectable_value(hsl_band, i, label);
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.weak("◎ 대상 조정");
+    // 여덟 색 밴드를 네 칸씩 두 줄로 둔다. 값이 바뀐 밴드는 앞에 점을 붙인다.
+    let bands: Vec<(usize, String)> = HSL_BAND_ORDER
+        .iter()
+        .map(|(i, name)| {
+            let changed = hsl_values(spec, *i).iter().any(|v| *v != 0.0);
+            (
+                *i,
+                if changed {
+                    format!("• {name}")
+                } else {
+                    name.to_string()
+                },
+            )
+        })
+        .collect();
+    theme::choice_grid(ui, hsl_band, &bands, 4);
+    theme::form_row(ui, "대상 조정", |ui| {
         use photo_core::tat::Target;
+        let width = theme::equal_width(ui, 3);
+        ui.spacing_mut().item_spacing.x = theme::SPACE_S;
         for (target, label) in [
             (Target::Hue, "색조"),
             (Target::Saturation, "채도"),
             (Target::Luminance, "광도"),
         ] {
-            tat_button(ui, target, label);
+            tat_button(ui, target, label, width);
         }
     });
     let band = (*hsl_band).min(7);
@@ -6701,12 +6706,13 @@ fn hsl_panel(ui: &mut egui::Ui, spec: &mut EditSpec, hsl_band: &mut usize) -> bo
 fn parametric_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
     use photo_core::extension::{SPLIT_RANGE, Slot};
     let mut ext = spec.extension();
+    // 곡선 그림은 패널 폭을 다 쓰고 입력 칸처럼 한 단계 들어간 바탕에 그린다.
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().min(260.0), 110.0),
+        egui::vec2(ui.available_width(), ui.available_width() * 0.42),
         egui::Sense::hover(),
     );
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, theme::CARD);
+    painter.rect_filled(rect, theme::RADIUS, theme::FIELD);
     let [a, b, c] = ext.splits();
     for split in [a, b, c] {
         let x = rect.left() + rect.width() * split;
@@ -6725,7 +6731,10 @@ fn parametric_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
             )
         })
         .collect();
-    tat_button(ui, photo_core::tat::Target::Curve, "◎ 대상 조정");
+    theme::form_row(ui, "대상 조정", |ui| {
+        let width = ui.available_width();
+        tat_button(ui, photo_core::tat::Target::Curve, "곡선", width);
+    });
     painter.add(egui::Shape::line(
         points,
         egui::Stroke::new(1.5_f32, theme::TEXT),
@@ -6751,7 +6760,7 @@ fn parametric_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
             changed = true;
         }
     }
-    ui.weak("분할점");
+    theme::group_label(ui, "분할점");
     for (slot, base) in [
         (Slot::SplitShadows, 0.25),
         (Slot::SplitMidtones, 0.5),
@@ -6785,10 +6794,9 @@ fn transform_panel(
     use photo_core::extension::Slot;
     use photo_core::upright::Mode;
     let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Upright").on_hover_text(
-            "사진의 직선을 찾아 수평과 원근을 자동으로 맞춥니다. 자르기는 그대로입니다",
-        );
+    theme::group_label(ui, "Upright");
+    // 다섯 동작을 같은 폭 한 줄로 둔다. 실제 각도는 사진의 직선을 찾아 정한다.
+    theme::fill_row(ui, 5, |ui, width| {
         for (mode, label, tip) in [
             (Mode::Auto, "자동", "균형 있게 수평·원근을 맞춥니다"),
             (Mode::Level, "수평", "기울기만 바로잡습니다"),
@@ -6803,12 +6811,14 @@ fn transform_panel(
                 "기울기와 세로·가로 원근을 모두 바로잡습니다",
             ),
         ] {
-            if ui.button(label).on_hover_text(tip).clicked() {
+            if theme::button_kind(ui, theme::Kind::Secondary, label, true, width)
+                .on_hover_text(tip)
+                .clicked()
+            {
                 *upright = Some(mode);
             }
         }
-        if ui
-            .button("끄기")
+        if theme::button_kind(ui, theme::Kind::Secondary, "끄기", true, width)
             .on_hover_text("수평 각도와 수직·수평 원근을 0으로 되돌립니다")
             .clicked()
         {
@@ -6875,7 +6885,7 @@ fn effects_panel(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
             ][..],
         ),
     ] {
-        ui.label(egui::RichText::new(title).weak());
+        theme::group_label(ui, title);
         for effect in effects {
             let (default, low, high) = effect.range();
             let mut value = basic.effect(*effect);
@@ -6945,11 +6955,13 @@ pub(crate) fn selection_bar(ui: &mut egui::Ui, selection: &mut photo_catalog::Se
         for star in 1..=5u8 {
             let lit = star <= selection.rating;
             // 빈 별도 같은 모양을 흐리게 그려 다섯 칸의 폭과 위치가 값에 따라 바뀌지 않게 한다.
-            let text = egui::RichText::new("★").size(17.0).color(if lit {
-                theme::TEXT
-            } else {
-                theme::BORDER.gamma_multiply(1.6)
-            });
+            let text = egui::RichText::new("★")
+                .size(theme::FONT_GLYPH)
+                .color(if lit {
+                    theme::TEXT
+                } else {
+                    theme::BORDER.gamma_multiply(1.6)
+                });
             if ui
                 .add(
                     egui::Button::new(text)
@@ -6962,13 +6974,11 @@ pub(crate) fn selection_bar(ui: &mut egui::Ui, selection: &mut photo_catalog::Se
                 selection.rating = if selection.rating == star { 0 } else { star };
             }
         }
-        ui.add_space(8.0);
+        ui.add_space(theme::SPACE_M);
         let pick = selection.flag == 1;
-        let text = egui::RichText::new("⚑").size(16.0).color(if pick {
-            theme::TEXT
-        } else {
-            theme::MUTED
-        });
+        let text = egui::RichText::new("⚑")
+            .size(theme::FONT_GLYPH)
+            .color(if pick { theme::TEXT } else { theme::MUTED });
         if ui
             .add(
                 egui::Button::new(text)
@@ -6994,7 +7004,7 @@ pub(crate) fn selection_bar(ui: &mut egui::Ui, selection: &mut photo_catalog::Se
         {
             selection.flag = if reject { 0 } else { -1 };
         }
-        ui.add_space(8.0);
+        ui.add_space(theme::SPACE_M);
         color_label_ui(ui, &mut selection.label);
     });
     *selection != before
@@ -7110,7 +7120,7 @@ fn histogram_ui(
         ui.spacing_mut().interact_size.x = 22.0;
         ui.spacing_mut().button_padding.x = 6.0;
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.add_space(4.0);
+        ui.add_space(theme::SPACE_S);
         for (index, label) in ["RGB", "R", "G", "B", "휘도"].iter().enumerate() {
             ui.selectable_value(&mut channel, index, *label);
         }

@@ -201,9 +201,13 @@ fn controls_bank(
                 .values()[0]
             });
             if kinds.iter().all(|k| *k == 0.) {
-                ui.weak("새 마스크의 종류를 고른 뒤 사진 위에서 위치와 범위를 지정합니다.");
+                crate::theme::caption(
+                    ui,
+                    "새 마스크의 종류를 고른 뒤 사진 위에서 위치와 범위를 지정합니다.",
+                );
             }
-            ui.horizontal_wrapped(|ui| {
+            // 마스크 목록: Lightroom처럼 한 줄에 하나, 오른쪽에 꺼짐 상태를 흐리게 보인다.
+            {
                 for i in 0..8 {
                     let values = if i / 4 == bank {
                         masks.0[i % 4]
@@ -222,23 +226,26 @@ fn controls_bank(
                         _ => "새 마스크",
                     };
                     let state = if values[0] != 0. && values[1] == 0. {
-                        " · 꺼짐"
+                        "꺼짐"
                     } else {
                         ""
                     };
-                    ui.selectable_value(&mut full, i, format!("{} {name}{state}", i + 1));
+                    if crate::theme::list_row(ui, full == i, &format!("{} {name}", i + 1), state)
+                        .clicked()
+                    {
+                        full = i;
+                    }
                 }
                 let next = (0..8).find(|i| kinds[*i] == 0. && *i != full);
                 if kinds[full] != 0.
                     && let Some(next) = next
-                    && ui
-                        .button("＋ 새 마스크")
+                    && crate::theme::button(ui, "＋ 새 마스크")
                         .on_hover_text("최대 8개 · 5~8번은 칠하기 격자를 쓸 수 없습니다")
                         .clicked()
                 {
                     full = next;
                 }
-            });
+            }
             ui.ctx()
                 .data_mut(|d| d.insert_temp(egui::Id::new("mask-selected"), full));
             // 다른 묶음을 골랐으면 이번 화면에서는 편집하지 않는다(다음 화면에서 그 묶음을 끼운다).
@@ -248,17 +255,33 @@ fn controls_bank(
             let selected = full % 4;
             let size = sensor_size(ui.ctx()).filter(|_| allow_draw);
             let mut error = None;
-            ui.horizontal_wrapped(|ui| {
+            crate::theme::group_label(ui, "종류");
+            // 종류 단추를 같은 폭 한 줄로 둔다(칠하기는 1~4번에서만).
+            let paint = size.filter(|_| bank == 0);
+            crate::theme::fill_row(ui, if paint.is_some() { 4 } else { 3 }, |ui, width| {
                 for (kind, name) in [(1, "선형"), (2, "방사형"), (3, "선분 브러시")] {
-                    if ui.button(name).clicked() {
+                    if crate::theme::button_kind(
+                        ui,
+                        crate::theme::Kind::Secondary,
+                        name,
+                        true,
+                        width,
+                    )
+                    .clicked()
+                    {
                         masks.0[selected] = Mask::new(kind).unwrap();
                     }
                 }
-                if let Some(size) = size.filter(|_| bank == 0)
-                    && ui
-                        .button("칠하기")
-                        .on_hover_text("선분 상한 없이 칠하는 격자 마스크")
-                        .clicked()
+                if let Some(size) = paint
+                    && crate::theme::button_kind(
+                        ui,
+                        crate::theme::Kind::Secondary,
+                        "칠하기",
+                        true,
+                        width,
+                    )
+                    .on_hover_text("선분 상한 없이 칠하는 격자 마스크")
+                    .clicked()
                 {
                     let (w, h) = crate::mask_grids::grid_size(size);
                     let grid = RasterMask::empty(w, h).expect("격자 크기 상한 안");
@@ -266,19 +289,25 @@ fn controls_bank(
                         error = Some(e);
                     }
                 }
-                if masks.0[selected].values()[0] != 0. && ui.button("삭제").clicked() {
-                    masks.0[selected] = Mask::default();
-                    locals.clear(selected);
-                }
             });
+            if masks.0[selected].values()[0] != 0.
+                && crate::theme::danger(ui, "이 마스크 삭제", true).clicked()
+            {
+                masks.0[selected] = Mask::default();
+                locals.clear(selected);
+            }
             let mut v = masks.0[selected].values();
             let raster = v[0] == photo_core::masks::RASTER_KIND as f32;
             if v[0] != 0. {
                 let mut enabled = v[1] != 0.;
                 let mut invert = v[2] != 0.;
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut enabled, "활성");
-                    ui.checkbox(&mut invert, "반전");
+                crate::theme::fill_row(ui, 2, |ui, width| {
+                    if crate::theme::toggle_button(ui, "활성", enabled, false, width).clicked() {
+                        enabled = !enabled;
+                    }
+                    if crate::theme::toggle_button(ui, "반전", invert, false, width).clicked() {
+                        invert = !invert;
+                    }
                 });
                 v[1] = u32::from(enabled) as f32;
                 v[2] = u32::from(invert) as f32;
@@ -286,7 +315,7 @@ fn controls_bank(
                 if !raster {
                     crate::theme::adjustment(ui, "페더", &mut v[8], 0.0..=1.0, 0.5);
                     ui.collapsing("정밀 좌표", |ui| {
-                        ui.weak("원본 센서 정규화 좌표 (0~1)");
+                        crate::theme::caption(ui, "원본 센서 정규화 좌표 (0~1)");
                         for (i, label) in [(4, "시작 X"), (5, "시작 Y"), (6, "끝 X"), (7, "끝 Y")]
                         {
                             crate::theme::adjustment(ui, label, &mut v[i], 0.0..=1.0, 0.5);
@@ -302,15 +331,16 @@ fn controls_bank(
                     use photo_core::mask_locals::Range;
                     let mut range = locals.range(selected);
                     let before = range;
-                    ui.horizontal(|ui| {
-                        for (kind, label) in [
+                    crate::theme::choice_grid(
+                        ui,
+                        &mut range.kind,
+                        &[
                             (Range::None, "없음"),
                             (Range::Luminance, "휘도"),
                             (Range::Color, "색"),
-                        ] {
-                            ui.selectable_value(&mut range.kind, kind, label);
-                        }
-                    });
+                        ],
+                        3,
+                    );
                     match range.kind {
                         Range::Luminance => {
                             crate::theme::adjustment(ui, "아래", &mut range.low, 0.0..=1.0, 0.0);
@@ -378,7 +408,10 @@ fn controls_bank(
                         .and_then(|id| crate::mask_grids::cached(&id));
                     match grid {
                         Some(grid) => {
-                            ui.weak(format!("격자 {}×{}", grid.width(), grid.height()));
+                            crate::theme::caption(
+                                ui,
+                                format!("격자 {}×{}", grid.width(), grid.height()),
+                            );
                             if ui.button("격자 비우기").clicked() {
                                 let empty = RasterMask::empty(grid.width(), grid.height())
                                     .expect("기존 격자 크기");

@@ -232,7 +232,7 @@ impl Panel {
                     }
                 });
             }
-            ui.add_space(6.0);
+            ui.add_space(crate::theme::SPACE_M);
             crate::theme::panel_section_id(
                 ui,
                 "sources-imports",
@@ -324,7 +324,7 @@ impl Panel {
                                 {
                                     done = Some(true);
                                 }
-                                if ui.button("취소").clicked() {
+                                if crate::theme::button(ui, "취소").clicked() {
                                     done = Some(false);
                                 }
                             });
@@ -406,7 +406,7 @@ impl Panel {
                                 }));
                                 ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
                             }
-                            if ui.small_button("취소").clicked() {
+                            if crate::theme::button(ui, "취소").clicked() {
                                 self.new_name.clear();
                                 ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
                             }
@@ -506,7 +506,7 @@ impl Panel {
                                 }));
                             ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
                         }
-                        if ui.small_button("취소").clicked() {
+                        if crate::theme::button(ui, "취소").clicked() {
                             self.smart_name.clear();
                             ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
                         }
@@ -546,7 +546,7 @@ impl Panel {
         };
         if node.children.is_empty() {
             ui.horizontal(|ui| {
-                ui.add_space(18.0);
+                ui.add_space(crate::theme::SPACE_XL);
                 pick(row(ui, chosen, &node.label, count), &mut action);
             });
             return action;

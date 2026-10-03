@@ -377,7 +377,7 @@ impl Precision {
                     }
                     ui.horizontal(|ui| {
                         if theme::primary(ui,"반영",self.result().is_ok()).clicked() {action=Action::PrecisionApply;}
-                        if ui.button("닫기").clicked() {action=Action::PrecisionClose;}
+                        if crate::theme::button(ui, "닫기").clicked() {action=Action::PrecisionClose;}
                         if ui.button("재현 기록 저장…").clicked() {action=Action::Reproduction;}
                     });
                     ui.horizontal(|ui| {
@@ -393,7 +393,7 @@ impl Precision {
                 .resizable(false)
                 .show(ctx, &mut contents);
         } else {
-            egui::Window::new("정밀 값")
+            crate::theme::dialog("정밀 값", crate::theme::DIALOG_M)
                 .id(egui::Id::new("precision-dialog"))
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .default_width(crate::theme::DIALOG_M)

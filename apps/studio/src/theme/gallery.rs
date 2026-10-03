@@ -12,6 +12,7 @@ pub struct GalleryState {
     temperature: f32,
     clarity: f32,
     mode: usize,
+    band: usize,
     auto: bool,
     name: String,
 }
@@ -25,6 +26,7 @@ impl Default for GalleryState {
             temperature: 5600.0,
             clarity: -0.2,
             mode: 0,
+            band: 2,
             auto: true,
             name: "여름 여행".into(),
         }
@@ -163,7 +165,29 @@ fn panel_samples(ui: &mut egui::Ui, state: &mut GalleryState) {
             Scale::Percent,
         );
     });
-    panel_section(ui, "톤 곡선", false, None, |_| {});
+    panel_section(ui, "색상 믹서", true, None, |ui| {
+        let bands: Vec<(usize, &str)> = [
+            "빨강",
+            "주황",
+            "노랑",
+            "초록",
+            "아쿠아",
+            "파랑",
+            "보라",
+            "자홍",
+        ]
+        .into_iter()
+        .enumerate()
+        .collect();
+        choice_grid(ui, &mut state.band, &bands, 4);
+    });
+    panel_header(
+        ui,
+        "스냅샷",
+        Some(("＋", "현재 보정을 스냅샷으로 저장", true)),
+    );
+    list_row(ui, true, "보정 전", "");
+    list_row(ui, false, "따뜻하게", "");
     panel_section(ui, "디테일", false, None, |_| {});
     ui.add_space(SPACE_M);
     fill_row(ui, 4, |ui, width| {

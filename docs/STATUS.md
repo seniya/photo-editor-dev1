@@ -58,8 +58,8 @@ G5·G7·G8(2026-10-02, 오너 요청): Auto Sync(패널 `자동`, 바뀐 값만 
 **UI 정리(2026-10-03, roadmap_133, Linux 검증·Windows 미확인):** 상시 `일괄 도구` 줄과 보정 전후 막대 숨김(카탈로그 메뉴·도구 막대 `보정 전후`로 열기), `더보기`→`도움말`, 현상 도구 막대 선별 막대, 필름스트립·라이브러리 카드 확대, 라이브러리 버튼 한 줄. [Windows 4.24](guides/followup-owner-validation.md#424-roadmap_133-ui-정리).
 
 **디자인 시스템 1차(2026-10-03, roadmap_134 D0~D7 일부, Linux 검증·Windows 미확인):** `apps/studio/src/theme/`이 토큰(`tokens.rs`)·기본 컴포넌트(`widgets.rs`)·패턴(`patterns.rs`) 세 층이고 화면은 이 부품으로 짠다([ADR-0154](adr/ADR-0154-디자인-시스템은-토큰-컴포넌트-패턴-화면-순으로.md), 원칙·부품 [studio-workspace §디자인 시스템](design/studio-workspace.md#디자인-시스템-roadmap_134)).
-컨트롤 28px·줄 24px·4px 격자·글자 5단계, 패널 묶음 머리 띠·이름-값 줄 세로선 통일, 입력 칸 27곳 높이 통일, 창 폭 4단계, 내보내기 창 작업 영역 가운데·실행 줄 고정, 위험 단추. 현상 기본 묶음·라이브러리 왼쪽·내보내기·제거 확인까지 옮겼고 나머지 보정 묶음·창 14개는 D4b·D5b·D6b.
-기준 화면 행렬 캡처(`PHOTO_UI_CAPTURE_SIZES=ref`)·컴포넌트 견본(`capture_ui_kit`)·계약 테스트(`theme::design_tests`, 원시 스타일 값 기준선 색 15·글자 크기 21·간격 17). 저장 형식 변경 없음. studio 기본 612·LibRaw 641개, 두 구성 clippy 통과. [Windows 4.25](guides/followup-owner-validation.md#425-roadmap_134-디자인-시스템-1차).
+컨트롤 28px·줄 24px·4px 격자·글자 5단계, 패널 묶음 머리 띠·이름-값 줄 세로선 통일, 입력 칸 27곳 높이 통일, 창 폭 4단계, 내보내기 창 작업 영역 가운데·실행 줄 고정, 위험 단추. 현상 오른쪽·왼쪽 모든 묶음, 사전 설정·한 장 보기 패널, 라이브러리 왼쪽, 모든 창(24개, 폭 4단계), 내보내기·가져오기·제거·휴지통·이름 바꾸기 바닥 줄까지 옮겼다.
+기준 화면 행렬 캡처(`PHOTO_UI_CAPTURE_SIZES=ref`)·컴포넌트 견본(`capture_ui_kit`)·계약 테스트(`theme::design_tests`, 화면 코드 원시 값 기준선 색 14·글자 크기 8·간격 0). 저장 형식 변경 없음. studio 기본 612·LibRaw 641개, 두 구성 clippy 통과. [Windows 4.25](guides/followup-owner-validation.md#425-roadmap_134-디자인-시스템-1차).
 
 2026-09-24 문서 정리 이전의 날짜별 요약·로드맵·검증 문서는 `git show dd864b4:docs/<경로>`로 본다.
 

@@ -569,7 +569,7 @@ impl State {
         }
         let mut action = Action::None;
         let rect = ctx.content_rect();
-        egui::Window::new("XMP sidecar 일괄 검토")
+        crate::theme::dialog("XMP sidecar 일괄 검토", crate::theme::DIALOG_M)
             .collapsible(false)
             .resizable(false)
             .default_pos(egui::pos2(20.0, 70.0))
@@ -673,7 +673,7 @@ impl State {
                                         });
                                         ui.radio_value(&mut row.choice, Choice::Skip, "건너뛰기");
                                     });
-                                    ui.add_space(6.0);
+                                    ui.add_space(crate::theme::SPACE_M);
                                 }
                             }
                             None => {}
@@ -682,7 +682,7 @@ impl State {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if self.pending {
-                        if ui.button("취소").clicked() {
+                        if crate::theme::button(ui, "취소").clicked() {
                             action = Action::BatchXmpCancel;
                         }
                     } else {
@@ -732,7 +732,7 @@ impl State {
                             None => {}
                         }
                     }
-                    let close = ui.button("닫기").on_hover_text("작업과 결과를 보존하고 창만 숨깁니다.");
+                    let close = crate::theme::button(ui, "닫기").on_hover_text("작업과 결과를 보존하고 창만 숨깁니다.");
                     crate::workspace_keyboard::entry(&close, "xmp-review");
                     if close.clicked() {
                         action = Action::BatchXmpClose;

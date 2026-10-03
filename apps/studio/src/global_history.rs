@@ -68,14 +68,14 @@ impl State {
             return Action::None;
         }
         let mut action = Action::None;
-        egui::Window::new("사진 간 저장 작업 되돌리기").default_width(crate::theme::DIALOG_M)
+        crate::theme::dialog("사진 간 저장 작업 되돌리기", crate::theme::DIALOG_M).default_width(crate::theme::DIALOG_M)
             .max_width((ctx.content_rect().width()-32.).max(240.)).collapsible(false)
             .constrain_to(ctx.content_rect().shrink(8.)).show(ctx, |ui| {
                 ui.weak("Ctrl+Z는 현재 사진만 되돌립니다. 여기서는 마지막 저장 작업의 체크한 사진을 되돌립니다. 선별 값은 유지합니다.");
                 ui.label(&self.message);
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let close=ui.button("닫기");
+                        let close=crate::theme::button(ui, "닫기");
                         crate::workspace_keyboard::entry(&close,"global-history");
                         if close.clicked() { action=Action::GlobalHistoryClose; }
                         if ui.button("다시 검토").clicked() { action=Action::GlobalHistoryOpen; }

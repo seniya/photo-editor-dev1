@@ -299,10 +299,11 @@ pub fn export_dialog(
                 ui.add(egui::Label::new(photo.path.file_name().unwrap_or_default().to_string_lossy()).truncate());
             }
             ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                ui.label("빠른 설정");
+            form_row(ui, "빠른 설정", |ui| {
+                let width = equal_width(ui, 3);
+                ui.spacing_mut().item_spacing.x = SPACE_S;
                 for (label,format,edge,quality) in [("웹 공유",export::Format::Jpeg,1600,90),("원본 크기 JPEG",export::Format::Jpeg,0,95),("고품질 TIFF",export::Format::Tiff16,0,95)] {
-                    if ui.add_enabled(!exporting && !context.pending,egui::Button::new(label)).clicked() {options.format=format;options.long_edge=edge;options.quality=quality;}
+                    if button_kind(ui, Kind::Secondary, label, !exporting && !context.pending, width).clicked() {options.format=format;options.long_edge=edge;options.quality=quality;}
                 }
             });
             // 사용자 출력 프리셋(F2): 누르면 적용, 오른쪽 클릭으로 지운다. 좁은 창에서 아래 단추를 밀어내지
@@ -330,14 +331,11 @@ pub fn export_dialog(
                     ui.ctx().data_mut(|d| d.insert_temp(id, name));
                 });
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("형식");
-                ui.selectable_value(&mut options.format,export::Format::Jpeg,"JPEG · 공유용");
-                ui.selectable_value(&mut options.format,export::Format::Png,"PNG · 무손실");
-                ui.selectable_value(&mut options.format,export::Format::Tiff16,"TIFF · 16-bit");
-                ui.separator();
-                egui::ComboBox::from_id_salt("export-color-space")
-                    .selected_text(options.color_space.space().label())
+            form_row(ui, "형식", |ui| {
+                choice_grid(ui, &mut options.format, &[(export::Format::Jpeg,"JPEG · 공유용"),(export::Format::Png,"PNG · 무손실"),(export::Format::Tiff16,"TIFF · 16-bit")], 3);
+            });
+            form_row(ui, "색공간", |ui| {
+                select("export-color-space", options.color_space.space().label(), ui.available_width())
                     .show_ui(ui, |ui| {
                         for value in export::ColorSpace::ALL {
                             ui.selectable_value(&mut options.color_space, value, value.space().label());
@@ -348,39 +346,28 @@ pub fn export_dialog(
             });
             if options.format==export::Format::Tiff16 { ui.label("보정 결과를 16-bit TIFF로 저장합니다.").on_hover_text("RAW 원본·카탈로그·보정 이력 백업은 포함하지 않습니다. RGB 16-bit · 선택한 색공간 ICC · 무압축 약 6바이트/픽셀"); }
             if options.format==export::Format::Jpeg {
-                ui.horizontal(|ui| {
-                    ui.label("품질");
-                    ui.spacing_mut().slider_width = (ui.available_width() - 70.0).clamp(120.0, 280.0);
+                form_row(ui, "품질", |ui| {
+                    ui.spacing_mut().slider_width = (ui.available_width() - VALUE_WIDTH - SPACE_M).max(80.0);
                     ui.add(egui::Slider::new(&mut options.quality,1..=100));
                 });
             }
             export_size_ui(ui, &mut options.long_edge);
             if options.format != export::Format::Tiff16 {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("메타데이터").on_hover_text("원본 EXIF·GPS는 넣지 않습니다. 전체는 제목·설명·저작권·키워드·카메라·촬영일입니다.");
-                    for (value, label) in [(export::MetadataScope::None,"없음"),(export::MetadataScope::Copyright,"저작권만"),(export::MetadataScope::All,"전체")] {
-                        ui.selectable_value(&mut options.metadata, value, label);
-                    }
+                form_row_tip(ui, "메타데이터", "원본 EXIF·GPS는 넣지 않습니다. 전체는 제목·설명·저작권·키워드·카메라·촬영일입니다.", |ui| {
+                    choice_grid(ui, &mut options.metadata, &[(export::MetadataScope::None,"없음"),(export::MetadataScope::Copyright,"저작권만"),(export::MetadataScope::All,"전체")], 3);
                 });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("출력 선명화");
-                    for (value, label) in [(export::SharpenFor::None,"없음"),(export::SharpenFor::Screen,"화면"),(export::SharpenFor::Matte,"무광 인쇄"),(export::SharpenFor::Glossy,"유광 인쇄")] {
-                        ui.selectable_value(&mut options.sharpen_for, value, label);
-                    }
-                    if options.sharpen_for != export::SharpenFor::None {
-                        egui::ComboBox::from_id_salt("export-sharpen-amount")
-                            .selected_text(match options.sharpen_amount {export::SharpenAmount::Low=>"약",export::SharpenAmount::Standard=>"표준",export::SharpenAmount::High=>"강"})
-                            .show_ui(ui, |ui| {
-                                for (value,label) in [(export::SharpenAmount::Low,"약"),(export::SharpenAmount::Standard,"표준"),(export::SharpenAmount::High,"강")] {
-                                    ui.selectable_value(&mut options.sharpen_amount, value, label);
-                                }
-                            });
-                    }
+                form_row(ui, "출력 선명화", |ui| {
+                    choice_grid(ui, &mut options.sharpen_for, &[(export::SharpenFor::None,"없음"),(export::SharpenFor::Screen,"화면"),(export::SharpenFor::Matte,"무광"),(export::SharpenFor::Glossy,"유광")], 4);
                 });
+                if options.sharpen_for != export::SharpenFor::None {
+                    form_row(ui, "선명화 양", |ui| {
+                        choice_grid(ui, &mut options.sharpen_amount, &[(export::SharpenAmount::Low,"약"),(export::SharpenAmount::Standard,"표준"),(export::SharpenAmount::High,"강")], 3);
+                    });
+                }
             }
-            ui.horizontal(|ui| {
-                ui.label("파일 이름");
-                ui.add(crate::theme::field(egui::TextEdit::singleline(&mut options.name_template)).desired_width(150.0))
+            form_row(ui, "파일 이름", |ui| {
+                let width = ui.available_width() - text_width(ui, "토큰") - 2.0 * SPACE_L - ui.spacing().item_spacing.x;
+                ui.add(crate::theme::field(egui::TextEdit::singleline(&mut options.name_template)).desired_width(width))
                     .on_hover_text("{name} 원본 이름 · {seq} 순번 · {date} 촬영일 · {copy} 가상 사본");
                 ui.menu_button("토큰", |ui| {
                     for token in ["{name}", "{seq}", "{date}", "{copy}"] {
@@ -389,7 +376,7 @@ pub fn export_dialog(
                     if ui.button("기본으로").clicked() {options.name_template="{name}".into(); ui.close();}
                 });
             });
-            ui.horizontal(|ui| { ui.label("접미사");ui.add(crate::theme::field(egui::TextEdit::singleline(&mut options.suffix)).desired_width(240.0)); });
+            form_row(ui, "접미사", |ui| { let width = ui.available_width(); ui.add(crate::theme::field(egui::TextEdit::singleline(&mut options.suffix)).desired_width(width)); });
             if !export::valid_template(&options.name_template) {
                 ui.colored_label(ERROR, "파일 이름에 쓸 수 없는 글자가 있거나 비어 있습니다.");
             } else if let Some(photo)=photos.first() {
@@ -401,11 +388,12 @@ pub fn export_dialog(
             if let Some(directory) = context.directory {
                 ui.add(egui::Label::new(format!("폴더: {}", directory.display())).wrap());
             } else { ui.weak("출력 폴더를 선택하세요."); }
-            ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!exporting && !context.pending,egui::Button::new("폴더 선택…")).clicked() {action=Action::ExportFolder;}
-                if let Some(recent) = context.recent
-                    && ui.add_enabled(!exporting && !context.pending,egui::Button::new("최근 폴더 사용")).on_hover_text(recent.display().to_string()).clicked() {action=Action::ExportRecent;}
-                if ui.add_enabled(!exporting && !context.pending && context.directory.is_some(),egui::Button::new("대상 다시 확인")).clicked() {action=Action::ExportPreview;}
+            fill_row(ui, 3, |ui, width| {
+                let idle = !exporting && !context.pending;
+                if button_kind(ui, Kind::Secondary, "폴더 선택…", idle, width).clicked() {action=Action::ExportFolder;}
+                let recent = button_kind(ui, Kind::Secondary, "최근 폴더", idle && context.recent.is_some(), width);
+                if let Some(path) = context.recent && recent.on_hover_text(path.display().to_string()).clicked() {action=Action::ExportRecent;}
+                if button_kind(ui, Kind::Secondary, "대상 다시 확인", idle && context.directory.is_some(), width).clicked() {action=Action::ExportPreview;}
             });
             if context.pending { ui.label("출력 대상 확인 중…"); }
             match context.plan {
@@ -436,35 +424,38 @@ pub fn export_dialog(
 
 /// 내부의 0 값은 원본 크기 선택으로 표현하고 제한 모드에서만 양수 크기를 편집한다.
 fn export_size_ui(ui: &mut egui::Ui, long_edge: &mut u32) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label("크기");
-        if ui
-            .selectable_label(*long_edge == 0, "원본 크기 유지")
-            .clicked()
-        {
-            *long_edge = 0;
-        }
-        if ui.selectable_label(*long_edge > 0, "긴 변 제한").clicked() && *long_edge == 0 {
-            *long_edge = 1600;
-        }
+    let mut mode = usize::from(*long_edge > 0);
+    if form_row(ui, "크기", |ui| {
+        let width = ui.available_width();
+        segmented(ui, &mut mode, &["원본 크기 유지", "긴 변 제한"], width)
+    }) {
+        *long_edge = if mode == 0 { 0 } else { 1600 };
+    }
+    // 모드를 바꿔도 아래 폴더 버튼이 움직이지 않도록 같은 한 줄 높이를 사용한다. 빠른 크기는 늘 보인다.
+    form_row(ui, "긴 변", |ui| {
+        ui.spacing_mut().item_spacing.x = SPACE_S;
         for (edge, label) in [(1600, "1600px"), (320, "320px")] {
-            ui.selectable_value(long_edge, edge, label);
+            if toggle_button(ui, label, *long_edge == edge, false, 0.0).clicked() {
+                *long_edge = edge;
+            }
         }
-    });
-    // 모드를 바꿔도 아래 폴더 버튼이 움직이지 않도록 같은 한 줄 높이를 사용한다.
-    ui.horizontal(|ui| {
         if *long_edge > 0 {
-            ui.label("긴 변");
-            ui.add(
+            ui.add_sized(
+                egui::vec2(VALUE_WIDTH * 1.6, CONTROL_HEIGHT),
                 egui::DragValue::new(long_edge)
                     .range(1..=65535)
                     .suffix(" px"),
             );
-            ui.weak("작은 사진은 확대하지 않음");
-        } else {
-            ui.weak("자르기·회전이 반영된 최대 크기로 저장");
         }
     });
+    caption(
+        ui,
+        if *long_edge > 0 {
+            "작은 사진은 확대하지 않음"
+        } else {
+            "자르기·회전이 반영된 최대 크기로 저장"
+        },
+    );
 }
 
 #[cfg(test)]

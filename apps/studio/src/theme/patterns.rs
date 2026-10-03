@@ -128,6 +128,46 @@ pub fn panel_section_id<R>(
     header
 }
 
+/// 같은 폭 선택지 격자: 한 줄에 `columns`개씩 놓고 고른 것을 선택 바탕으로 보인다.
+/// 이번 프레임에 누른 선택지를 돌려준다(이미 고른 것을 다시 눌러도 돌려준다).
+/// 색 밴드(8개)·자르기 비율·점 번호처럼 선택지가 많아 한 줄 분할 선택에 다 들지 않을 때 쓴다.
+pub fn choice_grid<T: PartialEq + Copy, S: AsRef<str>>(
+    ui: &mut egui::Ui,
+    selected: &mut T,
+    options: &[(T, S)],
+    columns: usize,
+) -> Option<T> {
+    let mut clicked = None;
+    for row in options.chunks(columns.max(1)) {
+        fill_row(ui, columns, |ui, width| {
+            for (value, label) in row {
+                let on = *selected == *value;
+                // 정확한 크기로 놓아 긴 이름은 말줄임한다(줄이 패널 폭을 넘지 않는다).
+                if ui
+                    .add_sized(
+                        egui::vec2(width, CONTROL_HEIGHT),
+                        egui::Button::new(
+                            RichText::new(label.as_ref()).size(FONT_BODY).color(if on {
+                                TEXT
+                            } else {
+                                MUTED
+                            }),
+                        )
+                        .fill(if on { SELECTED } else { BUTTON })
+                        .truncate(),
+                    )
+                    .on_hover_text(label.as_ref())
+                    .clicked()
+                {
+                    *selected = *value;
+                    clicked = Some(*value);
+                }
+            }
+        });
+    }
+    clicked
+}
+
 /// 목록 한 줄: 폭 전체가 눌리고 오른쪽에 개수 같은 보조 값을 흐리게 둔다. 긴 이름은 말줄임한다.
 pub fn list_row(ui: &mut egui::Ui, selected: bool, label: &str, trailing: &str) -> egui::Response {
     ui.add(
@@ -136,6 +176,45 @@ pub fn list_row(ui: &mut egui::Ui, selected: bool, label: &str, trailing: &str) 
             .truncate()
             .min_size(egui::vec2(ui.available_width(), ROW_HEIGHT)),
     )
+}
+
+/// 접히지 않는 패널 묶음 머리: [`panel_section`]과 같은 띠·글자에 펼침 표시만 없다.
+/// `action`이 있으면 오른쪽 끝에 작은 단추를 두고, 눌렸으면 참을 돌려준다.
+pub fn panel_header(ui: &mut egui::Ui, title: &str, action: Option<(&str, &str, bool)>) -> bool {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, SECTION_HEIGHT), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, RADIUS, CARD);
+    let galley = painter.layout_no_wrap(
+        title.to_owned(),
+        egui::FontId::proportional(FONT_SECTION),
+        TEXT,
+    );
+    painter.galley(
+        egui::pos2(
+            rect.left() + SPACE_L,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        TEXT,
+    );
+    let Some((label, tooltip, enabled)) = action else {
+        return false;
+    };
+    let size = egui::vec2(CONTROL_COMPACT, CONTROL_COMPACT);
+    let button = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - SPACE_S - size.x / 2.0, rect.center().y),
+        size,
+    );
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.put(
+            button,
+            egui::Button::new(RichText::new(label).size(FONT_BODY)).frame(false),
+        )
+        .on_hover_text(tooltip)
+        .clicked()
+    })
+    .inner
 }
 
 /// 묶음 안의 작은 소제목(Lightroom의 "톤"·"외관" 같은 구분). 글자 오른쪽으로 가는 선을 긋는다.
@@ -205,9 +284,19 @@ pub fn row_label(ui: &mut egui::Ui, text: &str, width: f32, height: f32) -> egui
 
 /// 이름-컨트롤 한 줄. 이름 칸이 슬라이더와 같은 폭이라 패널 안 모든 컨트롤이 같은 x에서 시작한다.
 pub fn form_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    form_row_tip(ui, label, label, add)
+}
+
+/// [`form_row`]과 같지만 이름에 마우스를 올리면 `tip` 설명을 보인다.
+pub fn form_row_tip<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    tip: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     ui.horizontal(|ui| {
         let width = label_width(ui);
-        row_label(ui, label, width, CONTROL_HEIGHT).on_hover_text(label);
+        row_label(ui, label, width, CONTROL_HEIGHT).on_hover_text(tip);
         add(ui)
     })
     .inner

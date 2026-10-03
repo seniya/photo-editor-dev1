@@ -40,10 +40,17 @@ pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec, request: &mut Option<Request>)
     ui.horizontal(|ui| {
         match folder {
             Some(folder) if !folder.is_empty() => {
-                ui.add(egui::Label::new(egui::RichText::new(format!("lensfun: {folder}")).weak()).truncate());
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("lensfun: {folder}"))
+                            .size(crate::theme::FONT_CAPTION)
+                            .color(crate::theme::MUTED),
+                    )
+                    .truncate(),
+                );
             }
             _ => {
-                ui.weak("lensfun 폴더 없음 · DNG 내장 보정만");
+                crate::theme::caption(ui, "lensfun 폴더 없음 · DNG 내장 보정만");
             }
         };
         crate::theme::help(

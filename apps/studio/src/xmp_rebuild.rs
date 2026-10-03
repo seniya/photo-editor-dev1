@@ -557,7 +557,7 @@ impl State {
         }
         let mut action = Action::None;
         let rect = ctx.content_rect();
-        egui::Window::new("카탈로그 정본 XMP 재구축")
+        crate::theme::dialog("카탈로그 정본 XMP 재구축", crate::theme::DIALOG_M)
             .collapsible(false)
             .resizable(false)
             .default_pos(egui::pos2(20.0, 70.0))
@@ -648,7 +648,7 @@ impl State {
                                     if let Some(backup) = &row.backup {
                                         ui.weak(format!("이전 XMP 백업: {}", backup.display()));
                                     }
-                                    ui.add_space(6.0);
+                                    ui.add_space(crate::theme::SPACE_M);
                                 }
                             }
                             None => {}
@@ -657,7 +657,7 @@ impl State {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if self.pending {
-                        if ui.button("취소").clicked() {
+                        if crate::theme::button(ui, "취소").clicked() {
                             action = Action::XmpRebuildCancel;
                         }
                     } else {
@@ -713,7 +713,7 @@ impl State {
                             None => {}
                         }
                     }
-                    let close = ui.button("닫기").on_hover_text("작업과 결과를 보존하고 창만 숨깁니다.");
+                    let close = crate::theme::button(ui, "닫기").on_hover_text("작업과 결과를 보존하고 창만 숨깁니다.");
                     crate::workspace_keyboard::entry(&close, "xmp-rebuild");
                     if close.clicked() {
                         action = Action::XmpRebuildClose;

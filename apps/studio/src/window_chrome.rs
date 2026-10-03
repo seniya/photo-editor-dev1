@@ -18,8 +18,12 @@ pub enum Command {
 pub fn title(ui: &mut Ui) {
     let response = ui.add_sized(
         [64.0, 32.0],
-        egui::Label::new(egui::RichText::new("studio").size(21.0).strong())
-            .sense(Sense::click_and_drag()),
+        egui::Label::new(
+            egui::RichText::new("studio")
+                .size(crate::theme::FONT_DISPLAY)
+                .strong(),
+        )
+        .sense(Sense::click_and_drag()),
     );
     interact_drag(ui, &response);
     response.on_hover_text("끌어서 창 이동 · 두 번 클릭해서 최대화");

@@ -98,36 +98,31 @@ pub fn crop_ui(ui: &mut egui::Ui, spec: &mut EditSpec, size: (u32, u32)) -> bool
             .data_mut(|d| d.get_persisted::<f32>(aspect_id))
             .unwrap_or(0.0);
         crate::theme::adjustment(ui, "수평 · 도", &mut a[6], -45.0..=45.0, 0.0);
-        ui.label(egui::RichText::new("자르기 비율").strong());
-        ui.horizontal_wrapped(|ui| {
-            for (label, ratio) in [
-                ("자유", 0.0),
-                ("1:1", 1.0),
-                ("3:2", 1.5),
-                ("4:3", 4.0 / 3.0),
-                ("16:9", 16.0 / 9.0),
-            ] {
-                if ui
-                    .add(egui::Button::selectable(aspect == ratio, label).frame(true))
-                    .clicked()
-                {
-                    aspect = ratio;
-                    a[2..6].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]);
-                    if ratio > 0.0 {
-                        let source = size.0 as f32 / size.1.max(1) as f32;
-                        if source > ratio {
-                            let margin = (1.0 - ratio / source) * 0.5;
-                            a[2] = margin;
-                            a[4] = 1.0 - margin;
-                        } else {
-                            let margin = (1.0 - source / ratio) * 0.5;
-                            a[3] = margin;
-                            a[5] = 1.0 - margin;
-                        }
-                    }
+        crate::theme::group_label(ui, "자르기 비율");
+        // 비율 다섯 개를 같은 폭 한 줄로 둔다. 고르면 가운데 기준으로 자르기 영역을 맞춘다.
+        let ratios = [
+            (0.0, "자유"),
+            (1.0, "1:1"),
+            (1.5, "3:2"),
+            (4.0 / 3.0, "4:3"),
+            (16.0 / 9.0, "16:9"),
+        ];
+        // 같은 비율을 다시 눌러도 영역을 가운데 기준으로 다시 맞춘다.
+        if let Some(ratio) = crate::theme::choice_grid(ui, &mut aspect, &ratios, ratios.len()) {
+            a[2..6].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]);
+            if ratio > 0.0 {
+                let source = size.0 as f32 / size.1.max(1) as f32;
+                if source > ratio {
+                    let margin = (1.0 - ratio / source) * 0.5;
+                    a[2] = margin;
+                    a[4] = 1.0 - margin;
+                } else {
+                    let margin = (1.0 - source / ratio) * 0.5;
+                    a[3] = margin;
+                    a[5] = 1.0 - margin;
                 }
             }
-        });
+        }
         ui.collapsing("정밀 경계", |ui| {
             for (index, label) in [(2, "왼쪽"), (3, "위"), (4, "오른쪽"), (5, "아래")] {
                 if crate::theme::adjustment(

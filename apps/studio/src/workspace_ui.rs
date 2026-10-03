@@ -225,7 +225,7 @@ pub fn status_bar(ctx: &Context, status: &str, error: bool) {
             });
         });
     if details {
-        egui::Window::new("작업 상태")
+        crate::theme::dialog("작업 상태", crate::theme::DIALOG_M)
             .open(&mut details)
             .default_width(crate::theme::DIALOG_M)
             .vscroll(true)

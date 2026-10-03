@@ -246,8 +246,7 @@ fn raw_style_literals_do_not_grow_outside_theme() {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        // 파일 안 테스트 모듈은 화면이 아니므로 센다고 해도 기준이 같아지도록 앞부분만 본다.
-        let code = text.split("#[cfg(test)]").next().unwrap();
+        let code = &text[..inline_tests_start(&text)];
         counts[0] += code.matches("Color32::from_rgb(").count()
             + code.matches("Color32::from_gray(").count()
             + code.matches("Color32::from_rgba_unmultiplied(").count();
@@ -255,7 +254,7 @@ fn raw_style_literals_do_not_grow_outside_theme() {
         counts[2] += numeric_calls(code, "add_space(");
     }
     // 2026-10-03 roadmap_134 기준. 화면을 옮기며 줄어든 만큼 함께 낮춘다.
-    let limits = [15, 21, 17];
+    let limits = [14, 8, 0];
     for (index, name) in ["색", "글자 크기", "간격"].iter().enumerate() {
         assert!(
             counts[index] <= limits[index],
@@ -264,6 +263,20 @@ fn raw_style_literals_do_not_grow_outside_theme() {
             limits[index]
         );
     }
+}
+
+/// 파일 안 테스트 모듈(`#[cfg(test)] mod 이름 {`)이 시작하는 위치. 없으면 파일 끝.
+/// `#[cfg(test)] mod 이름;` 같은 선언은 건너뛴다(main.rs는 앞부분에 이런 선언이 많다).
+fn inline_tests_start(text: &str) -> usize {
+    text.match_indices("#[cfg(test)]")
+        .find(|(index, attr)| {
+            let rest = text[index + attr.len()..].trim_start();
+            rest.starts_with("mod ")
+                && rest
+                    .find('{')
+                    .is_some_and(|brace| rest.find(';').is_none_or(|semi| brace < semi))
+        })
+        .map_or(text.len(), |(index, _)| index)
 }
 
 /// `call` 뒤에 바로 숫자가 오는 호출 수.

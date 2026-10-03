@@ -63,7 +63,7 @@ impl State {
                 self.load = Some(photo.id.clone());
             }
         }
-        ui.strong("메타데이터");
+        crate::theme::panel_header(ui, "메타데이터", None);
         let Some(loaded) = self.loaded.clone() else {
             ui.weak("읽는 중…");
             return None;

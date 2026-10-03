@@ -74,7 +74,7 @@ pub fn row(
                     continue;
                 }
                 let text = RichText::new(if lit { "★" } else { "☆" })
-                    .size(12.0)
+                    .size(crate::theme::FONT_CAPTION)
                     .color(if lit { crate::theme::TEXT } else { dim });
                 if badge(ui, text, enabled)
                     .on_hover_text(format!("별점 {star} · {star} 키"))
@@ -87,14 +87,12 @@ pub fn row(
                     }));
                 }
             }
-            ui.add_space(4.0);
+            ui.add_space(crate::theme::SPACE_S);
             let (pick, reject) = (selection.flag == 1, selection.flag == -1);
             if pick || hovered {
-                let text = RichText::new("⚑").size(12.0).color(if pick {
-                    crate::theme::TEXT
-                } else {
-                    dim
-                });
+                let text = RichText::new("⚑")
+                    .size(crate::theme::FONT_CAPTION)
+                    .color(if pick { crate::theme::TEXT } else { dim });
                 if badge(ui, text, enabled).on_hover_text("채택 · P").clicked() {
                     click = Some(Click::Pick);
                 }
@@ -109,7 +107,7 @@ pub fn row(
                 }
             }
             if !selection.label.is_empty() {
-                ui.add_space(4.0);
+                ui.add_space(crate::theme::SPACE_S);
                 match color_label(&selection.label) {
                     Some((color, name)) => {
                         let (rect, response) =
@@ -119,8 +117,12 @@ pub fn row(
                     }
                     None => {
                         ui.add(
-                            egui::Label::new(RichText::new(&selection.label).size(11.0).weak())
-                                .truncate(),
+                            egui::Label::new(
+                                RichText::new(&selection.label)
+                                    .size(crate::theme::FONT_CAPTION)
+                                    .weak(),
+                            )
+                            .truncate(),
                         )
                         .on_hover_text(format!("라벨 {}", selection.label));
                     }

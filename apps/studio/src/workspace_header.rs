@@ -21,7 +21,7 @@ pub fn show(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 window_chrome::title(ui);
-                ui.add_space(8.0);
+                ui.add_space(crate::theme::SPACE_M);
                 workspace_keyboard::region(ui, "workspace-tools", ui.max_rect());
                 let library_button = theme::tab(
                     ui,

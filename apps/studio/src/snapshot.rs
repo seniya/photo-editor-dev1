@@ -306,7 +306,7 @@ impl State {
             && let Some(base) = baseline
         {
             let mut open = self.review_open;
-            egui::Window::new("보정 차이 · 읽기 전용")
+            crate::theme::dialog("보정 차이 · 읽기 전용", crate::theme::DIALOG_M)
                 .id(egui::Id::new("snapshot-difference-window"))
                 .open(&mut open)
                 .default_pos(egui::pos2(

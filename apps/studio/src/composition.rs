@@ -106,7 +106,7 @@ pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec, size: (u32, u32)) {
         .ctx()
         .data(|d| d.get_temp::<Preview>(egui::Id::new("composition-preview")))
         .filter(|p| p.spec == crate::view::crop_display_spec(spec));
-    ui.strong("구도 결과 미리보기");
+    crate::theme::group_label(ui, "구도 결과 미리보기");
     let (area, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), 126.0),
         egui::Sense::hover(),
@@ -139,7 +139,7 @@ pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec, size: (u32, u32)) {
         );
     }
     let (w, h) = geometry.output_size();
-    ui.weak(format!("출력 {w} × {h} · 변경 즉시 반영"));
+    crate::theme::caption(ui, format!("출력 {w} × {h} · 변경 즉시 반영"));
     let angle = preview.as_ref().and_then(|p| p.angle);
     if ui.add_enabled(angle.is_some(), egui::Button::new("자동 수평 맞추기"))
         .on_hover_text("사진의 긴 수평 부근 직선을 분석합니다. 적용 후 수평 값으로 미세 조정하거나 Ctrl+Z로 되돌릴 수 있습니다.")

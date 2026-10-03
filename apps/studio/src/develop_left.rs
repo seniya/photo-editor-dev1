@@ -148,14 +148,13 @@ pub fn show(
         .frame(crate::theme::side_frame())
         .show(ctx, |ui| {
             presets_ui(ui, presets, busy, &mut event, &mut hover);
-            ui.add_space(8.0);
+            ui.add_space(crate::theme::SPACE_M);
             snapshots_ui(ui, snapshots, busy, &mut event, &mut hover);
-            ui.add_space(8.0);
-            ui.strong("이력");
-            ui.weak("누르면 그 단계로 · 올리면 미리 보기 · F7 접기");
-            ui.separator();
+            ui.add_space(crate::theme::SPACE_M);
+            crate::theme::panel_header(ui, "이력", None);
+            crate::theme::caption(ui, "누르면 그 단계로 · 올리면 미리 보기 · F7 접기");
             let Some(timeline) = timeline else {
-                ui.weak("사진을 열면 보정 단계가 쌓입니다.");
+                crate::theme::caption(ui, "사진을 열면 보정 단계가 쌓입니다.");
                 return;
             };
             egui::ScrollArea::vertical()
@@ -168,7 +167,7 @@ pub fn show(
                             step_label(timeline.specs[index - 1], timeline.specs[index])
                         };
                         let current = index == timeline.cursor;
-                        let text = egui::RichText::new(label).size(12.0);
+                        let text = egui::RichText::new(label).size(crate::theme::FONT_CAPTION);
                         let text = if index > timeline.cursor {
                             text.weak()
                         } else {
@@ -217,7 +216,7 @@ fn presets_ui(
                         !busy,
                         egui::Button::selectable(
                             applied,
-                            egui::RichText::new(source.name()).size(12.0),
+                            egui::RichText::new(source.name()).size(crate::theme::FONT_CAPTION),
                         )
                         .truncate(),
                     );
@@ -261,21 +260,17 @@ fn snapshots_ui(
     event: &mut Option<Event>,
     hover: &mut Option<EditSpec>,
 ) {
-    ui.horizontal(|ui| {
-        ui.strong("스냅샷");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(
-                    !busy && snapshots.naming.is_none(),
-                    egui::Button::new("＋").small(),
-                )
-                .on_hover_text("현재 보정을 스냅샷으로 저장")
-                .clicked()
-            {
-                snapshots.naming = Some(snapshots.default_name());
-            }
-        });
-    });
+    if crate::theme::panel_header(
+        ui,
+        "스냅샷",
+        Some((
+            "＋",
+            "현재 보정을 스냅샷으로 저장",
+            !busy && snapshots.naming.is_none(),
+        )),
+    ) {
+        snapshots.naming = Some(snapshots.default_name());
+    }
     if let Some(name) = &mut snapshots.naming {
         let response = ui.add(
             crate::theme::field(egui::TextEdit::singleline(name))
@@ -290,10 +285,8 @@ fn snapshots_ui(
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let (mut save, mut cancel) = (enter, escape);
         ui.horizontal(|ui| {
-            save |= ui
-                .add_enabled(!busy, egui::Button::new("저장").small())
-                .clicked();
-            cancel |= ui.button("취소").clicked();
+            save |= crate::theme::primary(ui, "저장", !busy).clicked();
+            cancel |= crate::theme::button(ui, "취소").clicked();
         });
         if save && !cancel {
             *event = Some(Event::SnapshotAdd(name.clone()));
@@ -331,8 +324,11 @@ fn snapshots_ui(
                 }
                 let response = ui.add_enabled(
                     !busy,
-                    egui::Button::selectable(false, egui::RichText::new(&row.name).size(12.0))
-                        .truncate(),
+                    egui::Button::selectable(
+                        false,
+                        egui::RichText::new(&row.name).size(crate::theme::FONT_CAPTION),
+                    )
+                    .truncate(),
                 );
                 if response.hovered() {
                     *hover = Some(row.spec);

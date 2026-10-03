@@ -518,12 +518,12 @@ impl Grid {
                         self.keyboard.reveal = true;
                     }
                     // 별점 필터: n번째 별을 누르면 n개 이상, 같은 별을 다시 누르면 해제한다.
-                    ui.add_space(6.0);
+                    ui.add_space(crate::theme::SPACE_M);
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         for star in 1..=5u8 {
                             let lit = star <= self.query.rating_min;
-                            let text = egui::RichText::new("★").size(16.0).color(if lit {
+                            let text = egui::RichText::new("★").size(crate::theme::FONT_GLYPH).color(if lit {
                                 crate::theme::TEXT
                             } else {
                                 crate::theme::BORDER.gamma_multiply(1.6)
@@ -542,7 +542,7 @@ impl Grid {
                             }
                         }
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(crate::theme::SPACE_M);
                     egui::ComboBox::from_id_salt("flag-filter")
                         .width(110.0)
                         .selected_text(match self.query.flag {
@@ -580,7 +580,7 @@ impl Grid {
                             self.query.label = if on { None } else { Some(name.to_owned()) };
                         }
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(crate::theme::SPACE_M);
                     let previous = (self.query.sort, self.query.descending);
                     egui::ComboBox::from_id_salt("library-sort")
                         .width(110.0)
@@ -880,7 +880,7 @@ impl Grid {
                         }
                     });
                 }
-                ui.add_space(4.0);
+                ui.add_space(crate::theme::SPACE_S);
                 let mut scroll = egui::ScrollArea::vertical()
                     .id_salt("library-grid")
                     .auto_shrink([false, false])
@@ -1225,27 +1225,35 @@ impl Grid {
         let (id, path, name) = self.rename.as_mut()?;
         let mut decision = None;
         let mut close = false;
-        egui::Window::new("이름 바꾸기")
+        crate::theme::dialog("이름 바꾸기", crate::theme::DIALOG_S)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.weak(path.display().to_string());
-                let input = ui.add(crate::theme::field(egui::TextEdit::singleline(name)).desired_width(320.0));
+                crate::theme::caption(ui, path.display().to_string());
+                let input = ui.add(
+                    crate::theme::field(egui::TextEdit::singleline(name))
+                        .desired_width(ui.available_width()),
+                );
                 if !input.has_focus() && !input.lost_focus() {
                     input.request_focus();
                 }
-                ui.weak("같은 폴더 안에서 바꾸며 이름이 같은 XMP도 함께 바뀝니다. 확장자는 그대로 둡니다.");
-                ui.horizontal(|ui| {
+                crate::theme::caption(
+                    ui,
+                    "같은 폴더 안에서 바꾸며 이름이 같은 XMP도 함께 바뀝니다. 확장자는 그대로 둡니다.",
+                );
+                crate::theme::footer(ui, |ui| {
                     let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.add_enabled(!busy, egui::Button::new("바꾸기")).clicked() || enter) && !busy {
+                    if (crate::theme::primary(ui, "바꾸기", !busy).clicked() || enter) && !busy {
                         decision = Some(Action::RenamePhoto {
                             id: id.clone(),
                             path: path.clone(),
                             name: name.clone(),
                         });
                     }
-                    if ui.button("취소").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if crate::theme::button(ui, "취소").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
                         close = true;
                     }
                 });
@@ -1261,7 +1269,7 @@ impl Grid {
         // 참: 카탈로그에서만 제거, 거짓: 취소. 휴지통은 따로 고른다.
         let mut decision = None;
         let mut to_trash = false;
-        egui::Window::new("카탈로그에서 제거")
+        crate::theme::dialog("카탈로그에서 제거", crate::theme::DIALOG_M)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -1292,7 +1300,7 @@ impl Grid {
         }
         if self.trash_confirm {
             let mut answer = None;
-            egui::Window::new("디스크에서 삭제")
+            crate::theme::dialog("디스크에서 삭제", crate::theme::DIALOG_S)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 40.0))
@@ -1303,21 +1311,15 @@ impl Grid {
                     ));
                     ui.label("카탈로그의 보정·선별·편집 이력·컬렉션 구성도 함께 사라집니다.");
                     ui.label("가상 사본은 카탈로그에서만 제거합니다(원본은 마스터의 것).");
-                    ui.weak("휴지통에서 파일을 복원한 뒤 다시 가져오면 XMP에 동기화된 보정은 되살아납니다.");
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                !busy,
-                                egui::Button::new(
-                                    egui::RichText::new(format!("{count}장 휴지통으로"))
-                                        .color(egui::Color32::from_rgb(255, 120, 100)),
-                                ),
-                            )
-                            .clicked()
-                        {
+                    crate::theme::caption(
+                        ui,
+                        "휴지통에서 파일을 복원한 뒤 다시 가져오면 XMP에 동기화된 보정은 되살아납니다.",
+                    );
+                    crate::theme::footer(ui, |ui| {
+                        if crate::theme::danger(ui, &format!("{count}장 휴지통으로"), !busy).clicked() {
                             answer = Some(true);
                         }
-                        if ui.button("돌아가기").clicked() {
+                        if crate::theme::button(ui, "돌아가기").clicked() {
                             answer = Some(false);
                         }
                     });
@@ -1710,31 +1712,34 @@ impl Grid {
             return;
         };
         let mut open = true;
-        egui::Window::new(format!("미리보기 · {}", preview.title))
-            .id(egui::Id::new("library-preview-window"))
-            .open(&mut open)
-            .default_size(egui::vec2(900.0, 650.0))
-            .show(ctx, |ui| match &preview.image {
-                None => {
-                    ui.spinner();
-                    ui.label("미리보기 준비 중…");
-                }
-                Some(Err(error)) => {
-                    ui.label(error);
-                }
-                Some(Ok((texture, camera))) => {
-                    ui.label(if *camera {
-                        "카메라 프리뷰"
-                    } else {
-                        "저장된 보정 결과"
-                    });
-                    ui.add(
-                        egui::Image::from_texture(texture)
-                            .max_size(ui.available_size())
-                            .shrink_to_fit(),
-                    );
-                }
-            });
+        crate::theme::dialog(
+            &format!("미리보기 · {}", preview.title),
+            crate::theme::DIALOG_M,
+        )
+        .id(egui::Id::new("library-preview-window"))
+        .open(&mut open)
+        .default_size(egui::vec2(900.0, 650.0))
+        .show(ctx, |ui| match &preview.image {
+            None => {
+                ui.spinner();
+                ui.label("미리보기 준비 중…");
+            }
+            Some(Err(error)) => {
+                ui.label(error);
+            }
+            Some(Ok((texture, camera))) => {
+                ui.label(if *camera {
+                    "카메라 프리뷰"
+                } else {
+                    "저장된 보정 결과"
+                });
+                ui.add(
+                    egui::Image::from_texture(texture)
+                        .max_size(ui.available_size())
+                        .shrink_to_fit(),
+                );
+            }
+        });
         if !open {
             self.preview = None;
             if let Some(worker) = worker {

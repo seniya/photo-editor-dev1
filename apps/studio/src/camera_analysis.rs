@@ -107,7 +107,7 @@ impl State {
         if self.target.is_none() {
             return action;
         }
-        egui::Window::new("카메라 색감 비교")
+        crate::theme::dialog("카메라 색감 비교", crate::theme::DIALOG_M)
             .default_width(crate::theme::DIALOG_S)
             .collapsible(false)
             .show(ctx, |ui| {

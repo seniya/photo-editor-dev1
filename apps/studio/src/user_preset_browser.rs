@@ -150,11 +150,7 @@ impl Search {
 
     /// 좁은 패널에서 검색·그룹·탭을 보여 주며 관리 도구는 별도 접이식 영역에 둔다.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.tab, Tab::All, "전체");
-            ui.selectable_value(&mut self.tab, Tab::Favorites, "즐겨찾기");
-            ui.selectable_value(&mut self.tab, Tab::Recent, "최근 적용");
-        });
+        crate::preset_browser::tabs(ui, &mut self.tab);
         ui.add(
             crate::theme::field(egui::TextEdit::singleline(&mut self.text))
                 .hint_text("이름 검색")

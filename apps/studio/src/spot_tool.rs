@@ -116,23 +116,22 @@ pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
     }
     let mut list = spec.spots().list();
     if list.is_empty() {
-        ui.weak(format!("점이 없습니다 · 최대 {SPOT_COUNT}개"));
+        crate::theme::caption(ui, format!("점이 없습니다 · 최대 {SPOT_COUNT}개"));
         return false;
     }
     let mut current = selected(ui.ctx()).min(list.len() - 1);
-    ui.horizontal_wrapped(|ui| {
-        for i in 0..list.len() {
-            ui.selectable_value(&mut current, i, format!("{}", i + 1));
-        }
-    });
+    let numbers: Vec<(usize, String)> = (0..list.len()).map(|i| (i, (i + 1).to_string())).collect();
+    crate::theme::choice_grid(ui, &mut current, &numbers, 8);
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::new("spot-selected"), current));
     let before = list.clone();
     let spot = &mut list[current];
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut spot.heal, true, "힐링");
-        ui.selectable_value(&mut spot.heal, false, "복제");
+    let mut mode = usize::from(!spot.heal);
+    crate::theme::form_row(ui, "방식", |ui| {
+        let width = ui.available_width();
+        crate::theme::segmented(ui, &mut mode, &["힐링", "복제"], width)
     });
+    spot.heal = mode == 0;
     crate::theme::adjustment(ui, "크기", &mut spot.radius, 0.002..=0.2, 0.02);
     crate::theme::adjustment(ui, "페더", &mut spot.feather, 0.0..=1.0, 0.5);
     crate::theme::adjustment(ui, "불투명도", &mut spot.opacity, 0.0..=1.0, 1.0);
@@ -142,9 +141,18 @@ pub fn ui(ui: &mut egui::Ui, spec: &mut EditSpec) -> bool {
     });
     let mut remove = false;
     let mut clear = false;
-    ui.horizontal(|ui| {
-        remove = ui.button("이 점 지우기").clicked();
-        clear = ui.button("모두 지우기").clicked();
+    crate::theme::fill_row(ui, 2, |ui, width| {
+        remove = crate::theme::button_kind(
+            ui,
+            crate::theme::Kind::Secondary,
+            "이 점 지우기",
+            true,
+            width,
+        )
+        .clicked();
+        clear =
+            crate::theme::button_kind(ui, crate::theme::Kind::Danger, "모두 지우기", true, width)
+                .clicked();
     });
     if remove {
         list.remove(current);

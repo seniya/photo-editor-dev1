@@ -47,7 +47,7 @@ impl State {
             return;
         };
         let mut dismiss = false;
-        egui::Window::new("원본 열기 확인")
+        crate::theme::dialog("원본 열기 확인", crate::theme::DIALOG_M)
             .default_width(crate::theme::DIALOG_S)
             .resizable(true)
             .show(ctx, |ui| {
@@ -58,7 +58,7 @@ impl State {
                     {
                         ctx.data_mut(|data| data.insert_temp(egui::Id::new("source-retry"), true));
                     }
-                    let close = ui.button("닫기");
+                    let close = crate::theme::button(ui, "닫기");
                     crate::workspace_keyboard::entry(&close, "source-error");
                     dismiss = close.clicked();
                 });

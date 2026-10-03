@@ -390,7 +390,7 @@ impl State {
     pub fn ui(&self, ctx: &egui::Context) -> Action {
         let mut action = Action::None;
         if self.pending.is_some() {
-            egui::Window::new("재현 원본 확인 중")
+            crate::theme::dialog("재현 원본 확인 중", crate::theme::DIALOG_M)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .resizable(false)
                 .collapsible(false)

@@ -256,9 +256,11 @@ Linux 최소창 캡처: [목록 전](../images/ui-workflow-library-before.png) /
 | 기본 | `tab`·`icon_button`·`help`·`title`·`caption`·`error_text`·`divider`·`status_badge` | 모듈 탭·글리프 단추·도움말·글자 위계 |
 | 패턴 | `panel_section`·`panel_section_id` | 현상 오른쪽·왼쪽, 라이브러리 왼쪽 묶음 |
 | 패턴 | `group_label`·`group_label_action` | 묶음 안 소제목(톤·외관·선명하게 하기) |
-| 패턴 | `form_row`·`row_label`·`label_width` | 처리·흰색 균형 같은 이름-값 줄. 슬라이더와 이름 칸 공유 |
+| 패턴 | `form_row`·`form_row_tip`·`row_label`·`label_width` | 처리·흰색 균형 같은 이름-값 줄. 슬라이더와 이름 칸 공유 |
 | 패턴 | `fill_row`·`equal_width` | 같은 폭 단추 줄(도구 줄·하단 이전/자동/동기화/초기화) |
-| 패턴 | `list_row` | 소스·컬렉션 목록 |
+| 패턴 | `list_row` | 소스·컬렉션·마스크·사전 설정 목록 |
+| 패턴 | `choice_grid` | 선택지가 많은 하나 고르기(색 밴드 8·자르기 비율·점 번호·내보내기 형식/메타데이터/선명화) |
+| 패턴 | `panel_header` | 접히지 않는 묶음 머리(이력·스냅샷·선별·정보·메타데이터·사전 설정) |
 | 패턴 | `dialog`·`footer`·`empty_state`·`side_frame`·`toolbar_frame` | 창·바닥 실행 줄·빈 화면·패널 틀 |
 
 egui 함정: 가용 폭에서 계산한 폭 옆에 글자보다 좁은 고정 폭 단추를 두면 단추가 늘어나 패널을 매 프레임 밀어낸다. 글자에 맞출 폭은 `text_width`로 구하고, 선택 상자는 `select`(말줄임)를 쓴다.

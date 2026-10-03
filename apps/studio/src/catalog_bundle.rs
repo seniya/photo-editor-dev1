@@ -237,7 +237,7 @@ impl State {
         }
         let mut action = Action::None;
         let rect = ctx.content_rect();
-        egui::Window::new("카탈로그 작업 묶음")
+        crate::theme::dialog("카탈로그 작업 묶음", crate::theme::DIALOG_M)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -303,7 +303,7 @@ impl State {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if self.pending {
-                        if ui.button("취소").clicked() {
+                        if crate::theme::button(ui, "취소").clicked() {
                             action = Action::BundleCancel;
                         }
                     } else if matches!(self.review, Some(Review::Backup { .. })) {
@@ -318,7 +318,7 @@ impl State {
                             selection: self.selection,
                         };
                     }
-                    if !self.pending && ui.button("닫기").clicked() {
+                    if !self.pending && crate::theme::button(ui, "닫기").clicked() {
                         action = Action::BundleClose;
                     }
                 });
