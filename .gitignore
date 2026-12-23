@@ -24,3 +24,6 @@ Thumbs.db
 
 # Python 유지보수 도구의 바이트코드
 **/__pycache__/
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
